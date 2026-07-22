@@ -8,6 +8,7 @@
 - `docs/prd/`：总产品及定义、执行、复核能力的产品需求；
 - `docs/arch/`：总体/能力架构与技术选型；
 - `docs/design/`：从属于架构的模块级专项设计；
+- `docs/plan/`：已批准设计的分阶段实施任务、测试、门禁和验收追溯；
 - `docs/draft/`：未生效的样本和探索材料。
 
 阅读入口见 [AGENTS.md](./AGENTS.md)，统一语言见 [CONTEXT.md](./CONTEXT.md)。
