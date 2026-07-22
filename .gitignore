@@ -1,0 +1,8 @@
+node_modules/
+.pnpm-store/
+dist/
+dist-types/
+/coverage/
+*.tsbuildinfo
+**/.vite/
+apps/desktop/out/

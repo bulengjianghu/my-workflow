@@ -1,0 +1,41 @@
+{
+  "name": "my-workflow",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.11.0",
+  "engines": {
+    "node": ">=20.19.0",
+    "pnpm": ">=10.11.0"
+  },
+  "scripts": {
+    "lint": "eslint .",
+    "typecheck": "tsc -b",
+    "test:unit": "vitest run --config vitest.config.ts --passWithNoTests",
+    "test:coverage": "vitest run --config vitest.coverage.config.ts --coverage --passWithNoTests && node scripts/verify-coverage-guard.mjs",
+    "test:integration": "vitest run --config vitest.integration.config.ts --passWithNoTests",
+    "test:e2e": "vitest run --config vitest.e2e.config.ts --passWithNoTests",
+    "test:smoke:cli": "vitest run --config vitest.capability.config.ts --passWithNoTests",
+    "test:all": "pnpm lint && pnpm typecheck && pnpm check:boundaries && pnpm test:unit && pnpm test:coverage && pnpm test:integration && pnpm test:e2e && pnpm test:smoke:cli",
+    "build": "pnpm -r --if-present run build",
+    "check:boundaries": "dependency-cruiser --config dependency-cruiser.config.mjs apps packages && node scripts/verify-boundary-guard.mjs",
+    "package:smoke": "pnpm --filter @my-workflow/desktop package && node scripts/electron-package-smoke.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.2",
+    "@types/node": "^20.19.0",
+    "@vitest/coverage-v8": "^4.1.10",
+    "dependency-cruiser": "^17.4.3",
+    "eslint": "^9.39.2",
+    "fast-check": "^4.9.0",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.65.0",
+    "vitest": "^4.1.10"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "better-sqlite3",
+      "electron"
+    ]
+  }
+}
