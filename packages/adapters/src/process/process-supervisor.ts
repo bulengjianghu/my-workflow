@@ -1,0 +1,229 @@
+import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+import { StringDecoder } from 'node:string_decoder';
+
+const execute = promisify(execFile);
+
+interface LaunchSpec {
+  readonly executable: string;
+  readonly args: readonly string[];
+  readonly cwd: string;
+  readonly env: Readonly<Record<string, string>>;
+  readonly stdin: string;
+  readonly transport: 'pipe';
+  readonly timeoutMs: number;
+}
+
+async function descendants(rootPid: number): Promise<number[]> {
+  const { stdout } = await execute('ps', ['-Ao', 'pid=,ppid=']);
+  const children = new Map<number, number[]>();
+  for (const line of stdout.split(/\r?\n/u)) {
+    const match = line.trim().match(/^(\d+)\s+(\d+)$/u);
+    if (match?.[1] === undefined || match[2] === undefined) continue;
+    const pid = Number(match[1]);
+    const parent = Number(match[2]);
+    children.set(parent, [...(children.get(parent) ?? []), pid]);
+  }
+  const result = [rootPid];
+  for (let index = 0; index < result.length; index += 1) {
+    result.push(...(children.get(result[index]!) ?? []));
+  }
+  return result;
+}
+
+async function living(processIds: readonly number[]): Promise<number[]> {
+  if (processIds.length === 0) return [];
+  try {
+    const { stdout } = await execute('ps', [
+      '-o',
+      'pid=,stat=',
+      '-p',
+      processIds.join(','),
+    ]);
+    return stdout.split(/\r?\n/u)
+      .map((line) => line.trim().match(/^(\d+)\s+(\S+)/u))
+      .filter((match): match is RegExpMatchArray =>
+        match !== null && !match[2]!.startsWith('Z'))
+      .map((match) => Number(match[1]));
+  } catch {
+    return [];
+  }
+}
+
+function delay(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+export async function superviseProcess(
+  spec: LaunchSpec,
+  options: {
+    readonly signal?: AbortSignal;
+    readonly killGraceMs?: number;
+    readonly onEvent?: (event: {
+      readonly type: 'stdout' | 'stderr';
+      readonly sequence: number;
+      readonly text: string;
+    }) => Promise<void> | void;
+    readonly limits?: {
+      readonly maxEventBytes: number;
+      readonly maxBufferedBytes: number;
+    };
+  } = {},
+): Promise<{
+  readonly type?: 'spawn_failed';
+  readonly errorCode?: string;
+  readonly exitCode: number | null;
+  readonly signal: NodeJS.Signals | null;
+  readonly timedOut: boolean;
+  readonly cancelled: boolean;
+  readonly observedProcessIds: readonly number[];
+  readonly survivingProcessIds: readonly number[];
+}> {
+  const child = spawn(spec.executable, [...spec.args], {
+    cwd: spec.cwd,
+    detached: true,
+    env: { ...spec.env },
+    shell: false,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  child.stdin.on('error', () => {
+    // Closing stdin early is a process fact, not an unhandled supervisor error.
+  });
+  const closePromise = new Promise<{
+    exitCode: number | null;
+    signal: NodeJS.Signals | null;
+  }>((resolve) => {
+    child.once('close', (exitCode, signal) => resolve({ exitCode, signal }));
+  });
+  const spawnError = await new Promise<NodeJS.ErrnoException | undefined>((resolve) => {
+    child.once('spawn', () => resolve(undefined));
+    child.once('error', (error) => resolve(error));
+  });
+  if (spawnError !== undefined || child.pid === undefined) {
+    await closePromise;
+    return {
+      type: 'spawn_failed',
+      errorCode: spawnError?.code ?? 'UNKNOWN',
+      exitCode: null,
+      signal: null,
+      timedOut: false,
+      cancelled: false,
+      observedProcessIds: [],
+      survivingProcessIds: [],
+    };
+  }
+  const rootPid = child.pid;
+  let sequence = 0;
+  let timedOut = false;
+  let cancelled = false;
+  let observedProcessIds: number[] = [];
+  let bufferedBytes = 0;
+  let termination: Promise<void> | undefined;
+  const emitStream = async (
+    stream: NodeJS.ReadableStream,
+    type: 'stdout' | 'stderr',
+  ): Promise<void> => {
+    const decoder = new StringDecoder('utf8');
+    for await (const chunk of stream) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      if (
+        options.limits !== undefined
+        && buffer.byteLength > options.limits.maxEventBytes
+      ) {
+        throw new Error(`${type} event exceeds byte limit`);
+      }
+      bufferedBytes += buffer.byteLength;
+      if (
+        options.limits !== undefined
+        && bufferedBytes > options.limits.maxBufferedBytes
+      ) {
+        void terminate();
+        throw new Error('process buffered byte limit exceeded');
+      }
+      const text = decoder.write(buffer);
+      if (text.length > 0) {
+        sequence += 1;
+        try {
+          await options.onEvent?.({ type, sequence, text });
+        } finally {
+          bufferedBytes -= buffer.byteLength;
+        }
+      } else {
+        bufferedBytes -= buffer.byteLength;
+      }
+    }
+    const remainder = decoder.end();
+    if (remainder.length > 0) {
+      sequence += 1;
+      await options.onEvent?.({ type, sequence, text: remainder });
+    }
+  };
+  const terminate = async (): Promise<void> => {
+    if (termination !== undefined) return termination;
+    termination = (async () => {
+      observedProcessIds = await descendants(rootPid);
+      try {
+        process.kill(-rootPid, 'SIGTERM');
+      } catch {
+        return;
+      }
+      await delay(options.killGraceMs ?? 1_000);
+      try {
+        observedProcessIds = [
+          ...new Set([...observedProcessIds, ...await descendants(rootPid)]),
+        ];
+      } catch {
+        // The root may already have exited.
+      }
+      try {
+        process.kill(-rootPid, 'SIGKILL');
+      } catch {
+        // The process group may already be gone.
+      }
+      for (const pid of await living(observedProcessIds)) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+          // It may exit between inspection and escalation.
+        }
+      }
+    })();
+    return termination;
+  };
+
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    void terminate();
+  }, spec.timeoutMs);
+  const abort = () => {
+    cancelled = true;
+    void terminate();
+  };
+  options.signal?.addEventListener('abort', abort, { once: true });
+  if (options.signal?.aborted === true) abort();
+  child.stdin.end(spec.stdin);
+  let streamError: unknown;
+  const streamTask = Promise.all([
+    emitStream(child.stdout, 'stdout'),
+    emitStream(child.stderr, 'stderr'),
+  ]).catch((error: unknown) => {
+    streamError ??= error;
+    void terminate();
+  });
+  const close = await closePromise;
+  clearTimeout(timeout);
+  options.signal?.removeEventListener('abort', abort);
+  await termination;
+  await streamTask;
+  if (streamError !== undefined) throw streamError;
+  await delay(50);
+  const survivors = await living(observedProcessIds);
+  return {
+    ...close,
+    timedOut,
+    cancelled,
+    observedProcessIds,
+    survivingProcessIds: survivors,
+  };
+}

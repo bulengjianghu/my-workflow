@@ -1,0 +1,142 @@
+import { execFile } from 'node:child_process';
+import { mkdir, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+
+import { superviseProcess } from '../process/process-supervisor.js';
+import { AtomicArtifactStore } from '../store/atomic-artifact-store.js';
+
+const execute = promisify(execFile);
+
+function segment(value: string): string {
+  return value.replace(/[^A-Za-z0-9._-]/gu, '_');
+}
+
+export class ProcessGateExecutionAdapter {
+  constructor(readonly options: {
+    readonly repository: string;
+    readonly validationRoot: string;
+    readonly evidenceRoot?: string;
+    readonly maxEvidenceBytesPerStream?: number;
+  }) {}
+
+  async execute(input: {
+    readonly gate: {
+      readonly id: string;
+      readonly executable: string;
+      readonly args: readonly string[];
+      readonly acceptedExitCodes: readonly number[];
+      readonly timeoutMs: number;
+    };
+    readonly effectId: string;
+    readonly runId?: string;
+    readonly definitionContentHash: string;
+    readonly commit: string;
+  }) {
+    if (!/^[0-9a-f]{40}$/u.test(input.commit)) {
+      throw new Error('gate commit must be a full 40-character SHA');
+    }
+    await mkdir(this.options.validationRoot, { recursive: true });
+    const validationWorktreeRealpath = join(
+      this.options.validationRoot,
+      segment(input.effectId),
+    );
+    await execute('git', [
+      'worktree',
+      'add',
+      '--detach',
+      validationWorktreeRealpath,
+      input.commit,
+    ], {
+      cwd: this.options.repository,
+      env: {
+        PATH: process.env.PATH,
+        HOME: process.env.HOME,
+        GIT_TERMINAL_PROMPT: '0',
+      },
+    });
+    const startedAt = new Date().toISOString();
+    try {
+      const output = { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+      const evidenceLimit = this.options.maxEvidenceBytesPerStream ?? 1024 * 1024;
+      const processResult = await superviseProcess({
+        executable: input.gate.executable,
+        args: input.gate.args,
+        cwd: validationWorktreeRealpath,
+        env: { PATH: process.env.PATH ?? '' },
+        stdin: '',
+        transport: 'pipe',
+        timeoutMs: input.gate.timeoutMs,
+      }, {
+        onEvent: ({ type, text }) => {
+          const remaining = evidenceLimit - output[type].byteLength;
+          if (remaining <= 0) return;
+          output[type] = Buffer.concat([
+            output[type],
+            Buffer.from(text).subarray(0, remaining),
+          ]);
+        },
+      });
+      const passed = !processResult.timedOut
+        && !processResult.cancelled
+        && processResult.signal === null
+        && processResult.exitCode !== null
+        && input.gate.acceptedExitCodes.includes(processResult.exitCode);
+      const evidenceStore = new AtomicArtifactStore(
+        this.options.evidenceRoot ?? join(this.options.validationRoot, '.evidence'),
+      );
+      const runId = input.runId ?? 'run-gate';
+      const evidence = [];
+      for (const type of ['stdout', 'stderr'] as const) {
+        if (output[type].byteLength === 0) continue;
+        const reference = await evidenceStore.write({
+          runId,
+          artifactId: `artifact:${segment(input.effectId)}:${type}`,
+          content: output[type],
+        });
+        evidence.push({
+          schemaVersion: reference.schemaVersion,
+          id: reference.id,
+          contentHash: reference.contentHash,
+          sizeBytes: reference.sizeBytes,
+        });
+      }
+      const result = {
+        schemaVersion: '1' as const,
+        gateId: input.gate.id,
+        effectId: input.effectId,
+        definitionContentHash: input.definitionContentHash,
+        commit: input.commit,
+        status: passed ? 'passed' as const : 'failed' as const,
+        exitCode: processResult.exitCode,
+        signal: processResult.signal,
+        timedOut: processResult.timedOut,
+        startedAt,
+        finishedAt: new Date().toISOString(),
+        evidence,
+      };
+      return Object.defineProperty(result, 'validationWorktreeRealpath', {
+        value: validationWorktreeRealpath,
+        enumerable: false,
+      }) as typeof result & { readonly validationWorktreeRealpath: string };
+    } finally {
+      try {
+        await execute('git', [
+          'worktree',
+          'remove',
+          '--force',
+          validationWorktreeRealpath,
+        ], {
+          cwd: this.options.repository,
+          env: {
+            PATH: process.env.PATH,
+            HOME: process.env.HOME,
+            GIT_TERMINAL_PROMPT: '0',
+          },
+        });
+      } finally {
+        await rm(validationWorktreeRealpath, { recursive: true, force: true });
+      }
+    }
+  }
+}

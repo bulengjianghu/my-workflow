@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, test } from 'vitest';
 
+import { FileStructuredOutcomeChannel } from '../../../packages/adapters/src/index.js';
+import { nodeOutcomeSchema } from '../../../packages/contracts/src/index.js';
 import {
   commandPath,
   minimalEnvironment,
@@ -128,6 +130,71 @@ describe('V0.1 CLI admission', () => {
     const resumedEvents = parseJsonLines(resumed.stdout);
     expect(recordsByType(resumedEvents, 'turn.completed')).toHaveLength(1);
     expect(resumed.stdout.toString('utf8')).toContain('V0-CODEX-ALPHA');
+  });
+
+  test('Codex writes one schema-constrained completed NodeOutcome to the file channel', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'v0-codex-outcome-'));
+    const channel = new FileStructuredOutcomeChannel({
+      managedRoot: join(cwd, 'structured-outcomes'),
+    });
+    const structuredOutcome = await channel.prepare();
+
+    try {
+      const result = await runProcess(
+        'codex',
+        [
+          '-a',
+          'never',
+          '-s',
+          'read-only',
+          '-C',
+          cwd,
+          'exec',
+          '-m',
+          'gpt-5.4',
+          '--json',
+          '--skip-git-repo-check',
+          '--ignore-user-config',
+          '--ignore-rules',
+          '--output-schema',
+          structuredOutcome.schemaPath,
+          '--output-last-message',
+          structuredOutcome.outcomePath,
+          '-',
+        ],
+        {
+          cwd,
+          env: minimalEnvironment(),
+          input: [
+            'Return exactly one completed NodeOutcomeWire matching the supplied JSON schema.',
+            'Set schemaVersion to "1", type to "completed", and completed to an object',
+            'with summary "V0_CODEX_STRUCTURED_OUTCOME_OK", dataJson "{}", and',
+            'commitProposalJson null. Set collaborationRequested, waitingForUser, failed,',
+            'and cancelled to null. Do not use tools.',
+          ].join(' '),
+          timeoutMs: 60_000,
+        },
+      );
+
+      expect(result.timedOut).toBe(false);
+      expect(
+        result.exitCode,
+        `${result.stdout.toString('utf8')}\n${result.stderr.toString('utf8')}`,
+      ).toBe(0);
+      const events = parseJsonLines(result.stdout);
+      expect(recordsByType(events, 'turn.completed')).toHaveLength(1);
+      const outcome = nodeOutcomeSchema.parse(await channel.readOne());
+      expect(outcome).toEqual({
+        schemaVersion: '1',
+        type: 'completed',
+        output: {
+          summary: 'V0_CODEX_STRUCTURED_OUTCOME_OK',
+          data: {},
+        },
+      });
+    } finally {
+      await channel.discard();
+    }
   });
 
   test('Claude Code accepts stdin, emits one terminal result, and resumes with context', async () => {

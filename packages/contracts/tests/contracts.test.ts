@@ -392,6 +392,25 @@ describe('M0.1 size limits and illegal combinations', () => {
     ).toBe(false);
   });
 
+  test('accepts a nonzero passed GateResult because accepted-exit membership is application policy', () => {
+    expect(
+      gateResultSchema.safeParse({
+        schemaVersion: '1',
+        gateId: 'gate',
+        effectId: 'effect',
+        definitionContentHash: digest,
+        commit,
+        status: 'passed',
+        exitCode: 2,
+        signal: null,
+        timedOut: false,
+        startedAt: timestamp,
+        finishedAt: timestamp,
+        evidence: [],
+      }).success,
+    ).toBe(true);
+  });
+
   test('rejects facts that claim impossible process, gate, or Git states', () => {
     expect(
       gateResultSchema.safeParse({
@@ -401,7 +420,7 @@ describe('M0.1 size limits and illegal combinations', () => {
         definitionContentHash: digest,
         commit,
         status: 'passed',
-        exitCode: 1,
+        exitCode: null,
         signal: null,
         timedOut: false,
         startedAt: timestamp,
@@ -736,5 +755,28 @@ describe('M0.1 size limits and illegal combinations', () => {
     for (const [schema, value] of cases) {
       expect(schema.safeParse(value).success).toBe(false);
     }
+  });
+
+  test('accepts a silent machine-passed GateResult and remains strict', () => {
+    const silentPassed = {
+      schemaVersion: '1',
+      gateId: 'gate:silent',
+      effectId: 'effect:gate-silent',
+      definitionContentHash: digest,
+      commit,
+      status: 'passed',
+      exitCode: 0,
+      signal: null,
+      timedOut: false,
+      startedAt: timestamp,
+      finishedAt: timestamp,
+      evidence: [],
+    };
+
+    expect(gateResultSchema.parse(silentPassed)).toEqual(silentPassed);
+    expect(gateResultSchema.safeParse({
+      ...silentPassed,
+      unexpected: true,
+    }).success).toBe(false);
   });
 });

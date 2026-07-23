@@ -329,7 +329,7 @@ export const gateResultSchema = z.strictObject({
   evidence: limitedArray(artifactRefSchema),
 }).refine(
   ({ status, exitCode, signal, timedOut }) =>
-    status !== 'passed' || (exitCode === 0 && signal === null && !timedOut),
+    status !== 'passed' || (exitCode !== null && signal === null && !timedOut),
   'a passed gate must have successful process facts',
 ).refine(withinPayloadLimit, 'payload exceeds the serialized byte limit');
 
