@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 1,
+  "verificationId": "V0.3-process-storage-security",
+  "status": "passed",
+  "environment": {
+    "platform": "macOS 15.4.1 arm64",
+    "node": "20.19.0",
+    "electron": "40.10.2",
+    "electronAbi": "143",
+    "betterSqlite3": "12.11.1",
+    "sqlite": "3.53.2"
+  },
+  "verificationRun": {
+    "command": "pnpm exec vitest run --config vitest.capability.config.ts tests/capability/V0.3-runtime",
+    "suites": 4,
+    "tests": 11,
+    "passed": 11,
+    "failed": 0,
+    "skipped": 0
+  },
+  "verified": {
+    "stdinStdoutStderr": true,
+    "delayedReaderBackpressure": true,
+    "utf8AcrossEveryByteBoundary": true,
+    "cancelTimeoutDistinction": true,
+    "completeDetachedProcessGroupTermination": true,
+    "sqliteTransactionsAndRollback": true,
+    "sqliteSingleWriterBusyFact": true,
+    "sqliteCrashReopenIntegrity": true,
+    "sqliteElectronAbiLoad": true,
+    "artifactFsyncAtomicRenameAndSha256": true,
+    "diskFullEnospc": true,
+    "secretEnvironmentOnly": true,
+    "redactionAcceptanceMatrix": true
+  },
+  "redactionMatrix": {
+    "channels": ["prompt", "log", "structuredOutcome", "patch"],
+    "sampleClasses": [
+      "awsAccessKey",
+      "bearer",
+      "githubToken",
+      "openAiKey",
+      "passwordAssignment"
+    ],
+    "rawSyntheticValuesPersisted": false
+  },
+  "supportBoundary": {
+    "sqliteWriter": "one Utility Process writer; SQLITE_BUSY is a hard fact, not an automatic success",
+    "nativeModules": "better-sqlite3 must be rebuilt for Electron 40.10.2 ABI 143 during packaging",
+    "artifactPublication": "fsync temporary file, verify size/hash, then atomic rename",
+    "diskFull": "ENOSPC blocks publication and cannot be converted to a partial success",
+    "secretReference": "resolved value may enter only the child environment and never argv, summaries, or artifacts"
+  },
+  "redaction": {
+    "rawProcessOutputPersisted": false,
+    "databasePathsPersisted": false,
+    "secretValuesPersisted": false,
+    "localPathsPersisted": false
+  },
+  "authorityImpact": "V0.3 admits the selected process, SQLite, filesystem, and security primitives on the frozen macOS arm64 boundary."
+}

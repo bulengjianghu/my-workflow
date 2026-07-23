@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "verificationId": "V0.1-claude-pty-transport",
+  "status": "blocked_by_authentication",
+  "environment": {
+    "platform": "macOS 15.4.1 arm64",
+    "node": "20.19.0",
+    "claudeCode": "2.1.218",
+    "nodePty": "1.2.0-beta.12"
+  },
+  "dependencySelection": {
+    "nodePty1_1_0": "rejected because its macOS prebuilt spawn-helper is not executable",
+    "nodePty1_2_0_beta_12": "selected for capability verification because the upstream release includes the macOS spawn-helper executable fix",
+    "buildScriptPolicy": "node-pty is explicitly allowlisted in pnpm.onlyBuiltDependencies"
+  },
+  "verified": {
+    "largeStdout": "baseline and delayed-reader PTY output are byte-identical",
+    "largeDiagnostics": "baseline and delayed-reader PTY output are byte-identical and preserve non-zero exit status",
+    "shellFalse": true,
+    "promptArgument": false,
+    "terminalEcho": "disabled by a fixed wrapper before prompt forwarding",
+    "claudeStdin": "non-TTY pipe supplied by the fixed wrapper"
+  },
+  "pending": [
+    "successful authenticated stream-json terminal result",
+    "session start and resume through the PTY wrapper",
+    "PTY cancellation and full process-tree termination",
+    "merged terminal stream classification and redaction acceptance"
+  ],
+  "blockingFact": "Claude Code reports that its OAuth session is expired and claude auth status reports loggedIn=false.",
+  "contractImpact": "A Claude PTY transport requires a fixed no-echo wrapper. PTY output merges stdout and stderr, so the approved separate-channel contract must be revised only after the remaining tests pass.",
+  "redaction": {
+    "rawOutputPersisted": false,
+    "credentialsPersisted": false,
+    "sessionIdentifiersPersisted": false,
+    "localPathsPersisted": false
+  }
+}

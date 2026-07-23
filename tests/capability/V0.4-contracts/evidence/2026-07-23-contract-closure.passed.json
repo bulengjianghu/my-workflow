@@ -1,0 +1,96 @@
+{
+  "schemaVersion": 1,
+  "verificationId": "V0.4-state-contract-closure",
+  "status": "passed",
+  "topLevelStates": [
+    "Preparing",
+    "Running",
+    "WaitingForUser",
+    "Finalizing",
+    "Completed",
+    "Failed",
+    "Cancelled",
+    "Interrupted"
+  ],
+  "terminalStates": ["Completed", "Failed", "Cancelled", "Interrupted"],
+  "transitions": [
+    ["Preparing", "Running"],
+    ["Preparing", "Failed"],
+    ["Preparing", "Interrupted"],
+    ["Running", "WaitingForUser"],
+    ["Running", "Finalizing"],
+    ["Running", "Failed"],
+    ["Running", "Cancelled"],
+    ["Running", "Interrupted"],
+    ["WaitingForUser", "Running"],
+    ["WaitingForUser", "Failed"],
+    ["WaitingForUser", "Cancelled"],
+    ["Finalizing", "Completed"],
+    ["Finalizing", "Failed"],
+    ["Finalizing", "Interrupted"]
+  ],
+  "pendingEffectKinds": [
+    "prepare_worktree",
+    "start_process",
+    "cancel_process",
+    "write_artifact",
+    "checkpoint",
+    "collaboration_delivery",
+    "delivery",
+    "gate",
+    "finalize"
+  ],
+  "contracts": {
+    "humanDecision": {
+      "frozenNonEmptyOptions": true,
+      "responseReferencesOpenOption": true,
+      "idempotencySameKeySamePayload": true,
+      "sameKeyDifferentPayloadConflicts": true
+    },
+    "failurePolicy": {
+      "maxAttemptsIncludesFirst": true,
+      "retryApprovalFrozen": true,
+      "exhaustionActionFrozen": true
+    },
+    "gate": {
+      "requiredCannotContinueOnFailure": true,
+      "resultBindsDefinitionEffectAndCommit": true,
+      "machineFactsDeterminePass": true
+    },
+    "effectRecovery": {
+      "intentBeforeExecution": true,
+      "onePendingEffect": true,
+      "unknownIsNeverReplayedOrAssumedSuccessful": true
+    }
+  },
+  "canonicalTestVector": {
+    "input": {
+      "z": true,
+      "schemaVersion": "1",
+      "list": [3, 2, 1],
+      "a": "é"
+    },
+    "canonicalJson": "{\"a\":\"é\",\"list\":[3,2,1],\"schemaVersion\":\"1\",\"z\":true}",
+    "algorithm": "sha256",
+    "domainPrefix": "my-workflow:canonical-json:v1\n",
+    "digest": "sha256:85df724c5b810b14e181179a828f0d8caa231b02126eecd49f89c2fdc6aa07a3"
+  },
+  "migration": {
+    "singleWriter": true,
+    "transactional": true,
+    "monotonicVersion": true,
+    "checksum": true,
+    "backupBeforeMigration": true,
+    "rejectNewerDatabase": true,
+    "automaticDowngrade": false
+  },
+  "supportBoundary": {
+    "platform": "macOS 15.4.1 arm64",
+    "git": "2.49.0",
+    "lfs": "rejected",
+    "writableSubmodules": "rejected",
+    "otherPlatforms": "unverified"
+  },
+  "semanticChange": false,
+  "authorityImpact": "V0.4 closes previously underspecified contracts without changing the confirmed MVP scope or approved routing semantics."
+}

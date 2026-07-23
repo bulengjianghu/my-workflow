@@ -1,0 +1,88 @@
+{
+  "schemaVersion": 1,
+  "verificationId": "V0.1-cli-capability-matrix",
+  "status": "passed",
+  "environment": {
+    "platform": "macOS 15.4.1 arm64",
+    "node": "20.19.0",
+    "codexCli": "0.143.0",
+    "claudeCode": "2.1.218",
+    "claudeMinimumSupported": "2.1.218",
+    "nodePty": "1.2.0-beta.12",
+    "network": "local proxy explicitly inherited through standard proxy environment names"
+  },
+  "verificationRun": {
+    "command": "pnpm test:smoke:cli",
+    "repeatRunsPassed": 2,
+    "auditedReporterRun": {
+      "suites": 9,
+      "passedSuites": 9,
+      "tests": 15,
+      "passedTests": 15,
+      "failedTests": 0,
+      "skippedTests": 0
+    },
+    "lint": "passed"
+  },
+  "transport": {
+    "codex": {
+      "kind": "pipe",
+      "shell": false,
+      "stdin": "prompt",
+      "stdoutStderr": "physically separate"
+    },
+    "claudeCode": {
+      "kind": "fixed no-echo PTY wrapper",
+      "outer": "node-pty launches a fixed Node wrapper",
+      "inner": "wrapper spawns Claude with shell:false, stdin pipe, stdout/stderr inherited by PTY",
+      "promptInArgv": false,
+      "terminalEcho": false,
+      "outputClassification": "terminal controls removed; JSONL classified as protocol events; non-JSON text classified as diagnostics"
+    }
+  },
+  "parameterMapping": {
+    "codexStart": "codex exec --json with prompt from stdin",
+    "codexResume": "codex exec resume <thread-id> ... with prompt from stdin",
+    "claudeStart": "claude --print --verbose --output-format stream-json --input-format text --session-id <id>",
+    "claudeResume": "claude --print --verbose --output-format stream-json --input-format text --resume <id>",
+    "claudePrompt": "stdin pipe through fixed PTY wrapper"
+  },
+  "verified": {
+    "installationVersionAuthentication": true,
+    "nonInteractiveStdin": true,
+    "nativeStructuredEvents": true,
+    "uniqueTerminalResult": true,
+    "sessionStartResumeContextRetention": true,
+    "invalidSessionRejection": true,
+    "exitCodeAndSignal": true,
+    "cancelAndTimeoutDistinction": true,
+    "completeProcessTreeTermination": true,
+    "delayedReaderBackpressure": true,
+    "utf8ChunkBoundaries": true,
+    "oversizedOutput": true,
+    "minimalEnvironment": true,
+    "noCredentialOrSessionPersistenceInArtifacts": true
+  },
+  "unsupported": [
+    "Claude Code through Node child_process piped stdout/stderr on the tested host",
+    "physical stdout-versus-stderr provenance after Claude PTY merge",
+    "direct prompt injection into an interactive shell command or CLI argv",
+    "automatic inheritance of the macOS system proxy by CLI child processes",
+    "Codex 0.143.0 with the unavailable gpt-5.6-sol default model",
+    "Windows, Linux, and non-arm64 platform claims"
+  ],
+  "supersedes": [
+    "2026-07-22-claude-pipe-backpressure.blocked.json for the admitted Claude transport",
+    "2026-07-23-claude-pty.partial.json",
+    "the remaining-work statement in 2026-07-22-macos-arm64.connectivity.json"
+  ],
+  "redaction": {
+    "rawOutputPersisted": false,
+    "credentialsPersisted": false,
+    "proxyValuesPersisted": false,
+    "sessionIdentifiersPersisted": false,
+    "accountIdentityPersisted": false,
+    "localPathsPersisted": false
+  },
+  "authorityImpact": "V0.1 is admitted on the tested macOS arm64 boundary. The CLI driver design and technical selection now specify Codex pipe transport and Claude fixed no-echo PTY transport."
+}

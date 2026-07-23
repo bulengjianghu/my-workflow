@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "verificationId": "V0.1-cli-connectivity",
+  "status": "passed",
+  "environment": {
+    "platform": "macOS",
+    "platformVersion": "15.4.1",
+    "architecture": "arm64",
+    "node": "20.19.0",
+    "codexCli": "0.143.0",
+    "claudeCode": "2.1.217",
+    "network": "local HTTP/HTTPS proxy explicitly inherited by child processes"
+  },
+  "steps": [
+    "probe executable and version",
+    "probe authentication without persisting identity fields",
+    "send a non-interactive prompt through stdin",
+    "require native structured events and exactly one successful terminal result",
+    "resume the discovered session and verify retained context"
+  ],
+  "conclusions": {
+    "codex": {
+      "installation": "passed",
+      "version": "passed",
+      "authenticationProbe": "passed",
+      "stdinAndStructuredStart": "passed",
+      "resumeAndContextRetention": "passed",
+      "testedModel": "gpt-5.4"
+    },
+    "claudeCode": {
+      "installation": "passed",
+      "version": "passed",
+      "authenticationProbe": "passed",
+      "stdinAndStructuredStart": "passed",
+      "resumeAndContextRetention": "passed",
+      "testedModel": "sonnet"
+    }
+  },
+  "supportBoundary": {
+    "proxy": "When the host requires a proxy, HTTP_PROXY and HTTPS_PROXY must be present in the spawned CLI environment.",
+    "codexDefaultModel": "The standalone Codex 0.143.0 cannot use gpt-5.6-sol; use a supported model or a newer Codex binary.",
+    "remainingV0_1": "Cancellation, process-tree termination, backpressure, chunk boundaries, oversized output, session invalidation, and credential non-persistence remain unverified."
+  },
+  "authorityImpact": "Connectivity is admitted for the tested environment only. V0.1 and V0 as a whole remain incomplete.",
+  "redaction": {
+    "rawOutputPersisted": false,
+    "sessionIdentifiersPersisted": false,
+    "accountIdentityPersisted": false,
+    "localPathsPersisted": false
+  }
+}

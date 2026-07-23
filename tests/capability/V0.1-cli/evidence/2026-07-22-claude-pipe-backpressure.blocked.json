@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "verificationId": "V0.1-cli-stream-backpressure",
+  "status": "blocked",
+  "environment": {
+    "platform": "macOS 15.4.1 arm64",
+    "node": "20.19.0",
+    "claudeCodeReproduced": ["2.1.217", "2.1.218"],
+    "codexCli": "0.143.0"
+  },
+  "method": {
+    "transport": "node:child_process.spawn with shell:false and piped stdout/stderr",
+    "consumerDelayMs": 750,
+    "utf8Verification": "fatal TextDecoder fed one byte at a time",
+    "comparison": "the same CLI output redirected directly to a regular file"
+  },
+  "results": {
+    "codex": {
+      "stdout": "passed with more than 200000 bytes and multiple chunks",
+      "stderr": "passed with more than 32000 bytes and multiple chunks",
+      "utf8": "passed"
+    },
+    "claudeCode": {
+      "stdoutExpectedBytes": 16036,
+      "stdoutPipeBytes": 8192,
+      "stderrExpectedBytes": 32795,
+      "stderrPipeBytes": 8192,
+      "exitCodePreserved": true,
+      "conclusion": "piped output is truncated at 8192 bytes under the approved spawn transport"
+    }
+  },
+  "designImpact": "The approved non-PTY spawn transport cannot be admitted for Claude Code 2.1.217 until an upstream fix, a supported newer version, or an approved transport change is validated.",
+  "completionImpact": "V0.1 exit conditions are not met.",
+  "redaction": {
+    "rawOutputPersisted": false,
+    "credentialsPersisted": false,
+    "localPathsPersisted": false
+  }
+}

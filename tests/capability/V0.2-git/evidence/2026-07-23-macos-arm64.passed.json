@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "verificationId": "V0.2-git-project-environment",
+  "status": "passed",
+  "environment": {
+    "platform": "macOS 15.4.1 arm64",
+    "node": "20.19.0",
+    "git": "2.49.0",
+    "filesystem": "APFS host with POSIX permissions and symlinks"
+  },
+  "verificationRun": {
+    "command": "pnpm exec vitest run --config vitest.capability.config.ts tests/capability/V0.2-git",
+    "suites": 3,
+    "tests": 7,
+    "passed": 7,
+    "failed": 0,
+    "skipped": 0
+  },
+  "verified": {
+    "worktreeCreateConflictLockUnlockRemovePrune": true,
+    "detachedValidationWorktreeAtExactCommit": true,
+    "porcelainV2ZAddedDeletedRenameModeUntracked": true,
+    "dirtySubmoduleFact": true,
+    "hookExitFact": true,
+    "headDriftFact": true,
+    "symlinkRealpathAndPermissions": true,
+    "unicodeAndSpacePaths": true,
+    "detachedProcessGroupTermination": true
+  },
+  "unsupported": [
+    "Git LFS repositories because git-lfs is unavailable on the tested host",
+    "writable projects containing gitlinks/submodules because recursive worktree, credential, and delivery behavior is unverified",
+    "hooks that are interactive, persist credentials, write outside the managed worktree, or have unaccounted effects",
+    "symlinks whose path or realpath target escapes the project and frozen write scope",
+    "Windows, Linux, macOS x64, and macOS versions other than the tested boundary"
+  ],
+  "projectAdmission": {
+    "repository": "local non-bare Git repository with unique realpath",
+    "baseline": "HEAD matches the admitted baseline and has no unowned drift",
+    "worktree": "branch and target path are conflict-free, unlocked, and writable",
+    "lfs": "rejected",
+    "submodules": "rejected for writable runs",
+    "hooks": "system Git semantics; failure or unknown effect stops",
+    "symlinks": "both link path and realpath target must remain in project and write scope"
+  },
+  "redaction": {
+    "repositoryPathsPersisted": false,
+    "hookOutputPersisted": false,
+    "fileContentsPersisted": false
+  },
+  "authorityImpact": "V0.2 is admitted only on the tested macOS arm64 boundary; the technical selection now freezes the platform and project admission rules."
+}
