@@ -112,7 +112,11 @@ importers:
         specifier: workspace:*
         version: link:../core
 
-  packages/contracts: {}
+  packages/contracts:
+    dependencies:
+      zod:
+        specifier: ^4.4.3
+        version: 4.4.3
 
   packages/core:
     dependencies:
