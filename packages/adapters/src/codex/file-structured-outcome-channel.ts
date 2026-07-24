@@ -32,9 +32,12 @@ const nodeOutcomeWireSchema = z.strictObject({
   }).nullable(),
 });
 
-const NODE_OUTCOME_JSON_SCHEMA = z.toJSONSchema(nodeOutcomeWireSchema, {
+export const NODE_OUTCOME_WIRE_JSON_SCHEMA = z.toJSONSchema(nodeOutcomeWireSchema, {
   target: 'draft-2020-12',
 });
+export const NODE_OUTCOME_WIRE_JSON = JSON.stringify(
+  NODE_OUTCOME_WIRE_JSON_SCHEMA,
+);
 
 function parsedJson(value: string, label: string): unknown {
   try {
@@ -110,6 +113,10 @@ function projectWireOutcome(value: unknown): unknown {
   }
 }
 
+export function projectNodeOutcomeWire(value: unknown) {
+  return nodeOutcomeSchema.parse(projectWireOutcome(value));
+}
+
 export class FileStructuredOutcomeChannel {
   #directory: string | undefined;
   #outcomePath: string | undefined;
@@ -130,7 +137,7 @@ export class FileStructuredOutcomeChannel {
     const directory = await mkdtemp(join(this.options.managedRoot, 'codex-outcome-'));
     const schemaPath = join(directory, 'node-outcome.schema.json');
     const outcomePath = join(directory, 'node-outcome.json');
-    await writeFile(schemaPath, JSON.stringify(NODE_OUTCOME_JSON_SCHEMA), {
+    await writeFile(schemaPath, NODE_OUTCOME_WIRE_JSON, {
       encoding: 'utf8',
       mode: 0o600,
       flag: 'wx',
@@ -152,7 +159,7 @@ export class FileStructuredOutcomeChannel {
         throw new Error('structured outcome file violates its byte limit');
       }
       const wire = JSON.parse(content.toString('utf8')) as unknown;
-      return nodeOutcomeSchema.parse(projectWireOutcome(wire));
+      return projectNodeOutcomeWire(wire);
     } finally {
       this.#directory = undefined;
       this.#outcomePath = undefined;
