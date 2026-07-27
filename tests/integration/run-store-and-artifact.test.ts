@@ -378,6 +378,14 @@ describe('M1.1 atomic artifact integration', () => {
       ownerRunId: 'run-1',
     });
     expect(await readFile(reference.path)).toEqual(content);
+    await expect(store.getMetadata({
+      runId: 'run-1',
+      artifactId: 'artifact:attempt-output',
+    })).resolves.toEqual(reference);
+    await expect(store.getMetadata({
+      runId: 'run-1',
+      artifactId: 'artifact:missing',
+    })).resolves.toBeUndefined();
     expect((await readdir(join(root, 'run-1'), { recursive: true }))
       .some((name) => name.endsWith('.partial'))).toBe(false);
     await expect(store.read({

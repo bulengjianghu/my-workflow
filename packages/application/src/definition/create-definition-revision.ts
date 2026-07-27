@@ -21,6 +21,7 @@ export type DefinitionRevisionRecord = Readonly<Record<string, unknown>> & {
   readonly linearOrder: readonly string[];
   readonly nextNodeById: Readonly<Record<string, string | null>>;
   readonly collaborationByRequester: Readonly<Record<string, unknown>>;
+  readonly decisionPolicies?: Readonly<Record<string, unknown>>;
 };
 
 interface CreateDefinitionRevisionDependencies {

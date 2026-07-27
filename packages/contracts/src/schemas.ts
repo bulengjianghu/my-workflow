@@ -60,6 +60,39 @@ const failurePolicyReferenceFields = {
   decisionPolicyIds: limitedArray(stableIdSchema),
 };
 
+const humanDecisionReasonSchema = z.enum([
+  'contract_conflict',
+  'collaboration_limit',
+  'session_resume_failed',
+  'role_review_uncertain',
+  'sensitive_content',
+  'external_modification',
+  'effect_unknown',
+]);
+
+const humanDecisionOptionSchema = z.strictObject({
+  id: stableIdSchema,
+  action: z.enum([
+    'retry',
+    'start_new_session_full',
+    'return_to_requester',
+    'continue',
+    'fail',
+    'cancel',
+  ]),
+  input: z.enum(['none', 'required_text']),
+});
+
+export const decisionPolicySchema = z.strictObject({
+  schemaVersion: schemaVersionSchema,
+  id: stableIdSchema,
+  reason: humanDecisionReasonSchema,
+  options: limitedArray(humanDecisionOptionSchema).min(1),
+}).refine(
+  ({ options }) => new Set(options.map(({ id }) => id)).size === options.length,
+  'decision option IDs must be unique',
+).refine(withinPayloadLimit, 'payload exceeds the serialized byte limit');
+
 const agentNodeSchema = z.strictObject({
   id: stableIdSchema,
   type: z.literal('agent'),
@@ -102,6 +135,10 @@ export const definitionRevisionSchema = z.strictObject({
     stableIdSchema,
     collaborationAuthorizationSchema,
   ),
+  decisionPolicies: limitedRecord(
+    stableIdSchema,
+    decisionPolicySchema,
+  ).optional(),
 }).superRefine((revision, context) => {
   const nodeIds = revision.nodes.map(({ id }) => id);
   if (
@@ -146,6 +183,28 @@ export const definitionRevisionSchema = z.strictObject({
       });
     }
   }
+  if (revision.decisionPolicies !== undefined) {
+    for (const [policyId, policy] of Object.entries(revision.decisionPolicies)) {
+      if (policy.id !== policyId) {
+        context.addIssue({
+          code: 'custom',
+          path: ['decisionPolicies', policyId, 'id'],
+          message: 'decision policy ID must match its map key',
+        });
+      }
+    }
+    for (const [nodeIndex, node] of revision.nodes.entries()) {
+      for (const [policyIndex, policyId] of node.decisionPolicyIds.entries()) {
+        if (revision.decisionPolicies[policyId] === undefined) {
+          context.addIssue({
+            code: 'custom',
+            path: ['nodes', nodeIndex, 'decisionPolicyIds', policyIndex],
+            message: 'decision policy reference is not frozen in the revision',
+          });
+        }
+      }
+    }
+  }
 }).refine(withinPayloadLimit, 'payload exceeds the serialized byte limit');
 
 const executionConfigSchema = z.strictObject({
@@ -171,6 +230,25 @@ export const runSnapshotSchema = z.strictObject({
   inputs: limitedRecord(stableIdSchema, boundedTextSchema),
   context: limitedArray(artifactRefSchema),
   securityPolicyId: stableIdSchema,
+  gateDefinitions: limitedRecord(
+    stableIdSchema,
+    z.strictObject({
+      schemaVersion: schemaVersionSchema,
+      id: stableIdSchema,
+      required: z.boolean(),
+      executable: z.string().min(1),
+      args: limitedArray(z.string()),
+      acceptedExitCodes: limitedArray(z.number().int()).min(1),
+      timeoutMs: z.number().int().positive(),
+      onFailure: z.enum(['fail', 'wait_for_user', 'continue']),
+    }),
+  ).optional(),
+  workspace: z.strictObject({
+    branch: z.string().min(1),
+    worktreeRealpath: z.string().min(1),
+    baselineCommit: commitSchema,
+  }).optional(),
+  utilityOwnerId: stableIdSchema.optional(),
 }).superRefine((snapshot, context) => {
   if (snapshot.definitionRevisionId !== snapshot.definition.id) {
     context.addIssue({
@@ -273,32 +351,11 @@ export const collaborationAdmissionResultSchema = z.strictObject({
   reviewEvidence: limitedArray(artifactRefSchema).optional(),
 }).refine(withinPayloadLimit, 'payload exceeds the serialized byte limit');
 
-const humanDecisionOptionSchema = z.strictObject({
-  id: stableIdSchema,
-  action: z.enum([
-    'retry',
-    'start_new_session_full',
-    'return_to_requester',
-    'continue',
-    'fail',
-    'cancel',
-  ]),
-  input: z.enum(['none', 'required_text']),
-});
-
 export const humanDecisionPointSchema = z.strictObject({
   schemaVersion: schemaVersionSchema,
   id: stableIdSchema,
   runId: stableIdSchema,
-  reason: z.enum([
-    'contract_conflict',
-    'collaboration_limit',
-    'session_resume_failed',
-    'role_review_uncertain',
-    'sensitive_content',
-    'external_modification',
-    'effect_unknown',
-  ]),
+  reason: humanDecisionReasonSchema,
   options: limitedArray(humanDecisionOptionSchema).min(1),
   openedAtSequence: z.number().int().nonnegative(),
 }).refine(
@@ -394,6 +451,7 @@ export type CollaborationAdmissionResult = z.infer<
 >;
 export type HumanDecisionPoint = z.infer<typeof humanDecisionPointSchema>;
 export type HumanDecisionResponse = z.infer<typeof humanDecisionResponseSchema>;
+export type DecisionPolicy = z.infer<typeof decisionPolicySchema>;
 export type GateResult = z.infer<typeof gateResultSchema>;
 export type ProcessFact = z.infer<typeof processFactSchema>;
 export type GitFact = z.infer<typeof gitFactSchema>;

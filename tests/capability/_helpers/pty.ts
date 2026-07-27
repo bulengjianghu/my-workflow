@@ -6,6 +6,9 @@ import {
   runningProcessIds,
 } from './process.js';
 
+const PTY_READY_MARKER = `${String.fromCharCode(27)}[?2026h`;
+const INPUT_FALLBACK_MS = 500;
+
 export interface PtyResult {
   readonly chunks: readonly string[];
   readonly exitCode: number;
@@ -67,6 +70,75 @@ function definedEnvironment(environment: NodeJS.ProcessEnv): Record<string, stri
   );
 }
 
+function retainedMarkerPrefixLength(value: string): number {
+  const maximum = Math.min(value.length, PTY_READY_MARKER.length - 1);
+  for (let length = maximum; length > 0; length -= 1) {
+    if (PTY_READY_MARKER.startsWith(value.slice(-length))) return length;
+  }
+  return 0;
+}
+
+function createPtyInputHandshake(
+  terminal: IPty,
+  input: string | undefined,
+  chunks: string[],
+): {
+  readonly consume: (data: string) => void;
+  readonly finish: () => void;
+} {
+  if (input === undefined) {
+    return {
+      consume(data) {
+        chunks.push(data.replaceAll(PTY_READY_MARKER, ''));
+      },
+      finish() {},
+    };
+  }
+
+  let buffered = '';
+  let inputSent = false;
+  const sendInput = () => {
+    if (inputSent) return;
+    inputSent = true;
+    terminal.write(`${input}\r`);
+    terminal.write('\x04');
+  };
+  const fallback = setTimeout(() => {
+    if (buffered.length > 0) chunks.push(buffered);
+    buffered = '';
+    sendInput();
+  }, INPUT_FALLBACK_MS);
+
+  return {
+    consume(data) {
+      if (inputSent) {
+        chunks.push(data.replaceAll(PTY_READY_MARKER, ''));
+        return;
+      }
+      const combined = buffered + data;
+      const markerIndex = combined.indexOf(PTY_READY_MARKER);
+      if (markerIndex >= 0) {
+        clearTimeout(fallback);
+        const visible = combined.slice(0, markerIndex)
+          + combined.slice(markerIndex + PTY_READY_MARKER.length);
+        if (visible.length > 0) chunks.push(visible);
+        buffered = '';
+        sendInput();
+        return;
+      }
+      const retained = retainedMarkerPrefixLength(combined);
+      const visible = retained === 0 ? combined : combined.slice(0, -retained);
+      if (visible.length > 0) chunks.push(visible);
+      buffered = retained === 0 ? '' : combined.slice(-retained);
+    },
+    finish() {
+      clearTimeout(fallback);
+      if (buffered.length > 0) chunks.push(buffered);
+      buffered = '';
+    },
+  };
+}
+
 export async function runPty(
   executable: string,
   args: readonly string[],
@@ -90,24 +162,23 @@ export async function runPty(
 
     const chunks: string[] = [];
     let timedOut = false;
-    terminal.onData((data) => chunks.push(data));
+    const inputHandshake = createPtyInputHandshake(
+      terminal,
+      options.input,
+      chunks,
+    );
+    terminal.onData(inputHandshake.consume);
     if ((options.pauseOutputMs ?? 0) > 0) {
       terminal.pause();
       setTimeout(() => terminal.resume(), options.pauseOutputMs);
     }
-    if (options.input !== undefined) {
-      setTimeout(() => {
-        terminal.write(`${options.input}\r`);
-        terminal.write('\x04');
-      }, 100);
-    }
-
     const timeout = setTimeout(() => {
       timedOut = true;
       terminal.kill('SIGKILL');
     }, options.timeoutMs ?? 30_000);
     terminal.onExit(({ exitCode, signal }) => {
       clearTimeout(timeout);
+      inputHandshake.finish();
       const output = chunks.join('');
       resolve({
         chunks,
@@ -144,13 +215,12 @@ export async function runTerminatedPty(
     const chunks: string[] = [];
     let observedProcessIds: number[] = [];
     let terminationTask: Promise<void> | null = null;
-    terminal.onData((data) => chunks.push(data));
-    if (options.input !== undefined) {
-      setTimeout(() => {
-        terminal.write(`${options.input}\r`);
-        terminal.write('\x04');
-      }, 100);
-    }
+    const inputHandshake = createPtyInputHandshake(
+      terminal,
+      options.input,
+      chunks,
+    );
+    terminal.onData(inputHandshake.consume);
 
     const terminate = async (): Promise<void> => {
       observedProcessIds = await processTree(terminal.pid);
@@ -180,6 +250,7 @@ export async function runTerminatedPty(
     terminal.onExit(async ({ exitCode, signal }) => {
       clearTimeout(terminationTimer);
       clearTimeout(hardTimer);
+      inputHandshake.finish();
       await terminationTask;
       await delay(500);
       resolve({

@@ -5,6 +5,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { spawn as spawnPty, type IPty } from 'node-pty';
 
 const execute = promisify(execFile);
+const CLAUDE_PTY_READY_MARKER = `${String.fromCharCode(27)}[?2026h`;
 
 interface LaunchSpec {
   readonly executable: string;
@@ -30,22 +31,38 @@ const CLAUDE_PTY_WRAPPER_SOURCE = String.raw`
   }
   const noEcho = spawnSync('/bin/stty', ['-echo'], { shell: false, stdio: 'inherit' });
   if (noEcho.status !== 0) throw new Error('Unable to disable PTY echo');
+  process.stdout.write('\u001b[?2026h');
   const child = spawn(executable, args, {
     env: process.env,
     shell: false,
     stdio: ['pipe', 'inherit', 'inherit'],
   });
   process.stdin.pipe(child.stdin);
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-    process.on(signal, () => child.kill(signal));
+  const forwardedSignals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  const forwarders = new Map();
+  let receivedSignal = null;
+  for (const signal of forwardedSignals) {
+    const forward = () => {
+      receivedSignal = signal;
+      child.kill(signal);
+    };
+    forwarders.set(signal, forward);
+    process.on(signal, forward);
   }
   child.once('error', (error) => {
     process.stderr.write(error.message + '\n');
     process.exitCode = 1;
   });
   child.once('exit', (exitCode, signal) => {
+    for (const [forwardedSignal, forward] of forwarders) {
+      process.removeListener(forwardedSignal, forward);
+    }
     spawnSync('/bin/stty', ['echo'], { shell: false, stdio: 'inherit' });
-    if (signal !== null) process.kill(process.pid, signal);
+    const terminationSignal = signal ?? receivedSignal;
+    if (terminationSignal !== null) {
+      process.kill(process.pid, terminationSignal);
+      return;
+    }
     process.exitCode = exitCode ?? 1;
   });
 `;
@@ -90,11 +107,74 @@ function delay(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
+export async function terminateDetachedProcessTree(input: {
+  readonly processGroupId: number;
+  readonly killGraceMs?: number;
+}): Promise<{
+  readonly signals: readonly string[];
+  readonly survivingProcessIds: readonly number[];
+}> {
+  let observedProcessIds = await descendants(input.processGroupId);
+  const signals: string[] = [];
+  try {
+    process.kill(-input.processGroupId, 'SIGTERM');
+    signals.push('SIGTERM');
+  } catch {
+    return {
+      signals,
+      survivingProcessIds: await living(observedProcessIds),
+    };
+  }
+  await delay(input.killGraceMs ?? 1_000);
+  try {
+    observedProcessIds = [
+      ...new Set([
+        ...observedProcessIds,
+        ...await descendants(input.processGroupId),
+      ]),
+    ];
+  } catch {
+    // The root may have exited before its final descendants were inspected.
+  }
+  try {
+    process.kill(-input.processGroupId, 'SIGKILL');
+    signals.push('SIGKILL');
+  } catch {
+    // The process group may already be gone.
+  }
+  for (const pid of await living(observedProcessIds)) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // It may exit between inspection and escalation.
+    }
+  }
+  await delay(50);
+  return {
+    signals,
+    survivingProcessIds: await living(observedProcessIds),
+  };
+}
+
+function ptySignalName(signal: number | undefined): NodeJS.Signals | null {
+  switch (signal) {
+    case 1: return 'SIGHUP';
+    case 2: return 'SIGINT';
+    case 9: return 'SIGKILL';
+    case 15: return 'SIGTERM';
+    default: return null;
+  }
+}
+
 async function superviseClaudePty(
   spec: LaunchSpec,
   options: {
     readonly signal?: AbortSignal;
     readonly killGraceMs?: number;
+    readonly onSpawn?: (fact: {
+      readonly processId: string;
+      readonly processGroupId: number;
+    }) => Promise<void> | void;
     readonly onEvent?: (event: {
       readonly type: 'stdout' | 'stderr';
       readonly sequence: number;
@@ -155,6 +235,8 @@ async function superviseClaudePty(
   let streamError: unknown;
   let termination: Promise<void> | undefined;
   let eventChain = Promise.resolve();
+  let transportReady = false;
+  let beforeReady = '';
   const terminate = async (): Promise<void> => {
     if (termination !== undefined) return termination;
     termination = (async () => {
@@ -187,8 +269,30 @@ async function superviseClaudePty(
     })();
     return termination;
   };
-  terminal.onData((text) => {
+  try {
+    await options.onSpawn?.({
+      processId: `process:${terminal.pid}`,
+      processGroupId: terminal.pid,
+    });
+  } catch (error) {
+    await terminate();
+    throw error;
+  }
+  terminal.onData((chunk) => {
     if (streamError !== undefined) return;
+    let text = chunk;
+    if (!transportReady) {
+      beforeReady += chunk;
+      const markerIndex = beforeReady.indexOf(CLAUDE_PTY_READY_MARKER);
+      if (markerIndex < 0) return;
+      text = beforeReady.slice(0, markerIndex)
+        + beforeReady.slice(markerIndex + CLAUDE_PTY_READY_MARKER.length);
+      beforeReady = '';
+      transportReady = true;
+      terminal.write(`${spec.stdin}\r`);
+      terminal.write('\x04');
+    }
+    if (text.length === 0) return;
     const bytes = Buffer.byteLength(text);
     if (
       options.limits !== undefined
@@ -215,8 +319,11 @@ async function superviseClaudePty(
       });
   });
 
-  const exit = new Promise<{ exitCode: number }>((resolve) => {
-    terminal.onExit(({ exitCode }) => resolve({ exitCode }));
+  const exit = new Promise<{ exitCode: number; signal?: number }>((resolve) => {
+    terminal.onExit(({ exitCode, signal }) => resolve({
+      exitCode,
+      ...(signal === undefined ? {} : { signal }),
+    }));
   });
   const timeout = setTimeout(() => {
     timedOut = true;
@@ -228,10 +335,6 @@ async function superviseClaudePty(
   };
   options.signal?.addEventListener('abort', abort, { once: true });
   if (options.signal?.aborted === true) abort();
-  setTimeout(() => {
-    terminal.write(`${spec.stdin}\r`);
-    terminal.write('\x04');
-  }, 100);
 
   const close = await exit;
   clearTimeout(timeout);
@@ -242,7 +345,7 @@ async function superviseClaudePty(
   await delay(50);
   return {
     exitCode: close.exitCode,
-    signal: null,
+    signal: ptySignalName(close.signal),
     timedOut,
     cancelled,
     observedProcessIds,
@@ -255,6 +358,10 @@ export async function superviseProcess(
   options: {
     readonly signal?: AbortSignal;
     readonly killGraceMs?: number;
+    readonly onSpawn?: (fact: {
+      readonly processId: string;
+      readonly processGroupId: number;
+    }) => Promise<void> | void;
     readonly onEvent?: (event: {
       readonly type: 'stdout' | 'stderr';
       readonly sequence: number;
@@ -389,6 +496,16 @@ export async function superviseProcess(
     })();
     return termination;
   };
+  try {
+    await options.onSpawn?.({
+      processId: `process:${rootPid}`,
+      processGroupId: rootPid,
+    });
+  } catch (error) {
+    await terminate();
+    await closePromise;
+    throw error;
+  }
 
   const timeout = setTimeout(() => {
     timedOut = true;

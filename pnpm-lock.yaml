@@ -53,12 +53,18 @@ importers:
       '@my-workflow/core':
         specifier: workspace:*
         version: link:../../packages/core
+      better-sqlite3:
+        specifier: ^12.11.1
+        version: 12.11.1
       react:
         specifier: ^19.2.8
         version: 19.2.8
       react-dom:
         specifier: ^19.2.8
         version: 19.2.8(react@19.2.8)
+      zod:
+        specifier: ^4.4.3
+        version: 4.4.3
     devDependencies:
       '@electron-forge/cli':
         specifier: ^7.11.2
@@ -69,6 +75,9 @@ importers:
       '@electron-forge/shared-types':
         specifier: ^7.11.2
         version: 7.11.2
+      '@electron/rebuild':
+        specifier: ^3.7.2
+        version: 3.7.2
       '@types/react':
         specifier: ^19.2.17
         version: 19.2.17

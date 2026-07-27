@@ -112,4 +112,37 @@ export class AtomicArtifactStore {
     }
     return content;
   }
+
+  async getMetadata(input: {
+    readonly runId: string;
+    readonly artifactId: string;
+  }): Promise<ArtifactReference | undefined> {
+    const path = join(
+      this.root,
+      safeSegment(input.runId),
+      `${safeSegment(input.artifactId)}.artifact`,
+    );
+    try {
+      const linkMetadata = await lstat(path);
+      if (linkMetadata.isSymbolicLink()) {
+        throw new Error('artifact reference is a symlink');
+      }
+      const metadata = await stat(path);
+      if (!metadata.isFile()) {
+        throw new Error('artifact reference is not a regular file');
+      }
+      const content = await readFile(path);
+      return {
+        schemaVersion: '1',
+        id: input.artifactId,
+        contentHash: `sha256:${createHash('sha256').update(content).digest('hex')}`,
+        sizeBytes: content.byteLength,
+        ownerRunId: input.runId,
+        path,
+      };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw error;
+    }
+  }
 }

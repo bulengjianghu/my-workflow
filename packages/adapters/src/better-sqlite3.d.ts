@@ -11,7 +11,7 @@ declare module 'better-sqlite3' {
 
   class Database {
     constructor(path: string);
-    pragma(source: string): unknown;
+    pragma(source: string, options?: { readonly simple?: boolean }): unknown;
     exec(source: string): void;
     prepare(source: string): Statement;
     transaction<T extends (...parameters: never[]) => unknown>(callback: T): T;

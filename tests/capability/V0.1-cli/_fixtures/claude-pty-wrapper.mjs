@@ -13,6 +13,7 @@ if (!Array.isArray(argumentsForClaude) || !argumentsForClaude.every((value) => t
 
 const noEcho = spawnSync('/bin/stty', ['-echo'], { shell: false, stdio: 'inherit' });
 if (noEcho.status !== 0) throw new Error('Unable to disable PTY echo');
+process.stdout.write('\u001b[?2026h');
 
 const claude = spawn(executable, argumentsForClaude, {
   env: process.env,
@@ -21,15 +22,29 @@ const claude = spawn(executable, argumentsForClaude, {
 });
 
 process.stdin.pipe(claude.stdin);
+const signalHandlers = new Map();
+let receivedSignal = null;
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-  process.on(signal, () => claude.kill(signal));
+  const handler = () => {
+    receivedSignal ??= signal;
+    claude.kill(signal);
+  };
+  signalHandlers.set(signal, handler);
+  process.on(signal, handler);
 }
 claude.once('error', (error) => {
   process.stderr.write(`${error.message}\n`);
   process.exitCode = 1;
 });
 claude.once('exit', (exitCode, signal) => {
+  for (const [forwardedSignal, handler] of signalHandlers) {
+    process.removeListener(forwardedSignal, handler);
+  }
+  const terminationSignal = signal ?? receivedSignal;
   spawnSync('/bin/stty', ['echo'], { shell: false, stdio: 'inherit' });
-  if (signal !== null) process.kill(process.pid, signal);
+  if (terminationSignal !== null) {
+    process.kill(process.pid, terminationSignal);
+    return;
+  }
   process.exitCode = exitCode ?? 1;
 });

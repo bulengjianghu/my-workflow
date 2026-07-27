@@ -54,7 +54,9 @@ interface PrepareRunDependencies {
 }
 
 interface PrepareRunCommand {
+  readonly schemaVersion?: '1';
   readonly idempotencyKey: string;
+  readonly utilityOwnerId?: string;
   readonly revisionId: string;
   readonly revisionContentHash: string;
   readonly project: {
@@ -66,6 +68,7 @@ interface PrepareRunCommand {
   readonly inputs: Readonly<Record<string, string>>;
   readonly context: readonly JsonRecord[];
   readonly securityPolicyId: string;
+  readonly gateDefinitions?: Readonly<Record<string, JsonRecord>>;
 }
 
 function deepFreeze<T>(value: T): T {
@@ -74,6 +77,12 @@ function deepFreeze<T>(value: T): T {
     Object.freeze(value);
   }
   return value;
+}
+
+function branchSegment(runId: string): string {
+  const segment = runId.replace(/[^A-Za-z0-9._-]+/gu, '-');
+  if (segment.length === 0) throw new Error('run ID cannot form a Git branch name');
+  return segment;
 }
 
 export async function prepareRun(
@@ -157,31 +166,103 @@ export async function prepareRun(
     inputs: structuredClone(command.inputs),
     context: structuredClone(command.context),
     securityPolicyId: command.securityPolicyId,
+    ...(command.gateDefinitions === undefined
+      ? {}
+      : { gateDefinitions: structuredClone(command.gateDefinitions) }),
   };
-    const snapshot = deepFreeze({
+    const snapshotBeforeWorkspace = deepFreeze({
       ...snapshotBody,
       contentHash: canonicalHash(snapshotBody, '1'),
     });
-    const snapshotValidation = runSnapshotSchema.safeParse(snapshot);
+    const snapshotValidation = runSnapshotSchema.safeParse(snapshotBeforeWorkspace);
     if (!snapshotValidation.success) throw new Error('RunSnapshot schema validation failed');
     const workspace = await dependencies.workspace.createRunWorkspace({
       effectId: claim.effectId,
       runId,
-      branch: `my-workflow/${runId}`,
+      branch: `my-workflow/${branchSegment(runId)}`,
       baselineCommit: command.project.baselineCommit,
       repositoryRealpath: command.project.rootRealpath,
     });
     if (workspace.baselineCommit !== command.project.baselineCommit) {
       throw new Error('workspace baseline does not match the frozen project baseline');
     }
+    const finalSnapshotBody = {
+      ...snapshotBody,
+      workspace: structuredClone(workspace),
+      ...(command.utilityOwnerId === undefined
+        ? {}
+        : { utilityOwnerId: command.utilityOwnerId }),
+    };
+    const snapshot = deepFreeze({
+      ...finalSnapshotBody,
+      contentHash: canonicalHash(finalSnapshotBody, '1'),
+    });
+    if (!runSnapshotSchema.safeParse(snapshot).success) {
+      throw new Error('RunSnapshot schema validation failed after workspace preparation');
+    }
+    const firstNodeId = revision.linearOrder[0];
+    if (typeof firstNodeId !== 'string') {
+      throw new Error('DefinitionRevision requires a first linear node');
+    }
+    const activationId = `activation:${runId}:1`;
+    const attemptId = `attempt:${runId}:1`;
+    const activation = {
+      id: activationId,
+      nodeId: firstNodeId,
+      role: 'mainline',
+      cause: 'flow_start',
+      status: 'active',
+    };
+    const attempt = {
+      id: attemptId,
+      activationId,
+      number: 1,
+      status: 'running',
+    };
+    const records = {
+      outcomeByActivation: {},
+      retryApprovedActivationIds: [],
+      restoredActivationIds: [],
+      deliveryByActivation: {},
+      requiredGatePassedActivationIds: [],
+      collaborationRequestByFrame: {},
+      hardCheckPassedFrameIds: [],
+      checkpointByFrame: {},
+      roleReviewByFrame: {},
+      admissionByFrame: {},
+      collaborationDeliveryByFrame: {},
+      decisionPoints: {},
+      decisionResponses: [],
+      openDecisionPoint: null,
+      activeProcess: null,
+      cancellationRequested: false,
+    };
     const result = deepFreeze({ runId, snapshot, workspace: structuredClone(workspace) });
     await dependencies.runStore.createRun({
       commandId: command.idempotencyKey,
       runId,
       snapshot,
-      state: { status: 'Preparing' },
-      audit: { sequence: 1, type: 'RunPrepared' },
+      state: {
+        status: 'Running',
+        currentNodeId: firstNodeId,
+        activeActivationId: activationId,
+        activeCollaborationFrame: null,
+        collaborationRounds: {},
+        pendingEffect: null,
+      },
+      audit: {
+        sequence: 1,
+        type: 'RunPrepared',
+        activation,
+        attempt,
+      },
       workspace,
+      activations: [activation],
+      attempts: [attempt],
+      records,
+      ...(command.utilityOwnerId === undefined
+        ? {}
+        : { utilityOwnerId: command.utilityOwnerId }),
       commandResult: result,
     });
     persistedResult = result;

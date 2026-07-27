@@ -1,3 +1,5 @@
+import { decisionPolicySchema } from '@my-workflow/contracts';
+
 import { canonicalHash } from './canonical.js';
 
 export interface ValidationIssue {
@@ -232,6 +234,7 @@ export function validateWorkflowDefinition(
     'linearOrder',
     'nextNodeById',
     'collaborationByRequester',
+    'decisionPolicies',
   ]);
   for (const field of Object.keys(definition)) {
     if (!allowedDefinitionFields.has(field)) {
@@ -389,6 +392,47 @@ export function validateWorkflowDefinition(
     ));
   }
 
+  const rawDecisionPolicies = definition.decisionPolicies;
+  const normalizedDecisionPolicies: Record<string, unknown> = {};
+  if (rawDecisionPolicies !== undefined) {
+    const decisionPolicies = asRecord(rawDecisionPolicies) ?? {};
+    for (const [policyId, value] of Object.entries(decisionPolicies)) {
+      const parsed = decisionPolicySchema.safeParse(value);
+      if (!parsed.success) {
+        issues.push(issue(
+          'INVALID_DECISION_POLICY',
+          `decisionPolicies.${policyId}`,
+          'decision policy must contain frozen valid options',
+        ));
+      } else if (parsed.data.id !== policyId) {
+        issues.push(issue(
+          'DECISION_POLICY_ID_MISMATCH',
+          `decisionPolicies.${policyId}.id`,
+          'decision policy ID must match its map key',
+        ));
+      } else {
+        normalizedDecisionPolicies[policyId] = parsed.data;
+      }
+    }
+    for (const [nodeIndex, node] of nodes.entries()) {
+      const policyIds = Array.isArray(node.decisionPolicyIds)
+        ? node.decisionPolicyIds
+        : [];
+      for (const [policyIndex, policyId] of policyIds.entries()) {
+        if (
+          typeof policyId === 'string'
+          && normalizedDecisionPolicies[policyId] === undefined
+        ) {
+          issues.push(issue(
+            'UNKNOWN_DECISION_POLICY',
+            `nodes.${nodeIndex}.decisionPolicyIds.${policyIndex}`,
+            'decision policy reference is not frozen in the definition',
+          ));
+        }
+      }
+    }
+  }
+
   const collaboration = asRecord(definition.collaborationByRequester) ?? {};
   const normalizedCollaboration: Record<string, unknown> = {};
   for (const [requesterId, rawAuthorization] of Object.entries(collaboration)) {
@@ -496,8 +540,16 @@ export function validateWorkflowDefinition(
     nextNodeById: expectedNext,
     collaborationByRequester: Object.fromEntries(
       Object.entries(normalizedCollaboration).sort(([left], [right]) =>
-        left < right ? -1 : 1),
+      left < right ? -1 : 1),
     ),
+    ...(rawDecisionPolicies === undefined
+      ? {}
+      : {
+          decisionPolicies: Object.fromEntries(
+            Object.entries(normalizedDecisionPolicies).sort(([left], [right]) =>
+              left < right ? -1 : 1),
+          ),
+        }),
   };
   return {
     success: true,

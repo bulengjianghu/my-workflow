@@ -102,7 +102,10 @@ export class GitWorkspaceAdapter {
   constructor(readonly options: {
     readonly repository: string;
     readonly managedRoot: string;
-  }) {}
+    readonly worktreeRealpath?: string;
+  }) {
+    this.#worktreeRealpath = options.worktreeRealpath;
+  }
 
   async createRunWorkspace(input: {
     readonly effectId: string;
