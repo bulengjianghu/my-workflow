@@ -3,6 +3,8 @@ import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 
+import { workspaceBootstrapDefinitionSchema } from '@my-workflow/contracts';
+
 import { superviseProcess } from '../process/process-supervisor.js';
 import { AtomicArtifactStore } from '../store/atomic-artifact-store.js';
 
@@ -32,6 +34,7 @@ export class ProcessGateExecutionAdapter {
     readonly runId?: string;
     readonly definitionContentHash: string;
     readonly commit: string;
+    readonly bootstrap?: unknown;
   }) {
     if (!/^[0-9a-f]{40}$/u.test(input.commit)) {
       throw new Error('gate commit must be a full 40-character SHA');
@@ -57,6 +60,74 @@ export class ProcessGateExecutionAdapter {
     });
     const startedAt = new Date().toISOString();
     try {
+      if (input.bootstrap !== undefined) {
+        let bootstrap;
+        try {
+          bootstrap = workspaceBootstrapDefinitionSchema.parse(input.bootstrap);
+        } catch (error) {
+          throw new Error(
+            `bootstrap schema or cwd is invalid: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
+        const bootstrapEnvironment = Object.fromEntries(
+          bootstrap.environmentRefs.flatMap((name) => {
+            const value = process.env[name];
+            return value === undefined ? [] : [[name, value]];
+          }),
+        );
+        let bootstrapResult;
+        try {
+          bootstrapResult = await superviseProcess({
+            executable: bootstrap.executable,
+            args: bootstrap.args,
+            cwd: validationWorktreeRealpath,
+            env: {
+              PATH: process.env.PATH ?? '',
+              ...bootstrapEnvironment,
+            },
+            stdin: '',
+            transport: 'pipe',
+            timeoutMs: bootstrap.timeoutMs,
+          }, { onEvent: () => undefined });
+        } catch (error) {
+          throw new Error(
+            `bootstrap execution failed: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
+        const bootstrapPassed = !bootstrapResult.timedOut
+          && !bootstrapResult.cancelled
+          && bootstrapResult.signal === null
+          && bootstrapResult.exitCode === 0;
+        if (
+          bootstrapResult.exitCode === null
+          && bootstrapResult.signal === null
+          && !bootstrapResult.timedOut
+          && !bootstrapResult.cancelled
+        ) {
+          throw new Error('bootstrap executable could not be spawned');
+        }
+        if (!bootstrapPassed) {
+          return {
+            schemaVersion: '1' as const,
+            gateId: input.gate.id,
+            effectId: input.effectId,
+            definitionContentHash: input.definitionContentHash,
+            commit: input.commit,
+            status: 'failed' as const,
+            exitCode: bootstrapResult.exitCode,
+            signal: bootstrapResult.signal,
+            timedOut: bootstrapResult.timedOut,
+            startedAt,
+            finishedAt: new Date().toISOString(),
+            evidence: [],
+            validationWorktreeRealpath,
+          };
+        }
+      }
       const output = { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
       const evidenceLimit = this.options.maxEvidenceBytesPerStream ?? 1024 * 1024;
       const processResult = await superviseProcess({
@@ -77,6 +148,13 @@ export class ProcessGateExecutionAdapter {
           ]);
         },
       });
+      if (processResult.type === 'spawn_failed') {
+        throw new Error(
+          `gate executable could not be spawned: ${
+            processResult.errorCode ?? 'UNKNOWN'
+          }`,
+        );
+      }
       const passed = !processResult.timedOut
         && !processResult.cancelled
         && processResult.signal === null
@@ -115,10 +193,41 @@ export class ProcessGateExecutionAdapter {
         finishedAt: new Date().toISOString(),
         evidence,
       };
-      return Object.defineProperty(result, 'validationWorktreeRealpath', {
+      let testReport: unknown;
+      if (output.stdout.byteLength > 0) {
+        try {
+          const parsed = JSON.parse(output.stdout.toString('utf8')) as unknown;
+          if (
+            typeof parsed === 'object'
+            && parsed !== null
+            && !Array.isArray(parsed)
+          ) {
+            const value = parsed as Record<string, unknown>;
+            if (
+              Array.isArray(value.failingTestIds)
+              && Array.isArray(value.skips)
+            ) {
+              testReport = {
+                outcomeKind: 'test_result',
+                failingTestIds: value.failingTestIds,
+                actualSkips: value.skips,
+                reportArtifact: evidence.find(({ id }) =>
+                  id.endsWith(':stdout')),
+              };
+            }
+          }
+        } catch {
+          // The application layer treats a missing structured report as an
+          // unclassifiable Gate fact and fails closed.
+        }
+      }
+      const withReport = testReport === undefined
+        ? result
+        : { ...result, testReport };
+      return Object.defineProperty(withReport, 'validationWorktreeRealpath', {
         value: validationWorktreeRealpath,
         enumerable: false,
-      }) as typeof result & { readonly validationWorktreeRealpath: string };
+      }) as typeof withReport & { readonly validationWorktreeRealpath: string };
     } finally {
       try {
         await execute('git', [

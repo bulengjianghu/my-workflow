@@ -13,6 +13,7 @@ import { describe, expect, test } from 'vitest';
 import {
   createCodexCliAdapter,
   FileStructuredOutcomeChannel,
+  SqliteRunStore,
   superviseProcess,
 } from '../../packages/adapters/src/index.js';
 import {
@@ -432,5 +433,138 @@ describe('M1.2-M1.3 production execution wiring', () => {
       },
     })).rejects.toThrow('SUPERVISOR_REJECTED');
     expect(await readdir(managedRoot)).toEqual([]);
+  });
+
+  test('resumes from a SQLite-backed session surviving a store restart, using the restored cursor and HEAD', async () => {
+    await chmod(codexFixture, 0o755);
+    const directory = await mkdtemp(join(tmpdir(), 'm1-codex-sqlite-restart-'));
+    const capturePath = join(directory, 'capture.json');
+    const databasePath = join(directory, 'runs.sqlite');
+    const criticalConstraints = {
+      role: 'test author',
+      writeScope: ['tests/**'],
+      currentTask: 'verify wiring',
+      worktreeRealpath: directory,
+      currentHead: '1'.repeat(40),
+      resultProtocol: { schemaVersion: '1', outcome: 'NodeOutcome' },
+    };
+    const commonSections = {
+      runInput: 'REQUIREMENT=M1',
+      context: 'CONTEXT=approved',
+      predecessorOutput: 'PREDECESSOR=none',
+      collaborationInput: 'COLLABORATION=none',
+    };
+    const fullInput = {
+      mode: 'full',
+      criticalConstraints,
+      sections: commonSections,
+      contextManifest: [],
+      toRecordSequence: 7,
+    } as const;
+    // The second round's full prompt legitimately differs (new predecessor
+    // facts joined the record stream after the restart), so its promptHash
+    // differs from round 1's even though role/task/scope/HEAD are unchanged.
+    const round2FullInput = {
+      ...fullInput,
+      sections: { ...commonSections, predecessorOutput: 'PREDECESSOR=none\nNEW_RECORDS=8' },
+      toRecordSequence: 8,
+    } as const;
+    const resumeDeltaInput = {
+      mode: 'resume_delta',
+      criticalConstraints,
+      sections: { ...commonSections, predecessorOutput: 'NEW_RECORDS=8' },
+      contextManifest: [],
+      fromRecordSequence: 7,
+      toRecordSequence: 8,
+    } as const;
+
+    const store = new SqliteRunStore(databasePath);
+    store.initialize();
+    await store.createRun({
+      commandId: 'command:create-restart-run',
+      runId: 'run-restart',
+      snapshot: { schemaVersion: '1', id: 'snapshot-restart' },
+      state: { status: 'Running' },
+      audit: { sequence: 1, type: 'RunPrepared' },
+    });
+    await executeAgentAttempt({
+      sessionStore: {
+        getSession: async (runId: string, executorId: string) =>
+          await store.getSession(runId, executorId),
+        saveSession: async (input) => {
+          await store.saveSession(input as Parameters<typeof store.saveSession>[0]);
+        },
+      },
+      adapter: createCodexCliAdapter(),
+      supervisor: superviseProcess,
+      structuredOutcomeChannel: new FileStructuredOutcomeChannel({
+        managedRoot: join(directory, 'structured-outcomes'),
+      }),
+    }, {
+      runId: 'run-restart',
+      executorId: 'executor:restart',
+      generation: 1,
+      config: {
+        executable: codexFixture,
+        model: 'fixture-model',
+        timeoutMs: 5_000,
+      },
+      environment: {
+        PATH: process.env.PATH ?? '',
+        M1_CODEX_CAPTURE_PATH: capturePath,
+        M1_OUTCOME_MODE: 'valid',
+      },
+      prompt: { full: fullInput },
+    });
+    store.close();
+
+    const reopened = new SqliteRunStore(databasePath);
+    try {
+      reopened.initialize();
+      const resumed = await executeAgentAttempt({
+        sessionStore: {
+          getSession: async (runId: string, executorId: string) =>
+            await reopened.getSession(runId, executorId),
+          saveSession: async (input) => {
+            await reopened.saveSession(input as Parameters<typeof reopened.saveSession>[0]);
+          },
+        },
+        adapter: createCodexCliAdapter(),
+        supervisor: superviseProcess,
+        structuredOutcomeChannel: new FileStructuredOutcomeChannel({
+          managedRoot: join(directory, 'structured-outcomes-2'),
+        }),
+      }, {
+        runId: 'run-restart',
+        executorId: 'executor:restart',
+        generation: 1,
+        config: {
+          executable: codexFixture,
+          model: 'fixture-model',
+          timeoutMs: 5_000,
+        },
+        environment: {
+          PATH: process.env.PATH ?? '',
+          M1_CODEX_CAPTURE_PATH: capturePath,
+          M1_OUTCOME_MODE: 'valid',
+        },
+        prompt: { full: round2FullInput, resumeDelta: resumeDeltaInput },
+      });
+
+      expect(resumed.outcome).toMatchObject({ type: 'completed' });
+      const captured = JSON.parse(await readFile(capturePath, 'utf8')) as {
+        args: string[];
+        stdin: string;
+      };
+      expect(captured.args).toContain('resume');
+      expect(captured.stdin).toBe(assemblePrompt(resumeDeltaInput).text);
+      const restoredSession = await reopened.getSession('run-restart', 'executor:restart');
+      expect(restoredSession).toMatchObject({
+        lastSeenRecordSequence: 8,
+        lastSeenHead: '1'.repeat(40),
+      });
+    } finally {
+      reopened.close();
+    }
   });
 });

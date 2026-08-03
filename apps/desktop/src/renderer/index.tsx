@@ -87,6 +87,21 @@ if (window.__myWorkflowE2EEnabled === true) {
           await desktopState.startRun();
           results.startedRun = desktopState.snapshot();
           break;
+        case 'previewPrompt': {
+          const detail = desktopState.snapshot().runDetail as
+            | Readonly<Record<string, unknown>>
+            | undefined;
+          const summary = (
+            typeof detail?.summary === 'object' && detail.summary !== null
+              ? detail.summary
+              : {}
+          ) as Readonly<Record<string, unknown>>;
+          await desktopState.previewPrompt({
+            nodeId: summary.currentNodeId ?? 'current',
+          });
+          results.promptPreview = desktopState.snapshot();
+          break;
+        }
         case 'refreshRunDetail':
           await desktopState.refreshRunDetail();
           results.runDetail = desktopState.snapshot();

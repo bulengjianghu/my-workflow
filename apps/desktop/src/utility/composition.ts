@@ -118,6 +118,25 @@ function runIdOf(value: unknown): string {
   return runId;
 }
 
+function deepFreeze<T>(value: T): T {
+  if (typeof value !== 'object' || value === null || Object.isFrozen(value)) {
+    return value;
+  }
+  for (const child of Object.values(value)) deepFreeze(child);
+  return Object.freeze(value);
+}
+
+const sensitiveResponseKey = /^(?:api[_-]?key|credential(?:s)?|password|secret|sessionRef|token)$/iu;
+
+function sanitizedClone(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sanitizedClone);
+  if (typeof value !== 'object' || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([key, child]) =>
+      sensitiveResponseKey.test(key) ? [] : [[key, sanitizedClone(child)]]),
+  );
+}
+
 export function createDesktopUtilityComposition(
   dependencies: DesktopUtilityCompositionDependencies,
 ) {
@@ -139,7 +158,8 @@ export function createDesktopUtilityComposition(
   const useCases: Readonly<Record<DesktopChannel, AsyncOperation>> = {
     'definition:validate': dependencies.definition.validate,
     'definition:create-revision': dependencies.definition.createRevision,
-    'definition:get-revision': dependencies.definition.getRevision,
+    'definition:get-revision': async (input) =>
+      deepFreeze(structuredClone(await dependencies.definition.getRevision(input))),
     'run:prepare': async (input) => {
       const command = input as Readonly<Record<string, unknown>>;
       const result = await owned(dependencies.run.prepare)({
@@ -153,7 +173,8 @@ export function createDesktopUtilityComposition(
       );
       return result;
     },
-    'prompt:preview': dependencies.prompt.preview,
+    'prompt:preview': async (input) =>
+      deepFreeze(sanitizedClone(await dependencies.prompt.preview(input))),
     'run:start': owned(dependencies.run.start),
     'run:cancel': owned(dependencies.run.cancel),
     'run:submit-human-decision': async (input) => {

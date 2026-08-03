@@ -15,9 +15,11 @@
     "test:coverage": "vitest run --config vitest.coverage.config.ts --coverage --passWithNoTests && node scripts/verify-coverage-guard.mjs",
     "test:integration": "vitest run --config vitest.integration.config.ts --passWithNoTests",
     "test:e2e": "vitest run --config vitest.e2e.config.ts --passWithNoTests",
+    "test:scenario:h5player-phase6": "node scripts/run-h5player-phase6-scenario.mjs",
     "test:smoke:cli": "pnpm package:smoke && vitest run --config vitest.capability.config.ts --passWithNoTests",
     "test:all": "pnpm lint && pnpm typecheck && pnpm check:boundaries && pnpm test:unit && pnpm test:coverage && pnpm test:integration && pnpm test:e2e && pnpm test:smoke:cli",
     "build": "pnpm -r --if-present run build",
+    "dev:desktop": "node apps/desktop/scripts/dev.mjs",
     "check:boundaries": "dependency-cruiser --config dependency-cruiser.config.mjs apps packages && node scripts/verify-boundary-guard.mjs",
     "package:smoke": "pnpm --filter @my-workflow/desktop package && node scripts/electron-package-smoke.mjs"
   },

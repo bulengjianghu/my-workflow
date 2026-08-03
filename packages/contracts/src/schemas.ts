@@ -207,10 +207,147 @@ export const definitionRevisionSchema = z.strictObject({
   }
 }).refine(withinPayloadLimit, 'payload exceeds the serialized byte limit');
 
-const executionConfigSchema = z.strictObject({
+const legacyExecutionConfigSchema = z.strictObject({
   executorId: stableIdSchema,
   modelConfigId: stableIdSchema,
   writeScope: limitedArray(relativePathSchema),
+});
+
+const executionCapabilitiesSchema = z.strictObject({
+  executable: z.boolean(),
+  cliVersion: z.string().min(1),
+  authenticated: z.union([z.boolean(), z.literal('unknown')]),
+  structuredOutput: z.boolean(),
+  sessionStart: z.boolean(),
+  sessionResume: z.boolean(),
+  readOnlyStart: z.boolean(),
+  readOnlyResume: z.boolean(),
+  workspaceWriterStart: z.boolean(),
+  workspaceWriterResume: z.boolean(),
+  resumePreservesToolProfile: z.boolean(),
+  processGroupCancellation: z.boolean(),
+});
+
+const codexAdapterOptionsSchema = z.strictObject({
+  kind: z.literal('codex'),
+  approvalPolicy: z.literal('never'),
+  sandboxMode: z.enum(['read_only', 'workspace_write']),
+  ignoreUserConfig: z.literal(true),
+  ignoreRepositoryRules: z.literal(true),
+});
+
+const claudeAdapterOptionsSchema = z.strictObject({
+  kind: z.literal('claude_code'),
+  permissionMode: z.enum(['dont_ask', 'accept_edits']),
+  safeMode: z.literal(true),
+  transport: z.literal('claude_pty'),
+});
+
+const effectiveExecutionConfigSchema = z.strictObject({
+  executorId: stableIdSchema,
+  modelConfigId: stableIdSchema,
+  writeScope: limitedArray(relativePathSchema),
+  adapterKind: z.enum(['codex', 'claude_code']),
+  executable: z.string().min(1),
+  model: z.string().min(1),
+  timeoutMs: z.number().int().positive(),
+  environmentRefs: limitedArray(stableIdSchema),
+  toolProfile: z.enum(['read_only', 'workspace_writer']),
+  adapterOptions: z.discriminatedUnion('kind', [
+    codexAdapterOptionsSchema,
+    claudeAdapterOptionsSchema,
+  ]),
+  detectedCliVersion: z.string().min(1),
+  capabilities: executionCapabilitiesSchema,
+  configHash: digestSchema,
+}).superRefine((config, context) => {
+  if (config.adapterKind !== config.adapterOptions.kind) {
+    context.addIssue({
+      code: 'custom',
+      path: ['adapterOptions', 'kind'],
+      message: 'adapter options kind must match adapter kind',
+    });
+  }
+  const expectedProfile =
+    config.adapterOptions.kind === 'codex'
+      ? config.adapterOptions.sandboxMode === 'workspace_write'
+        ? 'workspace_writer'
+        : 'read_only'
+      : config.adapterOptions.permissionMode === 'accept_edits'
+        ? 'workspace_writer'
+        : 'read_only';
+  if (config.toolProfile !== expectedProfile) {
+    context.addIssue({
+      code: 'custom',
+      path: ['toolProfile'],
+      message: 'tool profile must match the frozen adapter options',
+    });
+  }
+});
+
+// Old snapshots stay parseable for read-only review. New Prepare operations
+// resolve and probe the complete branch before they allocate a worktree.
+const executionConfigSchema = z.union([
+  effectiveExecutionConfigSchema,
+  legacyExecutionConfigSchema,
+]);
+
+const allowedSkipSchema = z.strictObject({
+  id: boundedTextSchema.min(1),
+  reason: boundedTextSchema.min(1),
+});
+
+const testExpectationSchema = z.strictObject({
+  outcome: z.enum(['green', 'red']),
+  failingTestIds: limitedArray(boundedTextSchema.min(1)),
+  allowedSkips: limitedArray(allowedSkipSchema),
+});
+
+export const gateDefinitionSchema = z.strictObject({
+  schemaVersion: schemaVersionSchema,
+  id: stableIdSchema,
+  required: z.boolean(),
+  executable: z.string().min(1),
+  args: limitedArray(z.string()),
+  timeoutMs: z.number().int().positive(),
+  onFailure: z.enum(['fail', 'wait_for_user', 'continue']),
+  expectation: z.discriminatedUnion('type', [
+    z.strictObject({
+      type: z.literal('exit_code'),
+      acceptedExitCodes: limitedArray(z.number().int()).min(1),
+    }),
+    z.strictObject({
+      type: z.literal('dual_baseline'),
+      clean: testExpectationSchema,
+      wip: testExpectationSchema,
+      forbiddenSkipIds: limitedArray(boundedTextSchema.min(1)),
+    }),
+  ]),
+}).refine(
+  ({ required, onFailure }) => !required || onFailure !== 'continue',
+  'a required gate cannot continue on failure',
+).refine(withinPayloadLimit, 'payload exceeds the serialized byte limit');
+
+export const workspaceBootstrapDefinitionSchema = z.strictObject({
+  schemaVersion: schemaVersionSchema,
+  id: stableIdSchema,
+  executable: z.string().min(1),
+  args: limitedArray(z.string()),
+  cwd: z.literal('.'),
+  timeoutMs: z.number().int().positive(),
+  environmentRefs: limitedArray(stableIdSchema),
+  configHash: digestSchema,
+}).refine(withinPayloadLimit, 'payload exceeds the serialized byte limit');
+
+const legacyGateDefinitionSchema = z.strictObject({
+  schemaVersion: schemaVersionSchema,
+  id: stableIdSchema,
+  required: z.boolean(),
+  executable: z.string().min(1),
+  args: limitedArray(z.string()),
+  acceptedExitCodes: limitedArray(z.number().int()).min(1),
+  timeoutMs: z.number().int().positive(),
+  onFailure: z.enum(['fail', 'wait_for_user', 'continue']),
 });
 
 export const runSnapshotSchema = z.strictObject({
@@ -232,17 +369,13 @@ export const runSnapshotSchema = z.strictObject({
   securityPolicyId: stableIdSchema,
   gateDefinitions: limitedRecord(
     stableIdSchema,
-    z.strictObject({
-      schemaVersion: schemaVersionSchema,
-      id: stableIdSchema,
-      required: z.boolean(),
-      executable: z.string().min(1),
-      args: limitedArray(z.string()),
-      acceptedExitCodes: limitedArray(z.number().int()).min(1),
-      timeoutMs: z.number().int().positive(),
-      onFailure: z.enum(['fail', 'wait_for_user', 'continue']),
-    }),
+    z.union([gateDefinitionSchema, legacyGateDefinitionSchema]),
   ).optional(),
+  bootstrapDefinitions: limitedRecord(
+    stableIdSchema,
+    workspaceBootstrapDefinitionSchema,
+  ).optional(),
+  bootstrapDefinitionId: stableIdSchema.optional(),
   workspace: z.strictObject({
     branch: z.string().min(1),
     worktreeRealpath: z.string().min(1),
@@ -262,6 +395,16 @@ export const runSnapshotSchema = z.strictObject({
       code: 'custom',
       path: ['definitionContentHash'],
       message: 'revision hash does not match nested definition',
+    });
+  }
+  if (
+    snapshot.bootstrapDefinitionId !== undefined
+    && snapshot.bootstrapDefinitions?.[snapshot.bootstrapDefinitionId] === undefined
+  ) {
+    context.addIssue({
+      code: 'custom',
+      path: ['bootstrapDefinitionId'],
+      message: 'bootstrap definition reference is not frozen in the snapshot',
     });
   }
 }).refine(withinPayloadLimit, 'payload exceeds the serialized byte limit');
@@ -371,7 +514,7 @@ export const humanDecisionResponseSchema = z.strictObject({
   idempotencyKey: stableIdSchema,
 }).refine(withinPayloadLimit, 'payload exceeds the serialized byte limit');
 
-export const gateResultSchema = z.strictObject({
+export const legacyGateResultSchema = z.strictObject({
   schemaVersion: schemaVersionSchema,
   gateId: stableIdSchema,
   effectId: stableIdSchema,
@@ -388,6 +531,97 @@ export const gateResultSchema = z.strictObject({
   ({ status, exitCode, signal, timedOut }) =>
     status !== 'passed' || (exitCode !== null && signal === null && !timedOut),
   'a passed gate must have successful process facts',
+).refine(withinPayloadLimit, 'payload exceeds the serialized byte limit');
+
+const gateObservationSchema = z.strictObject({
+  phase: z.enum(['clean', 'wip']),
+  commit: commitSchema,
+  exitCode: z.number().int().nullable(),
+  signal: z.string().min(1).nullable(),
+  timedOut: z.boolean(),
+  actualFailingTestIds: limitedArray(boundedTextSchema.min(1)),
+  actualSkips: limitedArray(allowedSkipSchema),
+  startedAt: timestampSchema,
+  finishedAt: timestampSchema,
+  evidence: limitedArray(artifactRefSchema),
+});
+
+const exactGateResultSchema = z.strictObject({
+  schemaVersion: schemaVersionSchema,
+  gateId: stableIdSchema,
+  effectId: stableIdSchema,
+  activationId: stableIdSchema,
+  commit: commitSchema,
+  baselineCommit: commitSchema.optional(),
+  expectationHash: digestSchema,
+  status: z.enum(['passed', 'failed', 'cancelled', 'error']),
+  observations: limitedArray(gateObservationSchema).min(1).max(2),
+  evidence: limitedArray(artifactRefSchema),
+}).superRefine((result, context) => {
+  const dual = result.observations.length === 2;
+  if (
+    dual !== (result.baselineCommit !== undefined)
+    || (dual && (
+      result.observations[0]?.phase !== 'clean'
+      || result.observations[1]?.phase !== 'wip'
+      || result.observations[0]?.commit !== result.baselineCommit
+      || result.observations[1]?.commit !== result.commit
+    ))
+    || (!dual && (
+      result.observations[0]?.phase !== 'wip'
+      || result.observations[0]?.commit !== result.commit
+    ))
+  ) {
+    context.addIssue({
+      code: 'custom',
+      path: ['observations'],
+      message: 'gate observations must bind clean and wip commits in order',
+    });
+  }
+  if (
+    result.status === 'passed'
+    && result.observations.some(({ exitCode, signal, timedOut }) =>
+      exitCode === null || signal !== null || timedOut)
+  ) {
+    context.addIssue({
+      code: 'custom',
+      path: ['status'],
+      message: 'a passed gate cannot contain timeout or signal process facts',
+    });
+  }
+});
+
+export const gateResultSchema = z.union([
+  exactGateResultSchema,
+  legacyGateResultSchema,
+]).refine(withinPayloadLimit, 'payload exceeds the serialized byte limit');
+
+export const gateCompletionFactSchema = z.strictObject({
+  schemaVersion: schemaVersionSchema,
+  activationId: stableIdSchema,
+  gateId: stableIdSchema,
+  deliveryCommit: commitSchema,
+  gateResultEffectId: stableIdSchema,
+  status: z.enum(['passed', 'failed', 'cancelled', 'error']),
+}).refine(withinPayloadLimit, 'payload exceeds the serialized byte limit');
+
+export const workspaceBootstrapResultSchema = z.strictObject({
+  schemaVersion: schemaVersionSchema,
+  effectId: stableIdSchema,
+  definitionId: stableIdSchema,
+  definitionHash: digestSchema,
+  target: z.enum(['run_worktree', 'validation_worktree']),
+  worktreeRealpathHash: digestSchema,
+  commit: commitSchema,
+  status: z.enum(['passed', 'failed', 'cancelled', 'error', 'unknown']),
+  exitCode: z.number().int().nullable(),
+  signal: z.string().min(1).nullable(),
+  timedOut: z.boolean(),
+  evidence: limitedArray(artifactRefSchema),
+}).refine(
+  ({ status, exitCode, signal, timedOut }) =>
+    status !== 'passed' || (exitCode === 0 && signal === null && !timedOut),
+  'a passed bootstrap must have successful process facts',
 ).refine(withinPayloadLimit, 'payload exceeds the serialized byte limit');
 
 const exitedProcessFactSchema = z.strictObject({
@@ -452,6 +686,17 @@ export type CollaborationAdmissionResult = z.infer<
 export type HumanDecisionPoint = z.infer<typeof humanDecisionPointSchema>;
 export type HumanDecisionResponse = z.infer<typeof humanDecisionResponseSchema>;
 export type DecisionPolicy = z.infer<typeof decisionPolicySchema>;
-export type GateResult = z.infer<typeof gateResultSchema>;
+// Existing application ports continue to expose the legacy process-shaped
+// result while callers migrate to the exact observation contract parsed by
+// `gateResultSchema`.
+export type GateResult = z.infer<typeof legacyGateResultSchema>;
+export type GateDefinition = z.infer<typeof gateDefinitionSchema>;
+export type GateCompletionFact = z.infer<typeof gateCompletionFactSchema>;
+export type WorkspaceBootstrapDefinition = z.infer<
+  typeof workspaceBootstrapDefinitionSchema
+>;
+export type WorkspaceBootstrapResult = z.infer<
+  typeof workspaceBootstrapResultSchema
+>;
 export type ProcessFact = z.infer<typeof processFactSchema>;
 export type GitFact = z.infer<typeof gitFactSchema>;

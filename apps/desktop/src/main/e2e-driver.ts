@@ -253,9 +253,17 @@ export async function runRealElectronScenario(input: {
     });
     if (restartAt < 0 || input.productionRuntime === undefined) return first;
 
-    const secondRunId = String(record(first.control).secondRunId ?? '');
-    if (secondRunId.length === 0) {
-      throw new Error('restart scenario did not expose the interrupted run ID');
+    const beforeRestart = steps.slice(0, restartAt);
+    const interruptedRestart = beforeRestart.some(
+      ({ action }) => action === 'terminateApplicationAbruptly',
+    );
+    const restartRunId = String(
+      record(first.control)[
+        interruptedRestart ? 'secondRunId' : 'activeRunId'
+      ] ?? '',
+    );
+    if (restartRunId.length === 0) {
+      throw new Error('restart scenario did not expose the persisted run ID');
     }
     const restartedEvidencePath = join(directory, 'restarted-evidence.json');
     const restarted = await launchPackagedApplication({
@@ -264,13 +272,16 @@ export async function runRealElectronScenario(input: {
       productionRuntime: input.productionRuntime,
       scenario: {
         steps: [
-          { action: 'adoptRun', runId: secondRunId },
-          { action: 'waitForRecovery' },
+          { action: 'adoptRun', runId: restartRunId },
+          ...(interruptedRestart ? [{ action: 'waitForRecovery' }] : []),
           { action: 'refreshRunDetail' },
         ],
       },
     });
     const recovery = record(record(restarted.results).recovery);
+    const restartedRunDetail = record(
+      record(restarted.results).runDetail,
+    );
     return {
       ...first,
       runtime: {
@@ -284,7 +295,9 @@ export async function runRealElectronScenario(input: {
       },
       results: {
         ...record(first.results),
-        recovery,
+        ...(interruptedRestart
+          ? { recovery }
+          : { restartedRunDetail }),
       },
     };
   } finally {
@@ -350,6 +363,10 @@ export async function driveRealElectronScenario(
   const started = record(results.startedRun);
   const detail = record(results.runDetail);
   const exported = record(results.exportResult);
+  const promptSnapshot = record(results.promptPreview);
+  const promptPreview = record(promptSnapshot.promptPreview);
+  const promptSections = records(promptPreview.sections);
+  const promptSerialized = JSON.stringify(promptPreview);
   const decisionSnapshot = record(results.decision);
   const decisionDetail = record(decisionSnapshot.runDetail);
   const decisionTimeline = records(decisionDetail.timeline);
@@ -408,7 +425,22 @@ export async function driveRealElectronScenario(
       },
       preparedRun: { visible: typeof prepared.preparedRun === 'object' },
       startedRun: { visible: typeof started.run === 'object' },
-      runDetail: { visible: typeof detail.runDetail === 'object' },
+      promptPreview: {
+        visible: Object.keys(promptPreview).length > 0,
+        usedIpcChannel: 'prompt:preview',
+        sectionsVisible: promptSections.length === 8,
+        modeVisible: typeof promptPreview.mode === 'string',
+        currentHeadVisible: typeof promptPreview.currentHead === 'string',
+        promptHashVisible: typeof promptPreview.promptHash === 'string',
+        configHashVisible: typeof promptPreview.configHash === 'string',
+        credentialLeaked: /(?:api[_-]?key|credential|password|secret|token)/iu
+          .test(promptSerialized),
+        sessionRefLeaked: /sessionRef/iu.test(promptSerialized),
+      },
+      runDetail: {
+        visible: typeof detail.runDetail === 'object',
+        status: String(record(record(detail.runDetail).summary).status ?? ''),
+      },
       exportResult: {
         visible: typeof exported.exportResult === 'object',
         relativePath: record(record(exported.exportResult).artifact).relativePath,

@@ -12,6 +12,7 @@ import {
   createCodexCliAdapter as CodexCliAdapter,
   FileStructuredOutcomeChannel,
   GitWorkspaceAdapter,
+  ProcessCommandExecutionAdapter,
   ProcessGateExecutionAdapter,
   SqliteDefinitionRevisionStore,
   SqliteRunStore,
@@ -19,11 +20,16 @@ import {
 } from '@my-workflow/adapters';
 import {
   assemblePrompt,
+  selectSessionPrompt,
+  orchestrateCollaborationAdmission,
+  orchestrateCollaborationHardCheck,
   createProductionRunEffectExecutor,
   createRunCommandService,
   executeAgentAttempt,
   exportRunMarkdown,
   queryRunDetail,
+  reduceRunFacts,
+  type StoredRunFacts,
 } from '@my-workflow/application';
 import {
   canonicalHash,
@@ -31,6 +37,7 @@ import {
 } from '@my-workflow/core';
 
 import type { DesktopUtilityCompositionDependencies } from './composition.js';
+import { adapterKindFromFrozenConfig } from './execution-profile-catalog.js';
 
 type JsonRecord = Readonly<Record<string, unknown>>;
 const execute = promisify(execFile);
@@ -55,6 +62,202 @@ function records(value: unknown): readonly JsonRecord[] {
 function requiredString(value: unknown, message: string): string {
   if (typeof value !== 'string' || value.length === 0) throw new Error(message);
   return value;
+}
+
+interface DesktopControlWorkspace {
+  inspect(): Promise<{
+    readonly head: string;
+    readonly staged: boolean;
+    readonly changes: readonly {
+      readonly kind: string;
+      readonly path: string;
+      readonly oldPath?: string;
+    }[];
+    readonly externalModification?: boolean;
+    readonly sensitiveHit?: boolean;
+  }>;
+}
+
+interface DesktopRoleReview {
+  review(input: Readonly<Record<string, unknown>>): Promise<{
+    readonly disposition: 'admit' | 'return_to_requester' | 'wait_for_user';
+    readonly evidence?: readonly unknown[];
+  }>;
+}
+
+function collaborationContext(runInput: StoredRunFacts, frameId: string) {
+  const run = reduceRunFacts(runInput);
+  const state = record(run.state);
+  const frame = record(state.activeCollaborationFrame);
+  if (frame.id !== frameId) {
+    throw new Error('control effect does not match the active collaboration frame');
+  }
+  const requesterActivationId = requiredString(
+    frame.requesterActivationId,
+    'collaboration requester activation is missing',
+  );
+  if (state.activeActivationId !== requesterActivationId) {
+    throw new Error('collaboration requester is not the current active activation');
+  }
+  const requester = run.activations.find(({ id }) => id === requesterActivationId);
+  if (requester === undefined) {
+    throw new Error('collaboration requester activation fact is missing');
+  }
+  const currentNodeId = requiredString(
+    state.currentNodeId,
+    'collaboration current node is missing',
+  );
+  const revision = record(run.revision);
+  const authorization = record(
+    record(revision.collaborationByRequester)[currentNodeId],
+  );
+  const requestedTargetNodeId = requiredString(
+    frame.collaboratorNodeId,
+    'collaboration target node is missing',
+  );
+  const request = record(
+    record(run.records.collaborationRequestByFrame)[frameId],
+  );
+  const issue = request.issue;
+  if (issue === undefined) {
+    throw new Error('structured collaboration issue fact is missing');
+  }
+  const outcomeByActivation = record(run.records.outcomeByActivation);
+  const deliveryByActivation = record(run.records.deliveryByActivation);
+  const requiredGatePassed = new Set(
+    Array.isArray(run.records.requiredGatePassedActivationIds)
+      ? run.records.requiredGatePassedActivationIds.map(String)
+      : [],
+  );
+  const completedMainlineNodeIds = run.activations
+    .filter((activation) =>
+      activation.role === 'mainline'
+      && record(outcomeByActivation[String(activation.id)]).type === 'completed'
+      && deliveryByActivation[String(activation.id)] !== undefined
+      && requiredGatePassed.has(String(activation.id)))
+    .map(({ nodeId }) => String(nodeId));
+  const requesterNode = records(revision.nodes)
+    .find(({ id }) => id === requester.nodeId);
+  if (requesterNode === undefined) {
+    throw new Error('frozen requester node is missing');
+  }
+  return {
+    run,
+    frame,
+    requester,
+    currentNodeId,
+    authorization,
+    requestedTargetNodeId,
+    issue,
+    completedMainlineNodeIds,
+    requesterNode,
+  };
+}
+
+export function createDesktopControlEffectExecution(dependencies: {
+  readonly workspace: DesktopControlWorkspace;
+  readonly roleReview?: DesktopRoleReview;
+}) {
+  return {
+    async execute(input: {
+      readonly run: StoredRunFacts;
+      readonly effect: JsonRecord;
+      readonly decision: JsonRecord;
+    }): Promise<JsonRecord> {
+      const frameId = requiredString(
+        input.decision.frameId ?? input.effect.frameId,
+        'collaboration control effect frame is missing',
+      );
+      const context = collaborationContext(input.run, frameId);
+      if (input.decision.type === 'request_collaboration_check') {
+        return await orchestrateCollaborationHardCheck({
+          workspace: dependencies.workspace,
+        }, {
+          frameId,
+          requester: {
+            nodeId: requiredString(
+              context.requester.nodeId,
+              'collaboration requester node is missing',
+            ),
+            role: context.requester.role === 'collaborator'
+              ? 'collaborator'
+              : 'mainline',
+          },
+          currentNodeId: context.currentNodeId,
+          authorizedTarget: {
+            requesterNodeId: requiredString(
+              context.authorization.requesterNodeId,
+              'frozen collaboration requester is missing',
+            ),
+            collaboratorNodeId: requiredString(
+              context.authorization.collaboratorNodeId,
+              'frozen collaboration target is missing',
+            ),
+            maxRounds: Number(context.authorization.maxRounds),
+            onLimit: context.authorization.onLimit === 'fail'
+              ? 'fail'
+              : 'wait_for_user',
+            ...(typeof context.authorization.roleReviewPolicyId === 'string'
+              ? {
+                  roleReviewPolicyId:
+                    context.authorization.roleReviewPolicyId,
+                }
+              : {}),
+          },
+          requestedTargetNodeId: context.requestedTargetNodeId,
+          completedMainlineNodeIds: context.completedMainlineNodeIds,
+          nextRound: Number(context.frame.round),
+          issue: context.issue,
+          startHead: requiredString(
+            context.requester.startHead,
+            'collaboration requester start HEAD is missing',
+          ),
+          writeScope: Array.isArray(context.requesterNode.writeScope)
+            ? context.requesterNode.writeScope.map(String)
+            : [],
+        });
+      }
+      if (input.decision.type === 'request_role_review') {
+        const passed = Array.isArray(
+          context.run.records.hardCheckPassedFrameIds,
+        )
+          && context.run.records.hardCheckPassedFrameIds
+            .map(String)
+            .includes(frameId);
+        if (!passed) {
+          throw new Error('role review requires a passed hard-check fact');
+        }
+        const checkpoint = record(
+          record(context.run.records.checkpointByFrame)[frameId],
+        );
+        return await orchestrateCollaborationAdmission({
+          ...(dependencies.roleReview === undefined
+            ? {}
+            : { roleReview: dependencies.roleReview }),
+        }, {
+          frameId,
+          hardCheck: {
+            schemaVersion: '1',
+            frameId,
+            hardCheck: 'passed',
+          },
+          checkpointCommit: requiredString(
+            checkpoint.commit,
+            'role review requires the scheduler checkpoint commit',
+          ),
+          requesterNodeId: context.currentNodeId,
+          collaboratorNodeId: context.requestedTargetNodeId,
+          roleReviewPolicyId: requiredString(
+            context.frame.roleReviewPolicyId
+              ?? context.authorization.roleReviewPolicyId,
+            'role review policy is missing',
+          ),
+          issue: context.issue,
+        });
+      }
+      throw new Error('unsupported Desktop control effect decision');
+    },
+  };
 }
 
 function environment(): Readonly<Record<string, string>> {
@@ -84,10 +287,70 @@ function environment(): Readonly<Record<string, string>> {
   );
 }
 
+const completeCapabilities = (cliVersion: string) => ({
+  executable: true,
+  cliVersion,
+  authenticated: true as const,
+  structuredOutput: true,
+  sessionStart: true,
+  sessionResume: true,
+  readOnlyStart: true,
+  readOnlyResume: true,
+  workspaceWriterStart: true,
+  workspaceWriterResume: true,
+  resumePreservesToolProfile: true,
+  processGroupCancellation: true,
+});
+
+function modelConfig(modelConfigId: string) {
+  const claude = modelConfigId === 'model:claude'
+    || modelConfigId === 'model:claude-primary';
+  const codex = modelConfigId === 'model:fixture'
+    || modelConfigId === 'model:codex'
+    || modelConfigId === 'model:codex-primary'
+    || modelConfigId === 'model:fake-cli';
+  if (!claude && !codex) return undefined;
+  return claude
+    ? {
+        id: modelConfigId,
+        adapterKind: 'claude_code' as const,
+        executable: 'claude',
+        model: 'sonnet',
+        timeoutMs: 30 * 60 * 1000,
+        environmentRefs: ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY'],
+        toolProfile: 'workspace_writer' as const,
+        adapterOptions: {
+          kind: 'claude_code',
+          permissionMode: 'accept_edits',
+          safeMode: true,
+          transport: 'claude_pty',
+        },
+      }
+    : {
+        id: modelConfigId,
+        adapterKind: 'codex' as const,
+        executable: 'codex',
+        model: 'gpt-5.4',
+        timeoutMs: 30 * 60 * 1000,
+        environmentRefs: ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY'],
+        toolProfile: 'workspace_writer' as const,
+        adapterOptions: {
+          kind: 'codex',
+          approvalPolicy: 'never',
+          sandboxMode: 'workspace_write',
+          ignoreUserConfig: true,
+          ignoreRepositoryRules: true,
+        },
+      };
+}
+
 function promptInput(input: {
   readonly run: JsonRecord;
   readonly activationId: string;
   readonly executorId: string;
+  readonly currentHead?: string;
+  readonly mode?: 'full' | 'resume_delta';
+  readonly fromRecordSequence?: number;
 }) {
   const snapshot = record(input.run.snapshot);
   const definition = record(snapshot.definition);
@@ -100,8 +363,9 @@ function promptInput(input: {
   const writeScope = Array.isArray(node.writeScope)
     ? node.writeScope.map(String)
     : [];
+  const mode = input.mode ?? 'full';
   const full = {
-    mode: 'full' as const,
+    mode,
     criticalConstraints: {
       role: String(activation?.role ?? 'mainline'),
       writeScope,
@@ -110,7 +374,7 @@ function promptInput(input: {
         workspace.worktreeRealpath,
         'run worktree is missing',
       ),
-      currentHead: requiredString(
+      currentHead: input.currentHead ?? requiredString(
         workspace.baselineCommit,
         'run workspace baseline is missing',
       ),
@@ -133,8 +397,51 @@ function promptInput(input: {
     toRecordSequence: Array.isArray(input.run.audit)
       ? input.run.audit.length
       : 0,
+    ...(input.fromRecordSequence === undefined
+      ? {}
+      : { fromRecordSequence: input.fromRecordSequence }),
   };
   return full;
+}
+
+const promptSectionNames = [
+  'executor',
+  'node',
+  'runInput',
+  'context',
+  'predecessorOutput',
+  'collaborationInput',
+  'workspace',
+  'resultProtocol',
+] as const;
+
+const promptSectionSources = {
+  executor: 'frozen_catalog',
+  node: 'frozen_revision',
+  runInput: 'run_snapshot',
+  context: 'run_snapshot',
+  predecessorOutput: 'derived_fact',
+  collaborationInput: 'derived_fact',
+  workspace: 'live_workspace',
+  resultProtocol: 'frozen_catalog',
+} as const;
+
+function projectPromptPreview(
+  prompt: ReturnType<typeof assemblePrompt>,
+  currentHead: string,
+  configHash: string,
+) {
+  const blocks = prompt.text.split(/\n\n(?=## )/u);
+  return Object.freeze({
+    ...prompt,
+    currentHead,
+    configHash,
+    sections: promptSectionNames.map((name, index) => Object.freeze({
+      name,
+      source: promptSectionSources[name],
+      text: blocks[index]?.replace(/^## [^\n]+\n/u, '') ?? '',
+    })),
+  });
 }
 
 export async function createRuntimeDependencies(input: {
@@ -185,6 +492,46 @@ export async function createRuntimeDependencies(input: {
       await runStore.requestCancellation(command),
     readActiveProcess: async (runId) => await runStore.getActiveProcess(runId),
   });
+  const runProbe = async (spec: {
+    readonly executable: string;
+    readonly args: string[];
+  }) => {
+    const { stdout, stderr } = await execute(
+      spec.executable,
+      spec.args,
+      { env: { ...process.env, ...environment() } },
+    );
+    return { exitCode: 0, stdout, stderr };
+  };
+  const codexAdapter = CodexCliAdapter({ runProbe });
+  const claudeAdapter = ClaudeCliAdapter({ runProbe });
+  const executionCatalog = {
+    async getModelConfig(modelConfigId: string) {
+      return structuredClone(modelConfig(modelConfigId));
+    },
+  };
+  const adapterRegistry = {
+    get(adapterKind: string) {
+      const adapter = adapterKind === 'codex'
+        ? codexAdapter
+        : adapterKind === 'claude_code'
+          ? claudeAdapter
+          : undefined;
+      if (adapter === undefined) return undefined;
+      if (
+        process.env.M4_PRODUCTION_FIXTURE_ENV === '1'
+        && adapterKind === 'codex'
+      ) {
+        return {
+          ...adapter,
+          async probe() {
+            return completeCapabilities('0.143.0');
+          },
+        };
+      }
+      return adapter;
+    },
+  };
 
   let repository: string | undefined;
   let workspaceAdapter: GitWorkspaceAdapter | undefined;
@@ -215,9 +562,14 @@ export async function createRuntimeDependencies(input: {
   const createEffectExecutor = (input: {
     readonly workspace: GitWorkspaceAdapter;
     readonly gateExecution: ProcessGateExecutionAdapter;
+    readonly commandExecution: ProcessCommandExecutionAdapter;
   }) => createProductionRunEffectExecutor({
     workspace: input.workspace,
     gateExecution: input.gateExecution,
+    commandExecution: input.commandExecution,
+    controlEffectExecution: createDesktopControlEffectExecution({
+      workspace: input.workspace,
+    }),
     clock: () => new Date(),
     async executeAgentAttempt({ run, effect }) {
       const runRecord = run as unknown as JsonRecord;
@@ -233,15 +585,56 @@ export async function createRuntimeDependencies(input: {
       const executionConfig = record(
         record(record(run.snapshot).executionConfigs)[executorId],
       );
-      const cli = String(executionConfig.cli ?? (
-        executorId.toLowerCase().includes('claude') ? 'claude' : 'codex'
-      ));
-      const adapter = cli === 'claude'
+      const adapterKind = adapterKindFromFrozenConfig(executionConfig);
+      const cli = adapterKind === 'claude_code' ? 'claude' : 'codex';
+      const adapter = adapterKind === 'claude_code'
         ? ClaudeCliAdapter()
         : CodexCliAdapter();
       const attempt = records(run.attempts)
         .find(({ id }) => id === effect.attemptId);
-      const full = promptInput({ run: runRecord, activationId, executorId });
+      const inspected = await input.workspace.inspect();
+      const full = promptInput({
+        run: runRecord,
+        activationId,
+        executorId,
+        currentHead: inspected.head,
+      });
+      const storedSession = record(await runStore.getSession(run.runId, executorId));
+      const fromRecordSequence = storedSession.lastSeenRecordSequence;
+      const storedHead = storedSession.lastSeenHead;
+      let provenAdvanceFromHead: string | undefined;
+      if (
+        typeof storedHead === 'string'
+        && storedHead !== inspected.head
+      ) {
+        try {
+          await execute('git', [
+            'merge-base',
+            '--is-ancestor',
+            storedHead,
+            inspected.head,
+          ], {
+            cwd: requiredString(
+              record(record(run.snapshot).workspace).worktreeRealpath,
+              'run worktree is missing',
+            ),
+          });
+          provenAdvanceFromHead = storedHead;
+        } catch {
+          // A non-ancestor HEAD must force a fresh session.
+        }
+      }
+      const resumeDelta = typeof fromRecordSequence === 'number'
+        && Number.isSafeInteger(fromRecordSequence)
+        ? promptInput({
+            run: runRecord,
+            activationId,
+            executorId,
+            currentHead: inspected.head,
+            mode: 'resume_delta',
+            fromRecordSequence,
+          })
+        : undefined;
       const managed = processController.begin({
         runId: run.runId,
         effectId: requiredString(effect.id, 'attempt effect ID is missing'),
@@ -289,7 +682,13 @@ export async function createRuntimeDependencies(input: {
             timeoutMs: Number(executionConfig.timeoutMs ?? 30 * 60 * 1000),
           },
           environment: environment(),
-          prompt: full,
+          prompt: {
+            full,
+            ...(resumeDelta === undefined ? {} : { resumeDelta }),
+            ...(provenAdvanceFromHead === undefined
+              ? {}
+              : { provenAdvanceFromHead }),
+          },
         });
       } catch (error) {
         managed.fail(error);
@@ -321,9 +720,11 @@ export async function createRuntimeDependencies(input: {
         validationRoot,
         evidenceRoot: artifactsRoot,
       });
+      const runCommand = new ProcessCommandExecutionAdapter();
       return await createEffectExecutor({
         workspace: runWorkspace,
         gateExecution: runGate,
+        commandExecution: runCommand,
       }).execute(input);
     },
   };
@@ -336,6 +737,8 @@ export async function createRuntimeDependencies(input: {
       },
     },
     workspace,
+    executionCatalog,
+    adapterRegistry,
     effectExecutor,
     processCancellation: processController,
     decisionStore: runStore,
@@ -472,8 +875,19 @@ export async function createRuntimeDependencies(input: {
           requiredString(command.revisionId, 'revision ID is required'),
         );
         if (revision === undefined) throw new Error('definition revision not found');
+        const project = record(command.project);
+        const baselineCommit = typeof project.baselineCommit === 'string'
+          && project.baselineCommit.length > 0
+          ? project.baselineCommit
+          : (await execute('git', ['rev-parse', 'HEAD'], {
+              cwd: requiredString(
+                project.rootRealpath,
+                'project repository realpath is required',
+              ),
+            })).stdout.trim();
         return await commandService.prepareRun({
           ...command,
+          project: { ...project, baselineCommit },
           schemaVersion: '1',
           utilityOwnerId,
           revisionContentHash: revision.contentHash,
@@ -499,11 +913,66 @@ export async function createRuntimeDependencies(input: {
           .find(({ id }) => id === activationId);
         const node = records(record(record(run.snapshot).definition).nodes)
           .find(({ id }) => id === activation?.nodeId);
-        return assemblePrompt(promptInput({
+        const executorId = requiredString(node?.executorId, 'executor ID is missing');
+        const snapshot = record(run.snapshot);
+        const project = record(snapshot.project);
+        const frozenWorkspace = record(snapshot.workspace);
+        const runWorkspace = new GitWorkspaceAdapter({
+          repository: requiredString(
+            project.rootRealpath,
+            'frozen project repository is missing',
+          ),
+          managedRoot: worktreesRoot,
+          worktreeRealpath: requiredString(
+            frozenWorkspace.worktreeRealpath,
+            'frozen run worktree is missing',
+          ),
+        });
+        const currentHead = (await runWorkspace.inspect()).head;
+        const full = assemblePrompt(promptInput({
           run: run as unknown as JsonRecord,
           activationId,
-          executorId: requiredString(node?.executorId, 'executor ID is missing'),
+          executorId,
+          currentHead,
         }));
+        const executionConfig = record(record(snapshot.executionConfigs)[executorId]);
+        const configHash = typeof executionConfig.configHash === 'string'
+          ? executionConfig.configHash
+          : canonicalHash(executionConfig, '1');
+        const session = record(await runStore.getSession(run.runId, executorId));
+        const generation = Number(
+          records(run.attempts).find(({ activationId: id }) => id === activationId)
+            ?.number ?? 1,
+        );
+        const fromRecordSequence = session.lastSeenRecordSequence;
+        if (
+          typeof fromRecordSequence !== 'number'
+          || !Number.isSafeInteger(fromRecordSequence)
+        ) {
+          return projectPromptPreview(full, currentHead, configHash);
+        }
+        const resumeDelta = assemblePrompt(promptInput({
+          run: run as unknown as JsonRecord,
+          activationId,
+          executorId,
+          currentHead,
+          mode: 'resume_delta',
+          fromRecordSequence,
+        }));
+        const selected = selectSessionPrompt({
+          session: session as never,
+          current: {
+            generation,
+            basePromptHash: full.promptHash,
+            baseIdentityHash: full.baseIdentityHash,
+            contextManifestHash: full.contextManifestHash,
+            fromRecordSequence,
+            head: currentHead,
+          },
+          full,
+          resumeDelta,
+        });
+        return projectPromptPreview(selected, currentHead, configHash);
       },
     },
     review: {

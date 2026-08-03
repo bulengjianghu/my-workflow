@@ -1,6 +1,7 @@
 export * from './claude/claude-cli-adapter.js';
 export * from './codex/codex-cli-adapter.js';
 export * from './codex/file-structured-outcome-channel.js';
+export * from './command/process-command-execution-adapter.js';
 export * from './gate/process-gate-execution-adapter.js';
 export * from './git/git-workspace-adapter.js';
 export * from './process/process-supervisor.js';

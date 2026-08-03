@@ -41,6 +41,11 @@ describe('M1.3 Codex CLI adapter', () => {
       structuredOutput: true,
       sessionStart: true,
       sessionResume: true,
+      readOnlyStart: true,
+      readOnlyResume: true,
+      workspaceWriterStart: true,
+      workspaceWriterResume: true,
+      resumePreservesToolProfile: true,
       processGroupCancellation: true,
     });
     expect(commands).toEqual([['--version'], ['login', 'status']]);
@@ -80,6 +85,12 @@ describe('M1.3 Codex CLI adapter', () => {
       '019f8e06-b58e-7a30-88d3-9c1f5334da22',
     ]));
     expect(resumed.stdin).toBe(prompt.text);
+    const resumeDashCIndexes = resumed.args.flatMap((value, index) =>
+      (value === '-c' ? [index] : []));
+    const resumeConfigOverrides = resumeDashCIndexes.map((index) => resumed.args[index + 1]);
+    expect(resumeConfigOverrides).toEqual(
+      expect.arrayContaining(['sandbox_mode="workspace-write"', 'approval_policy="never"']),
+    );
   });
 
   test('does not treat usage or ordinary assistant text as a business outcome', () => {

@@ -1,0 +1,303 @@
+{
+  "schemaVersion": "1",
+  "scenarioId": "h5player-phase6",
+  "extraction": {
+    "sourceCommit": "abec035eaa373c80a8588b0834109b15d5e9745c",
+    "sourceCommitRole": "acceptance_oracle_only",
+    "method": "Created a detached, read-only `git worktree` at the immutable source commit in a scratch directory outside the target repository checkout (never mutating the checkout itself), relinked workspace packages (`@h5player/domain`, `@h5player/framework`, `@h5player/player`, `@h5player/share`) to that worktree's own sources, symlinked third-party `node_modules` from the checkout, and ran the real test runner. No test ID, count, or summary in this file was hand-written or paraphrased from prose notes.",
+    "command": "vitest --run --project player --reporter=json --outputFile=<scratch>/result.json",
+    "toolVersions": {
+      "node": "v20.19.0",
+      "vitest": "2.1.9"
+    },
+    "reproducible": true,
+    "reproductionNote": "Re-running the same command against a fresh detached worktree of the same immutable commit, with workspace packages relinked to that worktree, must reproduce byte-identical totals and the same 49 fullName values. The commit is immutable; only the local worktree/link scaffolding is scratch state."
+  },
+  "totals": {
+    "totalTests": 506,
+    "greenCount": 457,
+    "redCount": 49
+  },
+  "allowedRedFiles": [
+    "packages/player/tests/unit/fragmentHandle.spec.ts",
+    "packages/player/tests/unit/strategyDependencyBoundary.spec.ts",
+    "packages/player/tests/unit/strategyFactChannel.spec.ts"
+  ],
+  "ledger": [
+    {
+      "file": "packages/player/tests/unit/fragmentHandle.spec.ts",
+      "blobSha1AtSourceCommit": "8f40cab93ed6ae7903cd6392cdac7084b789e39c",
+      "totalTests": 17,
+      "failingCount": 17,
+      "failingTests": [
+        {
+          "ancestorTitles": ["FragmentMounter revocable handles (T6.1c, expected RED)"],
+          "title": "1. a handle is unobtainable before its provider mounts and callable afterwards",
+          "fullName": "FragmentMounter revocable handles (T6.1c, expected RED) 1. a handle is unobtainable before its provider mounts and callable afterwards"
+        },
+        {
+          "ancestorTitles": ["FragmentMounter revocable handles (T6.1c, expected RED)"],
+          "title": "2. the handle exposes only the whitelisted surface, never the PluginBase capabilities",
+          "fullName": "FragmentMounter revocable handles (T6.1c, expected RED) 2. the handle exposes only the whitelisted surface, never the PluginBase capabilities"
+        },
+        {
+          "ancestorTitles": ["FragmentMounter revocable handles (T6.1c, expected RED)"],
+          "title": "3. a same-stage consumer receives the wrapped handle of an earlier provider, not the plugin",
+          "fullName": "FragmentMounter revocable handles (T6.1c, expected RED) 3. a same-stage consumer receives the wrapped handle of an earlier provider, not the plugin"
+        },
+        {
+          "ancestorTitles": ["FragmentMounter revocable handles (T6.1c, expected RED)"],
+          "title": "4. a cross-stage consumer resolves the handle of an already mounted stage",
+          "fullName": "FragmentMounter revocable handles (T6.1c, expected RED) 4. a cross-stage consumer resolves the handle of an already mounted stage"
+        },
+        {
+          "ancestorTitles": ["FragmentMounter revocable handles (T6.1c, expected RED)"],
+          "title": "5. materialized deps no longer carry a stageStrategy field",
+          "fullName": "FragmentMounter revocable handles (T6.1c, expected RED) 5. materialized deps no longer carry a stageStrategy field"
+        },
+        {
+          "ancestorTitles": ["FragmentMounter revocable handles (T6.1c, expected RED)"],
+          "title": "6. missing provider throws ErrorBase with zero partial mounts and intact existing handles",
+          "fullName": "FragmentMounter revocable handles (T6.1c, expected RED) 6. missing provider throws ErrorBase with zero partial mounts and intact existing handles"
+        },
+        {
+          "ancestorTitles": ["FragmentMounter revocable handles (T6.1c, expected RED)"],
+          "title": "6. duplicate provider throws ErrorBase with zero partial mounts and intact existing handles",
+          "fullName": "FragmentMounter revocable handles (T6.1c, expected RED) 6. duplicate provider throws ErrorBase with zero partial mounts and intact existing handles"
+        },
+        {
+          "ancestorTitles": ["FragmentMounter revocable handles (T6.1c, expected RED)"],
+          "title": "6. expose failure throws ErrorBase with zero partial mounts and intact existing handles",
+          "fullName": "FragmentMounter revocable handles (T6.1c, expected RED) 6. expose failure throws ErrorBase with zero partial mounts and intact existing handles"
+        },
+        {
+          "ancestorTitles": ["FragmentMounter revocable handles (T6.1c, expected RED)"],
+          "title": "6. consumer create failure throws ErrorBase with zero partial mounts and intact existing handles",
+          "fullName": "FragmentMounter revocable handles (T6.1c, expected RED) 6. consumer create failure throws ErrorBase with zero partial mounts and intact existing handles"
+        },
+        {
+          "ancestorTitles": ["FragmentMounter revocable handles (T6.1c, expected RED)"],
+          "title": "7. unmount revokes the handle before removing the plugin; late calls throw ErrorBase",
+          "fullName": "FragmentMounter revocable handles (T6.1c, expected RED) 7. unmount revokes the handle before removing the plugin; late calls throw ErrorBase"
+        },
+        {
+          "ancestorTitles": ["FragmentMounter revocable handles (T6.1c, expected RED)"],
+          "title": "8. remounting yields a new handle identity; the revoked reference never reaches the new generation",
+          "fullName": "FragmentMounter revocable handles (T6.1c, expected RED) 8. remounting yields a new handle identity; the revoked reference never reaches the new generation"
+        },
+        {
+          "ancestorTitles": ["FragmentMounter revocable handles (T6.1c, expected RED)"],
+          "title": "9. remountSolutionScoped regenerates solution-scope handles and preserves stage-scope handles",
+          "fullName": "FragmentMounter revocable handles (T6.1c, expected RED) 9. remountSolutionScoped regenerates solution-scope handles and preserves stage-scope handles"
+        },
+        {
+          "ancestorTitles": ["FragmentMounter revocable handles (T6.1c, expected RED)"],
+          "title": "10. destroy revokes every handle exactly once and stays idempotent",
+          "fullName": "FragmentMounter revocable handles (T6.1c, expected RED) 10. destroy revokes every handle exactly once and stays idempotent"
+        },
+        {
+          "ancestorTitles": ["default descriptors declare the frozen handle/needs matrix (T6.1c.7, expected RED)"],
+          "title": "every main play fragment provides play-stage with a load/play-only surface",
+          "fullName": "default descriptors declare the frozen handle/needs matrix (T6.1c.7, expected RED) every main play fragment provides play-stage with a load/play-only surface"
+        },
+        {
+          "ancestorTitles": ["default descriptors declare the frozen handle/needs matrix (T6.1c.7, expected RED)"],
+          "title": "only the Mp4 and Hls vod main load fragments provide vod-load",
+          "fullName": "default descriptors declare the frozen handle/needs matrix (T6.1c.7, expected RED) only the Mp4 and Hls vod main load fragments provide vod-load"
+        },
+        {
+          "ancestorTitles": ["default descriptors declare the frozen handle/needs matrix (T6.1c.7, expected RED)"],
+          "title": "only the hard-seeking vod play fragments declare needs: [vod-load]",
+          "fullName": "default descriptors declare the frozen handle/needs matrix (T6.1c.7, expected RED) only the hard-seeking vod play fragments declare needs: [vod-load]"
+        },
+        {
+          "ancestorTitles": ["default descriptors declare the frozen handle/needs matrix (T6.1c.7, expected RED)"],
+          "title": "production handle keys stay exactly play-stage and vod-load",
+          "fullName": "default descriptors declare the frozen handle/needs matrix (T6.1c.7, expected RED) production handle keys stay exactly play-stage and vod-load"
+        }
+      ]
+    },
+    {
+      "file": "packages/player/tests/unit/strategyDependencyBoundary.spec.ts",
+      "blobSha1AtSourceCommit": "403a12f28300c9c6f3a949b2f92522bd7606313e",
+      "totalTests": 13,
+      "failingCount": 9,
+      "failingTests": [
+        {
+          "ancestorTitles": ["T6.1e.1 StageStrategy tokens leave the production sources (expected RED)"],
+          "title": "no player production file references StageStrategy / legacy adapter / stageStrategy",
+          "fullName": "T6.1e.1 StageStrategy tokens leave the production sources (expected RED) no player production file references StageStrategy / legacy adapter / stageStrategy"
+        },
+        {
+          "ancestorTitles": ["T6.1e.1 StageStrategy tokens leave the production sources (expected RED)"],
+          "title": "the legacy adapter file itself is deleted",
+          "fullName": "T6.1e.1 StageStrategy tokens leave the production sources (expected RED) the legacy adapter file itself is deleted"
+        },
+        {
+          "ancestorTitles": ["T6.1e.1 StageStrategy tokens leave the production sources (expected RED)"],
+          "title": "strategy.types.ts no longer declares the reverse stage interfaces",
+          "fullName": "T6.1e.1 StageStrategy tokens leave the production sources (expected RED) strategy.types.ts no longer declares the reverse stage interfaces"
+        },
+        {
+          "ancestorTitles": ["T6.1e.2 pluginSolution.ts drops the public reverse API (expected RED)"],
+          "title": "exposes no updateNextStage / getLoadStrategy / getPlayStrategy and implements no legacy interface",
+          "fullName": "T6.1e.2 pluginSolution.ts drops the public reverse API (expected RED) exposes no updateNextStage / getLoadStrategy / getPlayStrategy and implements no legacy interface"
+        },
+        {
+          "ancestorTitles": ["T6.1e.2 pluginSolution.ts drops the public reverse API (expected RED)"],
+          "title": "no longer scans mounted plugins for load/play methods (method-scan helper deleted)",
+          "fullName": "T6.1e.2 pluginSolution.ts drops the public reverse API (expected RED) no longer scans mounted plugins for load/play methods (method-scan helper deleted)"
+        },
+        {
+          "ancestorTitles": ["T6.1e.3 strategy/vod sources hold no orchestration collaborators (expected RED)"],
+          "title": "strategy and vod files never import pluginSolution or the registry",
+          "fullName": "T6.1e.3 strategy/vod sources hold no orchestration collaborators (expected RED) strategy and vod files never import pluginSolution or the registry"
+        },
+        {
+          "ancestorTitles": ["T6.1e.4 FragmentDeps and descriptors stop carrying the solution instance (expected RED)"],
+          "title": "registry sources declare no stageStrategy field anywhere",
+          "fullName": "T6.1e.4 FragmentDeps and descriptors stop carrying the solution instance (expected RED) registry sources declare no stageStrategy field anywhere"
+        },
+        {
+          "ancestorTitles": ["T6.1e.4 FragmentDeps and descriptors stop carrying the solution instance (expected RED)"],
+          "title": "pluginSolution never passes itself into fragment creation",
+          "fullName": "T6.1e.4 FragmentDeps and descriptors stop carrying the solution instance (expected RED) pluginSolution never passes itself into fragment creation"
+        },
+        {
+          "ancestorTitles": ["T6.1e.5 handle exposure stays narrow (expected RED)"],
+          "title": "default descriptors declare exactly the play-stage and vod-load handle keys",
+          "fullName": "T6.1e.5 handle exposure stays narrow (expected RED) default descriptors declare exactly the play-stage and vod-load handle keys"
+        }
+      ]
+    },
+    {
+      "file": "packages/player/tests/unit/strategyFactChannel.spec.ts",
+      "blobSha1AtSourceCommit": "efc7ca7f2ae9faac86d72538d85833ea9ff1d618",
+      "totalTests": 24,
+      "failingCount": 23,
+      "failingTests": [
+        {
+          "ancestorTitles": ["load strategies report facts only (T6.1b strategy side, expected RED)"],
+          "title": "1. the base strategy reports the frozen fact object and stops writing Context or driving assembly",
+          "fullName": "load strategies report facts only (T6.1b strategy side, expected RED) 1. the base strategy reports the frozen fact object and stops writing Context or driving assembly"
+        },
+        {
+          "ancestorTitles": ["load strategies report facts only (T6.1b strategy side, expected RED)"],
+          "title": "2. a clear stream still reports facts with encryptionVersion undefined",
+          "fullName": "load strategies report facts only (T6.1b strategy side, expected RED) 2. a clear stream still reports facts with encryptionVersion undefined"
+        },
+        {
+          "ancestorTitles": ["load strategies report facts only (T6.1b strategy side, expected RED)"],
+          "title": "3. the vod strategy no longer runs the Video fallback selector itself",
+          "fullName": "load strategies report facts only (T6.1b strategy side, expected RED) 3. the vod strategy no longer runs the Video fallback selector itself"
+        },
+        {
+          "ancestorTitles": ["load strategies report facts only (T6.1b strategy side, expected RED)"],
+          "title": "4. the hls strategy reports the inferred play mode instead of writing it",
+          "fullName": "load strategies report facts only (T6.1b strategy side, expected RED) 4. the hls strategy reports the inferred play mode instead of writing it"
+        },
+        {
+          "ancestorTitles": ["load strategies report facts only (T6.1b strategy side, expected RED)"],
+          "title": "5. the strategy keeps the catch-up and gate order behind the resolved StageReady",
+          "fullName": "load strategies report facts only (T6.1b strategy side, expected RED) 5. the strategy keeps the catch-up and gate order behind the resolved StageReady"
+        },
+        {
+          "ancestorTitles": ["load strategies report facts only (T6.1b strategy side, expected RED)"],
+          "title": "6. a rejected report keeps the gate shut and never touches the play handle",
+          "fullName": "load strategies report facts only (T6.1b strategy side, expected RED) 6. a rejected report keeps the gate shut and never touches the play handle"
+        },
+        {
+          "ancestorTitles": ["load strategies report facts only (T6.1b strategy side, expected RED)"],
+          "title": "7. a null StageReady.play skips the catch-up but still opens the gate by the current rules",
+          "fullName": "load strategies report facts only (T6.1b strategy side, expected RED) 7. a null StageReady.play skips the catch-up but still opens the gate by the current rules"
+        },
+        {
+          "ancestorTitles": ["load strategies report facts only (T6.1b strategy side, expected RED)"],
+          "title": "8. repeated StreamInfoLoaded on one generation reports exactly once",
+          "fullName": "load strategies report facts only (T6.1b strategy side, expected RED) 8. repeated StreamInfoLoaded on one generation reports exactly once"
+        },
+        {
+          "ancestorTitles": ["PluginSolution owns the fact handling (T6.1b solution side, expected RED)"],
+          "title": "10. assembly injects a fact reporter into the load main fragment",
+          "fullName": "PluginSolution owns the fact handling (T6.1b solution side, expected RED) 10. assembly injects a fact reporter into the load main fragment"
+        },
+        {
+          "ancestorTitles": ["PluginSolution owns the fact handling (T6.1b solution side, expected RED)"],
+          "title": "11. an encryption fact drives needsDecryption and the process transaction inside the Solution",
+          "fullName": "PluginSolution owns the fact handling (T6.1b solution side, expected RED) 11. an encryption fact drives needsDecryption and the process transaction inside the Solution"
+        },
+        {
+          "ancestorTitles": ["PluginSolution owns the fact handling (T6.1b solution side, expected RED)"],
+          "title": "12. a no-change fact produces zero transactions and still resolves the play handle",
+          "fullName": "PluginSolution owns the fact handling (T6.1b solution side, expected RED) 12. a no-change fact produces zero transactions and still resolves the play handle"
+        },
+        {
+          "ancestorTitles": ["PluginSolution owns the fact handling (T6.1b solution side, expected RED)"],
+          "title": "13. an inferred play mode fact flips the state machine and keeps the play pipeline reuse rule",
+          "fullName": "PluginSolution owns the fact handling (T6.1b solution side, expected RED) 13. an inferred play mode fact flips the state machine and keeps the play pipeline reuse rule"
+        },
+        {
+          "ancestorTitles": ["PluginSolution owns the fact handling (T6.1b solution side, expected RED)"],
+          "title": "14. the Video decrypt fallback moves into the Solution with the same selector input and error prefix",
+          "fullName": "PluginSolution owns the fact handling (T6.1b solution side, expected RED) 14. the Video decrypt fallback moves into the Solution with the same selector input and error prefix"
+        },
+        {
+          "ancestorTitles": ["PluginSolution owns the fact handling (T6.1b solution side, expected RED)"],
+          "title": "15. a selector Err inside the fact handler keeps the decrypt prefix and applies nothing",
+          "fullName": "PluginSolution owns the fact handling (T6.1b solution side, expected RED) 15. a selector Err inside the fact handler keeps the decrypt prefix and applies nothing"
+        },
+        {
+          "ancestorTitles": ["PluginSolution owns the fact handling (T6.1b solution side, expected RED)"],
+          "title": "16. a failed downstream transaction resolves without a usable play handle",
+          "fullName": "PluginSolution owns the fact handling (T6.1b solution side, expected RED) 16. a failed downstream transaction resolves without a usable play handle"
+        },
+        {
+          "ancestorTitles": ["PluginSolution owns the fact handling (T6.1b solution side, expected RED)"],
+          "title": "17. repeated identical facts on one generation do not repeat mounts or transactions",
+          "fullName": "PluginSolution owns the fact handling (T6.1b solution side, expected RED) 17. repeated identical facts on one generation do not repeat mounts or transactions"
+        },
+        {
+          "ancestorTitles": ["PluginSolution owns the fact handling (T6.1b solution side, expected RED)"],
+          "title": "19. config.needsDecryption=false against an encryption fact keeps the ConfigError exit inside the Solution",
+          "fullName": "PluginSolution owns the fact handling (T6.1b solution side, expected RED) 19. config.needsDecryption=false against an encryption fact keeps the ConfigError exit inside the Solution"
+        },
+        {
+          "ancestorTitles": ["PluginSolution owns the fact handling (T6.1b solution side, expected RED)"],
+          "title": "20. a non-ConfigError from the fallback selector rejects the report without opening anything",
+          "fullName": "PluginSolution owns the fact handling (T6.1b solution side, expected RED) 20. a non-ConfigError from the fallback selector rejects the report without opening anything"
+        },
+        {
+          "ancestorTitles": ["PluginSolution owns the fact handling (T6.1b solution side, expected RED)"],
+          "title": "21. an inferred play mode conflicting with the configured play mode keeps the m3u8 error prefix",
+          "fullName": "PluginSolution owns the fact handling (T6.1b solution side, expected RED) 21. an inferred play mode conflicting with the configured play mode keeps the m3u8 error prefix"
+        },
+        {
+          "ancestorTitles": ["PluginSolution owns the fact handling (T6.1b solution side, expected RED)"],
+          "title": "22. the Video fallback also fires for Hls loadMode without encryption",
+          "fullName": "PluginSolution owns the fact handling (T6.1b solution side, expected RED) 22. the Video fallback also fires for Hls loadMode without encryption"
+        },
+        {
+          "ancestorTitles": ["PluginSolution owns the fact handling (T6.1b solution side, expected RED)"],
+          "title": "23. a non-Video current solution never reaches the fallback selector",
+          "fullName": "PluginSolution owns the fact handling (T6.1b solution side, expected RED) 23. a non-Video current solution never reaches the fallback selector"
+        },
+        {
+          "ancestorTitles": ["PluginSolution owns the fact handling (T6.1b solution side, expected RED)"],
+          "title": "24. Video stays untouched without encryption or Hls facts",
+          "fullName": "PluginSolution owns the fact handling (T6.1b solution side, expected RED) 24. Video stays untouched without encryption or Hls facts"
+        },
+        {
+          "ancestorTitles": ["PluginSolution owns the fact handling (T6.1b solution side, expected RED)"],
+          "title": "18. a stale-generation reporter left over from before a switch produces zero side effects",
+          "fullName": "PluginSolution owns the fact handling (T6.1b solution side, expected RED) 18. a stale-generation reporter left over from before a switch produces zero side effects"
+        }
+      ]
+    }
+  ],
+  "rules": {
+    "onlyTheseFilesMayFail": true,
+    "additionalFailuresAreCounterexamples": true,
+    "unregisteredSkipIsCounterexample": true,
+    "note": "A real Test delivery against the frozen baseline must reproduce exactly this 49-entry set (same fullName values, same 3 files). Any failing test whose (file, fullName) pair is absent from `ledger`, any registered ledger entry that unexpectedly passes without an explicit revised ledger, or any SKIP not explicitly frozen elsewhere is a counterexample to the S1-S6 Gate, not a pass. This ledger is an acceptance oracle for a freshly created Run against the frozen baseline; it must never be treated as a diff against the historical commit's worktree."
+  }
+}

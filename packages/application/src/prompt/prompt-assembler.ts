@@ -55,6 +55,7 @@ export interface PromptPayload {
   readonly text: string;
   readonly promptHash: string;
   readonly contextManifestHash: string;
+  readonly baseIdentityHash: string;
   readonly fromRecordSequence?: number;
   readonly toRecordSequence: number;
 }
@@ -63,14 +64,28 @@ export function assemblePrompt(input: PromptInput): PromptPayload {
   const sections = input.criticalConstraints === undefined
     ? input.sections
     : {
-        executor: `ROLE=${input.criticalConstraints.role}\nWRITE_SCOPE=${input.criticalConstraints.writeScope.join(',')}`,
-        node: `CURRENT_TASK=${input.criticalConstraints.currentTask}`,
+        executor: [
+          `ROLE=${input.criticalConstraints.role}`,
+          `WRITE_SCOPE=${input.criticalConstraints.writeScope.join(',')}`,
+          input.sections.executor,
+        ].filter(Boolean).join('\n'),
+        node: [
+          `CURRENT_TASK=${input.criticalConstraints.currentTask}`,
+          input.sections.node,
+        ].filter(Boolean).join('\n'),
         runInput: input.sections.runInput,
         context: input.sections.context,
         predecessorOutput: input.sections.predecessorOutput,
         collaborationInput: input.sections.collaborationInput,
-        workspace: `WORKTREE=${input.criticalConstraints.worktreeRealpath}\nHEAD=${input.criticalConstraints.currentHead}`,
-        resultProtocol: `RESULT_PROTOCOL=${input.criticalConstraints.resultProtocol.outcome} v${input.criticalConstraints.resultProtocol.schemaVersion}`,
+        workspace: [
+          `WORKTREE=${input.criticalConstraints.worktreeRealpath}`,
+          `HEAD=${input.criticalConstraints.currentHead}`,
+          input.sections.workspace,
+        ].filter(Boolean).join('\n'),
+        resultProtocol: [
+          `RESULT_PROTOCOL=${input.criticalConstraints.resultProtocol.outcome} v${input.criticalConstraints.resultProtocol.schemaVersion}`,
+          input.sections.resultProtocol,
+        ].filter(Boolean).join('\n'),
       };
   for (const key of SECTION_ORDER) {
     if (sections[key] === undefined || sections[key]?.length === 0) {
@@ -99,6 +114,18 @@ export function assemblePrompt(input: PromptInput): PromptPayload {
     text,
     promptHash: canonicalHash({ mode: input.mode, text }, '1'),
     contextManifestHash: canonicalHash(input.contextManifest, '1'),
+    baseIdentityHash: canonicalHash({
+      executor: sections.executor,
+      node: sections.node,
+      runInput: sections.runInput,
+      context: sections.context,
+      workspace: sections.workspace?.replace(
+        /^HEAD=.*$/mu,
+        'HEAD=[dynamic]',
+      ),
+      resultProtocol: sections.resultProtocol,
+      contextManifest: input.contextManifest,
+    }, '1'),
     toRecordSequence: input.toRecordSequence,
     ...(input.fromRecordSequence === undefined
       ? {}
@@ -110,26 +137,39 @@ export function assemblePrompt(input: PromptInput): PromptPayload {
 export function selectSessionPrompt(input: {
   readonly session: {
     readonly generation: number;
-    readonly basePromptHash: string;
+    readonly basePromptHash?: string;
+    readonly baseIdentityHash?: string;
     readonly contextManifestHash: string;
     readonly lastSeenRecordSequence: number;
     readonly lastSeenHead: string;
   };
   readonly current: {
     readonly generation: number;
-    readonly basePromptHash: string;
+    readonly basePromptHash?: string;
+    readonly baseIdentityHash?: string;
     readonly contextManifestHash: string;
     readonly fromRecordSequence: number;
     readonly head: string;
+    readonly provenAdvanceFromHead?: string;
   };
   readonly full: PromptPayload;
   readonly resumeDelta: PromptPayload;
 }): PromptPayload {
+  const identityMatches =
+    input.session.baseIdentityHash !== undefined
+    || input.current.baseIdentityHash !== undefined
+      ? (
+          input.session.baseIdentityHash !== undefined
+          && input.session.baseIdentityHash === input.current.baseIdentityHash
+        )
+      : input.session.basePromptHash === input.current.basePromptHash;
+  const headMatches = input.session.lastSeenHead === input.current.head
+    || input.current.provenAdvanceFromHead === input.session.lastSeenHead;
   const canResume = input.session.generation === input.current.generation
-    && input.session.basePromptHash === input.current.basePromptHash
+    && identityMatches
     && input.session.contextManifestHash === input.current.contextManifestHash
     && input.session.lastSeenRecordSequence === input.current.fromRecordSequence
-    && input.session.lastSeenHead === input.current.head
+    && headMatches
     && input.resumeDelta.fromRecordSequence === input.current.fromRecordSequence;
   return canResume ? input.resumeDelta : input.full;
 }

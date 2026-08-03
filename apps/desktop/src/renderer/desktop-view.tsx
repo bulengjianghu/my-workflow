@@ -410,7 +410,7 @@ export function DesktopApp({
               Baseline commit
               <input
                 aria-label="Baseline commit"
-                placeholder="40-character Git SHA"
+                placeholder="Optional: 40-character Git SHA (defaults to branch HEAD)"
                 value={baselineCommit}
                 onChange={(event) => setBaselineCommit(event.target.value)}
               />
@@ -450,14 +450,17 @@ export function DesktopApp({
               ) {
                 throw new Error('Freeze a valid definition revision before preparing');
               }
-              if (projectRoot.length === 0 || baselineCommit.length !== 40) {
+              if (projectRoot.length === 0) {
+                throw new Error('Repository realpath is required');
+              }
+              if (baselineCommit.length !== 0 && baselineCommit.length !== 40) {
                 throw new Error(
-                  'Repository realpath and a 40-character baseline commit are required',
+                  'Baseline commit must be empty (use branch HEAD) or a 40-character Git SHA',
                 );
               }
               invoke(api.prepareRun, {
                 schemaVersion: '1',
-                idempotencyKey: `desktop:prepare:${revision.id}:${baselineCommit}`,
+                idempotencyKey: `desktop:prepare:${revision.id}:${baselineCommit.length === 40 ? baselineCommit : `head-${Date.now()}`}`,
                 revisionId: revision.id,
                 revisionContentHash: revision.contentHash,
                 project: {
@@ -497,9 +500,21 @@ export function DesktopApp({
             <p className="field-error" role="alert">{runError}</p>
           )}
           {Object.keys(promptPreview).length === 0 ? null : (
-            <p data-testid="prompt-preview">
-              Prompt: {text(promptPreview.mode)} · {text(promptPreview.promptHash)}
-            </p>
+            <section data-testid="prompt-preview">
+              <p>
+                Prompt: {text(promptPreview.mode)}
+                {' · HEAD '}{text(promptPreview.currentHead)}
+                {' · promptHash '}{text(promptPreview.promptHash)}
+                {' · configHash '}{text(promptPreview.configHash)}
+              </p>
+              <ul>
+                {records(promptPreview.sections).map((section, index) => (
+                  <li key={`${text(section.name)}:${index}`}>
+                    {text(section.name)} · {text(section.source)}
+                  </li>
+                ))}
+              </ul>
+            </section>
           )}
           {options.map((option) => (
             <button

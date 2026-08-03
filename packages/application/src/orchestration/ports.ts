@@ -1,5 +1,47 @@
 export type JsonObject = Readonly<Record<string, unknown>>;
 
+export type AdapterKind = 'codex' | 'claude_code';
+export type ToolProfile = 'read_only' | 'workspace_writer';
+
+export interface ExecutionCapabilities {
+  readonly executable: boolean;
+  readonly cliVersion: string;
+  readonly authenticated: boolean | 'unknown';
+  readonly structuredOutput: boolean;
+  readonly sessionStart: boolean;
+  readonly sessionResume: boolean;
+  readonly readOnlyStart: boolean;
+  readonly readOnlyResume: boolean;
+  readonly workspaceWriterStart: boolean;
+  readonly workspaceWriterResume: boolean;
+  readonly resumePreservesToolProfile: boolean;
+  readonly processGroupCancellation: boolean;
+}
+
+export interface ModelConfig {
+  readonly id: string;
+  readonly adapterKind: AdapterKind;
+  readonly executable: string;
+  readonly model: string;
+  readonly timeoutMs: number;
+  readonly environmentRefs: readonly string[];
+  readonly toolProfile: ToolProfile;
+  readonly adapterOptions: Readonly<Record<string, unknown>>;
+}
+
+export interface ExecutionConfigCatalog {
+  getModelConfig(modelConfigId: string): Promise<ModelConfig | undefined>;
+}
+
+export interface ExecutionAdapter {
+  readonly kind: AdapterKind;
+  probe(config: ModelConfig): Promise<ExecutionCapabilities>;
+}
+
+export interface AdapterRegistry {
+  get(adapterKind: string): ExecutionAdapter | undefined;
+}
+
 export interface StoredEffect {
   readonly intent: unknown;
   readonly result: unknown | null;

@@ -72,8 +72,179 @@ function initialAttemptDecision(run: ReducedRunView): JsonObject | undefined {
     };
 }
 
+function effectMatches(
+  run: ReducedRunView,
+  kind: string,
+  activationId: string,
+  gateId?: string,
+  commit?: string,
+): { readonly intent: unknown; readonly result: unknown | null } | undefined {
+  return [...run.effects].reverse().find(({ intent }) => {
+    const value = record(intent);
+    return value.kind === kind
+      && value.activationId === activationId
+      && (gateId === undefined || value.gateId === gateId)
+      && (
+        commit === undefined
+        || value.deliveryCommit === commit
+        || value.commit === commit
+      );
+  });
+}
+
+function succeeded(result: unknown): boolean {
+  const value = record(result);
+  return value.status === undefined
+    ? value.bootstrapId !== undefined || value.worktreeId !== undefined
+      || value.cleaned === true
+    : value.status === 'passed' || value.status === 'succeeded';
+}
+
+function prerequisiteDecision(
+  run: ReducedRunView,
+): JsonObject | undefined {
+  const snapshot = record(run.snapshot);
+  const bootstrapDefinitionId = snapshot.bootstrapDefinitionId;
+  if (typeof bootstrapDefinitionId === 'string') {
+    if (run.state.activeActivationId === null) return undefined;
+    const activation = activeActivation(run);
+    const activationId = String(activation.id);
+    const startHead = String(activation.startHead ?? '');
+    const recordedBootstrap = record(
+      record(run.records.runBootstrapByCommit)[startHead],
+    );
+    const bootstrap = effectMatches(
+      run,
+      'workspace_bootstrap',
+      activationId,
+      undefined,
+      startHead,
+    );
+    if (
+      bootstrap === undefined
+      && Object.keys(recordedBootstrap).length === 0
+    ) {
+      return {
+        type: 'bootstrap_workspace',
+        activationId,
+        target: 'run_worktree',
+        commit: startHead,
+      };
+    }
+    if (bootstrap?.result === null) return undefined;
+    if (
+      bootstrap?.result !== undefined
+      && !succeeded(bootstrap.result)
+    ) return { type: 'finish', status: 'Failed' };
+  }
+
+  const uncleanedGate = [...run.effects].find(({ intent, result }) => {
+    const value = record(intent);
+    if (value.kind !== 'gate' || result === null) return false;
+    if (effectMatches(
+      run,
+      'prepare_validation_worktree',
+      String(value.activationId),
+      String(value.gateId),
+      String(value.deliveryCommit ?? value.commit),
+    ) === undefined) return false;
+    return effectMatches(
+      run,
+      'cleanup_validation_worktree',
+      String(value.activationId),
+      String(value.gateId),
+      String(value.deliveryCommit ?? value.commit),
+    ) === undefined;
+  });
+  if (uncleanedGate !== undefined) {
+    const intent = record(uncleanedGate.intent);
+    return {
+      type: 'cleanup_validation',
+      activationId: intent.activationId,
+      gateId: intent.gateId,
+      deliveryCommit: intent.deliveryCommit ?? intent.commit,
+    };
+  }
+
+  const failedValidationBootstrap = [...run.effects].find(({ intent, result }) => {
+    const value = record(intent);
+    if (
+      value.kind !== 'workspace_bootstrap'
+      || value.target !== 'validation_worktree'
+      || result === null
+      || succeeded(result)
+    ) return false;
+    return effectMatches(
+      run,
+      'cleanup_validation_worktree',
+      String(value.activationId),
+      String(value.gateId),
+      String(value.deliveryCommit ?? value.commit),
+    ) === undefined;
+  });
+  if (failedValidationBootstrap !== undefined) {
+    const intent = record(failedValidationBootstrap.intent);
+    return {
+      type: 'cleanup_validation',
+      activationId: intent.activationId,
+      gateId: intent.gateId,
+      deliveryCommit: intent.deliveryCommit ?? intent.commit,
+    };
+  }
+  return undefined;
+}
+
 function decide(run: ReducedRunView): SchedulingDecision | JsonObject {
-  return initialAttemptDecision(run) ?? nextSchedulingDecision(run);
+  const prerequisite = prerequisiteDecision(run);
+  if (prerequisite !== undefined) return prerequisite;
+  const initial = initialAttemptDecision(run);
+  if (initial !== undefined) return initial;
+  const decision = nextSchedulingDecision(run);
+  if (decision.type !== 'request_gate' || decision.gateId === undefined) {
+    return decision;
+  }
+  if (typeof record(run.snapshot).bootstrapDefinitionId !== 'string') {
+    return decision;
+  }
+  const activationId = decision.activationId;
+  const gateId = decision.gateId;
+  const deliveryCommit = String(decision.deliveryCommit);
+  const prepared = effectMatches(
+    run,
+    'prepare_validation_worktree',
+    activationId,
+    gateId,
+    deliveryCommit,
+  );
+  if (prepared === undefined) {
+    return {
+      type: 'prepare_validation',
+      activationId,
+      gateId,
+      deliveryCommit,
+    };
+  }
+  if (prepared.result === null) return decision;
+  const bootstrapped = effectMatches(
+    run,
+    'workspace_bootstrap',
+    activationId,
+    gateId,
+    deliveryCommit,
+  );
+  if (bootstrapped === undefined) {
+    return {
+      type: 'bootstrap_validation',
+      activationId,
+      gateId,
+      deliveryCommit,
+      target: 'validation_worktree',
+    };
+  }
+  if (bootstrapped.result === null || !succeeded(bootstrapped.result)) {
+    return decision;
+  }
+  return decision;
 }
 
 function eventFromTerminalOutcome(
@@ -121,6 +292,13 @@ function effectKind(
         : 'delivery';
     case 'request_gate':
       return 'gate';
+    case 'bootstrap_workspace':
+    case 'bootstrap_validation':
+      return 'workspace_bootstrap';
+    case 'prepare_validation':
+      return 'prepare_validation_worktree';
+    case 'cleanup_validation':
+      return 'cleanup_validation_worktree';
     case 'request_checkpoint':
       return 'checkpoint';
     case 'request_collaboration_check':
@@ -181,8 +359,45 @@ function intentFor(input: {
           input.decision.gateId
           ?? (Array.isArray(node?.gateIds) ? node.gateIds[0] : ''),
         ),
-        commit: String(input.decision.commit ?? delivery.commit ?? ''),
+        deliveryCommit: String(
+          input.decision.deliveryCommit ?? input.decision.commit
+          ?? delivery.commit ?? '',
+        ),
+        commit: String(
+          input.decision.deliveryCommit ?? input.decision.commit
+          ?? delivery.commit ?? '',
+        ),
       }
+      : {}),
+    ...([
+      'workspace_bootstrap',
+      'prepare_validation_worktree',
+      'cleanup_validation_worktree',
+    ].includes(input.kind)
+      ? {
+          ...(input.decision.target === undefined
+            ? {}
+            : { target: input.decision.target }),
+          ...(input.decision.gateId === undefined
+            ? {}
+            : { gateId: input.decision.gateId }),
+          ...(input.decision.deliveryCommit === undefined
+            ? {}
+            : { deliveryCommit: input.decision.deliveryCommit }),
+          ...(input.decision.commit === undefined
+            && input.decision.deliveryCommit === undefined
+            ? {}
+            : {
+                commit: input.decision.commit
+                  ?? input.decision.deliveryCommit,
+              }),
+          ...(record(input.run.snapshot).bootstrapDefinitionId === undefined
+            ? {}
+            : {
+                bootstrapDefinitionId:
+                  record(input.run.snapshot).bootstrapDefinitionId,
+              }),
+        }
       : {}),
     createdAtSequence: input.sequence,
     createdAt: input.createdAt,
@@ -198,6 +413,61 @@ function stateAfterResult(
   kind: string,
   result: Readonly<Record<string, unknown>>,
 ): Readonly<Record<string, unknown>> {
+  if (
+    kind === 'workspace_bootstrap'
+    && result.target === 'run_worktree'
+    && !succeeded(result)
+  ) {
+    return {
+      ...run.state,
+      status: 'Failed',
+      activeActivationId: null,
+      pendingEffect: null,
+    };
+  }
+  if (kind === 'cleanup_validation_worktree') {
+    const activationId = String(result.activationId ?? '');
+    const gateId = String(result.gateId ?? '');
+    const commit = String(result.deliveryCommit ?? result.commit ?? '');
+    const bootstrap = effectMatches(
+      run,
+      'workspace_bootstrap',
+      activationId,
+      gateId,
+      commit,
+    );
+    if (
+      bootstrap?.result !== null
+      && bootstrap?.result !== undefined
+      && !succeeded(bootstrap.result)
+    ) {
+      return {
+        ...run.state,
+        status: 'Failed',
+        activeActivationId: null,
+        pendingEffect: null,
+      };
+    }
+    const gate = effectMatches(run, 'gate', activationId, gateId, commit);
+    const gateEffectResult = record(gate?.result);
+    const gateResult = record(gateEffectResult.gateResult);
+    if (gateResult.status !== undefined && gateResult.status !== 'passed') {
+      if (gateEffectResult.onFailure === 'wait_for_user') {
+        return { ...run.state, status: 'WaitingForUser', pendingEffect: null };
+      }
+      if (
+        gateEffectResult.required === true
+        || gateEffectResult.onFailure === 'fail'
+      ) {
+        return {
+          ...run.state,
+          status: 'Failed',
+          activeActivationId: null,
+          pendingEffect: null,
+        };
+      }
+    }
+  }
   if (kind === 'finalize') {
     if (result.runResult === undefined) {
       throw new Error('finalize effect completed without a RunResult');
@@ -212,7 +482,18 @@ function stateAfterResult(
   }
   if (kind === 'gate') {
     const gateResult = record(result.gateResult);
-    if (gateResult.status !== 'passed' && result.onFailure === 'wait_for_user') {
+    const validationPrepared = effectMatches(
+      run,
+      'prepare_validation_worktree',
+      String(result.activationId ?? ''),
+      String(result.gateId ?? ''),
+      String(result.deliveryCommit ?? result.commit ?? ''),
+    ) !== undefined;
+    if (
+      !validationPrepared
+      && gateResult.status !== 'passed'
+      && result.onFailure === 'wait_for_user'
+    ) {
       return {
         ...run.state,
         status: 'WaitingForUser',
@@ -220,7 +501,8 @@ function stateAfterResult(
       };
     }
     if (
-      gateResult.status !== 'passed'
+      !validationPrepared
+      && gateResult.status !== 'passed'
       && (result.required === true || result.onFailure === 'fail')
     ) {
       return {
@@ -325,8 +607,11 @@ function publicResult(run: StoredRunFacts): JsonObject {
 
 function internalEvent(
   decision: Readonly<Record<string, unknown>>,
+  run: StoredRunFacts,
   idGenerator: () => string,
 ): JsonObject | undefined {
+  const records = record(run.records);
+  const state = record(run.state);
   switch (decision.type) {
     case 'start_attempt':
       return decision.attemptId === undefined
@@ -337,27 +622,50 @@ function internalEvent(
         }
         : undefined;
     case 'advance':
+      {
+        const activationId = String(state.activeActivationId);
+        const delivery = record(
+          record(records.deliveryByActivation)[activationId],
+        );
       return {
         type: 'advance',
         from: decision.from,
         to: decision.to,
         activationId: idGenerator(),
         attemptId: idGenerator(),
+        startHead: delivery.commit,
       };
+      }
     case 'activate_collaborator':
+      {
+        const checkpoint = record(
+          record(records.checkpointByFrame)[String(decision.frameId)],
+        );
       return {
         type: 'collaborator_activated',
         frameId: decision.frameId,
         activationId: idGenerator(),
         attemptId: idGenerator(),
+        startHead: checkpoint.commit,
       };
+      }
     case 'return_to_current':
+      {
+        const frameId = String(decision.frameId);
+        const delivery = record(
+          record(records.collaborationDeliveryByFrame)[frameId],
+        );
+        const checkpoint = record(
+          record(records.checkpointByFrame)[frameId],
+        );
       return {
         type: 'returned_to_current',
         frameId: decision.frameId,
         activationId: idGenerator(),
         attemptId: idGenerator(),
+        startHead: delivery.commit ?? checkpoint.commit,
       };
+      }
     default:
       return undefined;
   }
@@ -447,7 +755,7 @@ export function createRunOrchestrator(dependencies: {
       return publicResult(persisted);
     }
 
-    const internal = internalEvent(decision, dependencies.idGenerator);
+    const internal = internalEvent(decision, run, dependencies.idGenerator);
     if (internal !== undefined) {
       const next = applyWorkflowEvent(run, internal);
       const persisted = await dependencies.runStore.commitEffectTransition({
@@ -555,7 +863,23 @@ export function createRunOrchestrator(dependencies: {
     ) {
       throw new Error('effect result identity does not match its durable intent');
     }
-    result = { ...result, intentHash: effect.intentHash };
+    result = {
+      ...result,
+      intentHash: effect.intentHash,
+      ...(result.activationId === undefined && effect.activationId !== undefined
+        ? { activationId: effect.activationId }
+        : {}),
+      ...(result.gateId === undefined && effect.gateId !== undefined
+        ? { gateId: effect.gateId }
+        : {}),
+      ...(result.deliveryCommit === undefined
+        && effect.deliveryCommit !== undefined
+        ? { deliveryCommit: effect.deliveryCommit }
+        : {}),
+      ...(result.target === undefined && effect.target !== undefined
+        ? { target: effect.target }
+        : {}),
+    };
     const current = await dependencies.runStore.getRun(runId);
     if (current === undefined) throw new Error(`run not found: ${runId}`);
     const currentView = reduceRunFacts(current);
@@ -588,6 +912,7 @@ export function createRunOrchestrator(dependencies: {
             sequence: completionSequence,
             type: 'GateCompleted',
             source: 'machine',
+            effectId: result.effectId,
             activationId: result.activationId,
             gateResultId: `gate-result:${String(result.effectId)}`,
             gateId: result.gateId,
@@ -604,15 +929,52 @@ export function createRunOrchestrator(dependencies: {
             effectId: effect.id,
             effectKind: kind,
           };
+    let completedRecords: Readonly<Record<string, unknown>> | undefined;
+    if (kind === 'delivery') {
+      completedRecords = { ...currentView.records, runWorktreeHead: result.commit };
+    } else if (kind === 'workspace_bootstrap') {
+      if (result.target === 'run_worktree' && succeeded(result)) {
+        completedRecords = {
+          ...currentView.records,
+          runWorktreeHead: result.commit,
+          runBootstrapByCommit: {
+            ...record(currentView.records.runBootstrapByCommit),
+            [String(result.commit)]: structuredClone(result),
+          },
+        };
+      } else if (result.target === 'validation_worktree' && succeeded(result)) {
+        const byGate = record(currentView.records.validationBootstrapByGateCommit);
+        const gateId = String(result.gateId);
+        completedRecords = {
+          ...currentView.records,
+          validationWorktreeHead: result.commit,
+          validationBootstrapByGateCommit: {
+            ...byGate,
+            [gateId]: {
+              ...record(byGate[gateId]),
+              [String(result.commit)]: structuredClone(result),
+            },
+          },
+        };
+      }
+    } else if (kind === 'cleanup_validation_worktree') {
+      completedRecords = {
+        ...currentView.records,
+        validationWorktreeHead: undefined,
+      };
+    }
     const persisted = await dependencies.runStore.commitEffectTransition({
       runId,
       expectedVersion: currentView.version,
       nextState,
       audit: semanticAudit,
       ...(point === undefined
-        ? {}
+        ? (completedRecords === undefined ? {} : { records: completedRecords })
         : {
-            records: recordsWithOpenDecision(currentView, point),
+            records: recordsWithOpenDecision({
+              ...currentView,
+              records: completedRecords ?? currentView.records,
+            }, point),
             additionalAudit: [{
               sequence: completionSequence + 1,
               type: 'HumanDecisionOpened',

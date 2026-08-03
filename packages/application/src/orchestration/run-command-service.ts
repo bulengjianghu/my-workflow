@@ -60,6 +60,8 @@ export function createRunCommandService(dependencies: {
   readonly revisionReader?: PrepareDependencies['revisionReader'];
   readonly referenceValidator?: PrepareDependencies['referenceValidator'];
   readonly workspace?: PrepareDependencies['workspace'];
+  readonly executionCatalog?: PrepareDependencies['executionCatalog'];
+  readonly adapterRegistry?: PrepareDependencies['adapterRegistry'];
   readonly processCancellation?: {
     terminateProcessTree(input: {
       readonly runId: string;
@@ -176,6 +178,12 @@ export function createRunCommandService(dependencies: {
           revisionReader: dependencies.revisionReader,
           referenceValidator: dependencies.referenceValidator,
           workspace: dependencies.workspace,
+          ...(dependencies.executionCatalog === undefined
+            ? {}
+            : { executionCatalog: dependencies.executionCatalog }),
+          ...(dependencies.adapterRegistry === undefined
+            ? {}
+            : { adapterRegistry: dependencies.adapterRegistry }),
           runStore: dependencies.runStore as PrepareDependencies['runStore'],
           idGenerator: dependencies.idGenerator,
           clock,

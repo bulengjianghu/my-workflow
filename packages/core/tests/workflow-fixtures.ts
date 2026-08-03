@@ -1,3 +1,10 @@
+// flow_start Activation startHead source: the Run's frozen baseline commit.
+export const FLOW_START_BASELINE = 'a'.repeat(40);
+// flow_next Activation startHead source: the delivering predecessor's
+// delivery commit (also used below as the delivery commit itself, so the
+// "next" activation's startHead is traceable to a real recorded delivery).
+export const TEST_DELIVERY_COMMIT = 'b'.repeat(40);
+
 export const workflowRevision = {
   id: 'revision-1',
   contentHash: `sha256:${'a'.repeat(64)}`,
@@ -31,6 +38,7 @@ export function runningWorkflow() {
         role: 'mainline',
         cause: 'flow_start',
         status: 'active',
+        startHead: FLOW_START_BASELINE,
       },
     ],
     attempts: [
@@ -74,6 +82,7 @@ export function withCompletedMainline(options?: {
       role: 'mainline',
       cause: 'flow_next',
       status: 'active',
+      startHead: TEST_DELIVERY_COMMIT,
     });
     run.attempts.push({
       id: 'attempt-implementation-1',
@@ -90,7 +99,7 @@ export function withCompletedMainline(options?: {
   };
   if (options?.delivery) {
     run.records.deliveryByActivation[activationId] = {
-      commit: 'b'.repeat(40),
+      commit: TEST_DELIVERY_COMMIT,
     };
   }
   if (options?.gate) {

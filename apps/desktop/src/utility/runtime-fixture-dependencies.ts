@@ -102,8 +102,19 @@ export function createFixtureRuntimeDependencies(input: {
       async preview(value) {
         return {
           mode: 'full',
+          currentHead: '7'.repeat(40),
           promptHash: canonicalHash(value, '1'),
-          sections: [],
+          configHash: canonicalHash({ fixture: 'execution-config' }, '1'),
+          sections: [
+            { name: 'executor', source: 'frozen_catalog', text: 'ROLE=fixture' },
+            { name: 'node', source: 'frozen_revision', text: 'CURRENT_TASK=test' },
+            { name: 'runInput', source: 'run_snapshot', text: 'INPUTS={}' },
+            { name: 'context', source: 'run_snapshot', text: 'CONTEXT={}' },
+            { name: 'predecessorOutput', source: 'derived_fact', text: 'PREDECESSOR={}' },
+            { name: 'collaborationInput', source: 'derived_fact', text: 'COLLABORATION={}' },
+            { name: 'workspace', source: 'live_workspace', text: 'HEAD=[dynamic]' },
+            { name: 'resultProtocol', source: 'frozen_catalog', text: 'RESULT_PROTOCOL=NodeOutcome v1' },
+          ],
         };
       },
     },

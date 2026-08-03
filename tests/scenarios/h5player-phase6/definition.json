@@ -1,0 +1,63 @@
+{
+  "schemaVersion": "1",
+  "nodes": [
+    {
+      "id": "test",
+      "type": "agent",
+      "executorId": "executor:h5player-phase6-test-claude",
+      "inputIds": ["input:h5player-phase6-plan"],
+      "gateIds": ["gate:h5player-phase6-test-dual-baseline"],
+      "writeScope": [
+        "packages/player/tests/unit/**",
+        "packages/player/tests/support/**",
+        "packages/player/tests/fixtures/**",
+        "packages/player/vite.config.ts"
+      ],
+      "failurePolicyId": "failure:h5player-phase6-default",
+      "commitPolicyId": "commit:h5player-phase6-default",
+      "admissionPolicyId": "admission:h5player-phase6-default",
+      "decisionPolicyIds": []
+    },
+    {
+      "id": "impl",
+      "type": "agent",
+      "executorId": "executor:h5player-phase6-impl-codex",
+      "inputIds": ["input:h5player-phase6-plan"],
+      "gateIds": [
+        "gate:h5player-phase6-impl-dual-baseline",
+        "gate:h5player-phase6-test-player",
+        "gate:h5player-phase6-test-all",
+        "gate:h5player-phase6-build",
+        "gate:h5player-phase6-test-smoke"
+      ],
+      "writeScope": [
+        "packages/player/src/plugins/solution/pluginSolution.ts",
+        "packages/player/src/plugins/solution/registry/**",
+        "packages/player/src/plugins/solution/fragments/contracts.ts",
+        "packages/player/src/plugins/solution/vod/**",
+        "packages/player/src/plugins/solution/strategy/pluginBaseLoadStrategy.ts",
+        "packages/player/src/plugins/solution/strategy/pluginVodBaseLoadStrategy.ts",
+        "packages/player/src/plugins/solution/strategy/pluginHlsLoadStrategy.ts",
+        "packages/player/src/plugins/solution/strategy/pluginBasePlayStrategy.ts",
+        "docs/design/solution-design.md"
+      ],
+      "failurePolicyId": "failure:h5player-phase6-default",
+      "commitPolicyId": "commit:h5player-phase6-default",
+      "admissionPolicyId": "admission:h5player-phase6-default",
+      "decisionPolicyIds": []
+    }
+  ],
+  "linearOrder": ["test", "impl"],
+  "nextNodeById": {
+    "test": "impl",
+    "impl": null
+  },
+  "collaborationByRequester": {
+    "impl": {
+      "requesterNodeId": "impl",
+      "collaboratorNodeId": "test",
+      "maxRounds": 1,
+      "onLimit": "fail"
+    }
+  }
+}

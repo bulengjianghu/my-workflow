@@ -2,7 +2,7 @@ import type {
   CommitProposal,
   GateResult,
 } from '@my-workflow/contracts';
-import { gateResultSchema } from '@my-workflow/contracts';
+import { legacyGateResultSchema } from '@my-workflow/contracts';
 
 interface WorkspaceChange {
   readonly kind: string;
@@ -138,7 +138,7 @@ export async function executeGate(
     effectId: command.effectId,
     useValidationWorktree: command.commit !== command.currentHead,
   });
-  const result = gateResultSchema.parse(rawResult);
+  const result = legacyGateResultSchema.parse(rawResult);
   if (
     result.gateId !== command.gate.id
     || result.effectId !== command.effectId

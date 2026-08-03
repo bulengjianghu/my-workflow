@@ -6,6 +6,11 @@ interface MutableWorkflowRun {
     nextNodeById: Record<string, string | null>;
     collaborationByRequester: Record<string, MutableRecord>;
     failurePolicyByNode?: Record<string, MutableRecord>;
+    gateIdsByNode?: Record<string, string[]>;
+    requiredGateIds?: string[];
+    optionalGateIds?: string[];
+    optionalGateFailurePolicy?: string;
+    gateFailurePolicyByGate?: Record<string, MutableRecord>;
   };
   state: MutableRecord & {
     status: string;
@@ -29,6 +34,7 @@ interface MutableWorkflowRun {
     roleReviewByFrame: Record<string, MutableRecord>;
     admissionByFrame: Record<string, MutableRecord>;
     collaborationDeliveryByFrame: Record<string, MutableRecord>;
+    gateCompletionFacts?: MutableRecord[] | Record<string, MutableRecord>;
   };
 }
 
@@ -151,6 +157,17 @@ export function assertWorkflowInvariants(input: unknown): void {
     fail('MULTIPLE_COLLABORATION_FRAMES', 'only one collaboration frame may be active');
   }
   ensureUniqueHistory(run);
+  for (const activation of run.activations) {
+    if (
+      typeof activation.startHead !== 'string'
+      || !/^[0-9a-f]{40}$/u.test(activation.startHead)
+    ) {
+      fail(
+        'ACTIVATION_MISSING_START_HEAD',
+        'every activation requires a full frozen start HEAD',
+      );
+    }
+  }
   if (
     run.state.pendingEffect !== null
     && !pendingEffectKinds.has(String(run.state.pendingEffect.kind))
@@ -244,7 +261,12 @@ export type SchedulingDecision =
   | { readonly type: 'start_attempt'; readonly activationId: string }
   | { readonly type: 'restore'; readonly activationId: string }
   | { readonly type: 'request_delivery'; readonly activationId: string }
-  | { readonly type: 'request_gate'; readonly activationId: string }
+  | {
+      readonly type: 'request_gate';
+      readonly activationId: string;
+      readonly gateId?: string;
+      readonly deliveryCommit?: string;
+    }
   | { readonly type: 'request_collaboration_check'; readonly frameId: string }
   | {
       readonly type: 'request_checkpoint';
@@ -256,6 +278,73 @@ export type SchedulingDecision =
   | { readonly type: 'return_to_current'; readonly frameId: string }
   | { readonly type: 'advance'; readonly from: string; readonly to: string }
   | { readonly type: 'finalize' };
+
+function gateCompletions(run: MutableWorkflowRun): MutableRecord[] {
+  const facts = run.records.gateCompletionFacts;
+  return Array.isArray(facts)
+    ? facts
+    : Object.values(facts ?? {});
+}
+
+function exactGateDecision(
+  run: MutableWorkflowRun,
+  activationId: string,
+  deliveryCommit: string,
+): SchedulingDecision | null {
+  const activation = run.activations.find(({ id }) => id === activationId);
+  const gateIdsByNode = run.revision.gateIdsByNode;
+  if (activation === undefined) return null;
+  const frozenNode = Array.isArray(run.revision.nodes)
+    ? run.revision.nodes
+        .map((value) => value as MutableRecord)
+        .find(({ id }) => id === activation.nodeId)
+    : undefined;
+  const nodeGateIds = Array.isArray(frozenNode?.gateIds)
+    ? frozenNode.gateIds.map(String)
+    : undefined;
+  const gateIds = gateIdsByNode !== undefined
+    ? gateIdsByNode[String(activation.nodeId)] ?? []
+    : nodeGateIds ?? [
+      ...(run.revision.requiredGateIds ?? []),
+      ...(run.revision.optionalGateIds ?? []),
+    ];
+  if (
+    gateIdsByNode === undefined
+    && nodeGateIds === undefined
+    && run.revision.requiredGateIds === undefined
+  ) {
+    return null;
+  }
+  const optional = new Set(run.revision.optionalGateIds ?? []);
+  const facts = gateCompletions(run);
+  for (const gateId of gateIds) {
+    const fact = facts.find((candidate) =>
+      candidate.activationId === activationId
+      && candidate.gateId === gateId
+      && candidate.deliveryCommit === deliveryCommit);
+    if (fact === undefined) {
+      return { type: 'request_gate', activationId, gateId, deliveryCommit };
+    }
+    const recordedResult = fact.result ?? fact.status ?? 'passed';
+    if (recordedResult !== 'passed') {
+      const onFailure = String(
+        run.revision.gateFailurePolicyByGate?.[gateId]?.onFailure
+        ?? (
+          optional.has(gateId)
+            ? run.revision.optionalGateFailurePolicy === 'ignore'
+              ? 'continue'
+              : 'fail'
+            : 'fail'
+        ),
+      );
+      if (onFailure === 'continue' && optional.has(gateId)) continue;
+      return onFailure === 'wait_for_user'
+        ? { type: 'wait_for_user' }
+        : { type: 'finish', status: 'Failed' };
+    }
+  }
+  return { type: 'finish', status: '__gates_complete__' };
+}
 
 export function nextSchedulingDecision(input: unknown): SchedulingDecision {
   const run = mutableRun(input);
@@ -319,14 +408,27 @@ export function nextSchedulingDecision(input: unknown): SchedulingDecision {
     }
     const collaborationDelivery =
       run.records.collaborationDeliveryByFrame[frameId];
-    if (collaborationDelivery?.requiredGatesPassed === true) {
-      return { type: 'return_to_current', frameId };
-    }
     if (collaborationDelivery !== undefined) {
-      return {
-        type: 'request_gate',
-        activationId: String(collaborationDelivery.activationId),
-      };
+      const deliveredActivationId = String(collaborationDelivery.activationId);
+      const exact = exactGateDecision(
+        run,
+        deliveredActivationId,
+        String(collaborationDelivery.commit),
+      );
+      if (exact !== null && !(exact.type === 'finish'
+        && exact.status === '__gates_complete__')) {
+        return exact;
+      }
+      if (
+        exact === null
+        && collaborationDelivery.requiredGatesPassed !== true
+      ) {
+        return {
+          type: 'request_gate',
+          activationId: deliveredActivationId,
+        };
+      }
+      return { type: 'return_to_current', frameId };
     }
     if (!run.records.hardCheckPassedFrameIds.includes(frameId)) {
       return { type: 'request_collaboration_check', frameId };
@@ -367,10 +469,19 @@ export function nextSchedulingDecision(input: unknown): SchedulingDecision {
 
   const outcome = run.records.outcomeByActivation[activationId];
   if (outcome?.type === 'completed') {
-    if (run.records.deliveryByActivation[activationId] === undefined) {
+    const delivery = run.records.deliveryByActivation[activationId];
+    if (delivery === undefined) {
       return { type: 'request_delivery', activationId };
     }
-    if (!run.records.requiredGatePassedActivationIds.includes(activationId)) {
+    const exact = exactGateDecision(run, activationId, String(delivery.commit));
+    if (exact !== null && !(exact.type === 'finish'
+      && exact.status === '__gates_complete__')) {
+      return exact;
+    }
+    if (
+      exact === null
+      && !run.records.requiredGatePassedActivationIds.includes(activationId)
+    ) {
       return { type: 'request_gate', activationId };
     }
     const successor = run.revision.nextNodeById[run.state.currentNodeId];
@@ -449,10 +560,26 @@ export function applyWorkflowEvent<T>(input: T, eventInput: unknown): T {
       const failedAttempt = run.attempts.some(
         (attempt) => attempt.activationId === activationId && attempt.status === 'failed',
       );
+      const delivery = run.records.deliveryByActivation[String(activationId)];
+      const exactGate = delivery === undefined
+        ? null
+        : exactGateDecision(
+            run,
+            String(activationId),
+            String(delivery.commit),
+          );
+      const exactGatesComplete = exactGate?.type === 'finish'
+        && exactGate.status === '__gates_complete__';
       const barrierPending = (
         outcome?.type !== 'completed'
-        || run.records.deliveryByActivation[String(activationId)] === undefined
-        || !run.records.requiredGatePassedActivationIds.includes(String(activationId))
+        || delivery === undefined
+        || (
+          exactGate === null
+            ? !run.records.requiredGatePassedActivationIds.includes(
+                String(activationId),
+              )
+            : !exactGatesComplete
+        )
       ) || (
         failedAttempt
         && !run.records.restoredActivationIds.includes(String(activationId))
@@ -460,11 +587,21 @@ export function applyWorkflowEvent<T>(input: T, eventInput: unknown): T {
       if (barrierPending) {
         fail('ADVANCE_BARRIER_PENDING', 'delivery, gate, or restore is incomplete');
       }
+      const deliveryCommit = run.records.deliveryByActivation[
+        String(activationId)
+      ]?.commit;
+      if (event.startHead !== undefined && event.startHead !== deliveryCommit) {
+        fail(
+          'ACTIVATION_START_HEAD_MISMATCH',
+          'flow-next activation must start from the predecessor delivery',
+        );
+      }
       addActivationAndAttempt(run, {
         id: event.activationId,
         nodeId: event.to,
         role: 'mainline',
         cause: 'flow_next',
+        startHead: deliveryCommit,
       }, String(event.attemptId));
       run.state.currentNodeId = event.to;
       break;
@@ -582,12 +719,20 @@ export function applyWorkflowEvent<T>(input: T, eventInput: unknown): T {
           'collaboration admission prerequisites are incomplete',
         );
       }
+      const checkpointCommit = run.records.checkpointByFrame[frameId]?.commit;
+      if (event.startHead !== undefined && event.startHead !== checkpointCommit) {
+        fail(
+          'ACTIVATION_START_HEAD_MISMATCH',
+          'collaborator activation must start from the collaboration checkpoint',
+        );
+      }
       addActivationAndAttempt(run, {
         id: event.activationId,
         nodeId: frame.collaboratorNodeId,
         role: 'collaborator',
         cause: 'collaboration_target',
         collaborationFrameId: frame.id,
+        startHead: checkpointCommit,
       }, String(event.attemptId));
       break;
     }
@@ -610,12 +755,21 @@ export function applyWorkflowEvent<T>(input: T, eventInput: unknown): T {
           'collaboration delivery and required gates are incomplete',
         );
       }
+      const returnHead = delivery?.commit
+        ?? run.records.checkpointByFrame[frameId]?.commit;
+      if (event.startHead !== undefined && event.startHead !== returnHead) {
+        fail(
+          'ACTIVATION_START_HEAD_MISMATCH',
+          'collaboration return must start from its delivery boundary',
+        );
+      }
       addActivationAndAttempt(run, {
         id: event.activationId,
         nodeId: run.state.currentNodeId,
         role: 'mainline',
         cause: 'collaboration_return',
         collaborationFrameId: frame.id,
+        startHead: returnHead,
       }, String(event.attemptId));
       run.state.activeCollaborationFrame = null;
       break;
@@ -647,6 +801,22 @@ export function applyWorkflowEvent<T>(input: T, eventInput: unknown): T {
         };
         if (expectedEffectByDecision[decision.type] !== effect.kind) {
           fail('EFFECT_NOT_DECIDED', 'effect does not match the scheduling decision');
+        }
+        if (
+          decision.type === 'request_gate'
+          && (
+            (decision.gateId !== undefined && effect.gateId !== decision.gateId)
+            || (
+              decision.gateId !== undefined
+              && effect.activationId !== decision.activationId
+            )
+            || (
+              decision.deliveryCommit !== undefined
+              && effect.deliveryCommit !== decision.deliveryCommit
+            )
+          )
+        ) {
+          fail('EFFECT_NOT_DECIDED', 'gate effect identity is not the exact decision');
         }
       }
       if (

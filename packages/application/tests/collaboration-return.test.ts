@@ -198,4 +198,44 @@ describe('M2.2 collaboration delivery, gate, and return orchestration', () => {
     );
     expect(secondResult.returnedActivation.collaborationFrameId).toBe('frame-2');
   });
+
+  test('a diff-free collaborator delivery references the current HEAD and never creates an empty commit', async () => {
+    const { calls, dependencies, persisted } = fixture();
+    dependencies.workspace.inspect = async () => {
+      calls.push('inspect-collaborator-diff');
+      return { head: checkpointHead, staged: false, changes: [] };
+    };
+    dependencies.workspace.createCommit = async () => {
+      calls.push('collaboration-delivery');
+      throw new Error('a diff-free collaboration delivery must not create a commit');
+    };
+    dependencies.gateExecution.execute = async (input: Readonly<Record<string, unknown>>) => {
+      calls.push('gate');
+      expect(input).toMatchObject({ commit: checkpointHead });
+      return {
+        schemaVersion: '1' as const,
+        gateId: 'gate:unit',
+        effectId: 'effect-collaboration-gate-1',
+        definitionContentHash,
+        commit: checkpointHead,
+        status: 'passed' as const,
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+        startedAt: '2026-07-24T01:00:00.000Z',
+        finishedAt: '2026-07-24T01:00:01.000Z',
+        evidence: [],
+      };
+    };
+
+    const result = await orchestrateCollaborationReturn(dependencies, command());
+
+    expect(calls).not.toContain('collaboration-delivery');
+    expect(persisted[0]).toEqual(expect.objectContaining({
+      type: 'collaboration_delivery',
+      commit: checkpointHead,
+      changed: false,
+    }));
+    expect(result.collaborationDelivery.commit).toBe(checkpointHead);
+  });
 });

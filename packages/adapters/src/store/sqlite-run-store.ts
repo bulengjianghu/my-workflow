@@ -981,6 +981,14 @@ export class SqliteRunStore {
       readonly generation: number;
     };
   }): Promise<void> {
+    if (
+      typeof Reflect.get(input.session, 'baseIdentityHash') !== 'string'
+      || !/^sha256:[0-9a-f]{64}$/u.test(
+        String(Reflect.get(input.session, 'baseIdentityHash')),
+      )
+    ) {
+      throw new Error('session schema requires a stable baseIdentityHash');
+    }
     const requestJson = canonicalJson(input, '1');
     const transaction = this.#database.transaction(() => {
       const prior = this.#database.prepare(

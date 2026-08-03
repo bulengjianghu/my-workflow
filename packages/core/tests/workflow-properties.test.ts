@@ -34,6 +34,122 @@ const pendingEffectKind = fc.constantFrom(
   'finalize',
 );
 
+// --- S4: gate completion fact arbitraries and fixture (RED, no production changes) ---
+
+const idAlphabet = [...'abcdefghijklmnopqrstuvwxyz0123456789'];
+const idArb = fc
+  .array(fc.constantFrom(...idAlphabet), { minLength: 3, maxLength: 10 })
+  .map((chars) => chars.join(''));
+
+const hexAlphabet = [...'0123456789abcdef'];
+const hexArb = fc
+  .array(fc.constantFrom(...hexAlphabet), { minLength: 40, maxLength: 40 })
+  .map((chars) => chars.join(''));
+
+// 2-5 unique gate IDs; the index suffix guarantees uniqueness without
+// depending on a fast-check "unique array" primitive.
+const gateIdsArb = fc
+  .array(idArb, { minLength: 2, maxLength: 5 })
+  .map((values) => values.map((value, index) => `gate-${index}-${value}`));
+
+const gateSelectionArb = gateIdsArb.chain((gateIds) =>
+  fc.record({
+    gateIds: fc.constant(gateIds),
+    completedMask: fc.array(fc.boolean(), {
+      minLength: gateIds.length,
+      maxLength: gateIds.length,
+    }),
+  }),
+);
+
+const requiredGateIdsArb = fc
+  .array(idArb, { minLength: 2, maxLength: 4 })
+  .map((values) => values.map((value, index) => `required-${index}-${value}`));
+
+const optionalGateIdsArb = fc
+  .array(idArb, { minLength: 1, maxLength: 3 })
+  .map((values) => values.map((value, index) => `optional-${index}-${value}`));
+
+const requiredStateArb = requiredGateIdsArb.chain((requiredGateIds) =>
+  fc.record({
+    requiredGateIds: fc.constant(requiredGateIds),
+    requiredPassed: fc.array(fc.boolean(), {
+      minLength: requiredGateIds.length,
+      maxLength: requiredGateIds.length,
+    }),
+  }),
+);
+
+const optionalStateArb = optionalGateIdsArb.chain((optionalGateIds) =>
+  fc.record({
+    optionalGateIds: fc.constant(optionalGateIds),
+    optionalStates: fc.array(
+      fc.constantFrom('untried' as const, 'passed' as const, 'failed' as const),
+      { minLength: optionalGateIds.length, maxLength: optionalGateIds.length },
+    ),
+  }),
+);
+
+type GateCompletionFact = {
+  readonly activationId: string;
+  readonly gateId: string;
+  readonly deliveryCommit: string;
+  readonly result?: 'passed' | 'failed';
+};
+
+// Builds the smallest legal WorkflowRun (reusing `runningWorkflow`) that has
+// a completed, delivered activation awaiting gate scheduling, then attaches
+// the not-yet-implemented S4 gate fields the properties below assert on.
+// Production still only reads `requiredGatePassedActivationIds`, so these
+// extra fields are inert until S4 lands - which is exactly what keeps the
+// properties below RED.
+type MutableGateSchedulingRun = {
+  activations: Array<{ id: string; [key: string]: unknown }>;
+  attempts: Array<{ activationId: string; [key: string]: unknown }>;
+  state: { activeActivationId: string; [key: string]: unknown };
+  records: {
+    outcomeByActivation: Record<string, unknown>;
+    deliveryByActivation: Record<string, unknown>;
+    gateCompletionFacts: readonly GateCompletionFact[];
+    [key: string]: unknown;
+  };
+  revision: {
+    requiredGateIds: readonly string[];
+    optionalGateIds: readonly string[];
+    optionalGateFailurePolicy: 'block' | 'ignore';
+    [key: string]: unknown;
+  };
+  [key: string]: unknown;
+};
+
+function gateSchedulingFixture(options: {
+  readonly activationId: string;
+  readonly deliveryCommit: string;
+  readonly requiredGateIds: readonly string[];
+  readonly optionalGateIds?: readonly string[];
+  readonly optionalGateFailurePolicy?: 'block' | 'ignore';
+  readonly gateCompletionFacts: readonly GateCompletionFact[];
+}) {
+  const run = runningWorkflow() as unknown as MutableGateSchedulingRun;
+  run.activations[0].id = options.activationId;
+  run.attempts[0].activationId = options.activationId;
+  run.state.activeActivationId = options.activationId;
+  run.records.outcomeByActivation[options.activationId] = {
+    schemaVersion: '1',
+    type: 'completed',
+    output: { summary: 'done', data: {} },
+  };
+  run.records.deliveryByActivation[options.activationId] = {
+    commit: options.deliveryCommit,
+  };
+  run.revision.requiredGateIds = options.requiredGateIds;
+  run.revision.optionalGateIds = options.optionalGateIds ?? [];
+  run.revision.optionalGateFailurePolicy =
+    options.optionalGateFailurePolicy ?? 'block';
+  run.records.gateCompletionFacts = options.gateCompletionFacts;
+  return run;
+}
+
 describe('M0.3 workflow properties', () => {
   test('arbitrary generated event sequences never break accepted-state invariants', () => {
     fc.assert(
@@ -130,6 +246,52 @@ describe('M0.3 workflow properties', () => {
         },
       ),
       { numRuns: 200 },
+    );
+  });
+
+  test('every active mainline or collaborator activation always carries a well-formed startHead', () => {
+    fc.assert(
+      fc.property(
+        fc.array(eventKind, { maxLength: 30 }),
+        fc.array(fc.nat({ max: 1_000_000 }), { minLength: 30, maxLength: 30 }),
+        (kinds, entropy) => {
+          let run = runningWorkflow();
+
+          kinds.forEach((kind, index) => {
+            const suffix = `${index}-${entropy[index]}`;
+            const activeActivationId = run.state.activeActivationId;
+            const event =
+              kind === 'advance'
+                ? {
+                    type: 'advance' as const,
+                    from: run.state.currentNodeId,
+                    to: 'implementation',
+                    activationId: `activation-${suffix}`,
+                    attemptId: `attempt-${suffix}`,
+                    startHead: 'b'.repeat(40),
+                  }
+                : kind === 'retry'
+                  ? {
+                      type: 'retry_started' as const,
+                      activationId: activeActivationId ?? 'missing',
+                      attemptId: `attempt-${suffix}`,
+                    }
+                  : { type: 'observe' as const };
+
+            try {
+              run = applyWorkflowEvent(run, event);
+            } catch {
+              // Invalid generated commands are rejected atomically; prior state remains.
+            }
+
+            for (const activation of run.activations) {
+              if (activation.status !== 'active') continue;
+              expect(activation.startHead).toMatch(/^[0-9a-f]{40}$/u);
+            }
+          });
+        },
+      ),
+      { numRuns: 100 },
     );
   });
 
@@ -493,6 +655,224 @@ describe('M0.3 workflow properties', () => {
           );
         },
       ),
+    );
+  });
+});
+
+describe('S4 gate completion fact properties (RED)', () => {
+  test('nextSchedulingDecision selects the first gate lacking an exact activationId+gateId+deliveryCommit completion', () => {
+    fc.assert(
+      fc.property(
+        idArb,
+        hexArb,
+        gateSelectionArb,
+        (activationId, deliveryCommit, { gateIds, completedMask }) => {
+          const gateCompletionFacts: GateCompletionFact[] = gateIds
+            .filter((_, index) => completedMask[index])
+            .map((gateId) => ({ activationId, gateId, deliveryCommit }));
+
+          const run = gateSchedulingFixture({
+            activationId,
+            deliveryCommit,
+            requiredGateIds: gateIds,
+            gateCompletionFacts,
+          });
+
+          const decision = nextSchedulingDecision(run);
+          const expectedGateId = gateIds.find(
+            (_, index) => !completedMask[index],
+          );
+
+          if (expectedGateId === undefined) {
+            expect(decision.type).not.toBe('request_gate');
+          } else {
+            expect(decision).toMatchObject({
+              type: 'request_gate',
+              activationId,
+              gateId: expectedGateId,
+              deliveryCommit,
+            });
+          }
+        },
+      ),
+      { numRuns: 100 },
+    );
+  });
+
+  test('a completion only satisfies its exact activationId, gateId, and deliveryCommit triple', () => {
+    fc.assert(
+      fc.property(
+        idArb,
+        idArb,
+        hexArb,
+        fc.constantFrom('activationId', 'gateId', 'deliveryCommit'),
+        (activationId, gateId, deliveryCommit, mismatchedDimension) => {
+          const altActivationId = `${activationId}-alt`;
+          const altGateId = `${gateId}-alt`;
+          const altDeliveryCommit = `${
+            deliveryCommit[0] === 'a' ? 'b' : 'a'
+          }${deliveryCommit.slice(1)}`;
+
+          const mismatchedFact: GateCompletionFact = {
+            activationId:
+              mismatchedDimension === 'activationId'
+                ? altActivationId
+                : activationId,
+            gateId: mismatchedDimension === 'gateId' ? altGateId : gateId,
+            deliveryCommit:
+              mismatchedDimension === 'deliveryCommit'
+                ? altDeliveryCommit
+                : deliveryCommit,
+          };
+
+          const run = gateSchedulingFixture({
+            activationId,
+            deliveryCommit,
+            requiredGateIds: [gateId],
+            gateCompletionFacts: [mismatchedFact],
+          });
+
+          expect(nextSchedulingDecision(run)).toMatchObject({
+            type: 'request_gate',
+            activationId,
+            gateId,
+            deliveryCommit,
+          });
+        },
+      ),
+      { numRuns: 100 },
+    );
+  });
+
+  test('gate selection ignores completion list order, unrelated facts, and duplicate completions', () => {
+    fc.assert(
+      fc.property(
+        idArb,
+        hexArb,
+        gateSelectionArb,
+        fc.array(
+          fc.record({
+            activationId: idArb,
+            gateId: idArb,
+            deliveryCommit: hexArb,
+          }),
+          { maxLength: 5 },
+        ),
+        fc.array(fc.integer({ min: 0, max: 2 }), { maxLength: 10 }),
+        (
+          activationId,
+          deliveryCommit,
+          { gateIds, completedMask },
+          noiseFacts,
+          duplicateCounts,
+        ) => {
+          const trueFacts: GateCompletionFact[] = gateIds
+            .filter((_, index) => completedMask[index])
+            .map((gateId) => ({ activationId, gateId, deliveryCommit }));
+
+          const duplicated = trueFacts.flatMap((fact, index) =>
+            Array.from(
+              { length: 1 + (duplicateCounts[index] ?? 0) },
+              () => fact,
+            ),
+          );
+
+          const variantA = [...duplicated, ...noiseFacts];
+          const variantB = [...noiseFacts, ...duplicated].reverse();
+
+          const runA = gateSchedulingFixture({
+            activationId,
+            deliveryCommit,
+            requiredGateIds: gateIds,
+            gateCompletionFacts: variantA,
+          });
+          const runB = gateSchedulingFixture({
+            activationId,
+            deliveryCommit,
+            requiredGateIds: gateIds,
+            gateCompletionFacts: variantB,
+          });
+
+          const decisionA = nextSchedulingDecision(runA);
+          const decisionB = nextSchedulingDecision(runB);
+          expect(decisionA).toEqual(decisionB);
+
+          const expectedGateId = gateIds.find(
+            (_, index) => !completedMask[index],
+          );
+          if (expectedGateId === undefined) {
+            expect(decisionA.type).not.toBe('request_gate');
+          } else {
+            expect(decisionA).toMatchObject({
+              type: 'request_gate',
+              activationId,
+              gateId: expectedGateId,
+              deliveryCommit,
+            });
+          }
+        },
+      ),
+      { numRuns: 100 },
+    );
+  });
+
+  test('advance/finalize is only reachable once every required gate has passed and every optional gate is resolved by the frozen failure policy', () => {
+    fc.assert(
+      fc.property(
+        idArb,
+        hexArb,
+        requiredStateArb,
+        optionalStateArb,
+        fc.constantFrom('block', 'ignore'),
+        (
+          activationId,
+          deliveryCommit,
+          { requiredGateIds, requiredPassed },
+          { optionalGateIds, optionalStates },
+          optionalGateFailurePolicy,
+        ) => {
+          const requiredFacts: GateCompletionFact[] = requiredGateIds.map(
+            (gateId, index) => ({
+              activationId,
+              gateId,
+              deliveryCommit,
+              result: requiredPassed[index] ? 'passed' : 'failed',
+            }),
+          );
+          const optionalFacts: GateCompletionFact[] = optionalGateIds
+            .map((gateId, index) => ({ gateId, state: optionalStates[index] }))
+            .filter(({ state }) => state !== 'untried')
+            .map(({ gateId, state }) => ({
+              activationId,
+              gateId,
+              deliveryCommit,
+              result: state as 'passed' | 'failed',
+            }));
+
+          const run = gateSchedulingFixture({
+            activationId,
+            deliveryCommit,
+            requiredGateIds,
+            optionalGateIds,
+            optionalGateFailurePolicy,
+            gateCompletionFacts: [...requiredFacts, ...optionalFacts],
+          });
+
+          const allRequiredPassed = requiredPassed.every(Boolean);
+          const optionalResolved = optionalStates.every(
+            (state) =>
+              state === 'passed'
+              || (state === 'failed' && optionalGateFailurePolicy === 'ignore'),
+          );
+          const expectedAdvanceAllowed = allRequiredPassed && optionalResolved;
+
+          const decision = nextSchedulingDecision(run);
+          const advanceOrFinalize =
+            decision.type === 'advance' || decision.type === 'finalize';
+          expect(advanceOrFinalize).toBe(expectedAdvanceAllowed);
+        },
+      ),
+      { numRuns: 100 },
     );
   });
 });

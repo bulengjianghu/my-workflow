@@ -149,6 +149,8 @@ function collaborationFacts(): Facts {
         role: 'mainline',
         cause: 'flow_start',
         status: 'inactive',
+        // Sourced from the Run's frozen baseline commit.
+        startHead: commit('0'),
       },
       {
         id: 'activation:impl:1',
@@ -156,6 +158,9 @@ function collaborationFacts(): Facts {
         role: 'mainline',
         cause: 'flow_next',
         status: 'active',
+        // Sourced from the delivering predecessor's own delivery commit
+        // recorded below in deliveryByActivation['activation:test:mainline'].
+        startHead: commit('1'),
       },
     ],
     attempts: [
@@ -382,6 +387,25 @@ describe('M3 orchestration T3 collaboration through the production loop', () => 
         number: 1,
       }));
     }
+    // The fixture already carries frame:1's checkpoint as a fact committed
+    // before this run starts, so runUntilStable only ever needs to newly
+    // schedule the checkpoint for the second round's frame:2 — never a
+    // second effect for frame:1, and never a replay of the pre-existing one.
+    const checkpointCalls = execute.mock.calls.filter(([input]) =>
+      input.effect.kind === 'checkpoint');
+    expect(checkpointCalls).toHaveLength(1);
+    const [[checkpointCall]] = checkpointCalls;
+    const newFrameId = String(checkpointCall.effect.frameId);
+    expect(newFrameId).not.toBe('frame:1');
+    expect(new Set(checkpointCalls.map(([input]) => input.effect.id)).size).toBe(1);
+    const checkpointByFrame = (store.facts.records as {
+      checkpointByFrame: Record<string, unknown>;
+    }).checkpointByFrame;
+    expect(Object.keys(checkpointByFrame)).toHaveLength(2);
+    expect(checkpointByFrame).toMatchObject({
+      'frame:1': { commit: commit('2') },
+      [newFrameId]: { commit: commit('4') },
+    });
   });
 });
 
@@ -403,6 +427,9 @@ function gateFailureFacts(): Facts {
     role: 'mainline',
     cause: 'flow_next',
     status: 'active',
+    // Sourced from the predecessor 'test' node's delivery commit under the
+    // same ['test', 'impl'] linear order this fixture inherits.
+    startHead: commit('1'),
   }];
   facts.attempts = [{
     id: 'attempt:impl:delivery',
@@ -531,6 +558,8 @@ describe('M3 orchestration retry Attempt lifecycle', () => {
       role: 'mainline',
       cause: 'flow_start',
       status: 'active',
+      // Sourced from this fixture's frozen Run baseline.
+      startHead: commit('0'),
     }];
     retry.attempts = [{
       id: 'attempt:impl:1',

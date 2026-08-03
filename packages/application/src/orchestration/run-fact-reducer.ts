@@ -15,6 +15,7 @@ function recordsTemplate(): MutableRecord {
     restoredActivationIds: [],
     deliveryByActivation: {},
     requiredGatePassedActivationIds: [],
+    gateCompletionFacts: [],
     collaborationRequestByFrame: {},
     hardCheckPassedFrameIds: [],
     checkpointByFrame: {},
@@ -26,6 +27,8 @@ function recordsTemplate(): MutableRecord {
     openDecisionPoint: null,
     activeProcess: null,
     cancellationRequested: false,
+    runWorktreeHead: undefined,
+    validationWorktreeHead: undefined,
   };
 }
 
@@ -62,6 +65,28 @@ export function reduceRunFacts(run: StoredRunFacts): ReducedRunView {
   const revision = Object.keys(record(run.revision)).length > 0
     ? structuredClone(record(run.revision))
     : structuredClone(definition);
+  const gateDefinitions = record(snapshot.gateDefinitions);
+  // The scheduler consumes these frozen Gate attributes as revision facts;
+  // snapshots remain the source of truth and no adapter policy is inferred.
+  if (
+    Object.keys(gateDefinitions).length > 0
+    && revision.gateFailurePolicyByGate === undefined
+  ) {
+    revision.gateFailurePolicyByGate = Object.fromEntries(
+      Object.entries(gateDefinitions).map(([gateId, value]) => [
+        gateId,
+        { onFailure: record(value).onFailure },
+      ]),
+    );
+  }
+  if (
+    Object.keys(gateDefinitions).length > 0
+    && revision.optionalGateIds === undefined
+  ) {
+    revision.optionalGateIds = Object.entries(gateDefinitions)
+      .filter(([, value]) => record(value).required === false)
+      .map(([gateId]) => gateId);
+  }
   const activations = Array.isArray(run.activations)
     ? run.activations.map((value) => structuredClone(record(value)))
     : auditHistory(run.audit, 'activation');
@@ -79,6 +104,11 @@ export function reduceRunFacts(run: StoredRunFacts): ReducedRunView {
       ? workflowRecords.requiredGatePassedActivationIds.map(String)
       : [],
   );
+  const gateCompletionFacts = Array.isArray(workflowRecords.gateCompletionFacts)
+    ? workflowRecords.gateCompletionFacts.map((value) =>
+        structuredClone(record(value)))
+    : Object.values(record(workflowRecords.gateCompletionFacts))
+        .map((value) => structuredClone(record(value)));
   const effects = run.effects ?? [];
 
   for (const effect of effects) {
@@ -116,6 +146,7 @@ export function reduceRunFacts(run: StoredRunFacts): ReducedRunView {
             changed: result.changed,
             effectId: result.effectId,
           };
+          workflowRecords.runWorktreeHead = result.commit;
         }
         break;
       case 'collaboration_delivery': {
@@ -131,6 +162,43 @@ export function reduceRunFacts(run: StoredRunFacts): ReducedRunView {
       }
       case 'gate': {
         const gateResult = record(result.gateResult);
+        const gateId = String(
+          result.gateId ?? gateResult.gateId ?? intent.gateId ?? '',
+        );
+        const deliveryCommit = String(
+          result.deliveryCommit
+          ?? result.commit
+          ?? gateResult.commit
+          ?? intent.deliveryCommit
+          ?? intent.commit
+          ?? '',
+        );
+        const gateResultEffectId = String(
+          result.gateResultEffectId
+          ?? gateResult.effectId
+          ?? result.effectId
+          ?? '',
+        );
+        const status = String(gateResult.status ?? result.status ?? 'error');
+        if (
+          activationId.length > 0
+          && gateId.length > 0
+          && deliveryCommit.length > 0
+          && gateResultEffectId.length > 0
+          && !gateCompletionFacts.some((fact) =>
+            fact.activationId === activationId
+            && fact.gateId === gateId
+            && fact.deliveryCommit === deliveryCommit)
+        ) {
+          gateCompletionFacts.push({
+            schemaVersion: '1',
+            activationId,
+            gateId,
+            deliveryCommit,
+            gateResultEffectId,
+            status,
+          });
+        }
         if (activationId.length > 0 && gateResult.status === 'passed') {
           gatePassed.add(activationId);
           for (
@@ -169,6 +237,12 @@ export function reduceRunFacts(run: StoredRunFacts): ReducedRunView {
               ...(Array.isArray(passed) ? passed : []),
               frameId,
             ];
+            const frame = record(record(run.state).activeCollaborationFrame);
+            if (frame.roleReviewPolicyId === undefined) {
+              record(workflowRecords.admissionByFrame)[frameId] = {
+                disposition: 'admit',
+              };
+            }
           }
           if (typeof result.disposition === 'string') {
             record(workflowRecords.admissionByFrame)[frameId] = {
@@ -203,6 +277,7 @@ export function reduceRunFacts(run: StoredRunFacts): ReducedRunView {
   workflowRecords.outcomeByActivation = outcomeByActivation;
   workflowRecords.deliveryByActivation = deliveryByActivation;
   workflowRecords.requiredGatePassedActivationIds = [...gatePassed];
+  workflowRecords.gateCompletionFacts = gateCompletionFacts;
 
   return {
     ...run,

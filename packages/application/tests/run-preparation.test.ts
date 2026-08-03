@@ -113,6 +113,82 @@ function fixture() {
   return { calls, dependencies, sourceRevision };
 }
 
+function fullCapabilities() {
+  return {
+    executable: true,
+    cliVersion: '1.2.3',
+    authenticated: true as const,
+    structuredOutput: true,
+    sessionStart: true,
+    sessionResume: true,
+    readOnlyStart: true,
+    readOnlyResume: true,
+    workspaceWriterStart: true,
+    workspaceWriterResume: true,
+    resumePreservesToolProfile: true,
+    processGroupCancellation: true,
+  };
+}
+
+function codexModelConfig() {
+  return {
+    id: 'model:codex',
+    adapterKind: 'codex' as const,
+    executable: 'codex',
+    model: 'gpt-5.4',
+    timeoutMs: 1_800_000,
+    environmentRefs: ['HTTP_PROXY', 'HTTPS_PROXY'],
+    toolProfile: 'workspace_writer' as const,
+    apiKey: 'sk-should-never-reach-a-snapshot-or-hash',
+    adapterOptions: {
+      kind: 'codex' as const,
+      approvalPolicy: 'never' as const,
+      sandboxMode: 'workspace_write' as const,
+      ignoreUserConfig: true as const,
+      ignoreRepositoryRules: true as const,
+    },
+  };
+}
+
+function executionFixture() {
+  const base = fixture();
+  const probeCalls: unknown[] = [];
+  const catalogCalls: string[] = [];
+  const modelConfigs = new Map<string, ReturnType<typeof codexModelConfig>>([
+    ['model:codex', codexModelConfig()],
+  ]);
+  const executionCatalog = {
+    getModelConfig: async (modelConfigId: string) => {
+      catalogCalls.push(modelConfigId);
+      const found = modelConfigs.get(modelConfigId);
+      return found === undefined ? undefined : structuredClone(found);
+    },
+  };
+  const adapterRegistry = {
+    get: (adapterKind: string) =>
+      adapterKind === 'codex'
+        ? {
+            kind: 'codex' as const,
+            probe: async (config: unknown) => {
+              probeCalls.push(structuredClone(config));
+              return fullCapabilities();
+            },
+          }
+        : undefined,
+  };
+  return {
+    ...base,
+    probeCalls,
+    catalogCalls,
+    modelConfigs,
+    dependencies: {
+      ...base.dependencies,
+      executionCatalog,
+      adapterRegistry,
+    },
+  };
+}
+
 function command() {
   return {
     idempotencyKey: 'prepare-request-1',
@@ -299,5 +375,211 @@ describe('M1.1 run preparation', () => {
     expect(replayed.runId).toBe('run-1');
     expect(calls.workspace).toHaveLength(1);
     expect(calls.persisted).toHaveLength(1);
+  });
+});
+
+describe('S1 execution config catalog and Prepare admission', () => {
+  test('resolves the execution config through the catalog and invokes the matching adapter probe before creating a worktree', async () => {
+    const { calls, dependencies, probeCalls } = executionFixture();
+    const result = await prepareRun(dependencies, command());
+
+    expect(probeCalls).toHaveLength(1);
+    expect(probeCalls[0]).toMatchObject({ executable: 'codex', model: 'gpt-5.4' });
+    expect(calls.workspace).toHaveLength(1);
+    const effectiveConfig = (result.snapshot.executionConfigs as Record<string, Record<string, unknown>>)[
+      'executor:test'
+    ];
+    expect(effectiveConfig).toMatchObject({
+      adapterKind: 'codex',
+      executable: 'codex',
+      model: 'gpt-5.4',
+      toolProfile: 'workspace_writer',
+      detectedCliVersion: '1.2.3',
+    });
+  });
+
+  test.each([
+    ['CLI_NOT_FOUND', { executable: false }],
+    ['VERSION_UNSUPPORTED', { cliVersion: '0.0.1' }],
+    ['AUTH_REQUIRED', { authenticated: false }],
+    ['STRUCTURED_OUTPUT_UNAVAILABLE', { structuredOutput: false }],
+    ['RESUME_UNAVAILABLE', { sessionResume: false }],
+    ['RESUME_UNAVAILABLE', { workspaceWriterResume: false }],
+    ['TOOL_PROFILE_UNAVAILABLE', { workspaceWriterStart: false }],
+    ['TOOL_PROFILE_UNAVAILABLE', { resumePreservesToolProfile: false }],
+  ] as const)(
+    'rejects Prepare with %s before creating a worktree when probe reports an incomplete capability',
+    async (code, capabilityOverride) => {
+      const { calls, dependencies } = executionFixture();
+      dependencies.adapterRegistry.get = (adapterKind: string) =>
+        adapterKind === 'codex'
+          ? {
+              kind: 'codex' as const,
+              probe: async () => ({ ...fullCapabilities(), ...capabilityOverride }),
+            }
+          : undefined;
+
+      await expect(prepareRun(dependencies, command())).rejects.toThrow(
+        new RegExp(code, 'i'),
+      );
+      expect(calls.workspace).toHaveLength(0);
+      expect(calls.persisted).toHaveLength(0);
+    },
+  );
+
+  test('rejects Prepare before creating a worktree when the executor references an unknown model config', async () => {
+    const { calls, dependencies, catalogCalls } = executionFixture();
+    const unknownModel = command();
+    unknownModel.executionConfigs['executor:test'].modelConfigId = 'model:does-not-exist';
+
+    await expect(prepareRun(dependencies, unknownModel)).rejects.toThrow(
+      /unknown|not found|model/i,
+    );
+    expect(calls.workspace).toHaveLength(0);
+    expect(catalogCalls).toContain('model:does-not-exist');
+  });
+
+  test('rejects Prepare before creating a worktree when the executor references an unknown adapter kind', async () => {
+    const { calls, dependencies, modelConfigs } = executionFixture();
+    modelConfigs.set('model:codex', {
+      ...codexModelConfig(),
+      adapterKind: 'unknown_adapter' as never,
+    });
+
+    await expect(prepareRun(dependencies, command())).rejects.toThrow(
+      /unknown|adapter|kind/i,
+    );
+    expect(calls.workspace).toHaveLength(0);
+  });
+
+  test('rejects Prepare before creating a worktree when the model config declares an unknown tool profile', async () => {
+    const { calls, dependencies, modelConfigs } = executionFixture();
+    modelConfigs.set('model:codex', {
+      ...codexModelConfig(),
+      toolProfile: 'unknown_profile' as never,
+    });
+
+    await expect(prepareRun(dependencies, command())).rejects.toThrow(
+      /unknown|tool.?profile/i,
+    );
+    expect(calls.workspace).toHaveLength(0);
+  });
+
+  test('rejects Prepare when the node write scope is not a subset of the resolved execution config write scope', async () => {
+    const { calls, dependencies } = executionFixture();
+    const widened = command();
+    widened.executionConfigs['executor:test'].writeScope = [
+      'packages/**/tests/**',
+      'outside-node-write-scope/**',
+    ];
+
+    await expect(prepareRun(dependencies, widened)).rejects.toThrow(
+      /write.?scope|mismatch/i,
+    );
+    expect(calls.workspace).toHaveLength(0);
+  });
+
+  test('freezes a complete EffectiveExecutionConfig with capabilities and a canonical configHash in the RunSnapshot', async () => {
+    const { dependencies } = executionFixture();
+    const result = await prepareRun(dependencies, command());
+
+    const effectiveConfig = (result.snapshot.executionConfigs as Record<string, Record<string, unknown>>)[
+      'executor:test'
+    ];
+    expect(effectiveConfig).toMatchObject({
+      executorId: 'executor:test',
+      modelConfigId: 'model:codex',
+      adapterKind: 'codex',
+      executable: 'codex',
+      model: 'gpt-5.4',
+      timeoutMs: 1_800_000,
+      environmentRefs: ['HTTP_PROXY', 'HTTPS_PROXY'],
+      toolProfile: 'workspace_writer',
+      capabilities: fullCapabilities(),
+    });
+    expect(typeof effectiveConfig?.configHash).toBe('string');
+    expect(effectiveConfig?.configHash).toMatch(/^sha256:[0-9a-f]{64}$/u);
+    expect(Object.isFrozen(effectiveConfig)).toBe(true);
+    expect(Object.isFrozen(effectiveConfig?.capabilities)).toBe(true);
+  });
+
+  test('is unaffected by mutating the external execution catalog or model config after Prepare returns, even though the catalog and probe were genuinely consulted', async () => {
+    const { dependencies, modelConfigs, catalogCalls, probeCalls } = executionFixture();
+    const result = await prepareRun(dependencies, command());
+    const before = structuredClone(
+      (result.snapshot.executionConfigs as Record<string, Record<string, unknown>>)['executor:test'],
+    );
+
+    // The effective config must come from a real, observed catalog/probe resolution,
+    // not from an implementation that ignores these dependencies and only echoes the command.
+    expect(catalogCalls).toEqual(['model:codex']);
+    expect(probeCalls).toHaveLength(1);
+    expect(before).toMatchObject({
+      adapterKind: 'codex',
+      executable: 'codex',
+      model: 'gpt-5.4',
+      capabilities: fullCapabilities(),
+    });
+
+    modelConfigs.set('model:codex', {
+      ...codexModelConfig(),
+      executable: 'mutated-after-prepare',
+      model: 'mutated-model',
+      timeoutMs: 1,
+    });
+
+    expect(
+      (result.snapshot.executionConfigs as Record<string, Record<string, unknown>>)['executor:test'],
+    ).toEqual(before);
+    expect(catalogCalls).toEqual(['model:codex']);
+    expect(probeCalls).toHaveLength(1);
+  });
+
+  test('never carries credential values into the RunSnapshot, its serialized form, or the config hash input, while still resolving through the real catalog and probe', async () => {
+    const { dependencies, catalogCalls, probeCalls } = executionFixture();
+    const result = await prepareRun(dependencies, command());
+
+    expect(catalogCalls).toEqual(['model:codex']);
+    expect(probeCalls).toHaveLength(1);
+    const effectiveConfig = (result.snapshot.executionConfigs as Record<string, Record<string, unknown>>)[
+      'executor:test'
+    ];
+    expect(effectiveConfig).toMatchObject({ adapterKind: 'codex', executable: 'codex' });
+    expect(effectiveConfig).not.toHaveProperty('apiKey');
+    const serialized = JSON.stringify(result.snapshot);
+    expect(serialized).not.toMatch(/sk-should-never-reach-a-snapshot-or-hash/u);
+  });
+});
+
+describe('S2 Activation startHead sourced from the WorkspacePort baseline', () => {
+  test('sources the first flow_start Activation startHead from the WorkspacePort-created and reconciled baseline commit', async () => {
+    const { calls, dependencies } = fixture();
+    await prepareRun(dependencies, command());
+
+    expect(calls.workspace).toHaveLength(1);
+    const persisted = calls.persisted[0] as {
+      activations: ReadonlyArray<Record<string, unknown>>;
+      workspace: { baselineCommit: string };
+    };
+    expect(persisted.workspace.baselineCommit).toBe(baseline);
+    expect(persisted.activations[0]).toMatchObject({
+      cause: 'flow_start',
+      startHead: baseline,
+    });
+  });
+
+  test('still rejects Prepare when the WorkspacePort-returned baseline commit does not reconcile with the frozen project baseline', async () => {
+    const { calls, dependencies } = fixture();
+    dependencies.workspace.createRunWorkspace = async (request: unknown) => {
+      calls.workspace.push(structuredClone(request));
+      return {
+        branch: 'my-workflow/run-1',
+        worktreeRealpath: '/managed/run-1',
+        baselineCommit: 'f'.repeat(40),
+      };
+    };
+
+    await expect(prepareRun(dependencies, command())).rejects.toThrow(/baseline/i);
+    expect(calls.persisted).toHaveLength(0);
   });
 });

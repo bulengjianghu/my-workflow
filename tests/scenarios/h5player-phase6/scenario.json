@@ -1,0 +1,78 @@
+{
+  "schemaVersion": "1",
+  "scenarioId": "h5player-phase6",
+  "targetRepository": {
+    "environmentVariable": "H5PLAYER_REPOSITORY",
+    "resolution": "Read only from process.env.H5PLAYER_REPOSITORY at run time; this fixture never stores an absolute filesystem path.",
+    "checkoutUsage": "The scenario only reads immutable Git objects (commits/trees/blobs) by SHA from this repository and creates a new managed worktree from `baseline.commit`. It must never stash, reset, clean, or accept the current checkout's uncommitted files or untracked directories."
+  },
+  "baseline": {
+    "commit": "a7eb515ba87098d0cf93ad50ff25375ce23c656b",
+    "note": "Solution 阶段 5 PR-Impl 合入后、阶段 6 PR-Test 准入门禁记录的基线提交，机械确认为不可变提交对象。"
+  },
+  "planSource": {
+    "logicalPath": "docs/plan/solution-pipeline/solution-phase6-strategy-dependency-inversion-execution-plan.md",
+    "baselinePath": "docs/plan/solution-phase6-strategy-dependency-inversion-execution-plan.md",
+    "introducingCommit": "5deb2d64e266513dd5e659a62486c8a6d0d3e442",
+    "introducingCommitParent": "fdabccd77a6865ebf6e51424d36cc5478d8e2242",
+    "logicalPathContentSha256": "07b3ebe35d5a9ade1fcaa1c0f74277951c560b8f7cc244f124b4bd6ae4ac6d98",
+    "baselinePathContentSha256AtBaseline": "50bebc26fac031e1574e6ccf3231fa4159b45a3c8a612bb28d4524dfec687c05",
+    "mechanicalConfirmation": [
+      "`git ls-tree -r <baseline.commit>` contains `baselinePath` and does not contain `logicalPath`.",
+      "`git ls-tree -r <introducingCommitParent>` does not contain `logicalPath`.",
+      "`git ls-tree -r <introducingCommit>` contains `logicalPath`.",
+      "`git merge-base --is-ancestor <baseline.commit> <introducingCommit>` succeeds."
+    ],
+    "contractRevisionBeyondMigration": "The diff from baseline.baselinePath to introducingCommit.logicalPath is not purely a link migration: item 5 of the phase-6 contract freeze (§4.2) is rewritten from a plain 'Mp4/Hls Vod Load fragments provide vod-load' statement to a narrower 'Mp4 Load fragment plus the two Hls Live/Vod Load fragments share one vod-load handle, with the S9 baseline Live Load instance retained after a Vod HLS manifest reveal' statement, and 'Flv Load does not provide vod-load' is added. This revision post-dates the historical counterexample recorded at `historicalTestEvidence.commit`.",
+    "runtimeReadRule": "A real run must fetch this file's content only via the frozen commit (e.g. `git show <introducingCommit>:<logicalPath>`), never from the target repository's current checkout."
+  },
+  "historicalTestEvidence": {
+    "commit": "abec035eaa373c80a8588b0834109b15d5e9745c",
+    "role": "acceptance_oracle_only",
+    "usageRule": "Used only to mechanically freeze the 49-entry RED ledger in `./expected-red.json`. It is never a run start point, never a source of business facts read at run time, and never the baseline for a fresh Run worktree.",
+    "redLedgerRef": "./expected-red.json"
+  },
+  "writeScope": {
+    "test": [
+      "packages/player/tests/unit/**",
+      "packages/player/tests/support/**",
+      "packages/player/tests/fixtures/**",
+      "packages/player/vite.config.ts"
+    ],
+    "impl": [
+      "packages/player/src/plugins/solution/pluginSolution.ts",
+      "packages/player/src/plugins/solution/registry/**",
+      "packages/player/src/plugins/solution/fragments/contracts.ts",
+      "packages/player/src/plugins/solution/vod/**",
+      "packages/player/src/plugins/solution/strategy/pluginBaseLoadStrategy.ts",
+      "packages/player/src/plugins/solution/strategy/pluginVodBaseLoadStrategy.ts",
+      "packages/player/src/plugins/solution/strategy/pluginHlsLoadStrategy.ts",
+      "packages/player/src/plugins/solution/strategy/pluginBasePlayStrategy.ts",
+      "docs/design/solution-design.md"
+    ]
+  },
+  "definitionRef": "./definition.json",
+  "runInputsRef": "./run-inputs.json",
+  "collaboration": {
+    "requesterNodeId": "impl",
+    "collaboratorNodeId": "test",
+    "maxRounds": 1,
+    "onLimit": "fail",
+    "requirement": "The end-to-end run must exercise at least one structured Impl -> historical Test collaboration round; a run that reaches Impl delivery without ever requesting the test node does not satisfy this scenario.",
+    "historicalPrecedent": {
+      "commit": "abec035eaa373c80a8588b0834109b15d5e9745c",
+      "summary": "In the real h5player history, the Impl model raised 5 reproducible counterexamples during T6.3 against strategyFactChannel.spec.ts (cases 14/15/16/20/21/24), all upheld; the Test model revised the spec file without relaxing assertions. This scenario freezes the same shape of collaboration (Impl requests the historical Test node; Test may revise its own test file; assertions are not relaxed) as the acceptance pattern for the frozen collaboration round, without replaying the historical diff verbatim."
+    }
+  },
+  "finalGates": ["yarn test:player", "yarn test:all", "yarn build", "yarn test:smoke"],
+  "smokeConstraints": {
+    "mustNotSkip": ["S3E", "S7"],
+    "reason": "must not SKIP due to empty configuration or an unreachable encrypted stream"
+  },
+  "prohibitedContent": [
+    "credential values",
+    "sessionRef values",
+    "user home directory paths",
+    "the target repository's current-checkout uncommitted or untracked content"
+  ]
+}

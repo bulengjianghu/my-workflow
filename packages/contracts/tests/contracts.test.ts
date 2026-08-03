@@ -14,6 +14,10 @@ import {
   processFactSchema,
   runSnapshotSchema,
 } from '../src/index.js';
+// S4 schemas (gateDefinitionSchema, gateCompletionFactSchema, workspace bootstrap schemas) do not
+// exist yet; a namespace import lets those lookups resolve to `undefined` instead of a hard
+// module-resolution error, so the S4 tests below fail with clear assertion diffs.
+import * as contracts from '../src/index.js';
 
 const digest = `sha256:${'a'.repeat(64)}`;
 const commit = 'b'.repeat(40);
@@ -69,6 +73,43 @@ const definitionRevision = {
   collaborationByRequester: {},
 };
 
+const executionCapabilities = {
+  executable: true,
+  cliVersion: '1.2.3',
+  authenticated: true,
+  structuredOutput: true,
+  sessionStart: true,
+  sessionResume: true,
+  readOnlyStart: true,
+  readOnlyResume: true,
+  workspaceWriterStart: true,
+  workspaceWriterResume: true,
+  resumePreservesToolProfile: true,
+  processGroupCancellation: true,
+};
+
+const codexEffectiveExecutionConfig = {
+  executorId: 'executor:test',
+  modelConfigId: 'model:test',
+  writeScope: ['packages/**/tests/**'],
+  adapterKind: 'codex',
+  executable: 'codex',
+  model: 'gpt-5.4',
+  timeoutMs: 1_800_000,
+  environmentRefs: ['HTTP_PROXY', 'HTTPS_PROXY'],
+  toolProfile: 'workspace_writer',
+  adapterOptions: {
+    kind: 'codex',
+    approvalPolicy: 'never',
+    sandboxMode: 'workspace_write',
+    ignoreUserConfig: true,
+    ignoreRepositoryRules: true,
+  },
+  detectedCliVersion: '1.2.3',
+  capabilities: executionCapabilities,
+  configHash: digest,
+};
+
 const runSnapshot = {
   schemaVersion: '1',
   id: 'run-1',
@@ -83,11 +124,7 @@ const runSnapshot = {
     baselineCommit: commit,
   },
   executionConfigs: {
-    'executor:test': {
-      executorId: 'executor:test',
-      modelConfigId: 'model:test',
-      writeScope: ['packages/**/tests/**'],
-    },
+    'executor:test': codexEffectiveExecutionConfig,
   },
   inputs: { 'input:requirements': 'requirements' },
   context: [artifact],
@@ -757,6 +794,191 @@ describe('M0.1 size limits and illegal combinations', () => {
     }
   });
 
+  test('requires a complete, deeply frozen EffectiveExecutionConfig with capabilities and canonical configHash', () => {
+    const capabilities = {
+      executable: true,
+      cliVersion: '1.2.3',
+      authenticated: true,
+      structuredOutput: true,
+      sessionStart: true,
+      sessionResume: true,
+      readOnlyStart: true,
+      readOnlyResume: true,
+      workspaceWriterStart: true,
+      workspaceWriterResume: true,
+      resumePreservesToolProfile: true,
+      processGroupCancellation: true,
+    };
+    const codexEffectiveConfig = {
+      executorId: 'executor:test',
+      modelConfigId: 'model:codex',
+      writeScope: ['packages/**/tests/**'],
+      adapterKind: 'codex',
+      executable: 'codex',
+      model: 'gpt-5.4',
+      timeoutMs: 1_800_000,
+      environmentRefs: ['HTTP_PROXY', 'HTTPS_PROXY'],
+      toolProfile: 'workspace_writer',
+      adapterOptions: {
+        kind: 'codex',
+        approvalPolicy: 'never',
+        sandboxMode: 'workspace_write',
+        ignoreUserConfig: true,
+        ignoreRepositoryRules: true,
+      },
+      detectedCliVersion: '1.2.3',
+      capabilities,
+      configHash: digest,
+    };
+    const claudeEffectiveConfig = {
+      executorId: 'executor:claude',
+      modelConfigId: 'model:claude',
+      writeScope: ['packages/**/tests/**'],
+      adapterKind: 'claude_code',
+      executable: 'claude',
+      model: 'sonnet',
+      timeoutMs: 1_800_000,
+      environmentRefs: ['HTTP_PROXY'],
+      toolProfile: 'workspace_writer',
+      adapterOptions: {
+        kind: 'claude_code',
+        permissionMode: 'accept_edits',
+        safeMode: true,
+        transport: 'claude_pty',
+      },
+      detectedCliVersion: '2.1.218',
+      capabilities,
+      configHash: digest,
+    };
+    const withEffectiveConfigs = {
+      ...runSnapshot,
+      executionConfigs: {
+        'executor:test': codexEffectiveConfig,
+        'executor:claude': claudeEffectiveConfig,
+      },
+    };
+
+    const parsed = runSnapshotSchema.safeParse(withEffectiveConfigs);
+    expect(parsed.success, JSON.stringify(!parsed.success && parsed.error.issues)).toBe(true);
+
+    for (const missingField of [
+      'adapterKind',
+      'executable',
+      'model',
+      'timeoutMs',
+      'environmentRefs',
+      'toolProfile',
+      'adapterOptions',
+      'detectedCliVersion',
+      'capabilities',
+      'configHash',
+    ] as const) {
+      const incomplete = structuredClone(withEffectiveConfigs);
+      delete (incomplete.executionConfigs['executor:test'] as Record<string, unknown>)[missingField];
+      expect(
+        runSnapshotSchema.safeParse(incomplete).success,
+        `missing ${missingField} must fail`,
+      ).toBe(false);
+    }
+
+    for (const missingCapability of [
+      'authenticated',
+      'structuredOutput',
+      'sessionResume',
+      'workspaceWriterStart',
+      'workspaceWriterResume',
+      'resumePreservesToolProfile',
+    ] as const) {
+      const incomplete = structuredClone(withEffectiveConfigs);
+      delete (incomplete.executionConfigs['executor:test'].capabilities as Record<string, unknown>)[
+        missingCapability
+      ];
+      expect(
+        runSnapshotSchema.safeParse(incomplete).success,
+        `missing capability ${missingCapability} must fail`,
+      ).toBe(false);
+    }
+
+    expect(
+      runSnapshotSchema.safeParse({
+        ...withEffectiveConfigs,
+        executionConfigs: {
+          ...withEffectiveConfigs.executionConfigs,
+          'executor:test': {
+            ...codexEffectiveConfig,
+            unknownField: 'not allowed',
+          },
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      runSnapshotSchema.safeParse({
+        ...withEffectiveConfigs,
+        executionConfigs: {
+          ...withEffectiveConfigs.executionConfigs,
+          'executor:test': {
+            ...codexEffectiveConfig,
+            adapterOptions: { ...claudeEffectiveConfig.adapterOptions },
+          },
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      runSnapshotSchema.safeParse({
+        ...withEffectiveConfigs,
+        executionConfigs: {
+          ...withEffectiveConfigs.executionConfigs,
+          'executor:test': {
+            ...codexEffectiveConfig,
+            adapterKind: 'claude_code',
+          },
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      runSnapshotSchema.safeParse({
+        ...withEffectiveConfigs,
+        executionConfigs: {
+          ...withEffectiveConfigs.executionConfigs,
+          'executor:test': {
+            ...codexEffectiveConfig,
+            adapterOptions: {
+              ...codexEffectiveConfig.adapterOptions,
+              approvalPolicy: 'on_failure',
+            },
+          },
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      runSnapshotSchema.safeParse({
+        ...withEffectiveConfigs,
+        executionConfigs: {
+          ...withEffectiveConfigs.executionConfigs,
+          'executor:claude': {
+            ...claudeEffectiveConfig,
+            adapterOptions: {
+              ...claudeEffectiveConfig.adapterOptions,
+              permissionMode: 'dont_ask',
+            },
+          },
+        },
+      }).success,
+    ).toBe(false);
+
+    const credentialLeak = {
+      ...withEffectiveConfigs,
+      executionConfigs: {
+        ...withEffectiveConfigs.executionConfigs,
+        'executor:test': {
+          ...codexEffectiveConfig,
+          apiKey: 'sk-should-never-be-a-schema-field',
+        },
+      },
+    };
+    expect(runSnapshotSchema.safeParse(credentialLeak).success).toBe(false);
+  });
+
   test('accepts a silent machine-passed GateResult and remains strict', () => {
     const silentPassed = {
       schemaVersion: '1',
@@ -778,5 +1000,343 @@ describe('M0.1 size limits and illegal combinations', () => {
       ...silentPassed,
       unexpected: true,
     }).success).toBe(false);
+  });
+});
+
+type ContractsSafeParseable = { safeParse: (value: unknown) => { success: boolean } };
+
+const safeParseOptional = (
+  schema: ContractsSafeParseable | undefined,
+  value: unknown,
+) => (schema === undefined ? { success: false as const } : schema.safeParse(value));
+
+const startHead = 'c'.repeat(40);
+
+const exitCodeGateDefinition = {
+  schemaVersion: '1',
+  id: 'gate:lint',
+  required: true,
+  executable: 'pnpm',
+  args: ['lint'],
+  timeoutMs: 60_000,
+  onFailure: 'fail',
+  expectation: {
+    type: 'exit_code',
+    acceptedExitCodes: [0],
+  },
+};
+
+const dualBaselineGateDefinition = {
+  schemaVersion: '1',
+  id: 'gate:unit-dual',
+  required: true,
+  executable: 'pnpm',
+  args: ['test:unit'],
+  timeoutMs: 120_000,
+  onFailure: 'wait_for_user',
+  expectation: {
+    type: 'dual_baseline',
+    clean: {
+      outcome: 'red',
+      failingTestIds: ['core rejects invalid state'],
+      allowedSkips: [],
+    },
+    wip: {
+      outcome: 'green',
+      failingTestIds: [],
+      allowedSkips: [{ id: 'flaky:legacy-timer', reason: 'quarantined pending fix' }],
+    },
+    forbiddenSkipIds: ['core rejects invalid state'],
+  },
+};
+
+const exitCodeGateResult = {
+  schemaVersion: '1',
+  gateId: 'gate:lint',
+  effectId: 'effect:gate-lint',
+  activationId: 'activation-1',
+  commit,
+  expectationHash: digest,
+  status: 'passed',
+  observations: [
+    {
+      phase: 'wip',
+      commit,
+      exitCode: 0,
+      signal: null,
+      timedOut: false,
+      actualFailingTestIds: [],
+      actualSkips: [],
+      startedAt: timestamp,
+      finishedAt: timestamp,
+      evidence: [],
+    },
+  ],
+  evidence: [],
+};
+
+const dualBaselineGateResult = {
+  schemaVersion: '1',
+  gateId: 'gate:unit-dual',
+  effectId: 'effect:gate-unit-dual',
+  activationId: 'activation-1',
+  commit,
+  baselineCommit: startHead,
+  expectationHash: digest,
+  status: 'passed',
+  observations: [
+    {
+      phase: 'clean',
+      commit: startHead,
+      exitCode: 1,
+      signal: null,
+      timedOut: false,
+      actualFailingTestIds: ['core rejects invalid state'],
+      actualSkips: [],
+      startedAt: timestamp,
+      finishedAt: timestamp,
+      evidence: [],
+    },
+    {
+      phase: 'wip',
+      commit,
+      exitCode: 0,
+      signal: null,
+      timedOut: false,
+      actualFailingTestIds: [],
+      actualSkips: [],
+      startedAt: timestamp,
+      finishedAt: timestamp,
+      evidence: [],
+    },
+  ],
+  evidence: [],
+};
+
+const gateCompletionFact = {
+  schemaVersion: '1',
+  activationId: 'activation-1',
+  gateId: 'gate:unit-dual',
+  deliveryCommit: commit,
+  gateResultEffectId: 'effect:gate-unit-dual',
+  status: 'passed',
+};
+
+const bootstrapDefinition = {
+  schemaVersion: '1',
+  id: 'bootstrap:pnpm-install',
+  executable: 'pnpm',
+  args: ['install', '--frozen-lockfile'],
+  cwd: '.',
+  timeoutMs: 300_000,
+  environmentRefs: ['NPM_TOKEN'],
+  configHash: digest,
+};
+
+const bootstrapResult = {
+  schemaVersion: '1',
+  effectId: 'effect:bootstrap-1',
+  definitionId: 'bootstrap:pnpm-install',
+  definitionHash: digest,
+  target: 'run_worktree',
+  worktreeRealpathHash: digest,
+  commit,
+  status: 'passed',
+  exitCode: 0,
+  signal: null,
+  timedOut: false,
+  evidence: [],
+};
+
+const runSnapshotWithBootstrap = {
+  ...runSnapshot,
+  bootstrapDefinitions: {
+    'bootstrap:pnpm-install': bootstrapDefinition,
+  },
+  bootstrapDefinitionId: 'bootstrap:pnpm-install',
+};
+
+describe('S4 gate definitions, gate results, gate completion facts, and workspace bootstrap contracts', () => {
+  test('exposes gateDefinitionSchema, gateCompletionFactSchema, and workspace bootstrap schemas', () => {
+    expect(contracts.gateDefinitionSchema).toBeDefined();
+    expect(contracts.gateCompletionFactSchema).toBeDefined();
+    expect(contracts.workspaceBootstrapDefinitionSchema).toBeDefined();
+    expect(contracts.workspaceBootstrapResultSchema).toBeDefined();
+  });
+
+  test('accepts a valid exit_code GateDefinition and rejects a required gate that continues on failure', () => {
+    const schema = contracts.gateDefinitionSchema;
+    expect(safeParseOptional(schema, exitCodeGateDefinition).success).toBe(true);
+    expect(
+      safeParseOptional(schema, { ...exitCodeGateDefinition, onFailure: 'continue' }).success,
+    ).toBe(false);
+    expect(
+      safeParseOptional(schema, {
+        ...exitCodeGateDefinition,
+        required: false,
+        onFailure: 'continue',
+      }).success,
+    ).toBe(true);
+    expect(
+      safeParseOptional(schema, { ...exitCodeGateDefinition, futureField: true }).success,
+    ).toBe(false);
+  });
+
+  test('accepts a valid dual_baseline GateDefinition with clean/wip TestExpectation and forbiddenSkipIds', () => {
+    const schema = contracts.gateDefinitionSchema;
+    expect(safeParseOptional(schema, dualBaselineGateDefinition).success).toBe(true);
+    expect(
+      safeParseOptional(schema, {
+        ...dualBaselineGateDefinition,
+        expectation: {
+          ...dualBaselineGateDefinition.expectation,
+          wip: {
+            ...dualBaselineGateDefinition.expectation.wip,
+            allowedSkips: [{ id: 'flaky:legacy-timer' }],
+          },
+        },
+      }).success,
+    ).toBe(false);
+  });
+
+  test('binds the new GateResult shape to activationId, commit, expectationHash, and ordered observations', () => {
+    expect(gateResultSchema.safeParse(exitCodeGateResult).success).toBe(true);
+    expect(gateResultSchema.safeParse(dualBaselineGateResult).success).toBe(true);
+  });
+
+  test.each([
+    {
+      name: 'dual baseline observations out of clean-then-wip order',
+      value: {
+        ...dualBaselineGateResult,
+        observations: [
+          dualBaselineGateResult.observations[1],
+          dualBaselineGateResult.observations[0],
+        ],
+      },
+    },
+    {
+      name: 'clean observation commit does not match baselineCommit',
+      value: { ...dualBaselineGateResult, baselineCommit: 'd'.repeat(40) },
+    },
+    {
+      name: 'wip observation commit does not match the top-level commit',
+      value: { ...dualBaselineGateResult, commit: 'e'.repeat(40) },
+    },
+    {
+      name: 'baselineCommit present with only a single wip observation',
+      value: { ...exitCodeGateResult, baselineCommit: startHead },
+    },
+    {
+      name: 'two observations present without a baselineCommit',
+      value: Object.fromEntries(
+        Object.entries(dualBaselineGateResult).filter(
+          ([key]) => key !== 'baselineCommit',
+        ),
+      ),
+    },
+    {
+      name: 'passed status with a timed-out observation',
+      value: {
+        ...exitCodeGateResult,
+        observations: [{ ...exitCodeGateResult.observations[0], timedOut: true }],
+      },
+    },
+    {
+      name: 'passed status with a signaled observation',
+      value: {
+        ...exitCodeGateResult,
+        observations: [
+          { ...exitCodeGateResult.observations[0], exitCode: null, signal: 'SIGTERM' },
+        ],
+      },
+    },
+  ])('rejects an inconsistent GateResult: $name', ({ value }) => {
+    expect(gateResultSchema.safeParse(value).success).toBe(false);
+  });
+
+  test('accepts a complete GateCompletionFact and rejects missing fields, short SHAs, and unknown fields', () => {
+    const schema = contracts.gateCompletionFactSchema;
+    expect(safeParseOptional(schema, gateCompletionFact).success).toBe(true);
+
+    for (const field of [
+      'schemaVersion',
+      'activationId',
+      'gateId',
+      'deliveryCommit',
+      'gateResultEffectId',
+      'status',
+    ] as const) {
+      const incomplete = { ...gateCompletionFact } as Record<string, unknown>;
+      delete incomplete[field];
+      expect(
+        safeParseOptional(schema, incomplete).success,
+        `missing ${field} must fail`,
+      ).toBe(false);
+    }
+
+    expect(
+      safeParseOptional(schema, { ...gateCompletionFact, deliveryCommit: 'abc123' }).success,
+    ).toBe(false);
+    expect(
+      safeParseOptional(schema, { ...gateCompletionFact, futureField: true }).success,
+    ).toBe(false);
+  });
+
+  test('accepts a valid WorkspaceBootstrapDefinition and rejects any cwd other than the frozen project root', () => {
+    const schema = contracts.workspaceBootstrapDefinitionSchema;
+    expect(safeParseOptional(schema, bootstrapDefinition).success).toBe(true);
+    expect(
+      safeParseOptional(schema, { ...bootstrapDefinition, cwd: './packages' }).success,
+    ).toBe(false);
+    expect(
+      safeParseOptional(schema, { ...bootstrapDefinition, cwd: '/tmp/project' }).success,
+    ).toBe(false);
+    expect(
+      safeParseOptional(schema, { ...bootstrapDefinition, futureField: true }).success,
+    ).toBe(false);
+  });
+
+  test('accepts a valid WorkspaceBootstrapResult and rejects a passed result that conflicts with process facts', () => {
+    const schema = contracts.workspaceBootstrapResultSchema;
+    expect(safeParseOptional(schema, bootstrapResult).success).toBe(true);
+    expect(
+      safeParseOptional(schema, { ...bootstrapResult, exitCode: null }).success,
+    ).toBe(false);
+    expect(
+      safeParseOptional(schema, { ...bootstrapResult, exitCode: null, signal: 'SIGTERM' }).success,
+    ).toBe(false);
+    expect(
+      safeParseOptional(schema, { ...bootstrapResult, target: 'run_container' }).success,
+    ).toBe(false);
+  });
+
+  test('accepts RunSnapshot bootstrap definitions frozen by ID and rejects unknown references, foreign cwd, and inline credentials', () => {
+    expect(runSnapshotSchema.safeParse(runSnapshotWithBootstrap).success).toBe(true);
+    expect(
+      runSnapshotSchema.safeParse({
+        ...runSnapshotWithBootstrap,
+        bootstrapDefinitionId: 'bootstrap:unknown',
+      }).success,
+    ).toBe(false);
+    expect(
+      runSnapshotSchema.safeParse({
+        ...runSnapshotWithBootstrap,
+        bootstrapDefinitions: {
+          'bootstrap:pnpm-install': { ...bootstrapDefinition, cwd: './packages' },
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      runSnapshotSchema.safeParse({
+        ...runSnapshotWithBootstrap,
+        bootstrapDefinitions: {
+          'bootstrap:pnpm-install': {
+            ...bootstrapDefinition,
+            apiKey: 'sk-should-never-be-a-schema-field',
+          },
+        },
+      }).success,
+    ).toBe(false);
   });
 });

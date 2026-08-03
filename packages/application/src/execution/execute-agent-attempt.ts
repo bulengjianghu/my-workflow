@@ -1,7 +1,10 @@
 import type { NodeOutcome } from '@my-workflow/contracts';
 
 import { normalizeAttemptOutcome } from './outcome-normalization.js';
-import { assemblePrompt } from '../prompt/prompt-assembler.js';
+import {
+  assemblePrompt,
+  selectSessionPrompt,
+} from '../prompt/prompt-assembler.js';
 
 interface ProcessResult {
   readonly type?: 'spawn_failed';
@@ -22,7 +25,8 @@ interface StoredSession {
   readonly runId: string;
   readonly executorId: string;
   readonly generation: number;
-  readonly basePromptHash: string;
+  readonly basePromptHash?: string;
+  readonly baseIdentityHash?: string;
   readonly contextManifestHash: string;
   readonly lastSeenRecordSequence: number;
   readonly lastSeenHead: string;
@@ -44,6 +48,7 @@ interface AttemptCommand {
     | {
         readonly full: PromptInput;
         readonly resumeDelta?: PromptInput;
+        readonly provenAdvanceFromHead?: string;
       };
 }
 
@@ -115,7 +120,10 @@ function isStoredSession(value: unknown): value is StoredSession {
   return typeof Reflect.get(value, 'runId') === 'string'
     && typeof Reflect.get(value, 'executorId') === 'string'
     && typeof Reflect.get(value, 'generation') === 'number'
-    && typeof Reflect.get(value, 'basePromptHash') === 'string'
+    && (
+      typeof Reflect.get(value, 'baseIdentityHash') === 'string'
+      || typeof Reflect.get(value, 'basePromptHash') === 'string'
+    )
     && typeof Reflect.get(value, 'contextManifestHash') === 'string'
     && typeof Reflect.get(value, 'lastSeenRecordSequence') === 'number'
     && typeof Reflect.get(value, 'lastSeenHead') === 'string'
@@ -146,13 +154,24 @@ export async function executeAgentAttempt(
   );
   const session = isStoredSession(stored) ? stored : undefined;
   const canResume = session !== undefined
-    && session.generation === command.generation
     && resumeDelta !== undefined
-    && resumeDelta.mode === 'resume_delta'
-    && resumeDelta.fromRecordSequence === session.lastSeenRecordSequence
-    && session.basePromptHash === full.promptHash
-    && session.contextManifestHash === full.contextManifestHash
-    && session.lastSeenHead === promptPair.full.criticalConstraints.currentHead;
+    && selectSessionPrompt({
+      session,
+      current: {
+        generation: command.generation,
+        basePromptHash: full.promptHash,
+        baseIdentityHash: full.baseIdentityHash,
+        contextManifestHash: full.contextManifestHash,
+        fromRecordSequence: resumeDelta.fromRecordSequence!,
+        head: promptPair.full.criticalConstraints.currentHead,
+        ...(!('provenAdvanceFromHead' in promptPair)
+          || promptPair.provenAdvanceFromHead === undefined
+          ? {}
+          : { provenAdvanceFromHead: promptPair.provenAdvanceFromHead }),
+      },
+      full,
+      resumeDelta,
+    }) === resumeDelta;
   const prompt = canResume ? resumeDelta : full;
   const structuredOutcome = await dependencies.structuredOutcomeChannel?.prepare?.();
   const launchInput = {
@@ -234,6 +253,7 @@ export async function executeAgentAttempt(
         generation: command.generation,
         sessionRef: effectiveSessionRef,
         basePromptHash: full.promptHash,
+        baseIdentityHash: full.baseIdentityHash,
         contextManifestHash: full.contextManifestHash,
         lastSeenRecordSequence: prompt.toRecordSequence,
         lastSeenHead: promptPair.full.criticalConstraints.currentHead,

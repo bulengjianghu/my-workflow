@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 import { describe, expect, test } from 'vitest';
 
-import { prepareRun } from '../../packages/application/src/index.js';
+import { createExecutionCapabilityCatalog, prepareRun } from '../../packages/application/src/index.js';
 import {
   GitWorkspaceAdapter,
   SqliteRunStore,
@@ -214,5 +214,256 @@ describe('M1.1 application/adapter run preparation wiring', () => {
     } finally {
       realRunStore.close();
     }
+  });
+
+  describe('S1 execution catalog, adapter probe, and read-only reference catalog wiring', () => {
+    function fullCapabilities() {
+      return {
+        executable: true,
+        cliVersion: '1.2.3',
+        authenticated: true,
+        structuredOutput: true,
+        sessionStart: true,
+        sessionResume: true,
+        readOnlyStart: true,
+        readOnlyResume: true,
+        workspaceWriterStart: true,
+        workspaceWriterResume: true,
+        resumePreservesToolProfile: true,
+        processGroupCancellation: true,
+      };
+    }
+
+    function buildRealCatalog(overrides: {
+      readonly adapterKind?: string;
+      readonly probeCapabilities?: Record<string, unknown>;
+      readonly gates?: readonly string[];
+    } = {}) {
+      const probeCalls: unknown[] = [];
+      const adapterRegistry = {
+        get: (adapterKind: string) =>
+          adapterKind === 'codex'
+            ? {
+                kind: 'codex' as const,
+                probe: async (config: unknown) => {
+                  probeCalls.push(structuredClone(config));
+                  return overrides.probeCapabilities ?? fullCapabilities();
+                },
+              }
+            : undefined,
+      };
+      const catalog = createExecutionCapabilityCatalog({
+        executors: { 'executor:test': { modelConfigId: 'model:codex' } },
+        modelConfigs: {
+          'model:codex': {
+            id: 'model:codex',
+            adapterKind: overrides.adapterKind ?? 'codex',
+            executable: 'codex',
+            model: 'gpt-5.4',
+            timeoutMs: 1_800_000,
+            environmentRefs: ['HTTP_PROXY'],
+            toolProfile: 'workspace_writer',
+            adapterOptions: {
+              kind: 'codex',
+              approvalPolicy: 'never',
+              sandboxMode: 'workspace_write',
+              ignoreUserConfig: true,
+              ignoreRepositoryRules: true,
+            },
+          },
+        },
+        inputs: ['input:requirements'],
+        gates: overrides.gates ?? ['gate:unit'],
+        failurePolicies: ['failure:default'],
+        commitPolicies: ['commit:default'],
+        admissionPolicies: ['admission:default'],
+        decisionPolicies: ['decision:default'],
+        commands: ['command:known'],
+        adapterRegistry,
+      });
+      return { catalog, probeCalls };
+    }
+
+    function revisionWithNode(overrides: Record<string, unknown> = {}) {
+      return {
+        schemaVersion: '1',
+        id: 'revision-s1',
+        contentHash: digest('d'),
+        createdAt: '2026-07-23T04:05:06.007Z',
+        nodes: [{
+          id: 'test',
+          type: 'agent',
+          executorId: 'executor:test',
+          inputIds: ['input:requirements'],
+          gateIds: ['gate:unit'],
+          writeScope: ['tests/**'],
+          failurePolicyId: 'failure:default',
+          commitPolicyId: 'commit:default',
+          admissionPolicyId: 'admission:default',
+          decisionPolicyIds: ['decision:default'],
+          ...overrides,
+        }],
+        linearOrder: ['test'],
+        nextNodeById: { test: null },
+        collaborationByRequester: {},
+      };
+    }
+
+    async function prepareDependencies(input: {
+      readonly revision: ReturnType<typeof revisionWithNode>;
+      readonly managedRoot: string;
+      readonly repository: string;
+      readonly catalog: ReturnType<typeof buildRealCatalog>['catalog'];
+    }) {
+      const databaseDirectory = await mkdtemp(join(tmpdir(), 's1-prepare-store-'));
+      const runStore = new SqliteRunStore(join(databaseDirectory, 'runs.sqlite'));
+      runStore.initialize();
+      const workspace = new GitWorkspaceAdapter({
+        repository: input.repository,
+        managedRoot: input.managedRoot,
+      });
+      let allocatedRuns = 0;
+      return {
+        runStore,
+        dependencies: {
+          revisionReader: {
+            getById: async () => structuredClone(input.revision),
+            getByHash: async () => structuredClone(input.revision),
+          },
+          referenceValidator: input.catalog.referenceValidator,
+          workspace,
+          runStore,
+          executionCatalog: input.catalog.executionCatalog,
+          adapterRegistry: input.catalog.adapterRegistry,
+          idGenerator: () => `run-s1-${++allocatedRuns}`,
+          clock: () => new Date('2026-07-23T05:06:07.008Z'),
+        },
+      };
+    }
+
+    function commandFor(revision: ReturnType<typeof revisionWithNode>, baseline: string, repository: string) {
+      return {
+        idempotencyKey: `prepare-s1-${revision.id}`,
+        revisionId: revision.id,
+        revisionContentHash: revision.contentHash,
+        project: { id: 'project-s1', rootRealpath: repository, baselineCommit: baseline },
+        executionConfigs: {
+          'executor:test': {
+            executorId: 'executor:test',
+            modelConfigId: 'model:codex',
+            writeScope: ['tests/**'],
+          },
+        },
+        inputs: { 'input:requirements': 'S1 requirements' },
+        context: [],
+        securityPolicyId: 'security:default',
+      };
+    }
+
+    test('wires a real execution capability catalog into Prepare, probing before workspace creation and persisting the resolved effective config', async () => {
+      const repository = await createRepository('s1-prepare-wiring-');
+      const baseline = await head(repository);
+      const managedRoot = await mkdtemp(join(tmpdir(), 's1-prepare-worktrees-'));
+      const { catalog, probeCalls } = buildRealCatalog();
+      const revision = revisionWithNode();
+      const { runStore, dependencies } = await prepareDependencies({
+        revision,
+        managedRoot,
+        repository,
+        catalog,
+      });
+
+      try {
+        const result = await prepareRun(dependencies, commandFor(revision, baseline, repository));
+        expect(probeCalls).toHaveLength(1);
+        expect(probeCalls[0]).toMatchObject({ executable: 'codex', model: 'gpt-5.4' });
+        const persisted = (await runStore.getRun(result.runId))?.snapshot as
+          | Record<string, unknown>
+          | undefined;
+        const effectiveConfig = (persisted?.executionConfigs as Record<string, Record<string, unknown>>)?.[
+          'executor:test'
+        ];
+        expect(effectiveConfig).toMatchObject({
+          adapterKind: 'codex',
+          executable: 'codex',
+          model: 'gpt-5.4',
+          toolProfile: 'workspace_writer',
+          detectedCliVersion: '1.2.3',
+        });
+      } finally {
+        runStore.close();
+      }
+    });
+
+    test('rejects Prepare before creating a worktree when the real catalog probe reports an unavailable capability', async () => {
+      const repository = await createRepository('s1-prepare-unavailable-');
+      const baseline = await head(repository);
+      const managedRoot = await mkdtemp(join(tmpdir(), 's1-prepare-worktrees-unavailable-'));
+      const { catalog } = buildRealCatalog({
+        probeCapabilities: { ...fullCapabilities(), authenticated: false },
+      });
+      const revision = revisionWithNode();
+      const { runStore, dependencies } = await prepareDependencies({
+        revision,
+        managedRoot,
+        repository,
+        catalog,
+      });
+
+      try {
+        await expect(
+          prepareRun(dependencies, commandFor(revision, baseline, repository)),
+        ).rejects.toThrow(/AUTH_REQUIRED/i);
+        expect(await readdir(managedRoot)).toHaveLength(0);
+      } finally {
+        runStore.close();
+      }
+    });
+
+    test('rejects Prepare before creating a worktree when the real catalog has no adapter for the resolved model config adapter kind', async () => {
+      const repository = await createRepository('s1-prepare-unknown-profile-');
+      const baseline = await head(repository);
+      const managedRoot = await mkdtemp(join(tmpdir(), 's1-prepare-worktrees-unknown-'));
+      const { catalog } = buildRealCatalog({ adapterKind: 'unknown_adapter' });
+      const revision = revisionWithNode();
+      const { runStore, dependencies } = await prepareDependencies({
+        revision,
+        managedRoot,
+        repository,
+        catalog,
+      });
+
+      try {
+        await expect(
+          prepareRun(dependencies, commandFor(revision, baseline, repository)),
+        ).rejects.toThrow(/unknown|adapter|kind/i);
+        expect(await readdir(managedRoot)).toHaveLength(0);
+      } finally {
+        runStore.close();
+      }
+    });
+
+    test('rejects Prepare before creating a worktree when a node references a gate unknown to the real read-only capability catalog', async () => {
+      const repository = await createRepository('s1-prepare-unknown-reference-');
+      const baseline = await head(repository);
+      const managedRoot = await mkdtemp(join(tmpdir(), 's1-prepare-worktrees-reference-'));
+      const { catalog } = buildRealCatalog({ gates: ['gate:only-known'] });
+      const revision = revisionWithNode({ gateIds: ['gate:unit'] });
+      const { runStore, dependencies } = await prepareDependencies({
+        revision,
+        managedRoot,
+        repository,
+        catalog,
+      });
+
+      try {
+        await expect(
+          prepareRun(dependencies, commandFor(revision, baseline, repository)),
+        ).rejects.toThrow(/unknown/i);
+        expect(await readdir(managedRoot)).toHaveLength(0);
+      } finally {
+        runStore.close();
+      }
+    });
   });
 });

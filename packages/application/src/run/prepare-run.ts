@@ -3,6 +3,11 @@ import {
   definitionRevisionSchema,
   runSnapshotSchema,
 } from '@my-workflow/contracts';
+import { resolveExecutionConfigs } from '../execution/resolve-execution-config.js';
+import type {
+  AdapterRegistry,
+  ExecutionConfigCatalog,
+} from '../orchestration/ports.js';
 
 type JsonRecord = Readonly<Record<string, unknown>>;
 
@@ -24,6 +29,8 @@ interface PrepareRunDependencies {
       readonly baselineCommit: string;
     }>;
   };
+  readonly executionCatalog?: ExecutionConfigCatalog;
+  readonly adapterRegistry?: AdapterRegistry;
   readonly runStore: {
     claimCommand(input: {
       readonly commandId: string;
@@ -121,6 +128,16 @@ export async function prepareRun(
   if (!validation.valid) {
     throw new Error(validation.message ?? 'external reference validation failed');
   }
+  const executionConfigs =
+    dependencies.executionCatalog === undefined
+    || dependencies.adapterRegistry === undefined
+      ? structuredClone(command.executionConfigs)
+      : await resolveExecutionConfigs({
+          revision,
+          requestedConfigs: command.executionConfigs,
+          executionCatalog: dependencies.executionCatalog,
+          adapterRegistry: dependencies.adapterRegistry,
+        });
 
   const requestHash = canonicalHash(command, '1');
   const claim = await dependencies.runStore.claimCommand({
@@ -162,7 +179,7 @@ export async function prepareRun(
     definitionContentHash: command.revisionContentHash,
     definition: revision,
     project: structuredClone(command.project),
-    executionConfigs: structuredClone(command.executionConfigs),
+    executionConfigs: structuredClone(executionConfigs),
     inputs: structuredClone(command.inputs),
     context: structuredClone(command.context),
     securityPolicyId: command.securityPolicyId,
@@ -211,6 +228,7 @@ export async function prepareRun(
       nodeId: firstNodeId,
       role: 'mainline',
       cause: 'flow_start',
+      startHead: workspace.baselineCommit,
       status: 'active',
     };
     const attempt = {

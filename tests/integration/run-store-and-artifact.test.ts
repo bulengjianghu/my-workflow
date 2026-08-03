@@ -40,7 +40,10 @@ async function sessionStoreFixture(prefix: string) {
     runId: 'run-1',
     executorId: 'executor:test',
     generation: 1,
+    // Legacy field retained only for backward-compatible read assertions;
+    // the required stable session identity is baseIdentityHash below.
     basePromptHash: `sha256:${'a'.repeat(64)}`,
+    baseIdentityHash: `sha256:${'f'.repeat(64)}`,
     contextManifestHash: `sha256:${'b'.repeat(64)}`,
     lastSeenRecordSequence: 7,
     lastSeenHead: '1'.repeat(40),
@@ -302,7 +305,10 @@ describe('M1.1 SQLite RunStore integration', () => {
       runId: 'run-1',
       executorId: 'executor:test',
       generation: 1,
+      // Legacy field retained only for backward-compatible read assertions;
+      // the required stable session identity is baseIdentityHash below.
       basePromptHash: `sha256:${'a'.repeat(64)}`,
+      baseIdentityHash: `sha256:${'f'.repeat(64)}`,
       contextManifestHash: `sha256:${'b'.repeat(64)}`,
       lastSeenRecordSequence: 7,
       lastSeenHead: '1'.repeat(40),
@@ -346,6 +352,52 @@ describe('M1.1 SQLite RunStore integration', () => {
       expectedGeneration: 1,
       session: { ...session, generation: 3 },
     })).rejects.toThrow(/generation|continuous|sequence/i);
+  });
+
+  test('persists and restores baseIdentityHash and lastSeenHead unchanged across a store restart', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'm1-session-base-identity-'));
+    const databasePath = join(directory, 'runs.sqlite');
+    const store = new SqliteRunStore(databasePath);
+    store.initialize();
+    await store.createRun({
+      commandId: 'command:create-base-identity-run',
+      runId: 'run-1',
+      snapshot: { schemaVersion: '1', id: 'snapshot-1' },
+      state: { status: 'Running' },
+      audit: { sequence: 1, type: 'RunPrepared' },
+    });
+    const session = {
+      runId: 'run-1',
+      executorId: 'executor:test',
+      generation: 1,
+      baseIdentityHash: `sha256:${'a'.repeat(64)}`,
+      contextManifestHash: `sha256:${'b'.repeat(64)}`,
+      lastSeenRecordSequence: 7,
+      lastSeenHead: '1'.repeat(40),
+    };
+    await store.saveSession({
+      commandId: 'command:session-base-identity',
+      expectedGeneration: 0,
+      session,
+    });
+    store.close();
+
+    const reopened = new SqliteRunStore(databasePath);
+    openedStores.push(reopened);
+    reopened.initialize();
+    expect(await reopened.getSession('run-1', 'executor:test')).toEqual(session);
+  });
+
+  test('rejects saving a session without a stable baseIdentityHash', async () => {
+    const { session, store } = await sessionStoreFixture('m1-session-missing-base-identity-');
+    const withoutBaseIdentity = structuredClone(session) as
+      Partial<typeof session>;
+    delete withoutBaseIdentity.baseIdentityHash;
+    await expect(store.saveSession({
+      commandId: 'command:session-missing-base-identity',
+      expectedGeneration: 0,
+      session: withoutBaseIdentity,
+    })).rejects.toThrow(/baseIdentityHash|base identity|schema/i);
   });
 
   test('session row requires an owning run through a foreign key', async () => {

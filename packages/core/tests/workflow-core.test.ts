@@ -6,6 +6,7 @@ import {
   nextSchedulingDecision,
 } from '../src/index.js';
 import {
+  TEST_DELIVERY_COMMIT,
   runningWorkflow,
   withCompletedMainline,
 } from './workflow-fixtures.js';
@@ -34,6 +35,8 @@ function collaborationWorkflow(options?: {
     role: 'mainline',
     cause: 'flow_next',
     status: 'active',
+    // Sourced from the delivering predecessor's own delivery commit above.
+    startHead: 'a'.repeat(40),
   });
   run.attempts.push({
     id: 'attempt-implementation-1',
@@ -108,6 +111,165 @@ function thrownWorkflowCode(action: () => unknown) {
     return (error as Error & { code?: string }).code;
   }
 }
+
+describe('S2 Activation startHead provenance', () => {
+  test('rejects a flow_start mainline activation missing a startHead fact', () => {
+    const run = runningWorkflow();
+    expect(run.activations[0]).toHaveProperty('startHead');
+    expect(() => assertWorkflowInvariants(run)).not.toThrow();
+    delete run.activations[0]!.startHead;
+    expect(() => assertWorkflowInvariants(run)).toThrowError(
+      expect.objectContaining({ code: 'ACTIVATION_MISSING_START_HEAD' }),
+    );
+  });
+
+  test('rejects a flow_start mainline activation whose startHead is not a full 40-hex SHA', () => {
+    const run = runningWorkflow();
+    expect(() => assertWorkflowInvariants(run)).not.toThrow();
+    run.activations[0]!.startHead = 'not-a-sha';
+    expect(() => assertWorkflowInvariants(run)).toThrowError(
+      expect.objectContaining({ code: 'ACTIVATION_MISSING_START_HEAD' }),
+    );
+  });
+
+  test('carries the delivering activation commit as startHead for a flow_next advance', () => {
+    const run = withCompletedMainline({ delivery: true, gate: true });
+    const deliveryCommit = run.records.deliveryByActivation['activation-test-1']!.commit;
+    const advanced = applyWorkflowEvent(run, {
+      type: 'advance',
+      from: 'test',
+      to: 'implementation',
+      activationId: 'activation-implementation-1',
+      attemptId: 'attempt-implementation-1',
+      startHead: deliveryCommit,
+    });
+    expect(advanced.activations.at(-1)).toMatchObject({
+      cause: 'flow_next',
+      startHead: deliveryCommit,
+    });
+  });
+
+  test('rejects a flow_next advance whose startHead does not match the delivering commit', () => {
+    const run = withCompletedMainline({ delivery: true, gate: true });
+    expect(() =>
+      applyWorkflowEvent(run, {
+        type: 'advance',
+        from: 'test',
+        to: 'implementation',
+        activationId: 'activation-implementation-1',
+        attemptId: 'attempt-implementation-1',
+        startHead: 'f'.repeat(40),
+      }),
+    ).toThrowError(
+      expect.objectContaining({ code: 'ACTIVATION_START_HEAD_MISMATCH' }),
+    );
+  });
+
+  test('carries the collaboration checkpoint commit as startHead for a collaboration_target activation', () => {
+    const run = collaborationWorkflow({ admit: true });
+    const checkpointCommit = run.records.checkpointByFrame['frame-1']!.commit;
+    const activated = applyWorkflowEvent(run, {
+      type: 'collaborator_activated',
+      frameId: 'frame-1',
+      activationId: 'activation-test-collaboration-1',
+      attemptId: 'attempt-test-collaboration-1',
+      startHead: checkpointCommit,
+    });
+    expect(activated.activations.at(-1)).toMatchObject({
+      cause: 'collaboration_target',
+      startHead: checkpointCommit,
+    });
+  });
+
+  test('rejects a collaboration_target activation whose startHead is not the checkpoint commit', () => {
+    const run = collaborationWorkflow({ admit: true });
+    expect(() =>
+      applyWorkflowEvent(run, {
+        type: 'collaborator_activated',
+        frameId: 'frame-1',
+        activationId: 'activation-test-collaboration-1',
+        attemptId: 'attempt-test-collaboration-1',
+        startHead: 'f'.repeat(40),
+      }),
+    ).toThrowError(
+      expect.objectContaining({ code: 'ACTIVATION_START_HEAD_MISMATCH' }),
+    );
+  });
+
+  test('carries the gated collaboration delivery commit as startHead for a collaboration_return activation', () => {
+    const run = completedCollaboratorWorkflow();
+    run.records.collaborationDeliveryByFrame['frame-1'] = {
+      activationId: 'activation-test-collaboration-1',
+      commit: 'c'.repeat(40),
+      requiredGatesPassed: true,
+    };
+    const returned = applyWorkflowEvent(run, {
+      type: 'returned_to_current',
+      frameId: 'frame-1',
+      activationId: 'activation-implementation-return-1',
+      attemptId: 'attempt-implementation-return-1',
+      startHead: 'c'.repeat(40),
+    });
+    expect(returned.activations.at(-1)).toMatchObject({
+      cause: 'collaboration_return',
+      startHead: 'c'.repeat(40),
+    });
+  });
+
+  test('rejects a collaboration_return activation whose startHead is not the gated delivery commit', () => {
+    const run = completedCollaboratorWorkflow();
+    run.records.collaborationDeliveryByFrame['frame-1'] = {
+      activationId: 'activation-test-collaboration-1',
+      commit: 'c'.repeat(40),
+      requiredGatesPassed: true,
+    };
+    expect(() =>
+      applyWorkflowEvent(run, {
+        type: 'returned_to_current',
+        frameId: 'frame-1',
+        activationId: 'activation-implementation-return-1',
+        attemptId: 'attempt-implementation-return-1',
+        startHead: 'd'.repeat(40),
+      }),
+    ).toThrowError(
+      expect.objectContaining({ code: 'ACTIVATION_START_HEAD_MISMATCH' }),
+    );
+  });
+
+  test('carries the checkpoint commit as startHead for a collaboration_return activation reached via return_to_requester without a collaborator delivery', () => {
+    const run = collaborationWorkflow();
+    run.records.admissionByFrame['frame-1'] = { disposition: 'return_to_requester' };
+    const checkpointCommit = run.records.checkpointByFrame['frame-1']!.commit;
+    const returned = applyWorkflowEvent(run, {
+      type: 'returned_to_current',
+      frameId: 'frame-1',
+      activationId: 'activation-implementation-return-1',
+      attemptId: 'attempt-implementation-return-1',
+      startHead: checkpointCommit,
+    });
+    expect(returned.activations.at(-1)).toMatchObject({
+      cause: 'collaboration_return',
+      startHead: checkpointCommit,
+    });
+  });
+
+  test('retry reuses the owning Activation startHead rather than accepting a new one', () => {
+    const run = runningWorkflow();
+    run.revision.failurePolicyByNode = {
+      test: { maxAttempts: 2, retryApproval: 'human', onExhausted: 'fail' },
+    };
+    run.attempts[0]!.status = 'failed';
+    run.records.retryApprovedActivationIds.push('activation-test-1');
+    run.records.restoredActivationIds.push('activation-test-1');
+    const next = applyWorkflowEvent(run, {
+      type: 'retry_started',
+      activationId: 'activation-test-1',
+      attemptId: 'attempt-test-2',
+      startHead: 'f'.repeat(40),
+    });
+    expect(next.activations[0]).toMatchObject({ startHead: 'a'.repeat(40) });
+  });
+});
 
 describe('M0.3 unique next scheduling decision', () => {
   test.each([
@@ -327,6 +489,17 @@ describe('M0.3 unique next scheduling decision', () => {
     expect(() => nextSchedulingDecision(run)).toThrowError(
       expect.objectContaining({ code: 'INVALID_WORKFLOW_STATE' }),
     );
+  });
+
+  test('reports the exact gate identity when a frozen required gate has no completion fact', () => {
+    const run = withCompletedMainline({ delivery: true });
+    run.revision.requiredGateIds = ['review'];
+    expect(nextSchedulingDecision(run)).toEqual({
+      type: 'request_gate',
+      activationId: 'activation-test-1',
+      gateId: 'review',
+      deliveryCommit: TEST_DELIVERY_COMMIT,
+    });
   });
 
   test('rejects a collaboration outcome that has no active frame', () => {
@@ -1019,6 +1192,36 @@ describe('M0.3 state transitions and invariant barriers', () => {
     });
   });
 
+  test('returns the exact gate decision for a collaboration delivery pending a required gate', () => {
+    const run = completedCollaboratorWorkflow();
+    run.revision.requiredGateIds = ['review'];
+    run.records.collaborationDeliveryByFrame['frame-1'] = {
+      activationId: 'activation-test-collaboration-1',
+      commit: 'c'.repeat(40),
+      requiredGatesPassed: true,
+    };
+    expect(nextSchedulingDecision(run)).toEqual({
+      type: 'request_gate',
+      activationId: 'activation-test-collaboration-1',
+      gateId: 'review',
+      deliveryCommit: 'c'.repeat(40),
+    });
+  });
+
+  test('blocks advance until the exact gate decision for the delivery completes', () => {
+    const run = withCompletedMainline({ delivery: true, gate: true });
+    run.revision.requiredGateIds = ['review'];
+    expect(() =>
+      applyWorkflowEvent(run, {
+        type: 'advance',
+        from: 'test',
+        to: 'implementation',
+        activationId: 'activation-implementation-1',
+        attemptId: 'attempt-implementation-1',
+      }),
+    ).toThrowError(expect.objectContaining({ code: 'ADVANCE_BARRIER_PENDING' }));
+  });
+
   test('rejects a running workflow with no outcome or other legal decision', () => {
     expect(() => nextSchedulingDecision(runningWorkflow())).toThrowError(
       expect.objectContaining({ code: 'INVALID_WORKFLOW_STATE' }),
@@ -1538,4 +1741,486 @@ describe('M0.3 state transitions and invariant barriers', () => {
       ).toThrowError(expect.objectContaining({ code: 'EFFECT_NOT_DECIDED' }));
     },
   );
+});
+
+function withGateSchedule(options?: {
+  readonly current?: 'test' | 'implementation';
+}) {
+  const current = options?.current ?? 'test';
+  const run = withCompletedMainline({ delivery: true, current });
+  run.revision.gateIdsByNode = {
+    test: ['gate:A', 'gate:B', 'gate:optional'],
+    implementation: ['gate:A', 'gate:B', 'gate:optional'],
+  };
+  run.revision.optionalGateIds = ['gate:optional'];
+  run.revision.gateFailurePolicyByGate = {
+    'gate:A': { onFailure: 'fail' },
+    'gate:B': { onFailure: 'fail' },
+    'gate:optional': { onFailure: 'continue' },
+  };
+  run.records.gateCompletionFacts = [];
+  return run;
+}
+
+describe('S4 Gate identity, ordering, and freeze scheduling', () => {
+  test('requests gate:A first, then gate:B once gate:A has passed for the current delivery commit', () => {
+    const run = withGateSchedule();
+    const activationId = 'activation-test-1';
+    const deliveryCommit = run.records.deliveryByActivation[activationId]!.commit;
+    expect(nextSchedulingDecision(run)).toEqual({
+      type: 'request_gate',
+      activationId,
+      gateId: 'gate:A',
+      deliveryCommit,
+    });
+    run.records.gateCompletionFacts.push({
+      activationId,
+      gateId: 'gate:A',
+      deliveryCommit,
+      result: 'passed',
+    });
+    expect(nextSchedulingDecision(run)).toEqual({
+      type: 'request_gate',
+      activationId,
+      gateId: 'gate:B',
+      deliveryCommit,
+    });
+  });
+
+  test('does not let another activation\'s gate completion satisfy this activation\'s required gate', () => {
+    const run = withGateSchedule();
+    const activationId = 'activation-test-1';
+    const deliveryCommit = run.records.deliveryByActivation[activationId]!.commit;
+    run.records.gateCompletionFacts.push({
+      activationId: 'activation-other',
+      gateId: 'gate:A',
+      deliveryCommit,
+      result: 'passed',
+    });
+    expect(nextSchedulingDecision(run)).toEqual({
+      type: 'request_gate',
+      activationId,
+      gateId: 'gate:A',
+      deliveryCommit,
+    });
+  });
+
+  test('does not let a required gate completion recorded against a stale delivery commit satisfy the current commit', () => {
+    const run = withGateSchedule();
+    const activationId = 'activation-test-1';
+    const staleCommit = run.records.deliveryByActivation[activationId]!.commit;
+    run.records.gateCompletionFacts.push({
+      activationId,
+      gateId: 'gate:A',
+      deliveryCommit: staleCommit,
+      result: 'passed',
+    });
+    run.records.requiredGatePassedActivationIds.push(activationId);
+    const newCommit = 'e'.repeat(40);
+    run.records.deliveryByActivation[activationId] = { commit: newCommit };
+    expect(nextSchedulingDecision(run)).toEqual({
+      type: 'request_gate',
+      activationId,
+      gateId: 'gate:A',
+      deliveryCommit: newCommit,
+    });
+  });
+
+  test('requests the optional gate after both required gates pass and requires its own completion fact', () => {
+    const run = withGateSchedule();
+    const activationId = 'activation-test-1';
+    const deliveryCommit = run.records.deliveryByActivation[activationId]!.commit;
+    run.records.gateCompletionFacts.push(
+      { activationId, gateId: 'gate:A', deliveryCommit, result: 'passed' },
+      { activationId, gateId: 'gate:B', deliveryCommit, result: 'passed' },
+    );
+    expect(nextSchedulingDecision(run)).toEqual({
+      type: 'request_gate',
+      activationId,
+      gateId: 'gate:optional',
+      deliveryCommit,
+    });
+  });
+
+  test('advances via flow_next once both required gates and the optional gate have passed for the current delivery commit', () => {
+    const run = withGateSchedule();
+    const activationId = 'activation-test-1';
+    const deliveryCommit = run.records.deliveryByActivation[activationId]!.commit;
+    run.records.gateCompletionFacts.push(
+      { activationId, gateId: 'gate:A', deliveryCommit, result: 'passed' },
+      { activationId, gateId: 'gate:B', deliveryCommit, result: 'passed' },
+      { activationId, gateId: 'gate:optional', deliveryCommit, result: 'passed' },
+    );
+    expect(nextSchedulingDecision(run)).toEqual({
+      type: 'advance',
+      from: 'test',
+      to: 'implementation',
+    });
+  });
+
+  test('finalizes once both required gates and the optional gate have passed for the current delivery commit at the last node', () => {
+    const run = withGateSchedule({ current: 'implementation' });
+    const activationId = 'activation-implementation-1';
+    const deliveryCommit = run.records.deliveryByActivation[activationId]!.commit;
+    run.records.gateCompletionFacts.push(
+      { activationId, gateId: 'gate:A', deliveryCommit, result: 'passed' },
+      { activationId, gateId: 'gate:B', deliveryCommit, result: 'passed' },
+      { activationId, gateId: 'gate:optional', deliveryCommit, result: 'passed' },
+    );
+    expect(nextSchedulingDecision(run)).toEqual({ type: 'finalize' });
+  });
+
+  test('freezes to Failed when a required gate fails under a fail failure policy', () => {
+    const run = withGateSchedule();
+    const activationId = 'activation-test-1';
+    const deliveryCommit = run.records.deliveryByActivation[activationId]!.commit;
+    run.records.gateCompletionFacts.push({
+      activationId,
+      gateId: 'gate:A',
+      deliveryCommit,
+      result: 'failed',
+    });
+    expect(nextSchedulingDecision(run)).toEqual({
+      type: 'finish',
+      status: 'Failed',
+    });
+  });
+
+  test('freezes to wait_for_user when a required gate fails under a wait_for_user failure policy', () => {
+    const run = withGateSchedule();
+    run.revision.gateFailurePolicyByGate['gate:A'] = { onFailure: 'wait_for_user' };
+    const activationId = 'activation-test-1';
+    const deliveryCommit = run.records.deliveryByActivation[activationId]!.commit;
+    run.records.gateCompletionFacts.push({
+      activationId,
+      gateId: 'gate:A',
+      deliveryCommit,
+      result: 'failed',
+    });
+    expect(nextSchedulingDecision(run)).toEqual({ type: 'wait_for_user' });
+  });
+
+  test('advances past an optional gate that failed under a continue failure policy once both required gates have passed', () => {
+    const run = withGateSchedule();
+    const activationId = 'activation-test-1';
+    const deliveryCommit = run.records.deliveryByActivation[activationId]!.commit;
+    run.records.gateCompletionFacts.push(
+      { activationId, gateId: 'gate:A', deliveryCommit, result: 'passed' },
+      { activationId, gateId: 'gate:B', deliveryCommit, result: 'passed' },
+      { activationId, gateId: 'gate:optional', deliveryCommit, result: 'failed' },
+    );
+    expect(nextSchedulingDecision(run)).toEqual({
+      type: 'advance',
+      from: 'test',
+      to: 'implementation',
+    });
+  });
+
+  test('freezes to Failed when the optional gate fails under a fail failure policy even after both required gates pass', () => {
+    const run = withGateSchedule();
+    run.revision.gateFailurePolicyByGate['gate:optional'] = { onFailure: 'fail' };
+    const activationId = 'activation-test-1';
+    const deliveryCommit = run.records.deliveryByActivation[activationId]!.commit;
+    run.records.gateCompletionFacts.push(
+      { activationId, gateId: 'gate:A', deliveryCommit, result: 'passed' },
+      { activationId, gateId: 'gate:B', deliveryCommit, result: 'passed' },
+      { activationId, gateId: 'gate:optional', deliveryCommit, result: 'failed' },
+    );
+    expect(nextSchedulingDecision(run)).toEqual({
+      type: 'finish',
+      status: 'Failed',
+    });
+  });
+
+  test('freezes to wait_for_user when the optional gate fails under a wait_for_user failure policy even after both required gates pass', () => {
+    const run = withGateSchedule();
+    run.revision.gateFailurePolicyByGate['gate:optional'] = { onFailure: 'wait_for_user' };
+    const activationId = 'activation-test-1';
+    const deliveryCommit = run.records.deliveryByActivation[activationId]!.commit;
+    run.records.gateCompletionFacts.push(
+      { activationId, gateId: 'gate:A', deliveryCommit, result: 'passed' },
+      { activationId, gateId: 'gate:B', deliveryCommit, result: 'passed' },
+      { activationId, gateId: 'gate:optional', deliveryCommit, result: 'failed' },
+    );
+    expect(nextSchedulingDecision(run)).toEqual({ type: 'wait_for_user' });
+  });
+
+  test('requests each collaboration delivery gate in order and does not trust a stale requiredGatesPassed boolean alone', () => {
+    const run = completedCollaboratorWorkflow();
+    run.revision.gateIdsByNode = { test: ['gate:A', 'gate:B'], implementation: [] };
+    run.revision.optionalGateIds = [];
+    run.records.gateCompletionFacts = [];
+    const collaboratorActivationId = 'activation-test-collaboration-1';
+    const deliveryCommit = 'c'.repeat(40);
+    run.records.collaborationDeliveryByFrame['frame-1'] = {
+      activationId: collaboratorActivationId,
+      commit: deliveryCommit,
+      requiredGatesPassed: true,
+    };
+    expect(nextSchedulingDecision(run)).toEqual({
+      type: 'request_gate',
+      activationId: collaboratorActivationId,
+      gateId: 'gate:A',
+      deliveryCommit,
+    });
+    run.records.gateCompletionFacts.push({
+      activationId: collaboratorActivationId,
+      gateId: 'gate:A',
+      deliveryCommit,
+      result: 'passed',
+    });
+    expect(nextSchedulingDecision(run)).toEqual({
+      type: 'request_gate',
+      activationId: collaboratorActivationId,
+      gateId: 'gate:B',
+      deliveryCommit,
+    });
+  });
+
+  test('uses revision.nodes[].gateIds when gateIdsByNode is absent', () => {
+    const run = withCompletedMainline({ delivery: true });
+    run.revision.nodes = [
+      { id: 'test', gateIds: ['gate:A'] },
+      { id: 'implementation', gateIds: ['gate:A'] },
+    ];
+    run.records.gateCompletionFacts = [];
+    const activationId = 'activation-test-1';
+    const deliveryCommit = run.records.deliveryByActivation[activationId]!.commit;
+    expect(nextSchedulingDecision(run)).toEqual({
+      type: 'request_gate',
+      activationId,
+      gateId: 'gate:A',
+      deliveryCommit,
+    });
+  });
+
+  test('falls back to requiredGateIds/optionalGateIds when the current node is missing from revision.nodes', () => {
+    const run = withCompletedMainline({ delivery: true });
+    run.revision.nodes = [{ id: 'implementation', gateIds: ['gate:X'] }];
+    run.revision.requiredGateIds = ['gate:R'];
+    run.revision.optionalGateIds = ['gate:optional'];
+    run.records.gateCompletionFacts = [];
+    const activationId = 'activation-test-1';
+    const deliveryCommit = run.records.deliveryByActivation[activationId]!.commit;
+    expect(nextSchedulingDecision(run)).toEqual({
+      type: 'request_gate',
+      activationId,
+      gateId: 'gate:R',
+      deliveryCommit,
+    });
+  });
+
+  test('uses requiredGateIds/optionalGateIds directly when neither gateIdsByNode nor revision.nodes is configured', () => {
+    const run = withCompletedMainline({ delivery: true });
+    run.revision.requiredGateIds = ['gate:R'];
+    run.revision.optionalGateIds = ['gate:optional'];
+    run.records.gateCompletionFacts = [];
+    const activationId = 'activation-test-1';
+    const deliveryCommit = run.records.deliveryByActivation[activationId]!.commit;
+    expect(nextSchedulingDecision(run)).toEqual({
+      type: 'request_gate',
+      activationId,
+      gateId: 'gate:R',
+      deliveryCommit,
+    });
+  });
+
+  test('treats a node missing from gateIdsByNode as having no gates', () => {
+    const run = withCompletedMainline({ delivery: true, gate: true });
+    run.revision.gateIdsByNode = { implementation: ['gate:A'] };
+    run.records.gateCompletionFacts = [];
+    expect(nextSchedulingDecision(run)).toEqual({
+      type: 'advance',
+      from: 'test',
+      to: 'implementation',
+    });
+  });
+
+  test('reads gate completion facts from a record-keyed ledger, not just an array', () => {
+    const run = withGateSchedule();
+    const activationId = 'activation-test-1';
+    const deliveryCommit = run.records.deliveryByActivation[activationId]!.commit;
+    run.records.gateCompletionFacts = {
+      'fact-1': { activationId, gateId: 'gate:A', deliveryCommit, result: 'passed' },
+    };
+    expect(nextSchedulingDecision(run)).toEqual({
+      type: 'request_gate',
+      activationId,
+      gateId: 'gate:B',
+      deliveryCommit,
+    });
+  });
+
+  test('accepts a completion fact whose result is recorded under status instead of result', () => {
+    const run = withGateSchedule();
+    const activationId = 'activation-test-1';
+    const deliveryCommit = run.records.deliveryByActivation[activationId]!.commit;
+    run.records.gateCompletionFacts.push({
+      activationId,
+      gateId: 'gate:A',
+      deliveryCommit,
+      status: 'passed',
+    });
+    expect(nextSchedulingDecision(run)).toEqual({
+      type: 'request_gate',
+      activationId,
+      gateId: 'gate:B',
+      deliveryCommit,
+    });
+  });
+
+  test('treats a completion fact with neither result nor status as passed by default', () => {
+    const run = withGateSchedule();
+    const activationId = 'activation-test-1';
+    const deliveryCommit = run.records.deliveryByActivation[activationId]!.commit;
+    run.records.gateCompletionFacts.push({
+      activationId,
+      gateId: 'gate:A',
+      deliveryCommit,
+    });
+    expect(nextSchedulingDecision(run)).toEqual({
+      type: 'request_gate',
+      activationId,
+      gateId: 'gate:B',
+      deliveryCommit,
+    });
+  });
+
+  test('freezes to Failed when a required gate fails and has no explicit failure policy', () => {
+    const run = withGateSchedule();
+    delete run.revision.gateFailurePolicyByGate['gate:A'];
+    const activationId = 'activation-test-1';
+    const deliveryCommit = run.records.deliveryByActivation[activationId]!.commit;
+    run.records.gateCompletionFacts.push({
+      activationId,
+      gateId: 'gate:A',
+      deliveryCommit,
+      result: 'failed',
+    });
+    expect(nextSchedulingDecision(run)).toEqual({
+      type: 'finish',
+      status: 'Failed',
+    });
+  });
+
+  test('advances past a failed optional gate with no explicit per-gate policy when optionalGateFailurePolicy is ignore', () => {
+    const run = withGateSchedule();
+    delete run.revision.gateFailurePolicyByGate['gate:optional'];
+    run.revision.optionalGateFailurePolicy = 'ignore';
+    const activationId = 'activation-test-1';
+    const deliveryCommit = run.records.deliveryByActivation[activationId]!.commit;
+    run.records.gateCompletionFacts.push(
+      { activationId, gateId: 'gate:A', deliveryCommit, result: 'passed' },
+      { activationId, gateId: 'gate:B', deliveryCommit, result: 'passed' },
+      { activationId, gateId: 'gate:optional', deliveryCommit, result: 'failed' },
+    );
+    expect(nextSchedulingDecision(run)).toEqual({
+      type: 'advance',
+      from: 'test',
+      to: 'implementation',
+    });
+  });
+
+  test('freezes to Failed for a failed optional gate with no explicit per-gate policy and no optionalGateFailurePolicy set', () => {
+    const run = withGateSchedule();
+    delete run.revision.gateFailurePolicyByGate['gate:optional'];
+    const activationId = 'activation-test-1';
+    const deliveryCommit = run.records.deliveryByActivation[activationId]!.commit;
+    run.records.gateCompletionFacts.push(
+      { activationId, gateId: 'gate:A', deliveryCommit, result: 'passed' },
+      { activationId, gateId: 'gate:B', deliveryCommit, result: 'passed' },
+      { activationId, gateId: 'gate:optional', deliveryCommit, result: 'failed' },
+    );
+    expect(nextSchedulingDecision(run)).toEqual({
+      type: 'finish',
+      status: 'Failed',
+    });
+  });
+
+  test('fail-closed: an unreachable delivered activation id yields a bare request_gate instead of trusting requiredGatesPassed', () => {
+    const run = completedCollaboratorWorkflow();
+    run.revision.gateIdsByNode = { test: ['gate:A'], implementation: [] };
+    run.records.gateCompletionFacts = [];
+    run.records.collaborationDeliveryByFrame['frame-1'] = {
+      activationId: 'activation-ghost-not-in-history',
+      commit: 'c'.repeat(40),
+      requiredGatesPassed: false,
+    };
+    expect(nextSchedulingDecision(run)).toEqual({
+      type: 'request_gate',
+      activationId: 'activation-ghost-not-in-history',
+    });
+  });
+
+  test.each([
+    ['gate id', { gateId: 'gate:B' }],
+    ['activation', { activationId: 'activation-other' }],
+    ['delivery commit', { deliveryCommit: 'e'.repeat(40) }],
+  ])(
+    'rejects an effect_started gate whose %s does not match the exact next gate decision',
+    (_name, override) => {
+      const run = withGateSchedule();
+      const activationId = 'activation-test-1';
+      const deliveryCommit = run.records.deliveryByActivation[activationId]!.commit;
+      const effect = {
+        schemaVersion: '1',
+        id: 'effect-gate',
+        kind: 'gate',
+        activationId,
+        gateId: 'gate:A',
+        deliveryCommit,
+        intentHash: `sha256:${'a'.repeat(64)}`,
+        createdAtSequence: 1,
+        ...override,
+      };
+      expect(() =>
+        applyWorkflowEvent(run, { type: 'effect_started', effect }),
+      ).toThrowError(expect.objectContaining({ code: 'EFFECT_NOT_DECIDED' }));
+    },
+  );
+
+  test('freezes to Failed for a collaboration delivery whose exact gate decision fails under a fail policy', () => {
+    const run = completedCollaboratorWorkflow();
+    run.revision.gateIdsByNode = { test: ['gate:A'], implementation: [] };
+    run.revision.gateFailurePolicyByGate = { 'gate:A': { onFailure: 'fail' } };
+    run.records.gateCompletionFacts = [];
+    const collaboratorActivationId = 'activation-test-collaboration-1';
+    const deliveryCommit = 'c'.repeat(40);
+    run.records.collaborationDeliveryByFrame['frame-1'] = {
+      activationId: collaboratorActivationId,
+      commit: deliveryCommit,
+      requiredGatesPassed: true,
+    };
+    run.records.gateCompletionFacts.push({
+      activationId: collaboratorActivationId,
+      gateId: 'gate:A',
+      deliveryCommit,
+      result: 'failed',
+    });
+    expect(nextSchedulingDecision(run)).toEqual({
+      type: 'finish',
+      status: 'Failed',
+    });
+  });
+
+  test('rejects advance with ADVANCE_BARRIER_PENDING when the exact gate decision for the delivery has failed', () => {
+    const run = withGateSchedule();
+    const activationId = 'activation-test-1';
+    const deliveryCommit = run.records.deliveryByActivation[activationId]!.commit;
+    run.records.gateCompletionFacts.push({
+      activationId,
+      gateId: 'gate:A',
+      deliveryCommit,
+      result: 'failed',
+    });
+    expect(() =>
+      applyWorkflowEvent(run, {
+        type: 'advance',
+        from: 'test',
+        to: 'implementation',
+        activationId: 'activation-implementation-1',
+        attemptId: 'attempt-implementation-1',
+      }),
+    ).toThrowError(expect.objectContaining({ code: 'ADVANCE_BARRIER_PENDING' }));
+  });
 });

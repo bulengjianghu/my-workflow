@@ -89,6 +89,92 @@ describe('M4.2-M4.3 visible Desktop page', () => {
     expect(markup).toMatch(/<(?:button|form)\b/u);
   });
 
+  test('renders the shared eight-section prompt preview with section source, mode, current HEAD, promptHash/configHash, and never a credential value or sessionRef', async () => {
+    const { DesktopApp } = await loadDesktopView();
+    const markup = renderToStaticMarkup(createElement(
+      DesktopApp as never,
+      {
+        api: {
+          prepareRun: vi.fn(),
+          previewPrompt: vi.fn(),
+          startRun: vi.fn(),
+          cancelRun: vi.fn(),
+          submitHumanDecision: vi.fn(),
+          getRunDetail: vi.fn(),
+          exportRunMarkdown: vi.fn(),
+        },
+        editor: { nodes: [], fieldErrors: {} },
+        promptPreview: {
+          mode: 'resume_delta',
+          currentHead: '7'.repeat(40),
+          promptHash: `sha256:${'c'.repeat(64)}`,
+          configHash: `sha256:${'d'.repeat(64)}`,
+          sections: [
+            { name: 'executor', source: 'frozen_catalog', text: 'ROLE=mainline [redacted]' },
+            { name: 'node', source: 'frozen_revision', text: 'CURRENT_TASK=implementation' },
+            { name: 'runInput', source: 'run_snapshot', text: '[redacted input payload]' },
+            { name: 'context', source: 'run_snapshot', text: '[redacted context payload]' },
+            { name: 'predecessorOutput', source: 'derived_fact', text: '[redacted]' },
+            { name: 'collaborationInput', source: 'derived_fact', text: '[redacted]' },
+            { name: 'workspace', source: 'live_workspace', text: 'HEAD=[dynamic]' },
+            { name: 'resultProtocol', source: 'frozen_catalog', text: 'RESULT_PROTOCOL=NodeOutcome v1' },
+          ],
+          sessionRef: 'session:should-never-render',
+          apiKey: 'sk-should-never-render',
+        },
+      },
+    ));
+    const text = visibleText(markup);
+
+    expect(text).toMatch(/resume_delta/u);
+    expect(text).toMatch(new RegExp('7'.repeat(40), 'u'));
+    expect(text).toMatch(new RegExp(`sha256:${'c'.repeat(64)}`, 'u'));
+    expect(text).toMatch(new RegExp(`sha256:${'d'.repeat(64)}`, 'u'));
+    for (const source of [
+      'frozen_catalog',
+      'frozen_revision',
+      'run_snapshot',
+      'derived_fact',
+      'live_workspace',
+    ]) {
+      expect(text).toMatch(new RegExp(source, 'u'));
+    }
+    expect(text).not.toMatch(/session:should-never-render/u);
+    expect(text).not.toMatch(/sk-should-never-render/u);
+  });
+
+  test('marks a frozen revision as immutable with no edit-in-place control, exposing only new-revision and prepare-run actions', async () => {
+    const { DesktopApp } = await loadDesktopView();
+    const markup = renderToStaticMarkup(createElement(
+      DesktopApp as never,
+      {
+        api: {
+          prepareRun: vi.fn(),
+          previewPrompt: vi.fn(),
+          startRun: vi.fn(),
+          cancelRun: vi.fn(),
+          submitHumanDecision: vi.fn(),
+          getRunDetail: vi.fn(),
+          exportRunMarkdown: vi.fn(),
+        },
+        editor: {
+          nodes: [{ id: 'test', type: 'agent', executorId: 'executor:test' }],
+          fieldErrors: {},
+          revision: {
+            id: 'revision:m4:2',
+            contentHash: `sha256:${'a'.repeat(64)}`,
+            createdAt: '2026-07-24T03:04:05.006Z',
+          },
+        },
+      },
+    ));
+    const text = visibleText(markup);
+
+    expect(text).toMatch(/immutable/i);
+    expect(markup).not.toMatch(/edit revision/iu);
+    expect(markup).not.toMatch(/aria-label="Edit revision"/iu);
+  });
+
   test('renders RunDetail source labels, stable trace links, Gate/Git evidence, and Markdown export entry', async () => {
     const { DesktopApp } = await loadDesktopView();
     const markup = renderToStaticMarkup(createElement(

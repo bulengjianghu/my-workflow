@@ -29,9 +29,9 @@ const fixedArgumentPrefix = [
   '--input-format',
   'text',
   '--tools',
-  '',
+  'Read,Write,Edit',
   '--permission-mode',
-  'dontAsk',
+  'acceptEdits',
   '--safe-mode',
   '--model',
   'sonnet',
@@ -61,6 +61,11 @@ describe('M2.3 Claude Code CLI adapter', () => {
       structuredOutput: true,
       sessionStart: true,
       sessionResume: true,
+      readOnlyStart: true,
+      readOnlyResume: true,
+      workspaceWriterStart: true,
+      workspaceWriterResume: true,
+      resumePreservesToolProfile: true,
       processGroupCancellation: true,
     });
     expect(commands).toEqual([['--version'], ['auth', 'status']]);

@@ -102,4 +102,49 @@ describe('M4.4 real Electron E2E driver contract', () => {
       },
     });
   }, 190_000);
+
+  test('drives prompt preview through the named prompt:preview IPC channel and exposes the shared eight-section preview without bypassing Utility, credential values, or sessionRef', async () => {
+    const { runRealElectronScenario } = await loadDriver();
+    const fixtureCompositionPath = resolve(
+      'tests/desktop-e2e/_fixtures/m4-local-utility-composition.mjs',
+    );
+    const evidence = await runRealElectronScenario({
+      fixtureCompositionPath,
+      scenario: {
+        steps: [
+          {
+            action: 'createRevision',
+            definition: {
+              nodes: [{ id: 'test', type: 'agent' }],
+              linearOrder: ['test'],
+            },
+          },
+          { action: 'prepareRun' },
+          { action: 'startRun' },
+          { action: 'previewPrompt' },
+        ],
+      },
+    });
+
+    expect(evidence).toMatchObject({
+      realElectron: true,
+      ipc: {
+        usedNamedChannelsOnly: true,
+        senderValidated: true,
+      },
+      results: {
+        promptPreview: {
+          visible: true,
+          usedIpcChannel: 'prompt:preview',
+          sectionsVisible: true,
+          modeVisible: true,
+          currentHeadVisible: true,
+          promptHashVisible: true,
+          configHashVisible: true,
+          credentialLeaked: false,
+          sessionRefLeaked: false,
+        },
+      },
+    });
+  }, 190_000);
 });

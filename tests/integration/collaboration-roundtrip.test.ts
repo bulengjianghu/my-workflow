@@ -14,7 +14,9 @@ import {
   SqliteRunStore,
 } from '../../packages/adapters/src/index.js';
 import {
+  deliverWorkspaceBoundary,
   orchestrateCollaborationAdmission,
+  orchestrateCollaborationHardCheck,
   orchestrateCollaborationReturn,
 } from '../../packages/application/src/index.js';
 import { createRepository, head } from './_helpers/git.js';
@@ -88,13 +90,26 @@ describe('M2 collaboration persistence roundtrip', () => {
       );
       const frameId = `frame-${round}`;
       const requesterActivationId = `activation-implementation-${round}`;
-      const admission = await orchestrateCollaborationAdmission({
+      const issue = {
+        schemaVersion: '1' as const,
+        classification: 'test_fixture_defect' as const,
+        reproduction: { failingIds: [`fixture-${round}`] },
+        expected: 'the historical test fixture matches the approved behavior',
+        actual: `the requester found stale fixture behavior in round ${round}`,
+        evidence: [],
+        workspace: {
+          startHead: requesterStartHead,
+          currentHead: requesterStartHead,
+        },
+        requestedAction: `repair the fixture for round ${round}`,
+      };
+
+      const hardCheck = await orchestrateCollaborationHardCheck({
         workspace,
       }, {
         frameId,
         requester: {
           nodeId: 'implementation',
-          activationId: requesterActivationId,
           role: 'mainline',
         },
         currentNodeId: 'implementation',
@@ -107,19 +122,20 @@ describe('M2 collaboration persistence roundtrip', () => {
         requestedTargetNodeId: 'test',
         completedMainlineNodeIds: ['test'],
         nextRound: round,
-        issue: {
-          schemaVersion: '1',
-          classification: 'test_fixture_defect',
-          reproduction: { failingIds: [`fixture-${round}`] },
-          expected: 'the historical test fixture matches the approved behavior',
-          actual: `the requester found stale fixture behavior in round ${round}`,
-          evidence: [],
-          workspace: {
-            startHead: requesterStartHead,
-            currentHead: requesterStartHead,
-          },
-          requestedAction: `repair the fixture for round ${round}`,
-        },
+        issue,
+        startHead: requesterStartHead,
+        writeScope: ['tracked.txt'],
+      });
+      expect(hardCheck).toEqual({
+        schemaVersion: '1',
+        frameId,
+        hardCheck: 'passed',
+      });
+
+      // The scheduler owns checkpoint creation as an independent boundary
+      // effect; Admission below never receives a workspace dependency.
+      const checkpoint = await deliverWorkspaceBoundary({ workspace }, {
+        kind: 'checkpoint',
         startHead: requesterStartHead,
         writeScope: ['tracked.txt'],
         ownership: {
@@ -128,7 +144,19 @@ describe('M2 collaboration persistence roundtrip', () => {
           effectId: `effect:checkpoint:${round}`,
         },
       });
-      const checkpointCommit = await head(created.worktreeRealpath);
+      const checkpointCommit = checkpoint.commit;
+      expect(await head(created.worktreeRealpath)).toBe(checkpointCommit);
+
+      const admissionDependencies = {};
+      const admission = await orchestrateCollaborationAdmission(admissionDependencies, {
+        frameId,
+        hardCheck,
+        checkpointCommit,
+        requesterNodeId: 'implementation',
+        collaboratorNodeId: 'test',
+        issue,
+      });
+      expect(Reflect.has(admissionDependencies, 'workspace')).toBe(false);
       await persist({
         type: 'collaboration_admission',
         frameId,
@@ -196,6 +224,9 @@ describe('M2 collaboration persistence roundtrip', () => {
         collaborationFrameId: frameId,
       });
       expect(returned.returnedActivation.id).not.toBe(requesterActivationId);
+      expect(returned.returnedActivation).toMatchObject({
+        startHead: returned.collaborationDelivery.commit,
+      });
     }
 
     const persisted = await store.getRun('run-m2');

@@ -1,5 +1,8 @@
 import { execFile } from 'node:child_process';
 import { spawn } from 'node:child_process';
+import { constants } from 'node:fs';
+import { access } from 'node:fs/promises';
+import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
 import { StringDecoder } from 'node:string_decoder';
 import { spawn as spawnPty, type IPty } from 'node-pty';
@@ -13,6 +16,7 @@ interface LaunchSpec {
   readonly cwd: string;
   readonly env: Readonly<Record<string, string>>;
   readonly stdin: string;
+  readonly stdinTransport?: 'pipe' | 'ignore';
   readonly transport: 'pipe' | 'claude_pty';
   readonly timeoutMs: number;
 }
@@ -22,6 +26,7 @@ const CLAUDE_PTY_WRAPPER_SOURCE = String.raw`
   import process from 'node:process';
   const executable = process.argv[1];
   const encodedArguments = process.argv[2];
+  const encodedStdin = process.argv[3];
   if (executable === undefined || encodedArguments === undefined) {
     throw new Error('Claude executable and JSON arguments are required');
   }
@@ -37,7 +42,15 @@ const CLAUDE_PTY_WRAPPER_SOURCE = String.raw`
     shell: false,
     stdio: ['pipe', 'inherit', 'inherit'],
   });
-  process.stdin.pipe(child.stdin);
+  if (encodedStdin === undefined) {
+    process.stdin.pipe(child.stdin);
+  } else {
+    const stdin = JSON.parse(encodedStdin);
+    if (typeof stdin !== 'string') {
+      throw new Error('Claude stdin must be a JSON string');
+    }
+    child.stdin.end(stdin);
+  }
   const forwardedSignals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
   const forwarders = new Map();
   let receivedSignal = null;
@@ -196,8 +209,31 @@ async function superviseClaudePty(
   readonly survivingProcessIds: readonly number[];
 }> {
   let terminal: IPty;
+  let nodeHostFromFrozenPath = false;
+  let nodeHost: string | undefined;
   try {
-    terminal = spawnPty(process.execPath, [
+    nodeHost = process.env.MY_WORKFLOW_NODE_EXECUTABLE;
+    if (nodeHost === undefined) {
+      for (const directory of (spec.env.PATH ?? '').split(delimiter)) {
+        if (directory.length === 0) continue;
+        const candidate = join(
+          directory,
+          process.platform === 'win32' ? 'node.exe' : 'node',
+        );
+        try {
+          await access(candidate, constants.X_OK);
+          nodeHost = candidate;
+          nodeHostFromFrozenPath = true;
+          break;
+        } catch {
+          // Continue through the frozen PATH until an executable Node host is found.
+        }
+      }
+    }
+    nodeHost ??= process.execPath;
+    await access(nodeHost, constants.X_OK);
+    await access(spec.cwd, constants.X_OK);
+    terminal = spawnPty(nodeHost, [
       '--input-type=module',
       '--eval',
       CLAUDE_PTY_WRAPPER_SOURCE,
@@ -206,15 +242,70 @@ async function superviseClaudePty(
     ], {
       cols: 120,
       rows: 40,
-      cwd: spec.cwd,
-      encoding: 'utf8',
-      env: { ...spec.env },
-      name: 'xterm-256color',
+    cwd: spec.cwd,
+    encoding: 'utf8',
+    env: {
+      ...spec.env,
+    },
+    name: 'xterm-256color',
     });
   } catch (error) {
+    if (process.platform === 'darwin' && nodeHost !== undefined) {
+      let ready = false;
+      let pending = '';
+      try {
+        return await superviseProcess({
+          executable: '/usr/bin/script',
+          args: [
+            '-q',
+            '/dev/null',
+            nodeHost,
+            '--input-type=module',
+            '--eval',
+            CLAUDE_PTY_WRAPPER_SOURCE,
+            spec.executable,
+            JSON.stringify(spec.args),
+            JSON.stringify(spec.stdin),
+          ],
+          cwd: spec.cwd,
+          env: spec.env,
+          stdin: '',
+          stdinTransport: 'ignore',
+          transport: 'pipe',
+          timeoutMs: spec.timeoutMs,
+        }, {
+          ...(options.signal === undefined ? {} : { signal: options.signal }),
+          ...(options.killGraceMs === undefined
+            ? {}
+            : { killGraceMs: options.killGraceMs }),
+          ...(options.onSpawn === undefined ? {} : { onSpawn: options.onSpawn }),
+          ...(options.limits === undefined ? {} : { limits: options.limits }),
+          onEvent: async (event) => {
+            if (event.type === 'stderr') {
+              await options.onEvent?.(event);
+              return;
+            }
+            let text = event.text;
+            if (!ready) {
+              pending += text;
+              const marker = pending.indexOf(CLAUDE_PTY_READY_MARKER);
+              if (marker < 0) return;
+              text = pending.slice(marker + CLAUDE_PTY_READY_MARKER.length);
+              pending = '';
+              ready = true;
+            }
+            if (text.length > 0) await options.onEvent?.({ ...event, text });
+          },
+        });
+      } catch (fallbackError) {
+        error = fallbackError;
+      }
+    }
     const code = error instanceof Error && 'code' in error
       ? String(error.code)
-      : 'UNKNOWN';
+      : error instanceof Error
+        ? `${error.message}; nodeHostFromFrozenPath=${String(nodeHostFromFrozenPath)}`
+        : 'UNKNOWN';
     return {
       type: 'spawn_failed',
       errorCode: code,
@@ -390,9 +481,13 @@ export async function superviseProcess(
     detached: true,
     env: { ...spec.env },
     shell: false,
-    stdio: ['pipe', 'pipe', 'pipe'],
+    stdio: [
+      spec.stdinTransport === 'ignore' ? 'ignore' : 'pipe',
+      'pipe',
+      'pipe',
+    ],
   });
-  child.stdin.on('error', () => {
+  child.stdin?.on('error', () => {
     // Closing stdin early is a process fact, not an unhandled supervisor error.
   });
   const closePromise = new Promise<{
@@ -517,11 +612,11 @@ export async function superviseProcess(
   };
   options.signal?.addEventListener('abort', abort, { once: true });
   if (options.signal?.aborted === true) abort();
-  child.stdin.end(spec.stdin);
+  child.stdin?.end(spec.stdin);
   let streamError: unknown;
   const streamTask = Promise.all([
-    emitStream(child.stdout, 'stdout'),
-    emitStream(child.stderr, 'stderr'),
+    emitStream(child.stdout!, 'stdout'),
+    emitStream(child.stderr!, 'stderr'),
   ]).catch((error: unknown) => {
     streamError ??= error;
     void terminate();

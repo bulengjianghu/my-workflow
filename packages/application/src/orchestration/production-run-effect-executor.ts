@@ -78,6 +78,15 @@ export function createProductionRunEffectExecutor(dependencies: {
     readonly process?: unknown;
     readonly outcome: unknown;
   }>;
+  readonly commandExecution?: {
+    execute(input: {
+      readonly run: StoredRunFacts;
+      readonly effect: JsonObject;
+      readonly decision: JsonObject;
+      readonly command: Readonly<Record<string, unknown>>;
+      readonly worktreeRealpath: string;
+    }): Promise<unknown>;
+  };
   readonly workspace: {
     inspect(): Promise<{
       readonly head: string;
@@ -101,6 +110,15 @@ export function createProductionRunEffectExecutor(dependencies: {
   readonly gateExecution: {
     execute(input: Readonly<Record<string, unknown>>): Promise<GateResult>;
   };
+  readonly dualBaselineGateExecution?: {
+    execute(input: Readonly<Record<string, unknown>>): Promise<{
+      readonly passed: boolean;
+      readonly observations: readonly unknown[];
+    }>;
+  };
+  readonly bootstrapExecution?: {
+    execute(input: Readonly<Record<string, unknown>>): Promise<JsonObject>;
+  };
   readonly controlEffectExecution?: {
     execute(input: {
       readonly run: StoredRunFacts;
@@ -119,6 +137,108 @@ export function createProductionRunEffectExecutor(dependencies: {
         : canonicalHash(effect, '1');
 
       if (kind === 'start_process') {
+        const activationId = requiredString(
+          effect.activationId,
+          'start process activation is required',
+        );
+        const activation = activationFor(run, activationId);
+        const node = nodeFor(
+          run,
+          requiredString(activation.nodeId, 'activation node is required'),
+        );
+        if (node.type === 'command') {
+          if (dependencies.commandExecution === undefined) {
+            throw new Error('command execution is not configured');
+          }
+          const frozenCommand = record(node.command);
+          if (
+            typeof frozenCommand.executable !== 'string'
+            || !Array.isArray(frozenCommand.args)
+            || frozenCommand.cwd !== '.'
+            || !Array.isArray(frozenCommand.environmentRefs)
+            || typeof frozenCommand.timeoutMs !== 'number'
+          ) {
+            throw new Error('command node has no complete frozen execution spec');
+          }
+          const snapshot = record(run.snapshot);
+          const workspace = record(snapshot.workspace);
+          const rawExecution = record(await dependencies.commandExecution.execute({
+            run,
+            effect,
+            decision,
+            command: {
+              ...frozenCommand,
+              shell: false,
+            },
+            worktreeRealpath: requiredString(
+              workspace.worktreeRealpath,
+              'command worktree realpath is missing',
+            ),
+          }));
+          const process = record(rawExecution.process);
+          if (
+            !(typeof process.exitCode === 'number' || process.exitCode === null)
+            || !(typeof process.signal === 'string' || process.signal === null)
+            || typeof process.timedOut !== 'boolean'
+            || typeof process.cancelled !== 'boolean'
+          ) {
+            throw new Error('command execution returned an unknown process result');
+          }
+          const outcome = process.cancelled === true
+            ? {
+                schemaVersion: '1',
+                type: 'cancelled',
+                reason: 'command process was cancelled',
+              }
+            : process.timedOut === true
+              ? {
+                  schemaVersion: '1',
+                  type: 'failed',
+                  code: 'command_timeout',
+                  message: 'command process timed out',
+                }
+              : process.signal !== null
+                ? {
+                    schemaVersion: '1',
+                    type: 'failed',
+                    code: 'command_signalled',
+                    message: `command process ended by ${String(process.signal)}`,
+                  }
+                : process.exitCode === 0
+                  ? {
+                      schemaVersion: '1',
+                      type: 'completed',
+                      output: {
+                        summary: 'command completed successfully',
+                        data: {},
+                      },
+                    }
+                  : {
+                      schemaVersion: '1',
+                      type: 'failed',
+                      code: process.exitCode === null
+                        ? 'command_spawn_failed'
+                        : 'command_exit_nonzero',
+                      message: process.exitCode === null
+                        ? 'command process could not be started'
+                        : `command process exited with ${String(process.exitCode)}`,
+                    };
+          return {
+            schemaVersion: '1',
+            effectId,
+            kind,
+            intentHash,
+            activationId,
+            attemptId: requiredString(
+              effect.attemptId,
+              'start process attempt is required',
+            ),
+            process: structuredClone(process),
+            outcome,
+            started: true,
+            terminalFact: structuredClone(process),
+          };
+        }
         const execution = await dependencies.executeAgentAttempt({
           run,
           effect,
@@ -130,10 +250,7 @@ export function createProductionRunEffectExecutor(dependencies: {
           effectId,
           kind,
           intentHash,
-          activationId: requiredString(
-            effect.activationId,
-            'start process activation is required',
-          ),
+          activationId,
           attemptId: requiredString(
             effect.attemptId,
             'start process attempt is required',
@@ -195,10 +312,15 @@ export function createProductionRunEffectExecutor(dependencies: {
         const startProcess = resultForActivation(run, 'start_process', activationId);
         const proposal = record(record(startProcess).outcome).commitProposal;
         const commitProposal = record(proposal);
-        if (kind === 'delivery' && Object.keys(commitProposal).length === 0) {
+        const commandNode = node.type === 'command';
+        if (
+          kind === 'delivery'
+          && !commandNode
+          && Object.keys(commitProposal).length === 0
+        ) {
           throw new Error('delivery requires a validated commit proposal');
         }
-        const expectedPaths = kind === 'delivery'
+        const expectedPaths = kind === 'delivery' && !commandNode
           ? array(commitProposal.expectedPaths).map(String)
           : changePaths(status.changes);
         const boundary = await dependencies.workspace.createBoundary({
@@ -206,11 +328,13 @@ export function createProductionRunEffectExecutor(dependencies: {
           expectedParent: status.head,
           writeScope: array(node.writeScope).map(String),
           expectedPaths,
-          subject: kind === 'delivery'
+          subject: kind === 'delivery' && !commandNode
             ? requiredString(
               commitProposal.subject,
               'delivery commit subject is required',
             )
+            : kind === 'delivery'
+              ? `my-workflow command ${String(node.id)}`
             : `my-workflow ${kind.replace('_', ' ')}`,
           ...(typeof commitProposal.body === 'string'
             ? { body: commitProposal.body }
@@ -253,34 +377,104 @@ export function createProductionRunEffectExecutor(dependencies: {
         const gateId = typeof effect.gateId === 'string'
           ? effect.gateId
           : requiredString(array(node.gateIds)[0], 'required gate is not frozen');
+        if (
+          typeof decision.gateId === 'string'
+          && decision.gateId !== gateId
+        ) {
+          throw new Error('gate identity differs from the scheduling decision');
+        }
         const snapshot = record(run.snapshot);
         const gate = record(record(snapshot.gateDefinitions)[gateId]);
         if (Object.keys(gate).length === 0) {
           throw new Error('gate definition is not frozen in RunSnapshot');
         }
-        const delivery = resultForActivation(run, 'delivery', activationId)
-          ?? record(record(record(run.records).deliveryByActivation)[activationId]);
-        const commit = typeof effect.commit === 'string'
-          ? effect.commit
+        const delivery = resultForActivation(
+          run,
+          activation.role === 'collaborator'
+            ? 'collaboration_delivery'
+            : 'delivery',
+          activationId,
+        ) ?? record(
+          record(record(run.records).deliveryByActivation)[activationId],
+        );
+        const persistedCommit = requiredString(
+          delivery.commit,
+          'gate delivery commit is missing',
+        );
+        const commit = typeof effect.deliveryCommit === 'string'
+          ? effect.deliveryCommit
+          : typeof effect.commit === 'string'
+            ? effect.commit
           : requiredString(delivery.commit, 'gate delivery commit is missing');
+        if (
+          commit !== persistedCommit
+          || (typeof effect.commit === 'string' && effect.commit !== commit)
+          || (
+            typeof decision.deliveryCommit === 'string'
+            && decision.deliveryCommit !== commit
+          )
+        ) {
+          throw new Error('gate delivery commit identity differs from durable facts');
+        }
         const inspected = await dependencies.workspace.inspect();
         const status = record(inspected);
         const currentHead = typeof status.head === 'string'
           ? status.head
           : commit;
-        const gateResult = await executeGate({
-          gateExecution: dependencies.gateExecution,
-          onPassed: () => undefined,
-        }, {
-          gate,
-          commit,
-          currentHead,
-          definitionContentHash: requiredString(
-            snapshot.definitionContentHash,
-            'definition content hash is missing',
-          ),
-          effectId,
-        });
+        const definitionContentHash = requiredString(
+          snapshot.definitionContentHash,
+          'definition content hash is missing',
+        );
+        let gateResult: GateResult;
+        if (
+          (gate.strategy === 'dual_baseline'
+            || record(gate.expectation).type === 'dual_baseline')
+          && dependencies.dualBaselineGateExecution !== undefined
+        ) {
+          const dual = await dependencies.dualBaselineGateExecution.execute({
+            runId: run.runId,
+            runWorktreeRealpath: record(snapshot.workspace).worktreeRealpath,
+            expectedCurrentHead: currentHead,
+            definitionContentHash,
+            gate,
+            baselines: [
+              {
+                name: 'clean',
+                commit: requiredString(
+                  activation.startHead,
+                  'activation start HEAD is missing',
+                ),
+                effectId: `${effectId}:clean`,
+              },
+              { name: 'wip', commit, effectId: `${effectId}:wip` },
+            ],
+          });
+          gateResult = {
+            schemaVersion: '1',
+            gateId,
+            effectId,
+            definitionContentHash,
+            commit,
+            status: dual.passed ? 'passed' : 'failed',
+            exitCode: dual.passed ? 0 : 1,
+            signal: null,
+            timedOut: false,
+            startedAt: dependencies.clock().toISOString(),
+            finishedAt: dependencies.clock().toISOString(),
+            evidence: [],
+          };
+        } else {
+          gateResult = await executeGate({
+            gateExecution: dependencies.gateExecution,
+            onPassed: () => undefined,
+          }, {
+            gate,
+            commit,
+            currentHead,
+            definitionContentHash,
+            effectId,
+          });
+        }
         return {
           schemaVersion: '1',
           effectId,
@@ -288,6 +482,7 @@ export function createProductionRunEffectExecutor(dependencies: {
           intentHash,
           activationId,
           gateId,
+          deliveryCommit: commit,
           definitionContentHash: gateResult.definitionContentHash,
           commit,
           gateResultEffectId: gateResult.effectId,
@@ -297,6 +492,20 @@ export function createProductionRunEffectExecutor(dependencies: {
         };
       }
 
+      if (kind === 'workspace_bootstrap') {
+        if (dependencies.bootstrapExecution === undefined) {
+          throw new Error('workspace bootstrap execution is not configured');
+        }
+        return await dependencies.bootstrapExecution.execute({
+          ...effect,
+          effectId,
+          target: effect.target,
+          worktreeRealpath: effect.worktreeRealpath,
+          commit: effect.commit,
+          environmentRefs: effect.environmentRefs,
+        });
+      }
+
       if (kind === 'finalize') {
         const state = record(run.state);
         if (state.status !== 'Finalizing') {
@@ -304,9 +513,16 @@ export function createProductionRunEffectExecutor(dependencies: {
         }
         const snapshot = record(run.snapshot);
         const gateDefinitions = record(snapshot.gateDefinitions);
-        const requiredGates = array(run.activations)
+        const outcomeByActivation = record(
+          record(run.records).outcomeByActivation,
+        );
+        const gateOutcomes = array(run.activations)
           .map(record)
-          .filter(({ role }) => role === 'mainline')
+          .filter((activation) =>
+            activation.role === 'mainline'
+            && record(
+              outcomeByActivation[String(activation.id)],
+            ).type === 'completed')
           .flatMap((activation) => {
             const activationId = requiredString(
               activation.id,
@@ -320,9 +536,9 @@ export function createProductionRunEffectExecutor(dependencies: {
               ?? record(
                 record(record(run.records).deliveryByActivation)[activationId],
               );
+            if (typeof delivery.commit !== 'string') return [];
             return array(node.gateIds).map(String).flatMap((gateId) => {
               const gate = record(gateDefinitions[gateId]);
-              if (gate.required !== true) return [];
               const gateEffect = [...(run.effects ?? [])].reverse().find(
                 ({ intent, result }) =>
                   record(intent).kind === 'gate'
@@ -332,15 +548,20 @@ export function createProductionRunEffectExecutor(dependencies: {
               const gateResult = record(record(gateEffect?.result).gateResult);
               return [{
                 gateId,
+                deliveryCommit: typeof gateResult.commit === 'string'
+                  ? gateResult.commit
+                  : String(delivery.commit ?? ''),
                 commit: typeof gateResult.commit === 'string'
                   ? gateResult.commit
                   : String(delivery.commit ?? ''),
+                required: gate.required === true,
                 passed: gateResult.status === 'passed'
                   && gateResult.commit === delivery.commit,
                 evidence: array(gateResult.evidence).map(String),
               }];
             });
           });
+        const requiredGates = gateOutcomes.filter(({ required }) => required);
         if (requiredGates.some(({ passed }) => !passed)) {
           throw new Error('required gate failed and prevents finalization');
         }
@@ -396,6 +617,7 @@ export function createProductionRunEffectExecutor(dependencies: {
           committedAtomically: true,
           runResult,
           completedAt: dependencies.clock().toISOString(),
+          gateOutcomes,
         };
       }
 

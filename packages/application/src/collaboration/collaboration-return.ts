@@ -125,6 +125,7 @@ export async function orchestrateCollaborationReturn(
     role: 'mainline',
     cause: 'collaboration_return',
     collaborationFrameId: command.frame.id,
+    startHead: deliveryBoundary.commit,
   } as const;
   const returnedAttempt = {
     id: returnedAttemptId,

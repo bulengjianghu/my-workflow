@@ -143,6 +143,11 @@ export function createCodexCliAdapter(dependencies?: {
         structuredOutput: true,
         sessionStart: true,
         sessionResume: true,
+        readOnlyStart: true,
+        readOnlyResume: true,
+        workspaceWriterStart: true,
+        workspaceWriterResume: true,
+        resumePreservesToolProfile: true,
         processGroupCancellation: true,
       };
     },
@@ -189,6 +194,10 @@ export function createCodexCliAdapter(dependencies?: {
       const args = [
         'exec',
         'resume',
+        '-c',
+        'sandbox_mode="workspace-write"',
+        '-c',
+        'approval_policy="never"',
         '-m',
         input.config.model,
         '--json',
