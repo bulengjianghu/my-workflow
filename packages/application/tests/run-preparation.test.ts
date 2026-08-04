@@ -262,6 +262,36 @@ describe('M1.1 run preparation', () => {
     expect(Object.isFrozen(result.snapshot.definition.nodes[0]?.writeScope)).toBe(true);
   });
 
+  test('freezes the selected workspace bootstrap definition into the RunSnapshot', async () => {
+    const { dependencies } = fixture();
+    const bootstrapDefinitionId = 'bootstrap:auto-test';
+    const bootstrapDefinition = {
+      schemaVersion: '1' as const,
+      id: bootstrapDefinitionId,
+      executable: 'npm',
+      args: ['ci', '--prefix', 'packages/auto_test'],
+      cwd: '.' as const,
+      timeoutMs: 600_000,
+      environmentRefs: ['HOME', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY'],
+      configHash: digest('d'),
+    };
+    const prepareCommand = {
+      ...command(),
+      bootstrapDefinitions: {
+        [bootstrapDefinitionId]: bootstrapDefinition,
+      },
+      bootstrapDefinitionId,
+    };
+
+    const result = await prepareRun(dependencies, prepareCommand);
+
+    expect(result.snapshot.bootstrapDefinitionId).toBe(bootstrapDefinitionId);
+    expect(result.snapshot.bootstrapDefinitions).toEqual({
+      [bootstrapDefinitionId]: bootstrapDefinition,
+    });
+    expect(Object.isFrozen(result.snapshot.bootstrapDefinitions)).toBe(true);
+  });
+
   test('replays an idempotent prepare command without allocating another run or workspace', async () => {
     const { calls, dependencies } = fixture();
     const first = await prepareRun(dependencies, command());

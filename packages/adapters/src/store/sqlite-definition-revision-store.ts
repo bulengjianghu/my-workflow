@@ -108,26 +108,37 @@ export class SqliteDefinitionRevisionStore {
         return JSON.parse(priorCommand.result_json) as JsonRecord;
       }
 
-      const existing = this.#database.prepare(`
+      const existingById = this.#database.prepare(`
         SELECT revision_id, content_hash, revision_json
         FROM definition_revisions
-        WHERE revision_id = ? OR content_hash = ?
-      `).get(revisionId, contentHash) as {
+        WHERE revision_id = ?
+      `).get(revisionId) as {
         revision_id: string;
         content_hash: string;
         revision_json: string;
       } | undefined;
       if (
-        existing !== undefined
+        existingById !== undefined
         && (
-          existing.revision_id !== revisionId
-          || existing.content_hash !== contentHash
-          || existing.revision_json !== revisionJson
+          existingById.content_hash !== contentHash
+          || existingById.revision_json !== revisionJson
         )
       ) {
         throw new Error('definition revision ID or content hash conflict');
       }
-      if (existing === undefined) {
+      const existingByHash = this.#database.prepare(`
+        SELECT revision_id, content_hash, revision_json
+        FROM definition_revisions
+        WHERE content_hash = ?
+      `).get(contentHash) as {
+        revision_id: string;
+        content_hash: string;
+        revision_json: string;
+      } | undefined;
+      const resultJson = existingById?.revision_json
+        ?? existingByHash?.revision_json
+        ?? revisionJson;
+      if (existingById === undefined && existingByHash === undefined) {
         this.#database.prepare(`
           INSERT INTO definition_revisions(
             revision_id,
@@ -144,8 +155,8 @@ export class SqliteDefinitionRevisionStore {
           result_json
         )
         VALUES (?, ?, ?)
-      `).run(input.idempotencyKey, requestJson, revisionJson);
-      return JSON.parse(revisionJson) as JsonRecord;
+      `).run(input.idempotencyKey, requestJson, resultJson);
+      return JSON.parse(resultJson) as JsonRecord;
     });
     return structuredClone(transaction());
   }

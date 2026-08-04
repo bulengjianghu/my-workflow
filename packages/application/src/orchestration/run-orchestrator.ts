@@ -906,6 +906,14 @@ export function createRunOrchestrator(dependencies: {
           attemptId: result.attemptId,
           processFactId: activeProcess.processId,
           exitCode: record(result.process).exitCode,
+          signal: record(result.process).signal,
+          timedOut: record(result.process).timedOut,
+          cancelled: record(result.process).cancelled,
+          nodeId: record(
+            currentView.activations.find(({ id }) => id === result.activationId),
+          ).nodeId,
+          errorCode: outcome.type === 'failed' ? outcome.code : undefined,
+          errorMessage: outcome.type === 'failed' ? outcome.message : undefined,
         }
       : kind === 'gate'
         ? {

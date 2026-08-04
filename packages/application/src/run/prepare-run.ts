@@ -76,6 +76,8 @@ interface PrepareRunCommand {
   readonly context: readonly JsonRecord[];
   readonly securityPolicyId: string;
   readonly gateDefinitions?: Readonly<Record<string, JsonRecord>>;
+  readonly bootstrapDefinitions?: Readonly<Record<string, JsonRecord>>;
+  readonly bootstrapDefinitionId?: string;
 }
 
 function deepFreeze<T>(value: T): T {
@@ -186,6 +188,12 @@ export async function prepareRun(
     ...(command.gateDefinitions === undefined
       ? {}
       : { gateDefinitions: structuredClone(command.gateDefinitions) }),
+    ...(command.bootstrapDefinitions === undefined
+      ? {}
+      : { bootstrapDefinitions: structuredClone(command.bootstrapDefinitions) }),
+    ...(command.bootstrapDefinitionId === undefined
+      ? {}
+      : { bootstrapDefinitionId: command.bootstrapDefinitionId }),
   };
     const snapshotBeforeWorkspace = deepFreeze({
       ...snapshotBody,

@@ -63,6 +63,8 @@ export async function createDefinitionRevision(
       .join(', ');
     throw new Error(`definition validation failed: ${summary}`);
   }
+  const existing = await dependencies.repository.getByHash(validation.contentHash);
+  if (existing !== undefined) return structuredClone(existing);
   const revision: DefinitionRevisionRecord = {
     ...structuredClone(validation.normalized),
     schemaVersion: '1',

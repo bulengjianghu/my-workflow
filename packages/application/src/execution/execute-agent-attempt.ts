@@ -54,6 +54,7 @@ interface AttemptCommand {
 
 interface ParserEvent {
   readonly type: string;
+  readonly text?: string;
   readonly sessionRef?: { readonly id: string; readonly opaqueRef: string };
   readonly envelope?: unknown;
 }
@@ -266,6 +267,11 @@ export async function executeAgentAttempt(
       process,
       outcomeEnvelopes,
       protocolErrors,
+      diagnostics: events.flatMap((event) =>
+        (event.type === 'assistant_output' || event.type === 'stderr')
+        && typeof event.text === 'string'
+          ? [event.text]
+          : []),
     }),
     process,
     events,

@@ -101,7 +101,14 @@ export function createDesktopRendererState(api: DesktopApi) {
     async prepareRun(input: unknown): Promise<void> {
       await operation(
         async () => api.prepareRun(input),
-        (result) => ({ preparedRun: record(result), run: record(result) }),
+        (result) => ({
+          preparedRun: record(result),
+          run: record(result),
+          runDetail: null,
+          promptPreview: null,
+          decisionResult: null,
+          exportResult: null,
+        }),
       );
     },
     async previewPrompt(input: unknown): Promise<void> {

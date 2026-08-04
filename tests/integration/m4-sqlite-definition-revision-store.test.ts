@@ -76,6 +76,31 @@ describe('M4 production SqliteDefinitionRevisionStore', () => {
     }
   });
 
+  test('atomically reuses an immutable revision for the same content hash', async () => {
+    const path = await databasePath();
+    const store = new SqliteDefinitionRevisionStore(path);
+    store.initialize();
+    try {
+      const created = await store.createAtomically({
+        idempotencyKey: 'definition:create:1',
+        revision: revision(),
+      });
+      const reused = await store.createAtomically({
+        idempotencyKey: 'definition:create:2',
+        revision: revision({
+          id: 'revision:sqlite:2',
+          createdAt: '2026-08-03T09:10:11.012Z',
+        }),
+      });
+
+      expect(reused).toEqual(created);
+      expect(await store.getById('revision:sqlite:2')).toBeUndefined();
+      expect(await store.getByHash(String(created.contentHash))).toEqual(created);
+    } finally {
+      store.close();
+    }
+  });
+
   test('reads immutable clones by both revision ID and content hash', async () => {
     const path = await databasePath();
     const store = new SqliteDefinitionRevisionStore(path);

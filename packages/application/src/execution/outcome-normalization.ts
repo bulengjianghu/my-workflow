@@ -25,6 +25,7 @@ export function normalizeAttemptOutcome(input: {
   readonly process: ProcessResult;
   readonly outcomeEnvelopes: readonly unknown[];
   readonly protocolErrors: readonly string[];
+  readonly diagnostics?: readonly string[];
 }): NodeOutcome {
   if (input.process.type === 'spawn_failed') {
     return failed(
@@ -44,7 +45,17 @@ export function normalizeAttemptOutcome(input: {
     return failed('PROCESS_SIGNAL', `process exited from ${input.process.signal}`);
   }
   if (input.process.exitCode !== 0) {
-    return failed('PROCESS_EXIT_NONZERO', `process exited with ${input.process.exitCode}`);
+    const diagnostic = input.diagnostics
+      ?.map((value) => value.replace(/\s+/gu, ' ').trim())
+      .filter((value) => value.length > 0)
+      .at(-1)
+      ?.slice(0, 1_000);
+    return failed(
+      'PROCESS_EXIT_NONZERO',
+      `process exited with ${input.process.exitCode}${diagnostic === undefined
+        ? ''
+        : `: ${diagnostic}`}`,
+    );
   }
   if (
     input.protocolErrors.length > 0

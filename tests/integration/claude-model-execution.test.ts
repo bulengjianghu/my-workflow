@@ -23,6 +23,35 @@ const claudeFixture = fileURLToPath(
 );
 
 describe('M2.3 Claude production execution wiring', () => {
+  test('delivers a large UTF-8 prompt completely and explicitly closes Claude stdin', async () => {
+    await chmod(claudeFixture, 0o755);
+    const directory = await mkdtemp(join(tmpdir(), 'm2-claude-large-stdin-'));
+    const capturePath = join(directory, 'capture.jsonl');
+    const prompt = `BEGIN\n${'测试-large-prompt-'.repeat(16_384)}\nEND`;
+
+    const result = await superviseProcess({
+      executable: claudeFixture,
+      args: [],
+      cwd: directory,
+      env: {
+        PATH: process.env.PATH ?? '',
+        M2_CLAUDE_CAPTURE_PATH: capturePath,
+        M2_CLAUDE_REQUIRE_EOF: '1',
+      },
+      stdin: prompt,
+      transport: 'claude_pty',
+      timeoutMs: 5_000,
+    });
+    const capture = JSON.parse(
+      (await readFile(capturePath, 'utf8')).trim(),
+    ) as { stdin: string; stdinIsTTY: boolean; stdoutIsTTY: boolean };
+
+    expect(result).toMatchObject({ exitCode: 0, timedOut: false });
+    expect(capture.stdin).toBe(prompt);
+    expect(capture.stdinIsTTY).toBe(false);
+    expect(capture.stdoutIsTTY).toBe(true);
+  });
+
   test('runs claude_pty without stdin echo and selects full then resume prompts', async () => {
     await chmod(claudeFixture, 0o755);
     const directory = await mkdtemp(join(tmpdir(), 'm2-claude-wiring-'));

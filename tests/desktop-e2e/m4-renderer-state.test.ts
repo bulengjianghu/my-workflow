@@ -136,6 +136,22 @@ describe('M4 Renderer state and named preload API wiring', () => {
     unsubscribe();
   });
 
+  test('clears prior run detail and prompt preview when a new run is prepared', async () => {
+    const { createDesktopRendererState } = await loadRendererState();
+    const state = createDesktopRendererState(api());
+
+    await state.prepareRun({ revisionId: 'revision:1' });
+    await state.previewPrompt({ nodeId: 'test' });
+    await state.refreshRunDetail();
+    await state.prepareRun({ revisionId: 'revision:1' });
+
+    expect(state.snapshot()).toMatchObject({
+      runDetail: null,
+      promptPreview: null,
+      preparedRun: { runId: 'run:1' },
+    });
+  });
+
   test('retains decision, cancel, detail refresh, and export results instead of discarding button promises', async () => {
     const { createDesktopRendererState } = await loadRendererState();
     const preload = api();

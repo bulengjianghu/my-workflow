@@ -58,7 +58,9 @@ async function complete() {
 
 process.stdin.on('data', (chunk) => {
   stdin += chunk;
-  clearTimeout(idle);
-  idle = setTimeout(() => void complete(), 100);
+  if (process.env.M2_CLAUDE_REQUIRE_EOF !== '1') {
+    clearTimeout(idle);
+    idle = setTimeout(() => void complete(), 100);
+  }
 });
 process.stdin.once('end', () => void complete());

@@ -150,6 +150,22 @@ describe('M0.2 immutable DefinitionRevision creation', () => {
     expect(service.repository.revisions.size).toBe(1);
   });
 
+  test('reuses the immutable revision when unchanged content is frozen with a new request key', async () => {
+    const service = useCase();
+    const first = await service.execute({
+      idempotencyKey: 'request-1',
+      definition,
+    });
+    const repeated = await service.execute({
+      idempotencyKey: 'request-2',
+      definition: structuredClone(definition),
+    });
+
+    expect(repeated).toEqual(first);
+    expect(repeated.id).toBe(first.id);
+    expect(service.repository.revisions.size).toBe(1);
+  });
+
   test('rejects reuse of an idempotency key with different normalized content', async () => {
     const service = useCase();
     await service.execute({ idempotencyKey: 'request-1', definition });

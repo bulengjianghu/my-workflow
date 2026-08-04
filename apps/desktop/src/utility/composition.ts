@@ -31,6 +31,8 @@ const schemas = Object.freeze({
     context: z.unknown().optional(),
     securityPolicyId: identifier.optional(),
     gateDefinitions: z.unknown().optional(),
+    bootstrapDefinitions: z.unknown().optional(),
+    bootstrapDefinitionId: identifier.optional(),
   }),
   'prompt:preview': z.strictObject({
     schemaVersion: schemaVersion.optional(),

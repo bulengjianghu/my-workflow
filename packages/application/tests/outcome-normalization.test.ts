@@ -33,6 +33,20 @@ describe('M1.3 process-fact outcome normalization', () => {
     })).toMatchObject({ type: 'failed', code });
   });
 
+  test('includes a bounded CLI diagnostic when a process exits nonzero', () => {
+    expect(normalizeAttemptOutcome({
+      process: { exitCode: 1, signal: null, timedOut: false, cancelled: false },
+      outcomeEnvelopes: [],
+      protocolErrors: [],
+      diagnostics: ['Not logged in · Please run /login'],
+    })).toEqual({
+      schemaVersion: '1',
+      type: 'failed',
+      code: 'PROCESS_EXIT_NONZERO',
+      message: 'process exited with 1: Not logged in · Please run /login',
+    });
+  });
+
   test('cancellation takes priority and duplicate terminal outcomes are protocol failures', () => {
     expect(normalizeAttemptOutcome({
       process: { exitCode: null, signal: 'SIGTERM', timedOut: false, cancelled: true },

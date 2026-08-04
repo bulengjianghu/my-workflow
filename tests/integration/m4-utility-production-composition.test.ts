@@ -195,6 +195,23 @@ describe('M4 Utility production composition', () => {
     expect(testHarness.calls).toEqual([]);
   });
 
+  test('accepts frozen Gate and workspace bootstrap definitions on run:prepare', async () => {
+    const { createDesktopUtilityComposition } = await loadComposition();
+    const composition = createDesktopUtilityComposition(harness().dependencies);
+
+    expect(() => composition.schemas['run:prepare']!.parse({
+      ...validPayload('run:prepare'),
+      gateDefinitions: {},
+      bootstrapDefinitions: {
+        'bootstrap:auto-test': {
+          schemaVersion: '1',
+          id: 'bootstrap:auto-test',
+        },
+      },
+      bootstrapDefinitionId: 'bootstrap:auto-test',
+    })).not.toThrow();
+  });
+
   test('routes every fixed channel to its injected real use-case boundary', async () => {
     const { createDesktopUtilityComposition } = await loadComposition();
     const testHarness = harness();
