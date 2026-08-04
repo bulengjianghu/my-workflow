@@ -107,6 +107,19 @@ export function createProductionRunEffectExecutor(dependencies: {
       };
     }): Promise<{ readonly changed: boolean; readonly commit: string }>;
   };
+  readonly validationWorkspace?: {
+    prepare(input: {
+      readonly runId: string;
+      readonly effectId: string;
+      readonly commit: string;
+    }): Promise<{ readonly worktreeRealpath: string; readonly commit: string }>;
+    cleanup(input: {
+      readonly runId: string;
+      readonly effectId: string;
+      readonly worktreeRealpath: string;
+      readonly commit: string;
+    }): Promise<void>;
+  };
   readonly gateExecution: {
     execute(input: Readonly<Record<string, unknown>>): Promise<GateResult>;
   };
@@ -244,7 +257,19 @@ export function createProductionRunEffectExecutor(dependencies: {
           effect,
           decision,
         });
-        const outcome = structuredClone(record(execution.outcome));
+        const reportedOutcome = record(execution.outcome);
+        const inspected = await dependencies.workspace.inspect();
+        const outcome = reportedOutcome.type === 'completed'
+          && Object.keys(record(reportedOutcome.commitProposal)).length === 0
+          && changePaths(inspected.changes).length > 0
+          ? {
+              schemaVersion: '1',
+              type: 'failed',
+              code: 'COMMIT_PROPOSAL_REQUIRED',
+              message:
+                'completed Agent output with workspace changes requires a CommitProposal',
+            }
+          : structuredClone(reportedOutcome);
         return {
           schemaVersion: '1',
           effectId,
@@ -431,23 +456,57 @@ export function createProductionRunEffectExecutor(dependencies: {
             || record(gate.expectation).type === 'dual_baseline')
           && dependencies.dualBaselineGateExecution !== undefined
         ) {
+          const expectation = record(gate.expectation);
+          const cleanExpectation = record(expectation.clean);
+          const wipExpectation = record(expectation.wip);
+          const baseline = (
+            name: 'clean' | 'wip',
+            commit: string,
+            expected: RecordValue,
+          ) => ({
+            name,
+            commit,
+            effectId: `${effectId}:${name}`,
+            expectation: {
+              outcome: expected.outcome === 'red' ? 'red' : 'green',
+              failingTestIds: array(expected.failingTestIds).map(String),
+              allowedSkips: array(expected.allowedSkips).map((value) => {
+                const skip = record(value);
+                return {
+                  id: String(skip.id ?? ''),
+                  reason: String(skip.reason ?? ''),
+                };
+              }),
+            },
+            expectedExitCodes: expected.outcome === 'red' ? [1] : [0],
+            requiredArtifactIds: [],
+          });
           const dual = await dependencies.dualBaselineGateExecution.execute({
             runId: run.runId,
             runWorktreeRealpath: record(snapshot.workspace).worktreeRealpath,
             expectedCurrentHead: currentHead,
             definitionContentHash,
-            gate,
+            validationWorktreeRealpath: requiredString(
+              resultForActivation(run, 'prepare_validation_worktree', activationId)
+                ?.worktreeRealpath,
+              'prepared validation worktree is missing',
+            ),
+            gate: {
+              ...gate,
+              acceptedExitCodes: [0, 1],
+            },
             baselines: [
-              {
-                name: 'clean',
-                commit: requiredString(
+              baseline(
+                'clean',
+                requiredString(
                   activation.startHead,
                   'activation start HEAD is missing',
                 ),
-                effectId: `${effectId}:clean`,
-              },
-              { name: 'wip', commit, effectId: `${effectId}:wip` },
+                cleanExpectation,
+              ),
+              baseline('wip', commit, wipExpectation),
             ],
+            forbiddenSkipIds: array(expectation.forbiddenSkipIds).map(String),
           });
           gateResult = {
             schemaVersion: '1',
@@ -496,14 +555,94 @@ export function createProductionRunEffectExecutor(dependencies: {
         if (dependencies.bootstrapExecution === undefined) {
           throw new Error('workspace bootstrap execution is not configured');
         }
-        return await dependencies.bootstrapExecution.execute({
+        const bootstrapWorktree = effect.target === 'validation_worktree'
+          ? resultForActivation(
+              run,
+              'prepare_validation_worktree',
+              requiredString(
+                effect.activationId,
+                'validation bootstrap activation is required',
+              ),
+            )?.worktreeRealpath
+          : effect.worktreeRealpath;
+        const bootstrap = record(await dependencies.bootstrapExecution.execute({
           ...effect,
+          run,
           effectId,
           target: effect.target,
-          worktreeRealpath: effect.worktreeRealpath,
+          worktreeRealpath: bootstrapWorktree,
           commit: effect.commit,
           environmentRefs: effect.environmentRefs,
+        }));
+        return {
+          ...bootstrap,
+          schemaVersion: '1',
+          effectId,
+          kind,
+          intentHash,
+          ...(typeof effect.activationId === 'string'
+            ? { activationId: effect.activationId }
+            : {}),
+        };
+      }
+
+      if (kind === 'prepare_validation_worktree') {
+        if (dependencies.validationWorkspace === undefined) {
+          throw new Error('validation workspace execution is not configured');
+        }
+        const activationId = requiredString(
+          effect.activationId,
+          'validation workspace activation is required',
+        );
+        const commit = requiredString(
+          effect.commit ?? effect.deliveryCommit,
+          'validation workspace commit is required',
+        );
+        const prepared = await dependencies.validationWorkspace.prepare({
+          runId: run.runId,
+          effectId,
+          commit,
         });
+        return {
+          schemaVersion: '1', effectId, kind, intentHash, activationId,
+          gateId: effect.gateId, deliveryCommit: commit, commit,
+          worktreeRealpath: prepared.worktreeRealpath,
+          status: 'passed',
+        };
+      }
+
+      if (kind === 'cleanup_validation_worktree') {
+        if (dependencies.validationWorkspace === undefined) {
+          throw new Error('validation workspace execution is not configured');
+        }
+        const activationId = requiredString(
+          effect.activationId,
+          'validation cleanup activation is required',
+        );
+        const commit = requiredString(
+          effect.commit ?? effect.deliveryCommit,
+          'validation cleanup commit is required',
+        );
+        const prepared = resultForActivation(
+          run,
+          'prepare_validation_worktree',
+          activationId,
+        );
+        const worktreeRealpath = requiredString(
+          prepared?.worktreeRealpath,
+          'validation cleanup worktree is missing',
+        );
+        await dependencies.validationWorkspace.cleanup({
+          runId: run.runId,
+          effectId,
+          worktreeRealpath,
+          commit,
+        });
+        return {
+          schemaVersion: '1', effectId, kind, intentHash, activationId,
+          gateId: effect.gateId, deliveryCommit: commit, commit,
+          worktreeRealpath, status: 'passed',
+        };
       }
 
       if (kind === 'finalize') {
@@ -513,16 +652,25 @@ export function createProductionRunEffectExecutor(dependencies: {
         }
         const snapshot = record(run.snapshot);
         const gateDefinitions = record(snapshot.gateDefinitions);
-        const outcomeByActivation = record(
-          record(run.records).outcomeByActivation,
-        );
+        const failedRequiredGate = (run.effects ?? []).some(({ intent, result }) => {
+          if (record(intent).kind !== 'gate' || result === null) return false;
+          const gateEffectResult = record(result);
+          const gateResult = record(gateEffectResult.gateResult);
+          const gateId = typeof gateEffectResult.gateId === 'string'
+            ? gateEffectResult.gateId
+            : gateResult.gateId;
+          const gate = typeof gateId === 'string'
+            ? record(gateDefinitions[gateId])
+            : {};
+          return (gate.required === true || gateEffectResult.required === true)
+            && gateResult.status !== 'passed';
+        });
+        if (failedRequiredGate) {
+          throw new Error('required gate failed and prevents finalization');
+        }
         const gateOutcomes = array(run.activations)
           .map(record)
-          .filter((activation) =>
-            activation.role === 'mainline'
-            && record(
-              outcomeByActivation[String(activation.id)],
-            ).type === 'completed')
+          .filter((activation) => activation.role === 'mainline')
           .flatMap((activation) => {
             const activationId = requiredString(
               activation.id,
@@ -543,21 +691,33 @@ export function createProductionRunEffectExecutor(dependencies: {
                 ({ intent, result }) =>
                   record(intent).kind === 'gate'
                   && record(intent).activationId === activationId
-                  && record(result).gateId === gateId,
+                  && (
+                    record(result).gateId === gateId
+                    || record(record(result).gateResult).gateId === gateId
+                  ),
               );
-              const gateResult = record(record(gateEffect?.result).gateResult);
+              const gateEffectResult = record(gateEffect?.result);
+              const gateResult = record(gateEffectResult.gateResult);
+              const deliveryCommit = typeof delivery.commit === 'string'
+                ? delivery.commit
+                : typeof gateResult.commit === 'string'
+                  ? gateResult.commit
+                  : '';
               return [{
                 gateId,
-                deliveryCommit: typeof gateResult.commit === 'string'
-                  ? gateResult.commit
-                  : String(delivery.commit ?? ''),
+                deliveryCommit,
                 commit: typeof gateResult.commit === 'string'
                   ? gateResult.commit
-                  : String(delivery.commit ?? ''),
-                required: gate.required === true,
+                  : deliveryCommit,
+                required: gate.required === true
+                  || gateEffectResult.required === true,
                 passed: gateResult.status === 'passed'
+                  && typeof delivery.commit === 'string'
                   && gateResult.commit === delivery.commit,
-                evidence: array(gateResult.evidence).map(String),
+                evidence: array(gateResult.evidence).flatMap((value) => {
+                  const item = record(value);
+                  return typeof item.id === 'string' ? [item.id] : [];
+                }),
               }];
             });
           });

@@ -209,6 +209,7 @@ describe('M1.2-M1.3 production execution wiring', () => {
         executorId: 'executor:test',
         generation: 1,
         basePromptHash: full.promptHash,
+        baseIdentityHash: full.baseIdentityHash,
         contextManifestHash: full.contextManifestHash,
         lastSeenRecordSequence: 7,
         lastSeenHead: '1'.repeat(40),

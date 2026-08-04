@@ -114,6 +114,7 @@ export async function executeDualBaselineGate(
     readonly runWorktreeRealpath: string;
     readonly expectedCurrentHead: string;
     readonly definitionContentHash: string;
+    readonly validationWorktreeRealpath?: string;
     readonly gate: Readonly<Record<string, unknown>> & {
       readonly id: string;
     };
@@ -154,6 +155,9 @@ export async function executeDualBaselineGate(
       effectId: baseline.effectId,
       runId: command.runId,
       useValidationWorktree: true,
+      ...(command.validationWorktreeRealpath === undefined ? {} : {
+        validationWorktreeRealpath: command.validationWorktreeRealpath,
+      }),
     }));
     const result = legacyGateResultSchema.parse(fact.gateResult);
     if (

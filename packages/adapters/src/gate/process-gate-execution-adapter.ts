@@ -14,6 +14,78 @@ function segment(value: string): string {
   return value.replace(/[^A-Za-z0-9._-]/gu, '_');
 }
 
+type StructuredTestReport = {
+  readonly failingTestIds: readonly string[];
+  readonly skips: readonly { readonly id: string; readonly reason: string }[];
+};
+
+function object(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+}
+
+export function normalizeStructuredTestReport(
+  input: unknown,
+): StructuredTestReport | undefined {
+  const value = object(input);
+  if (value === undefined) return undefined;
+  if (Array.isArray(value.failingTestIds) && Array.isArray(value.skips)) {
+    const failingTestIds = value.failingTestIds.filter(
+      (id): id is string => typeof id === 'string',
+    );
+    const skips = value.skips.flatMap((candidate) => {
+      const skip = object(candidate);
+      return typeof skip?.id === 'string' && typeof skip.reason === 'string'
+        ? [{ id: skip.id, reason: skip.reason }]
+        : [];
+    });
+    return { failingTestIds, skips };
+  }
+  if (!Array.isArray(value.testResults)) return undefined;
+  const assertions = value.testResults.flatMap((candidate) => {
+    const testResult = object(candidate);
+    return Array.isArray(testResult?.assertionResults)
+      ? testResult.assertionResults.map(object).filter(
+          (assertion): assertion is Record<string, unknown> =>
+            assertion !== undefined,
+        )
+      : [];
+  });
+  const named = assertions.filter(
+    (assertion) => typeof assertion.fullName === 'string',
+  );
+  return {
+    failingTestIds: [...new Set(named.flatMap((assertion) =>
+      assertion.status === 'failed' ? [assertion.fullName as string] : []))].sort(),
+    skips: named.flatMap((assertion) =>
+      ['pending', 'skipped', 'todo'].includes(String(assertion.status))
+        ? [{
+            id: assertion.fullName as string,
+            reason: `vitest status ${String(assertion.status)}`,
+          }]
+        : []).sort((left, right) => left.id.localeCompare(right.id)),
+  };
+}
+
+export function parseStructuredTestReportOutput(
+  output: Buffer,
+): StructuredTestReport | undefined {
+  const text = output.toString('utf8').trim();
+  for (let index = text.indexOf('{'); index >= 0; index = text.indexOf('{', index + 1)) {
+    try {
+      const normalized = normalizeStructuredTestReport(
+        JSON.parse(text.slice(index)) as unknown,
+      );
+      if (normalized !== undefined) return normalized;
+    } catch {
+      // npm lifecycle output may precede the reporter JSON. Keep scanning for
+      // the first suffix that is a complete structured report.
+    }
+  }
+  return undefined;
+}
+
 export class ProcessGateExecutionAdapter {
   constructor(readonly options: {
     readonly repository: string;
@@ -35,23 +107,24 @@ export class ProcessGateExecutionAdapter {
     readonly definitionContentHash: string;
     readonly commit: string;
     readonly bootstrap?: unknown;
+    readonly validationWorktreeRealpath?: string;
   }) {
     if (!/^[0-9a-f]{40}$/u.test(input.commit)) {
       throw new Error('gate commit must be a full 40-character SHA');
     }
     await mkdir(this.options.validationRoot, { recursive: true });
-    const validationWorktreeRealpath = join(
-      this.options.validationRoot,
-      segment(input.effectId),
+    const managedHere = input.validationWorktreeRealpath === undefined;
+    const validationWorktreeRealpath = input.validationWorktreeRealpath ?? join(
+      this.options.validationRoot, segment(input.effectId),
     );
-    await execute('git', [
-      'worktree',
-      'add',
-      '--detach',
-      validationWorktreeRealpath,
-      input.commit,
+    await execute('git', managedHere ? [
+      'worktree', 'add', '--detach', validationWorktreeRealpath, input.commit,
+    ] : [
+      'checkout', '--detach', '--force', input.commit,
     ], {
-      cwd: this.options.repository,
+      cwd: managedHere
+        ? this.options.repository
+        : validationWorktreeRealpath,
       env: {
         PATH: process.env.PATH,
         HOME: process.env.HOME,
@@ -195,30 +268,15 @@ export class ProcessGateExecutionAdapter {
       };
       let testReport: unknown;
       if (output.stdout.byteLength > 0) {
-        try {
-          const parsed = JSON.parse(output.stdout.toString('utf8')) as unknown;
-          if (
-            typeof parsed === 'object'
-            && parsed !== null
-            && !Array.isArray(parsed)
-          ) {
-            const value = parsed as Record<string, unknown>;
-            if (
-              Array.isArray(value.failingTestIds)
-              && Array.isArray(value.skips)
-            ) {
-              testReport = {
-                outcomeKind: 'test_result',
-                failingTestIds: value.failingTestIds,
-                actualSkips: value.skips,
-                reportArtifact: evidence.find(({ id }) =>
-                  id.endsWith(':stdout')),
-              };
-            }
-          }
-        } catch {
-          // The application layer treats a missing structured report as an
-          // unclassifiable Gate fact and fails closed.
+        const normalized = parseStructuredTestReportOutput(output.stdout);
+        if (normalized !== undefined) {
+          testReport = {
+            outcomeKind: 'test_result',
+            failingTestIds: normalized.failingTestIds,
+            actualSkips: normalized.skips,
+            reportArtifact: evidence.find(({ id }) =>
+              id.endsWith(':stdout')),
+          };
         }
       }
       const withReport = testReport === undefined
@@ -229,22 +287,24 @@ export class ProcessGateExecutionAdapter {
         enumerable: false,
       }) as typeof withReport & { readonly validationWorktreeRealpath: string };
     } finally {
-      try {
-        await execute('git', [
-          'worktree',
-          'remove',
-          '--force',
-          validationWorktreeRealpath,
-        ], {
-          cwd: this.options.repository,
-          env: {
-            PATH: process.env.PATH,
-            HOME: process.env.HOME,
-            GIT_TERMINAL_PROMPT: '0',
-          },
-        });
-      } finally {
-        await rm(validationWorktreeRealpath, { recursive: true, force: true });
+      if (managedHere) {
+        try {
+          await execute('git', [
+            'worktree',
+            'remove',
+            '--force',
+            validationWorktreeRealpath,
+          ], {
+            cwd: this.options.repository,
+            env: {
+              PATH: process.env.PATH,
+              HOME: process.env.HOME,
+              GIT_TERMINAL_PROMPT: '0',
+            },
+          });
+        } finally {
+          await rm(validationWorktreeRealpath, { recursive: true, force: true });
+        }
       }
     }
   }

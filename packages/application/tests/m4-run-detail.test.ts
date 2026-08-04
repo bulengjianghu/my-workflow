@@ -22,6 +22,10 @@ const snapshot = {
   inputs: {
     'input:requirements': 'Implement the approved workflow.',
   },
+  workspace: {
+    branch: 'my-workflow/run-m4-review',
+    worktreeRealpath: '/tmp/my-workflow/run-m4-review',
+  },
 };
 
 const result = {
@@ -177,6 +181,36 @@ describe('M4.3 RunDetail query from the run fact source', () => {
     )).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
   });
 
+  test('does not require owned Git metadata for non-delivery machine commit facts', async () => {
+    const portSet = ports();
+    portSet.readRunPort.readRunRecord = vi.fn(async () => ({
+      snapshot,
+      state: { status: 'Completed' },
+      result: {
+        ...result,
+        commits: [
+          { kind: 'workspace_bootstrap', commit: '1'.repeat(40) },
+          { kind: 'delivery', commit: '4'.repeat(40) },
+        ],
+      },
+      records: [],
+    }));
+    portSet.commitReadPort.getCommit = vi.fn(async (commit: string) => (
+      commit === '4'.repeat(40)
+        ? { commit, ownerRunId: snapshot.runId, subject: 'owned delivery' }
+        : undefined
+    ));
+
+    const detail = await queryRunDetail({
+      readRunPort: portSet.readRunPort,
+      artifactReadPort: portSet.artifactReadPort,
+      commitReadPort: portSet.commitReadPort,
+    }, { runId: snapshot.runId });
+
+    expect(portSet.commitReadPort.getCommit).toHaveBeenCalledTimes(1);
+    expect(detail.gitDelivery.commitEvidence).toHaveLength(1);
+  });
+
   test('keeps machine, model, human, and derived sources distinct and never lets a model outcome replace machine facts', async () => {
     const portSet = ports();
     const dependencies = {
@@ -250,6 +284,69 @@ describe('M4.3 RunDetail query from the run fact source', () => {
     expect(first).toMatchObject({ summary: { status: 'Running' } });
     expect(second).toMatchObject({
       summary: { status: 'Completed', finalHead: result.finalHead },
+    });
+  });
+
+  test('projects current execution identity and structured attempt failures without hiding machine facts', async () => {
+    const failedRecord = {
+      sequence: 9,
+      type: 'AttemptFailed',
+      source: 'machine',
+      activationId: 'activation:test:1',
+      attemptId: 'attempt:test:1',
+      nodeId: 'test',
+      executorId: 'executor:test',
+      processFactId: 'process:test:1',
+      exitCode: 0,
+      signal: 'SIGTERM',
+      timedOut: true,
+      cancelled: false,
+      errorCode: 'PROCESS_TIMEOUT',
+      errorMessage: 'process timed out',
+    };
+    const dependencies = {
+      readRunPort: {
+        async readRunRecord() {
+          return {
+            snapshot,
+            state: {
+              status: 'Failed',
+              currentNodeId: 'test',
+              activeActivationId: null,
+            },
+            result: null,
+            records: [failedRecord],
+          };
+        },
+      },
+      artifactReadPort: { getArtifactMetadata: vi.fn() },
+      commitReadPort: { getCommit: vi.fn() },
+    };
+
+    const detail = await queryRunDetail(dependencies, { runId: snapshot.runId });
+
+    expect(detail).toMatchObject({
+      summary: {
+        status: 'Failed',
+        currentNodeId: 'test',
+        activeActivationId: null,
+        branch: 'my-workflow/run-m4-review',
+        worktreeRealpath: '/tmp/my-workflow/run-m4-review',
+      },
+      attempts: [{
+        id: 'attempt:test:1',
+        status: 'failed',
+        nodeId: 'test',
+        activationId: 'activation:test:1',
+        attemptId: 'attempt:test:1',
+        processFactRef: 'process:test:1',
+        exitCode: 0,
+        signal: 'SIGTERM',
+        timedOut: true,
+        cancelled: false,
+        errorCode: 'PROCESS_TIMEOUT',
+        errorMessage: 'process timed out',
+      }],
     });
   });
 

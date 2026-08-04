@@ -324,6 +324,42 @@ describe('M1.4 managed Git workspace integration', () => {
 });
 
 describe('M1.4 exact-SHA gate integration', () => {
+  test('checks out a supplied validation worktree without moving the repository HEAD', async () => {
+    const repository = await createRepository('m1-supplied-validation-');
+    const oldCommit = await head(repository);
+    await writeFile(join(repository, 'tracked.txt'), 'new head\n');
+    await git(repository, ['commit', '-am', 'advance']);
+    const currentHead = await head(repository);
+    const validationRoot = await mkdtemp(join(tmpdir(), 'm1-supplied-root-'));
+    const validationWorktreeRealpath = join(validationRoot, 'prepared');
+    await git(repository, [
+      'worktree', 'add', '--detach', validationWorktreeRealpath, oldCommit,
+    ]);
+    const adapter = new ProcessGateExecutionAdapter({
+      repository,
+      validationRoot,
+    });
+
+    const result = await adapter.execute({
+      gate: {
+        id: 'gate:supplied-validation',
+        executable: process.execPath,
+        args: ['-e', "process.exit(require('fs').readFileSync('tracked.txt','utf8')==='new head\\n'?0:9)"],
+        acceptedExitCodes: [0],
+        timeoutMs: 5_000,
+      },
+      effectId: 'effect:supplied-validation',
+      runId: 'run-supplied-validation',
+      definitionContentHash: `sha256:${'a'.repeat(64)}`,
+      commit: currentHead,
+      validationWorktreeRealpath,
+    });
+
+    expect(result.status).toBe('passed');
+    expect(await head(repository)).toBe(currentHead);
+    expect(await head(validationWorktreeRealpath)).toBe(currentHead);
+  });
+
   test('runs a non-HEAD gate in a detached validation worktree and removes it afterwards', async () => {
     const repository = await createRepository('m1-gate-');
     const oldCommit = await head(repository);

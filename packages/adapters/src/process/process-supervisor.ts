@@ -1,14 +1,17 @@
 import { execFile } from 'node:child_process';
 import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
-import { access } from 'node:fs/promises';
+import { access, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { promisify } from 'node:util';
 import { StringDecoder } from 'node:string_decoder';
 import { spawn as spawnPty, type IPty } from 'node-pty';
 
 const execute = promisify(execFile);
 const CLAUDE_PTY_READY_MARKER = `${String.fromCharCode(27)}[?2026h`;
+const CLAUDE_PTY_STDIN_END_MARKER = '~MY_WORKFLOW_STDIN_END~';
+const CLAUDE_PTY_STDIN_CHUNK_SIZE = 1024;
 
 interface LaunchSpec {
   readonly executable: string;
@@ -23,10 +26,11 @@ interface LaunchSpec {
 
 const CLAUDE_PTY_WRAPPER_SOURCE = String.raw`
   import { spawn, spawnSync } from 'node:child_process';
+  import { readFileSync, unlinkSync } from 'node:fs';
   import process from 'node:process';
   const executable = process.argv[1];
   const encodedArguments = process.argv[2];
-  const encodedStdin = process.argv[3];
+  const stdinFile = process.argv[3];
   if (executable === undefined || encodedArguments === undefined) {
     throw new Error('Claude executable and JSON arguments are required');
   }
@@ -34,23 +38,60 @@ const CLAUDE_PTY_WRAPPER_SOURCE = String.raw`
   if (!Array.isArray(args) || !args.every((value) => typeof value === 'string')) {
     throw new Error('Claude arguments must be a JSON string array');
   }
-  const noEcho = spawnSync('/bin/stty', ['-echo'], { shell: false, stdio: 'inherit' });
+  const noEcho = spawnSync(
+    '/bin/stty',
+    ['-echo', '-icanon', 'min', '1', 'time', '0'],
+    { shell: false, stdio: 'inherit' },
+  );
   if (noEcho.status !== 0) throw new Error('Unable to disable PTY echo');
-  process.stdout.write('\u001b[?2026h');
   const child = spawn(executable, args, {
     env: process.env,
     shell: false,
     stdio: ['pipe', 'inherit', 'inherit'],
   });
-  if (encodedStdin === undefined) {
-    process.stdin.pipe(child.stdin);
-  } else {
-    const stdin = JSON.parse(encodedStdin);
-    if (typeof stdin !== 'string') {
-      throw new Error('Claude stdin must be a JSON string');
-    }
+  if (stdinFile !== undefined) {
+    const stdin = readFileSync(stdinFile, 'utf8');
+    unlinkSync(stdinFile);
+    process.stdin.pause();
     child.stdin.end(stdin);
   }
+  const stdinEndMarker = '~MY_WORKFLOW_STDIN_END~';
+  let encodedStdin = '';
+  let stdinDelivered = false;
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => {
+    if (stdinFile !== undefined) return;
+    if (stdinDelivered) return;
+    encodedStdin += chunk;
+    const markerIndex = encodedStdin.indexOf(stdinEndMarker);
+    if (markerIndex < 0) return;
+    const frame = encodedStdin.slice(0, markerIndex);
+    if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(frame)) {
+      child.stdin.destroy(new Error('Claude stdin frame is invalid'));
+      child.kill('SIGTERM');
+      process.exitCode = 1;
+      return;
+    }
+    const stdin = Buffer.from(frame, 'base64').toString('utf8');
+    if (Buffer.from(stdin, 'utf8').toString('base64') !== frame) {
+      child.stdin.destroy(new Error('Claude stdin frame is corrupted'));
+      child.kill('SIGTERM');
+      process.exitCode = 1;
+      return;
+    }
+    stdinDelivered = true;
+    process.stdin.pause();
+    child.stdin.end(stdin);
+  });
+  process.stdin.once('end', () => {
+    if (stdinFile !== undefined) return;
+    if (stdinDelivered) return;
+    child.stdin.destroy(new Error('Claude stdin frame ended before its marker'));
+    child.kill('SIGTERM');
+    process.exitCode = 1;
+  });
+  if (stdinFile !== undefined) process.stdin.pause();
+  process.stdout.write('\u001b[?2026h');
   const forwardedSignals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
   const forwarders = new Map();
   let receivedSignal = null;
@@ -70,15 +111,27 @@ const CLAUDE_PTY_WRAPPER_SOURCE = String.raw`
     for (const [forwardedSignal, forward] of forwarders) {
       process.removeListener(forwardedSignal, forward);
     }
-    spawnSync('/bin/stty', ['echo'], { shell: false, stdio: 'inherit' });
+    spawnSync('/bin/stty', ['echo', 'icanon'], { shell: false, stdio: 'inherit' });
     const terminationSignal = signal ?? receivedSignal;
     if (terminationSignal !== null) {
       process.kill(process.pid, terminationSignal);
       return;
     }
-    process.exitCode = exitCode ?? 1;
+    process.exit(exitCode ?? 1);
   });
 `;
+
+function writeClaudePtyStdin(terminal: IPty, stdin: string): void {
+  const frame = Buffer.from(stdin, 'utf8').toString('base64')
+    + CLAUDE_PTY_STDIN_END_MARKER;
+  for (
+    let offset = 0;
+    offset < frame.length;
+    offset += CLAUDE_PTY_STDIN_CHUNK_SIZE
+  ) {
+    terminal.write(frame.slice(offset, offset + CLAUDE_PTY_STDIN_CHUNK_SIZE));
+  }
+}
 
 async function descendants(rootPid: number): Promise<number[]> {
   const { stdout } = await execute('ps', ['-Ao', 'pid=,ppid=']);
@@ -250,10 +303,14 @@ async function superviseClaudePty(
     name: 'xterm-256color',
     });
   } catch (error) {
+    let spawnFailure: unknown = error;
     if (process.platform === 'darwin' && nodeHost !== undefined) {
       let ready = false;
       let pending = '';
+      const handoffDirectory = await mkdtemp(join(tmpdir(), 'my-workflow-claude-stdin-'));
+      const handoffPath = join(handoffDirectory, 'prompt');
       try {
+        await writeFile(handoffPath, spec.stdin, { encoding: 'utf8', mode: 0o600 });
         return await superviseProcess({
           executable: '/usr/bin/script',
           args: [
@@ -265,7 +322,7 @@ async function superviseClaudePty(
             CLAUDE_PTY_WRAPPER_SOURCE,
             spec.executable,
             JSON.stringify(spec.args),
-            JSON.stringify(spec.stdin),
+            handoffPath,
           ],
           cwd: spec.cwd,
           env: spec.env,
@@ -298,13 +355,15 @@ async function superviseClaudePty(
           },
         });
       } catch (fallbackError) {
-        error = fallbackError;
+        spawnFailure = fallbackError;
+      } finally {
+        await rm(handoffDirectory, { recursive: true, force: true });
       }
     }
-    const code = error instanceof Error && 'code' in error
-      ? String(error.code)
-      : error instanceof Error
-        ? `${error.message}; nodeHostFromFrozenPath=${String(nodeHostFromFrozenPath)}`
+    const code = spawnFailure instanceof Error && 'code' in spawnFailure
+      ? String(spawnFailure.code)
+      : spawnFailure instanceof Error
+        ? `${spawnFailure.message}; nodeHostFromFrozenPath=${String(nodeHostFromFrozenPath)}`
         : 'UNKNOWN';
     return {
       type: 'spawn_failed',
@@ -380,8 +439,7 @@ async function superviseClaudePty(
         + beforeReady.slice(markerIndex + CLAUDE_PTY_READY_MARKER.length);
       beforeReady = '';
       transportReady = true;
-      terminal.write(`${spec.stdin}\r`);
-      terminal.write('\x04');
+      writeClaudePtyStdin(terminal, spec.stdin);
     }
     if (text.length === 0) return;
     const bytes = Buffer.byteLength(text);

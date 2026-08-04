@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -26,6 +26,8 @@ import {
   createProductionRunEffectExecutor,
   createRunCommandService,
   executeAgentAttempt,
+  executeDualBaselineGate,
+  executeWorkspaceBootstrap,
   exportRunMarkdown,
   queryRunDetail,
   reduceRunFacts,
@@ -59,9 +61,68 @@ function records(value: unknown): readonly JsonRecord[] {
     : [];
 }
 
+export function resolvePromptPreviewTarget(
+  run: JsonRecord,
+  requestedNodeId?: string,
+): { readonly activationId: string; readonly nodeId: string } {
+  const state = record(run.state);
+  const activations = records(run.activations);
+  const activeActivationId = typeof state.activeActivationId === 'string'
+    && state.activeActivationId.length > 0
+    ? state.activeActivationId
+    : undefined;
+  if (activeActivationId !== undefined) {
+    const active = activations.find(({ id }) => id === activeActivationId);
+    if (active === undefined) {
+      throw new Error('active activation is missing from run history');
+    }
+    return {
+      activationId: activeActivationId,
+      nodeId: requiredString(active.nodeId, 'activation node is missing'),
+    };
+  }
+  const nodeId = requestedNodeId !== undefined && requestedNodeId.length > 0
+    ? requestedNodeId
+    : requiredString(state.currentNodeId, 'prompt preview node is missing');
+  for (let index = activations.length - 1; index >= 0; index -= 1) {
+    const activation = activations[index];
+    if (activation?.nodeId === nodeId) {
+      return {
+        activationId: requiredString(
+          activation.id,
+          'historical activation ID is missing',
+        ),
+        nodeId,
+      };
+    }
+  }
+  throw new Error(`prompt preview activation is missing for node ${nodeId}`);
+}
+
 function requiredString(value: unknown, message: string): string {
   if (typeof value !== 'string' || value.length === 0) throw new Error(message);
   return value;
+}
+
+export function createBackgroundRunStarter(input: {
+  readonly execute: (command: JsonRecord) => Promise<unknown>;
+  readonly onError: (error: unknown, runId: string) => void;
+}) {
+  const active = new Map<string, Promise<unknown>>();
+  return async (command: JsonRecord): Promise<JsonRecord> => {
+    const runId = requiredString(command.runId, 'run ID is required');
+    if (!active.has(runId)) {
+      const execution = Promise.resolve().then(async () =>
+        await input.execute(command));
+      active.set(runId, execution);
+      void execution.catch((error: unknown) => {
+        input.onError(error, runId);
+      }).finally(() => {
+        if (active.get(runId) === execution) active.delete(runId);
+      });
+    }
+    return { runId, status: 'Running' };
+  };
 }
 
 interface DesktopControlWorkspace {
@@ -260,10 +321,14 @@ export function createDesktopControlEffectExecution(dependencies: {
   };
 }
 
-function environment(): Readonly<Record<string, string>> {
+export function resolveDesktopExecutionEnvironment(
+  source: Readonly<Record<string, string | undefined>> = process.env,
+): Readonly<Record<string, string>> {
   const names = [
     'PATH',
     'HOME',
+    'USER',
+    'LOGNAME',
     'HTTP_PROXY',
     'HTTPS_PROXY',
     'ALL_PROXY',
@@ -281,11 +346,13 @@ function environment(): Readonly<Record<string, string>> {
   ];
   return Object.fromEntries(
     names.flatMap((name) => {
-      const value = process.env[name];
+      const value = source[name];
       return value === undefined ? [] : [[name, value]];
     }),
   );
 }
+
+const environment = resolveDesktopExecutionEnvironment;
 
 const completeCapabilities = (cliVersion: string) => ({
   executable: true,
@@ -344,7 +411,7 @@ function modelConfig(modelConfigId: string) {
       };
 }
 
-function promptInput(input: {
+export function createDesktopRunPromptInput(input: {
   readonly run: JsonRecord;
   readonly activationId: string;
   readonly executorId: string;
@@ -391,7 +458,13 @@ function promptInput(input: {
       predecessorOutput: '{}',
       collaborationInput: '{}',
       workspace: JSON.stringify(workspace),
-      resultProtocol: 'Return exactly one schema-valid NodeOutcome.',
+      resultProtocol: [
+        'Return exactly one schema-valid NodeOutcome.',
+        'Never stage, commit, change HEAD, or create a worktree.',
+        'When type is completed and the workspace contains file changes, include a CommitProposal with schemaVersion, subject, and expectedPaths exactly matching the real diff.',
+        'A completed outcome with no file changes may omit CommitProposal.',
+        'A collaboration_requested outcome must not include CommitProposal.',
+      ].join('\n'),
     },
     contextManifest: [],
     toRecordSequence: Array.isArray(input.run.audit)
@@ -565,7 +638,121 @@ export async function createRuntimeDependencies(input: {
     readonly commandExecution: ProcessCommandExecutionAdapter;
   }) => createProductionRunEffectExecutor({
     workspace: input.workspace,
+    validationWorkspace: {
+      async prepare({ effectId, commit }) {
+        const worktreeRealpath = join(
+          validationRoot,
+          effectId.replaceAll(/[^a-zA-Z0-9._-]/gu, '_'),
+        );
+        await execute('git', [
+          'worktree', 'add', '--detach', worktreeRealpath, commit,
+        ], {
+          cwd: input.workspace.options.repository,
+          env: {
+            PATH: process.env.PATH,
+            HOME: process.env.HOME,
+            GIT_TERMINAL_PROMPT: '0',
+          },
+        });
+        return { worktreeRealpath, commit };
+      },
+      async cleanup({ worktreeRealpath }) {
+        await execute('git', [
+          'worktree', 'remove', '--force', worktreeRealpath,
+        ], {
+          cwd: input.workspace.options.repository,
+          env: {
+            PATH: process.env.PATH,
+            HOME: process.env.HOME,
+            GIT_TERMINAL_PROMPT: '0',
+          },
+        });
+      },
+    },
     gateExecution: input.gateExecution,
+    dualBaselineGateExecution: {
+      async execute(command) {
+        return await executeDualBaselineGate({
+          workspace: {
+            async currentHead() {
+              return (await input.workspace.inspect()).head;
+            },
+          },
+          gateExecution: input.gateExecution,
+          onPassed: () => undefined,
+        }, command as never);
+      },
+    },
+    bootstrapExecution: {
+      async execute(command) {
+        const value = record(command);
+        const run = record(value.run);
+        const snapshot = record(run.snapshot);
+        const definitions = record(snapshot.bootstrapDefinitions);
+        const definitionId = requiredString(
+          value.bootstrapDefinitionId ?? snapshot.bootstrapDefinitionId,
+          'workspace bootstrap definition ID is missing',
+        );
+        const definition = record(definitions[definitionId]);
+        const target = value.target === 'validation_worktree'
+          ? 'validation_worktree'
+          : 'run_worktree';
+        const frozenWorkspace = record(snapshot.workspace);
+        const worktreeRealpath = target === 'run_worktree'
+          ? requiredString(
+              frozenWorkspace.worktreeRealpath,
+              'run bootstrap worktree is missing',
+            )
+          : requiredString(
+              value.worktreeRealpath,
+              'validation bootstrap worktree is missing',
+            );
+        return record(await executeWorkspaceBootstrap({
+          bootstrapExecution: {
+            async execute(spec) {
+              const processSpec = record(spec);
+              const environment = Object.fromEntries(
+                Object.entries(record(processSpec.env)).flatMap(([name, entry]) =>
+                  typeof entry === 'string' ? [[name, entry]] : []),
+              );
+              const outcome = await superviseProcess({
+                executable: requiredString(
+                  processSpec.executable,
+                  'bootstrap executable is missing',
+                ),
+                args: Array.isArray(processSpec.args)
+                  ? processSpec.args.map(String)
+                  : [],
+                cwd: requiredString(processSpec.cwd, 'bootstrap cwd is missing'),
+                env: environment,
+                stdin: '',
+                transport: 'pipe',
+                timeoutMs: Number(processSpec.timeoutMs),
+              }, { onEvent: () => undefined });
+              return { ...outcome, evidence: [] };
+            },
+          },
+          onPassed: () => undefined,
+        }, {
+          schemaVersion: '1',
+          effectId: requiredString(value.effectId, 'bootstrap effect ID is missing'),
+          definition,
+          definitionHash: requiredString(
+            definition.configHash,
+            'bootstrap definition hash is missing',
+          ),
+          target,
+          worktreeRealpath,
+          worktreeRealpathHash: `sha256:${createHash('sha256')
+            .update(worktreeRealpath).digest('hex')}`,
+          commit: requiredString(
+            value.commit ?? value.deliveryCommit,
+            'bootstrap commit is missing',
+          ),
+          environment: resolveDesktopExecutionEnvironment(),
+        }));
+      },
+    },
     commandExecution: input.commandExecution,
     controlEffectExecution: createDesktopControlEffectExecution({
       workspace: input.workspace,
@@ -593,7 +780,7 @@ export async function createRuntimeDependencies(input: {
       const attempt = records(run.attempts)
         .find(({ id }) => id === effect.attemptId);
       const inspected = await input.workspace.inspect();
-      const full = promptInput({
+      const full = createDesktopRunPromptInput({
         run: runRecord,
         activationId,
         executorId,
@@ -626,7 +813,7 @@ export async function createRuntimeDependencies(input: {
       }
       const resumeDelta = typeof fromRecordSequence === 'number'
         && Number.isSafeInteger(fromRecordSequence)
-        ? promptInput({
+        ? createDesktopRunPromptInput({
             run: runRecord,
             activationId,
             executorId,
@@ -747,6 +934,41 @@ export async function createRuntimeDependencies(input: {
     clock: () => new Date(),
   });
 
+  async function assertRunExecutionReady(runId: string): Promise<void> {
+    const run = await runStore.getRun(runId);
+    if (run === undefined) throw new Error('run not found');
+    const executionConfigs = record(record(run.snapshot).executionConfigs);
+    for (const [executorId, value] of Object.entries(executionConfigs)) {
+      const config = record(value);
+      const adapterKind = adapterKindFromFrozenConfig(config);
+      const adapter = adapterRegistry.get(adapterKind);
+      if (adapter === undefined) {
+        throw new Error(`EXECUTOR_UNAVAILABLE: ${executorId} adapter is unavailable`);
+      }
+      const capabilities = await adapter.probe({
+        executable: requiredString(
+          config.executable,
+          `frozen executable is missing for ${executorId}`,
+        ),
+      });
+      if (capabilities.authenticated !== true) {
+        throw new Error(
+          `EXECUTOR_AUTHENTICATION_REQUIRED: ${executorId} is not authenticated`,
+        );
+      }
+    }
+  }
+
+  const startRunInBackground = createBackgroundRunStarter({
+    execute: async (command) => await commandService.startRun(command as never),
+    onError: (error, runId) => {
+      console.error(
+        `Desktop background run ${runId} failed:`,
+        error instanceof Error ? error.message : String(error),
+      );
+    },
+  });
+
   const detail = async (query: { readonly runId: string }) =>
     await queryRunDetail({
       readRunPort: {
@@ -845,6 +1067,8 @@ export async function createRuntimeDependencies(input: {
         const command = record(value);
         const validation = validateWorkflowDefinition(command.definition);
         if (!validation.success) throw new Error('definition validation failed');
+        const existing = await revisionStore.getByHash(validation.contentHash);
+        if (existing !== undefined) return existing;
         const revision = {
           ...structuredClone(validation.normalized),
           schemaVersion: '1',
@@ -893,7 +1117,12 @@ export async function createRuntimeDependencies(input: {
           revisionContentHash: revision.contentHash,
         });
       },
-      start: async (value) => await commandService.startRun(value as never),
+      // startRun preflight: assertRunExecutionReady before any process effect.
+      start: async (value) => {
+        const runId = requiredString(record(value).runId, 'run ID is required');
+        await assertRunExecutionReady(runId);
+        return await startRunInBackground(record(value));
+      },
       cancel: async (value) => await commandService.cancelRun(value as never),
       submitDecision: async (value) =>
         await commandService.submitHumanDecision(value as never),
@@ -905,14 +1134,13 @@ export async function createRuntimeDependencies(input: {
           requiredString(command.runId, 'run ID is required'),
         );
         if (run === undefined) throw new Error('run not found');
-        const activationId = requiredString(
-          record(run.state).activeActivationId,
-          'active activation is missing',
+        const target = resolvePromptPreviewTarget(
+          run as unknown as JsonRecord,
+          typeof command.nodeId === 'string' ? command.nodeId : undefined,
         );
-        const activation = records(run.activations)
-          .find(({ id }) => id === activationId);
+        const activationId = target.activationId;
         const node = records(record(record(run.snapshot).definition).nodes)
-          .find(({ id }) => id === activation?.nodeId);
+          .find(({ id }) => id === target.nodeId);
         const executorId = requiredString(node?.executorId, 'executor ID is missing');
         const snapshot = record(run.snapshot);
         const project = record(snapshot.project);
@@ -929,7 +1157,7 @@ export async function createRuntimeDependencies(input: {
           ),
         });
         const currentHead = (await runWorkspace.inspect()).head;
-        const full = assemblePrompt(promptInput({
+        const full = assemblePrompt(createDesktopRunPromptInput({
           run: run as unknown as JsonRecord,
           activationId,
           executorId,
@@ -951,7 +1179,7 @@ export async function createRuntimeDependencies(input: {
         ) {
           return projectPromptPreview(full, currentHead, configHash);
         }
-        const resumeDelta = assemblePrompt(promptInput({
+        const resumeDelta = assemblePrompt(createDesktopRunPromptInput({
           run: run as unknown as JsonRecord,
           activationId,
           executorId,

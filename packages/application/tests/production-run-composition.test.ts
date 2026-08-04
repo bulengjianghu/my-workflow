@@ -147,6 +147,54 @@ describe('M3 production RunEffectExecutor composition', () => {
     expect(result).not.toHaveProperty('gateResult');
   });
 
+  test('normalizes completed Agent output without a CommitProposal to a known failure when the workspace has changes', async () => {
+    const { executeAgentAttempt, executor, inspect } = factoryFixture();
+    executeAgentAttempt.mockResolvedValue({
+      process: {
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+        cancelled: false,
+      },
+      outcome: {
+        schemaVersion: '1',
+        type: 'completed',
+        output: { summary: 'tests added', data: {} },
+      },
+    });
+    inspect.mockResolvedValue({
+      head: commit('1'),
+      staged: false,
+      changes: [{ path: 'tracked.txt', status: 'modified' }],
+    });
+
+    const result = await executor.execute({
+      run: runFacts(),
+      effect: {
+        schemaVersion: '1',
+        id: 'effect:start-process',
+        kind: 'start_process',
+        activationId: 'activation:test:1',
+        attemptId: 'attempt:test:1',
+      },
+      decision: {
+        type: 'start_attempt',
+        activationId: 'activation:test:1',
+        attemptId: 'attempt:test:1',
+      },
+    });
+
+    expect(result).toMatchObject({
+      effectId: 'effect:start-process',
+      kind: 'start_process',
+      outcome: {
+        schemaVersion: '1',
+        type: 'failed',
+        code: 'COMMIT_PROPOSAL_REQUIRED',
+      },
+    });
+  });
+
   test('delegates write_artifact to the control port and keeps only verified facts', async () => {
     const executeAgentAttempt = vi.fn();
     const createBoundary = vi.fn();
@@ -508,6 +556,19 @@ describe('M3 production RunEffectExecutor composition', () => {
         status: 'active',
         startHead: commit('1'),
       }],
+      effects: [{
+        intent: {
+          kind: 'prepare_validation_worktree',
+          activationId: 'activation:test:1',
+          gateId: 'gate:B',
+          deliveryCommit: commit('9'),
+        },
+        result: {
+          worktreeRealpath: '/managed/validation-gate-B',
+          commit: commit('9'),
+          status: 'passed',
+        },
+      }],
       records: {
         outcomeByActivation: {},
         deliveryByActivation: {
@@ -540,10 +601,55 @@ describe('M3 production RunEffectExecutor composition', () => {
     expect(executeGate).not.toHaveBeenCalled();
     const [[input]] = dualBaselineExecute.mock.calls;
     const baselines = input.baselines ?? input.command?.baselines;
+    expect(input.validationWorktreeRealpath).toBe('/managed/validation-gate-B');
     expect(baselines).toEqual(expect.arrayContaining([
       expect.objectContaining({ name: 'clean', commit: commit('1') }),
       expect.objectContaining({ name: 'wip', commit: commit('9') }),
     ]));
+  });
+
+  test('prepares and cleans the durable validation worktree through the injected port', async () => {
+    const prepare = vi.fn().mockResolvedValue({
+      worktreeRealpath: '/managed/validation-gate',
+      commit: commit('9'),
+    });
+    const cleanup = vi.fn().mockResolvedValue(undefined);
+    const executor = createProductionRunEffectExecutor({
+      executeAgentAttempt: vi.fn(),
+      workspace: { createBoundary: vi.fn(), inspect: vi.fn() },
+      validationWorkspace: { prepare, cleanup },
+      gateExecution: { execute: vi.fn() },
+      clock: () => new Date('2026-07-24T10:00:00.000Z'),
+    });
+    const run = runFacts();
+    const prepared = await executor.execute({
+      run,
+      effect: {
+        id: 'effect:prepare-validation', kind: 'prepare_validation_worktree',
+        activationId: 'activation:test:1', gateId: 'gate:required',
+        deliveryCommit: commit('9'),
+      },
+      decision: { type: 'prepare_validation' },
+    });
+    expect(prepared).toMatchObject({
+      status: 'passed', worktreeRealpath: '/managed/validation-gate',
+    });
+
+    await executor.execute({
+      run: runFacts({ effects: [{
+        intent: { kind: 'prepare_validation_worktree', activationId: 'activation:test:1' },
+        result: prepared,
+      }] }),
+      effect: {
+        id: 'effect:cleanup-validation', kind: 'cleanup_validation_worktree',
+        activationId: 'activation:test:1', gateId: 'gate:required',
+        deliveryCommit: commit('9'),
+      },
+      decision: { type: 'cleanup_validation' },
+    });
+    expect(cleanup).toHaveBeenCalledWith(expect.objectContaining({
+      worktreeRealpath: '/managed/validation-gate', commit: commit('9'),
+    }));
   });
 
   test('delegates workspace_bootstrap effects to the injected bootstrap execution port and refuses to proceed when bootstrap is not ready', async () => {
@@ -591,6 +697,33 @@ describe('M3 production RunEffectExecutor composition', () => {
     expect(result).toMatchObject({ status: 'failed' });
     expect(executeAgentAttempt).not.toHaveBeenCalled();
     expect(executeGate).not.toHaveBeenCalled();
+  });
+
+  test('binds validation bootstrap to the worktree prepared by the durable preceding effect', async () => {
+    const bootstrapExecute = vi.fn().mockResolvedValue({ status: 'passed' });
+    const executor = createProductionRunEffectExecutor({
+      executeAgentAttempt: vi.fn(),
+      workspace: { createBoundary: vi.fn(), inspect: vi.fn() },
+      gateExecution: { execute: vi.fn() },
+      bootstrapExecution: { execute: bootstrapExecute },
+      clock: () => new Date('2026-07-24T10:00:00.000Z'),
+    });
+    await executor.execute({
+      run: runFacts({ effects: [{
+        intent: { kind: 'prepare_validation_worktree', activationId: 'activation:test:1' },
+        result: { worktreeRealpath: '/managed/validation-gate', status: 'passed' },
+      }] }),
+      effect: {
+        id: 'effect:bootstrap-validation', kind: 'workspace_bootstrap',
+        activationId: 'activation:test:1', target: 'validation_worktree',
+        commit: commit('9'),
+      },
+      decision: { type: 'bootstrap_validation' },
+    });
+    expect(bootstrapExecute).toHaveBeenCalledWith(expect.objectContaining({
+      target: 'validation_worktree',
+      worktreeRealpath: '/managed/validation-gate',
+    }));
   });
 
   test('finalizes only when every required Gate holds a passed completion for the final delivery commit and records optional continue failures as non-blocking facts', async () => {

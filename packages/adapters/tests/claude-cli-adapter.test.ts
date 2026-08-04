@@ -342,6 +342,87 @@ describe('M2.3 Claude Code CLI adapter', () => {
     expect(events.some(({ type }) => type === 'outcome')).toBe(false);
   });
 
+  test('uses Claude StructuredOutput tool input when the terminal result omits structured_output', () => {
+    const parser = createClaudeCliAdapter().createEventParser();
+    const wire = {
+      schemaVersion: '1',
+      type: 'completed',
+      completed: {
+        summary: 'completed through the tool result fallback',
+        dataJson: '{"red":true}',
+        commitProposalJson: null,
+      },
+      collaborationRequested: null,
+      waitingForUser: null,
+      failed: null,
+      cancelled: null,
+    };
+    const events = parser.push(Buffer.from(
+      `${JSON.stringify({
+        type: 'assistant',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'tool_use', name: 'StructuredOutput', input: wire }],
+        },
+      })}\n`
+      + `${JSON.stringify({
+        type: 'result',
+        subtype: 'success',
+        is_error: false,
+        terminal_reason: 'completed',
+        session_id: sessionId,
+        result: '',
+      })}\n`,
+    ));
+
+    expect(events).toEqual([{
+      type: 'outcome',
+      envelope: {
+        schemaVersion: '1',
+        type: 'completed',
+        output: {
+          summary: 'completed through the tool result fallback',
+          data: { red: true },
+        },
+      },
+    }]);
+  });
+
+  test('uses the latest StructuredOutput input when Claude corrects a rejected schema attempt', () => {
+    const parser = createClaudeCliAdapter().createEventParser();
+    const invalid = { schemaVersion: '1', type: 'completed' };
+    const corrected = {
+      schemaVersion: '1',
+      type: 'completed',
+      completed: {
+        summary: 'corrected output', dataJson: '{}', commitProposalJson: null,
+      },
+      collaborationRequested: null,
+      waitingForUser: null,
+      failed: null,
+      cancelled: null,
+    };
+    const assistant = (input: unknown) => JSON.stringify({
+      type: 'assistant',
+      message: { role: 'assistant', content: [{
+        type: 'tool_use', name: 'StructuredOutput', input,
+      }] },
+    });
+    const events = parser.push(Buffer.from(
+      `${assistant(invalid)}\n${assistant(corrected)}\n${JSON.stringify({
+        type: 'result', subtype: 'success', is_error: false,
+        terminal_reason: 'completed', session_id: sessionId, result: '',
+      })}\n`,
+    ));
+    expect(events).toEqual([{
+      type: 'outcome',
+      envelope: {
+        schemaVersion: '1', type: 'completed',
+        output: { summary: 'corrected output', data: {} },
+      },
+    }]);
+  });
+
   test('rejects duplicate terminal results and protocol events after a terminal result', () => {
     const terminal = `${JSON.stringify({
       type: 'result',

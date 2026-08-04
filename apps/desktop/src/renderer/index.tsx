@@ -30,6 +30,34 @@ if (window.__myWorkflowE2EEnabled === true) {
     let backgroundStart: Promise<void> | undefined;
     const pause = async (milliseconds: number): Promise<void> =>
       await new Promise((accept) => setTimeout(accept, milliseconds));
+    const waitForRunToSettle = async (): Promise<void> => {
+      const deadline = Date.now() + 45_000;
+      while (Date.now() < deadline) {
+        await desktopState.refreshRunDetail();
+        const detail = desktopState.snapshot().runDetail as
+          | Readonly<Record<string, unknown>>
+          | undefined;
+        const summary = (
+          typeof detail?.summary === 'object' && detail.summary !== null
+            ? detail.summary
+            : {}
+        ) as Readonly<Record<string, unknown>>;
+        if (
+          summary.status !== 'Preparing'
+          && summary.status !== 'Running'
+          && summary.status !== 'Finalizing'
+        ) {
+          if (summary.status === 'Failed' || summary.status === 'Interrupted') {
+            throw new Error(
+              `Desktop E2E run ended as ${String(summary.status)}: ${JSON.stringify(detail)}`,
+            );
+          }
+          return;
+        }
+        await pause(100);
+      }
+      throw new Error('Desktop E2E run did not settle before the deadline');
+    };
     for (const candidate of steps) {
       const step = (
         typeof candidate === 'object' && candidate !== null
@@ -85,6 +113,7 @@ if (window.__myWorkflowE2EEnabled === true) {
         }
         case 'startRun':
           await desktopState.startRun();
+          await waitForRunToSettle();
           results.startedRun = desktopState.snapshot();
           break;
         case 'previewPrompt': {
@@ -118,7 +147,7 @@ if (window.__myWorkflowE2EEnabled === true) {
               : {}
           ) as Readonly<Record<string, unknown>>;
           await desktopState.submitHumanDecision({
-            decisionPointId: point.id,
+            decisionPointId: point.id ?? point.decisionPointId,
             optionId: step.optionId,
           });
           await desktopState.refreshRunDetail();
@@ -220,7 +249,10 @@ function StatefulDesktop() {
       desktopState.validateDefinition(input),
     createDefinitionRevision: async (input: unknown) =>
       desktopState.createRevision(input),
-    prepareRun: async (input: unknown) => desktopState.prepareRun(input),
+    prepareRun: async (input: unknown) => {
+      await desktopState.prepareRun(input);
+      await desktopState.refreshRunDetail();
+    },
     previewPrompt: async (input: unknown) => desktopState.previewPrompt(input),
     startRun: async () => {
       await desktopState.startRun();

@@ -103,6 +103,7 @@ function eventParser(options: {
   let pending = Buffer.alloc(0);
   let terminalResult = false;
   let outcomeSeen = false;
+  let structuredOutputToolInput: unknown;
   let finished = false;
 
   const parseLine = (input: Buffer): ExecutionEvent[] => {
@@ -139,22 +140,35 @@ function eventParser(options: {
         && message !== null
         && Array.isArray(Reflect.get(message, 'content'))
       ) ? Reflect.get(message, 'content') as unknown[] : [];
-      return content.flatMap((item): ExecutionEvent[] =>
-        typeof item === 'object'
-        && item !== null
-        && Reflect.get(item, 'type') === 'text'
-        && typeof Reflect.get(item, 'text') === 'string'
+      return content.flatMap((item): ExecutionEvent[] => {
+        if (typeof item !== 'object' || item === null) return [];
+        if (
+          Reflect.get(item, 'type') === 'tool_use'
+          && Reflect.get(item, 'name') === 'StructuredOutput'
+        ) {
+          // Claude may retry StructuredOutput after the tool rejects an invalid
+          // first schema attempt. The terminal result belongs to the latest
+          // accepted attempt, so retain the newest input instead of treating a
+          // self-correction as two business outcomes.
+          structuredOutputToolInput = Reflect.get(item, 'input');
+          return [];
+        }
+        return Reflect.get(item, 'type') === 'text'
+          && typeof Reflect.get(item, 'text') === 'string'
           ? [{ type: 'assistant_output', text: Reflect.get(item, 'text') as string }]
-          : []);
+          : [];
+      });
     }
     if (record.type === 'result') {
       terminalResult = true;
-      if (record.structured_output === undefined) return [];
+      const structuredOutput = record.structured_output
+        ?? (record.is_error === false ? structuredOutputToolInput : undefined);
+      if (structuredOutput === undefined) return [];
       if (outcomeSeen) throw new Error('duplicate business outcome');
       outcomeSeen = true;
       return [{
         type: 'outcome',
-        envelope: projectNodeOutcomeWire(record.structured_output),
+        envelope: projectNodeOutcomeWire(structuredOutput),
       }];
     }
     return [];

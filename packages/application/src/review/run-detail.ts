@@ -114,26 +114,55 @@ export async function queryRunDetail(
     traceRefs: traceRefs(record),
   }));
 
+  const processResultByAttemptId = new Map<string, JsonRecord>();
+  for (const record of records) {
+    const attemptId = stringField(record, 'attemptId');
+    if (attemptId !== undefined && record.kind === 'start_process') {
+      processResultByAttemptId.set(attemptId, record);
+    }
+  }
+
   const attempts = records
     .filter(({ type }) => (
       type === 'AttemptFinished'
       || type === 'AttemptFailed'
       || type === 'AttemptStarted'
     ))
-    .map((record) => ({
-      activationId: stringField(record, 'activationId'),
-      attemptId: stringField(record, 'attemptId'),
-      executorId: stringField(record, 'executorId'),
-      cli: stringField(record, 'cli'),
-      model: stringField(record, 'model'),
-      sessionGeneration: record.sessionGeneration,
-      promptMode: stringField(record, 'promptMode'),
-      promptHash: stringField(record, 'promptHash'),
-      sessionRef: stringField(record, 'sessionRef'),
-      fallback: stringField(record, 'fallback'),
-      processFactRef: stringField(record, 'processFactId'),
-      exitCode: record.exitCode,
-    }));
+    .map((record) => {
+      const attemptId = stringField(record, 'attemptId');
+      const effectResult = attemptId === undefined
+        ? undefined
+        : processResultByAttemptId.get(attemptId);
+      const process = recordField(effectResult ?? {}, 'process');
+      const outcome = recordField(effectResult ?? {}, 'outcome');
+      return {
+        id: stringField(record, 'attemptId'),
+        status: record.type === 'AttemptFailed'
+          ? 'failed'
+          : record.type === 'AttemptFinished'
+            ? 'finished'
+            : 'running',
+        nodeId: stringField(record, 'nodeId'),
+        activationId: stringField(record, 'activationId'),
+        attemptId: stringField(record, 'attemptId'),
+        executorId: stringField(record, 'executorId'),
+        cli: stringField(record, 'cli'),
+        model: stringField(record, 'model'),
+        sessionGeneration: record.sessionGeneration,
+        promptMode: stringField(record, 'promptMode'),
+        promptHash: stringField(record, 'promptHash'),
+        sessionRef: stringField(record, 'sessionRef'),
+        fallback: stringField(record, 'fallback'),
+        processFactRef: stringField(record, 'processFactId'),
+        exitCode: record.exitCode,
+        signal: record.signal ?? process?.signal,
+        timedOut: record.timedOut ?? process?.timedOut,
+        cancelled: record.cancelled ?? process?.cancelled,
+        errorCode: stringField(record, 'errorCode') ?? stringField(outcome ?? {}, 'code'),
+        errorMessage: stringField(record, 'errorMessage')
+          ?? stringField(outcome ?? {}, 'message'),
+      };
+    });
 
   const gateRecords = records.filter(({ type }) => type === 'GateCompleted');
   const gates = gateRecords.map((record) => ({
@@ -156,7 +185,16 @@ export async function queryRunDetail(
           typeof item === 'object' && item !== null && !Array.isArray(item),
       )
     : [];
-  const commitEvidence = await Promise.all(commits.map(async (entry) => {
+  const gitDeliveryKinds = new Set([
+    'checkpoint',
+    'collaboration_delivery',
+    'delivery',
+  ]);
+  const deliveryCommits = commits.filter((entry) => {
+    const kind = stringField(entry, 'kind');
+    return kind !== undefined && gitDeliveryKinds.has(kind);
+  });
+  const commitEvidence = await Promise.all(deliveryCommits.map(async (entry) => {
     const commit = stringField(entry, 'commit');
     if (commit === undefined) throw new Error('Git delivery contains an invalid commit');
     const metadata = await dependencies.commitReadPort.getCommit(commit);
@@ -165,6 +203,7 @@ export async function queryRunDetail(
   }));
 
   const project = recordField(source.snapshot, 'project');
+  const workspace = recordField(source.snapshot, 'workspace');
   const decisionPoint = source.control === undefined
     ? undefined
     : recordField(source.control, 'openDecisionPoint');
@@ -178,6 +217,14 @@ export async function queryRunDetail(
         ? undefined
         : stringField(project, 'baselineCommit'),
       status: stringField(source.state, 'status'),
+      currentNodeId: stringField(source.state, 'currentNodeId'),
+      activeActivationId: source.state.activeActivationId === null
+        ? null
+        : stringField(source.state, 'activeActivationId'),
+      branch: workspace === undefined ? undefined : stringField(workspace, 'branch'),
+      worktreeRealpath: workspace === undefined
+        ? undefined
+        : stringField(workspace, 'worktreeRealpath'),
       finalHead: result === undefined ? undefined : stringField(result, 'finalHead'),
       inputs: structuredClone(recordField(source.snapshot, 'inputs') ?? {}),
     },

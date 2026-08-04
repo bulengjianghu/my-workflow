@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 type JsonRecord = Readonly<Record<string, unknown>>;
 
@@ -55,6 +55,40 @@ function invoke(
   if (operation !== undefined) void Promise.resolve(operation(input));
 }
 
+export function createPrepareIdempotencyKey(revisionId: string): string {
+  return `desktop:prepare:${revisionId}:${globalThis.crypto.randomUUID()}`;
+}
+
+const DESKTOP_DRAFT_STORAGE_KEY = 'my-workflow:desktop-draft:v5';
+const requirementInput = '任务：在 h5player-demo 的自动化测试执行页中，在“停止”按钮后添加“重跑失败用例”按钮。必须遵循仓库 AGENT.md、CLAUDE.md 和 packages/auto_test/docs/plan 下的 TDD 规则。Test 角色只修改测试、测试工具和当天执行台账，先提交可复现的 RED 测试，不得修改生产实现或弱化断言。Impl 角色只修改 RunPanel.vue、ExecutionPage.vue 和当天执行台账，不得修改测试。验收契约：1. 单版本和双版本对比模式都在停止按钮后显示重跑按钮；2. 无历史批次、无失败用例、running 或 stopping 时禁用；3. 点击后只重跑当前批次中每个用例最新一次记录仍为 failed 的用例；4. 按原用例顺序串行，每个失败用例一次；5. 重跑追加新的 CaseRunRecord，不覆盖历史记录；6. 重跑成功后该用例不再被下一次一键重跑选中；7. 重跑过程可被停止；8. 保持已有 sticky-failed 批次统计契约。Test 完成前运行定向测试确认新增断言为 RED。Impl 完成后运行 RunPanel、ExecutionPage 定向测试、全部单元测试、type-check 和 build。Impl 如果发现测试与仓库既有契约冲突，必须返回结构化 collaboration_requested 问题单给 Test，不得直接修改测试。每个角色完成后追加 packages/auto_test/docs/plan/ledgers/2026-08-03.md。';
+
+const defaultNodes: readonly JsonRecord[] = [
+  {
+    id: 'test', type: 'agent', executorId: 'executor:h5player-demo-test',
+    inputIds: ['input:h5player-demo-rerun-failed'],
+    gateIds: ['gate:h5player-demo-test-red'],
+    writeScope: [
+      'packages/auto_test/src/components/__tests__/RunPanel.spec.ts',
+      'packages/auto_test/src/pages/__tests__/ExecutionPage.spec.ts',
+      'packages/auto_test/src/test/**',
+      'packages/auto_test/docs/plan/ledgers/2026-08-03.md',
+    ],
+    failurePolicyId: 'failure:stop', commitPolicyId: 'commit:delivery',
+    admissionPolicyId: 'admission:default', decisionPolicyIds: [],
+  },
+  {
+    id: 'impl', type: 'agent', executorId: 'executor:h5player-demo-impl',
+    inputIds: ['input:h5player-demo-rerun-failed'], gateIds: [],
+    writeScope: [
+      'packages/auto_test/src/components/RunPanel.vue',
+      'packages/auto_test/src/pages/ExecutionPage.vue',
+      'packages/auto_test/docs/plan/ledgers/2026-08-03.md',
+    ],
+    failurePolicyId: 'failure:stop', commitPolicyId: 'commit:delivery',
+    admissionPolicyId: 'admission:default', decisionPolicyIds: [],
+  },
+];
+
 const defaultNode: JsonRecord = {
   id: 'test',
   type: 'agent',
@@ -67,6 +101,125 @@ const defaultNode: JsonRecord = {
   admissionPolicyId: 'admission:default',
   decisionPolicyIds: [],
 };
+
+const defaultDefinition = definitionFromNodes({
+  collaborationByRequester: {
+    impl: {
+      requesterNodeId: 'impl', collaboratorNodeId: 'test', maxRounds: 2,
+      onLimit: 'wait_for_user',
+    },
+  },
+}, defaultNodes);
+
+const expectedRedTestIds = [
+  'RunPanel 重跑失败用例 idle 且无历史批次时禁用',
+  'RunPanel 重跑失败用例 批次全部通过、无失败用例时禁用',
+  'RunPanel 重跑失败用例 running 状态下禁用',
+  'RunPanel 重跑失败用例 stopping 状态下禁用',
+  'RunPanel 重跑失败用例 有失败用例时启用；点击后按原用例顺序串行重跑"最新记录仍为 failed"的用例，追加新记录不覆盖历史，重跑成功后不再被下一次一键重跑选中，sticky-failed 聚合状态契约保持不变',
+  'RunPanel 重跑失败用例 重跑失败用例过程中点击"停止"：中断队列中尚未开始的用例',
+  'RunPanel 重跑失败用例按钮位置 渲染在停止按钮之后',
+  'ExecutionPage 重跑失败用例按钮 单版本模式：停止按钮之后渲染重跑失败用例按钮，无历史批次时禁用',
+  'ExecutionPage 重跑失败用例按钮 双版本对比模式：共享控制栏在停止按钮之后渲染唯一的重跑失败用例按钮，默认禁用',
+  'ExecutionPage 重跑失败用例按钮 fake 模式执行全部通过后，重跑失败用例仍禁用（无失败用例可选）',
+];
+
+export const defaultDesktopDraft = {
+  definitionText: JSON.stringify(defaultDefinition, null, 2),
+  projectId: 'project:h5player-demo-rerun-failed',
+  projectRoot: '/Users/techbosch/Documents/work2/h5player-demo',
+  baselineCommit: '400528dc01a7f889d44d8df262ef35b63321b1f9',
+  securityPolicyId: 'security:default',
+  executionConfigsText: JSON.stringify({
+    'executor:h5player-demo-test': {
+      executorId: 'executor:h5player-demo-test', modelConfigId: 'model:claude-primary',
+      writeScope: defaultNodes[0]!.writeScope,
+    },
+    'executor:h5player-demo-impl': {
+      executorId: 'executor:h5player-demo-impl', modelConfigId: 'model:codex-primary',
+      writeScope: defaultNodes[1]!.writeScope,
+    },
+  }, null, 2),
+  inputsText: JSON.stringify({
+    'input:h5player-demo-rerun-failed': `${requirementInput}\nTest 角色新增的 RED 断言必须恰好形成以下 10 个 Vitest fullName（不得增加其他 RED 断言，也不得改写字符）：\n${expectedRedTestIds.map((id) => `- ${id}`).join('\n')}`,
+  }, null, 2),
+  contextText: '[]',
+  gateDefinitionsText: JSON.stringify({
+    'gate:h5player-demo-test-red': {
+      schemaVersion: '1',
+      id: 'gate:h5player-demo-test-red',
+      required: true,
+      executable: 'npm',
+      args: [
+        '--prefix', 'packages/auto_test', 'test', '--',
+        '--reporter=json',
+        'src/components/__tests__/RunPanel.spec.ts',
+        'src/pages/__tests__/ExecutionPage.spec.ts',
+      ],
+      timeoutMs: 300_000,
+      onFailure: 'fail',
+      expectation: {
+        type: 'dual_baseline',
+        clean: { outcome: 'green', failingTestIds: [], allowedSkips: [] },
+        wip: {
+          outcome: 'red', failingTestIds: expectedRedTestIds, allowedSkips: [],
+        },
+        forbiddenSkipIds: expectedRedTestIds,
+      },
+    },
+  }, null, 2),
+  bootstrapDefinitionsText: JSON.stringify({
+    'bootstrap:h5player-demo-auto-test': {
+      schemaVersion: '1',
+      id: 'bootstrap:h5player-demo-auto-test',
+      executable: 'npm',
+      args: [
+        'ci', '--include=optional', '--cpu=arm64', '--prefix', 'packages/auto_test',
+      ],
+      cwd: '.',
+      timeoutMs: 600_000,
+      environmentRefs: ['HOME', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY'],
+      configHash:
+        'sha256:7ca407512cdcf97c070707712fc033e8a5c9f4a30c1489014b65b63704195e3d',
+    },
+  }, null, 2),
+  bootstrapDefinitionId: 'bootstrap:h5player-demo-auto-test',
+};
+
+function loadDesktopDraft(): typeof defaultDesktopDraft {
+  if (typeof window === 'undefined') return defaultDesktopDraft;
+  try {
+    const stored = window.localStorage.getItem(DESKTOP_DRAFT_STORAGE_KEY);
+    if (stored === null) return defaultDesktopDraft;
+    const persisted = record(JSON.parse(stored));
+    const draft = {
+      ...defaultDesktopDraft,
+      ...persisted,
+    } as typeof defaultDesktopDraft;
+    if (
+      draft.projectId !== defaultDesktopDraft.projectId
+      || String(persisted.gateDefinitionsText ?? '').trim() !== '{}'
+    ) return draft;
+    const definition = record(JSON.parse(draft.definitionText));
+    const migratedNodes = records(definition.nodes).map((node) =>
+      node.id === 'test'
+        ? { ...node, gateIds: ['gate:h5player-demo-test-red'] }
+        : node);
+    return {
+      ...draft,
+      definitionText: JSON.stringify(
+        definitionFromNodes(definition, migratedNodes),
+        null,
+        2,
+      ),
+      gateDefinitionsText: defaultDesktopDraft.gateDefinitionsText,
+      bootstrapDefinitionsText: defaultDesktopDraft.bootstrapDefinitionsText,
+      bootstrapDefinitionId: defaultDesktopDraft.bootstrapDefinitionId,
+    };
+  } catch {
+    return defaultDesktopDraft;
+  }
+}
 
 function definitionFromNodes(
   base: JsonRecord,
@@ -96,36 +249,48 @@ export function DesktopApp({
   exportResult = {},
   runError = null,
 }: DesktopProps) {
-  const seedNodes = editor.nodes !== undefined && editor.nodes.length > 0
-    ? editor.nodes
-    : [defaultNode];
-  const initialDefinition = {
-    schemaVersion: '1',
-    ...definitionFromNodes({}, seedNodes),
-    collaborationByRequester: {},
-  };
+  const [initialDraft] = useState(loadDesktopDraft);
+  const storedDefinition = record(JSON.parse(initialDraft.definitionText));
+  const hasProvidedNodes = editor.nodes !== undefined && editor.nodes.length > 0;
+  const seedNodes = hasProvidedNodes ? editor.nodes! : records(storedDefinition.nodes);
+  const initialDefinition = hasProvidedNodes
+    ? definitionFromNodes({}, seedNodes)
+    : storedDefinition;
   const [definitionText, setDefinitionText] = useState(
     JSON.stringify(initialDefinition, null, 2),
   );
   const [draftNodes, setDraftNodes] = useState<readonly JsonRecord[]>(seedNodes);
-  const [projectId, setProjectId] = useState('project:local');
-  const [projectRoot, setProjectRoot] = useState('');
-  const [baselineCommit, setBaselineCommit] = useState('');
-  const [securityPolicyId, setSecurityPolicyId] = useState('security:default');
-  const [executionConfigsText, setExecutionConfigsText] = useState(JSON.stringify({
-    'executor:test': {
-      executorId: 'executor:test',
-      modelConfigId: 'model:codex',
-      writeScope: ['tests/**'],
-    },
-  }, null, 2));
-  const [inputsText, setInputsText] = useState(JSON.stringify({
-    'input:requirements': '',
-  }, null, 2));
-  const [contextText, setContextText] = useState('[]');
-  const [gateDefinitionsText, setGateDefinitionsText] = useState('{}');
+  const [projectId, setProjectId] = useState(initialDraft.projectId);
+  const [projectRoot, setProjectRoot] = useState(initialDraft.projectRoot);
+  const [baselineCommit, setBaselineCommit] = useState(initialDraft.baselineCommit);
+  const [securityPolicyId, setSecurityPolicyId] = useState(initialDraft.securityPolicyId);
+  const [executionConfigsText, setExecutionConfigsText] = useState(
+    initialDraft.executionConfigsText,
+  );
+  const [inputsText, setInputsText] = useState(initialDraft.inputsText);
+  const [contextText, setContextText] = useState(initialDraft.contextText);
+  const [gateDefinitionsText, setGateDefinitionsText] = useState(
+    initialDraft.gateDefinitionsText,
+  );
+  const [bootstrapDefinitionsText, setBootstrapDefinitionsText] = useState(
+    initialDraft.bootstrapDefinitionsText,
+  );
+  const [bootstrapDefinitionId, setBootstrapDefinitionId] = useState(
+    initialDraft.bootstrapDefinitionId,
+  );
   const [decisionInput, setDecisionInput] = useState('');
   const [draftError, setDraftError] = useState<string | null>(null);
+  useEffect(() => {
+    window.localStorage.setItem(DESKTOP_DRAFT_STORAGE_KEY, JSON.stringify({
+      definitionText, projectId, projectRoot, baselineCommit, securityPolicyId,
+      executionConfigsText, inputsText, contextText, gateDefinitionsText,
+      bootstrapDefinitionsText, bootstrapDefinitionId,
+    }));
+  }, [
+    definitionText, projectId, projectRoot, baselineCommit, securityPolicyId,
+    executionConfigsText, inputsText, contextText, gateDefinitionsText,
+    bootstrapDefinitionsText, bootstrapDefinitionId,
+  ]);
   const parseJson = (label: string, source: string): unknown => {
     try {
       return JSON.parse(source);
@@ -423,12 +588,25 @@ export function DesktopApp({
                 onChange={(event) => setSecurityPolicyId(event.target.value)}
               />
             </label>
+            <label>
+              Bootstrap definition
+              <input
+                aria-label="Bootstrap definition"
+                value={bootstrapDefinitionId}
+                onChange={(event) => setBootstrapDefinitionId(event.target.value)}
+              />
+            </label>
           </div>
           {[
             ['Execution configs', executionConfigsText, setExecutionConfigsText],
             ['Inputs', inputsText, setInputsText],
             ['Context artifacts', contextText, setContextText],
             ['Gate definitions', gateDefinitionsText, setGateDefinitionsText],
+            [
+              'Bootstrap definitions',
+              bootstrapDefinitionsText,
+              setBootstrapDefinitionsText,
+            ],
           ].map(([label, value, setValue]) => (
             <label className="definition-editor" key={String(label)}>
               {String(label)} JSON
@@ -460,7 +638,7 @@ export function DesktopApp({
               }
               invoke(api.prepareRun, {
                 schemaVersion: '1',
-                idempotencyKey: `desktop:prepare:${revision.id}:${baselineCommit.length === 40 ? baselineCommit : `head-${Date.now()}`}`,
+                idempotencyKey: createPrepareIdempotencyKey(revision.id),
                 revisionId: revision.id,
                 revisionContentHash: revision.contentHash,
                 project: {
@@ -479,6 +657,11 @@ export function DesktopApp({
                   'Gate definitions',
                   gateDefinitionsText,
                 ),
+                bootstrapDefinitions: parseJson(
+                  'Bootstrap definitions',
+                  bootstrapDefinitionsText,
+                ),
+                bootstrapDefinitionId,
               });
             })}
             >
@@ -561,8 +744,10 @@ export function DesktopApp({
             <dt>Run</dt><dd>{text(runId)}</dd>
             <dt>Status</dt><dd>{text(summary.status)}</dd>
             <dt>Current node</dt><dd>{text(summary.currentNodeId)}</dd>
+            <dt>Active activation</dt><dd>{text(summary.activeActivationId)}</dd>
+            <dt>Worktree</dt><dd>{text(summary.worktreeRealpath)}</dd>
             <dt>Final HEAD</dt><dd>{text(summary.finalHead)}</dd>
-            <dt>Branch</dt><dd>{text(gitDelivery.branch)}</dd>
+            <dt>Branch</dt><dd>{text(summary.branch ?? gitDelivery.branch)}</dd>
             <dt>Delivery HEAD</dt><dd>{text(gitDelivery.finalHead)}</dd>
           </dl>
           <div className="timeline">
@@ -600,7 +785,11 @@ export function DesktopApp({
                 <div className="evidence-card" key={`${String(attempt.id)}-${index}`}>
                   <strong>{text(attempt.id)}</strong>
                   <span>{text(attempt.status)}</span>
+                  <span>{text(attempt.nodeId)}</span>
                   <span>{text(attempt.executorId)}</span>
+                  <span>{text(attempt.errorCode)}</span>
+                  <span>{text(attempt.errorMessage)}</span>
+                  <span>{attempt.timedOut === true ? 'Timed out' : text(attempt.signal)}</span>
                 </div>
               ))}
             </section>
