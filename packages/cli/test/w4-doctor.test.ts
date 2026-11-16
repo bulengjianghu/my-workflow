@@ -51,18 +51,19 @@ describe("gix3 doctor", () => {
     expect(r.out).not.toContain(TOKEN);
   });
 
-  it("服务不通、技能旧、GitLab 403、旧 gix-signal 还在", async () => {
+  it("服务不通、技能旧、GitLab 403、旧 gix-signal / gix-merge 还在", async () => {
     const r = await doctor(
       probes({
         health: 0,
         gitlab: 403,
-        files: { "/home/.claude/skills/gix-lead/SKILL.md": "---\nname: gix-lead\nversion: 2.0.0\n---\n", "/home/.claude/skills/gix-signal": "" },
+        files: { "/home/.claude/skills/gix-lead/SKILL.md": "---\nname: gix-lead\nversion: 2.0.0\n---\n", "/home/.claude/skills/gix-signal": "", "/home/.claude/skills/gix-merge": "" },
       }),
     );
     expect(r.code).toBe(1);
     expect(r.out).toContain("✕ 服务");
     expect(r.out).toContain("✕ 技能：与仓库不一致：gix-lead（仓库 3.0.0，已装 2.0.0）");
     expect(r.out).toContain("! 旧技能：gix-signal 还在");
+    expect(r.out).toContain("! 旧技能：gix-merge 还在");
     expect(r.out).toMatch(/✕ GitLab：gitlab\.iptco\.me 返回 403[\s\S]*切到公司内网/);
   });
 

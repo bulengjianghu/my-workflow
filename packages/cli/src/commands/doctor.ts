@@ -132,6 +132,8 @@ export async function diagnose(p: DoctorProbes, env: CommandEnv): Promise<Item[]
   else if (bad.length) items.push({ level: "fail", name: "技能", detail: `与仓库不一致：${bad.join("、")}`, fix: "deploy/gix3.sh install 同步技能（旧同名技能会先备份）" });
   else items.push({ level: "ok", name: "技能", detail: `${good.length} 个与仓库一致（${dst}）` });
   if (p.exists(path.join(dst, "gix-signal"))) items.push({ level: "warn", name: "旧技能", detail: "gix-signal 还在（已被 gix-lead 取代）", fix: "deploy/gix3.sh install 会备份后移除" });
+  // K3：合入回到人手上（GitLab 里点合入），gix-merge 已删
+  if (p.exists(path.join(dst, "gix-merge"))) items.push({ level: "warn", name: "旧技能", detail: "gix-merge 还在（已删：智能体不合入，人在 GitLab 点合入）", fix: "deploy/gix3.sh install 会备份后移除" });
 
   // 6 GitLab
   const host = gitlabHost(p);
