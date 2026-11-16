@@ -1,0 +1,63 @@
+---
+name: gix-verify
+description: 在 Remote 上做真机验证（iPhone / Android 真机、回归场景），让 GIX 按 Remote 的原始记录判定。检查项是真机或回归场景类、缺陷要真机复现、或合入门报某真机项缺证据时使用。先登记，再自己驱动 Remote，跑完只把登记号、debugId、runId 交给 GIX，不要转述结果。
+version: 3.0.0
+---
+
+# gix-verify：先登记 → 驱动 Remote → 把作业号交给 GIX
+
+你自己驱动 Remote（选设备、装包、跑、看日志）；GIX 只做两件事：**事先登记要验什么**，**事后自己去取 Remote 封存的原始记录判定**。你说「验过了」不算数。
+工具在 MCP 服务 `gix3`；返回 `{ ok, data, next }`，失败按 `hint` 办；**`next.text` 原样告诉人，`next.command` 单独一行贴出来。**
+Remote 命令行：`/Applications/Remote.app/Contents/Resources/mediactl`（下称 `mediactl`；每条命令带 `--app remote-client --json`，长操作加 `--timeout 400s`）。具体有哪些动作、参数先看 `mediactl --app remote-client describe`，或 Remote 里「复制给 AI」的说明。
+
+## 1. 准备被测包，算包指纹
+
+- **H5**：包指纹 = 交付 manifest 的 `buildHash`（64 位十六进制）。测试页会打出 `gix-build <包指纹前 16 位> <目录>`。
+- **原生 App**：包指纹 = 安装包文件的 sha256。
+- 包必须由 MR 当前头提交构建（`commit` 写这个提交）。之后再推提交，要重新构建、重新登记、重新跑。
+
+## 2. 登记：`verify_register`
+
+```jsonc
+{ "project": "h5player", "task": "B-1", "check": "C3",
+  "package_fingerprint": "<64 位包指纹>",
+  "commit": "<构建这个包的提交 = MR 头提交>",
+  "scenario": { "name": "切后台 20 秒回前台", "steps": ["play", "background 20s", "foreground", "expect playing"] },
+  "assertions": [
+    { "kind": "log", "contains": "gix-build <包指纹前 16 位>" },   // H5 包身份：必带
+    { "kind": "log", "absent": "gix-build unknown" },               // H5 包身份：必带
+    /* 再加检查项判据对应的断言，如 { "kind": "log", "contains": "foreground resume ok" } */
+  ],
+  "min_runs": 5 }
+```
+- 不给 `assertions` / `min_runs` 时 GIX 用检查项判据 `criteria.expect` 里的；**H5 包身份两条无论如何都要在**，否则证明不了跑的是登记的包。原生 App 改为 run.start 带 `package`（含 sha256）由 Remote 安装。
+- 记下返回的登记号 `V-xxxxxxxx`。
+- 失败码：`bad_input`（包指纹格式不对 → H5 给 64 位 buildHash；检查项编号不对 → `task_get` 看）、`not_found`（任务 / 检查项不存在）。
+
+## 3. 在 Remote 上跑
+
+- 设备照检查项 / 任务要求挑；没有合适的就等或换同样符合的，**不要放宽要求**。
+- 每次运行 `mediactl --app remote-client --json call remote.app.debug.run.start ...`，**断言与登记的一条不少、一字不改**（GIX 会逐条核对，改了判「冲突」）。
+- 每次都 `remote.app.debug.run.finish` 封存。中断、没封存、证据不完整的运行不算数。跑够 `min_runs` 次。
+- 记下 `debugId`（调试连接号）和每次的 `runId`。
+- 需要人配合（锁屏、切后台、出声）时 Remote 会通知现场的人；**会出声的测试先征得人同意**。
+
+## 4. 把作业号交给 GIX（不转述结果）
+
+二选一：
+- 当场取：`evidence_fetch { project, task, source: "remote", registration: "V-…", run_ids: ["run-…", …], debug_id: "dbg-…" }`（拿不到 debugId 但已导出：给 `export_dir`）。
+- 写进本轮汇报（`gix-report` 的 `evidence`）：`{ "source": "remote", "check": "C3", "registration": "V-…", "debug_id": "dbg-…", "run_ids": ["run-…"] }`；合入门判之前 GIX 会自动去取。
+
+Remote 闭合报告只保留 7 天，别拖。
+
+## 5. 看判定：`check_status { project, task, check: "C3", package_fingerprint }`
+
+六状态：通过 / 未通过 / 缺证据 / 证据不完整 / 环境异常 / 冲突，带依据。把 GIX 的结论和 `next` 告诉人——**用 GIX 的原话，不要自己总结成「修好了」**。
+- 证据不完整：看依据——包指纹对不上（包不是登记的那个 / 提交不是 MR 头提交）、次数不够、没封存。补齐后重跑。
+- 冲突：断言和登记的不一致，或测试有改动等人确认。不要删断言让它变绿。
+- 环境异常：设备 / 网络问题，换设备重跑。
+
+## 不要做
+
+- 不要把结果抄进汇报当证据；不要拿旧提交、旧包的结果充新版本。
+- 不要跳过 `run.finish`，不要改断言凑「通过」。

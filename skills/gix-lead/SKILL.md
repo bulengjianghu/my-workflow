@@ -1,0 +1,43 @@
+---
+name: gix-lead
+description: 把对话里冒出来的需求 / 缺陷原样录成 GIX 线索（原文 + 来源，不查代码、不加工），也用来改写、撤回、标重复、列线索。用户说「记一下 / 录成线索 / 提个缺陷 / 这个以后做 / 记到 GIX」，或讨论、会议、客户反馈、审核里出现不在当前任务范围内的新问题时使用。取代旧的 gix-signal。
+version: 3.0.0
+---
+
+# gix-lead：录线索
+
+线索只是「有人提过这件事」的原始记录：**原文 + 来源**。不查代码、不判断范围、不估档位——那是立项（`gix-intake`）的事。线索不进待确认，人不用拍板。
+
+工具在 MCP 服务 `gix3`（如 `mcp__gix3__lead_record`）。看不到这些工具 → 请人跑 `gix3 doctor`。
+所有返回是 `{ ok, data, next }`；`ok:false` 时按 `hint` 办。**`next.text` 原样告诉人；有 `next.command` 就单独一行贴出来让人复制。**
+
+## 录一条：`lead_record`
+
+| 入参 | 怎么填 |
+|---|---|
+| `project` | 项目 key（= GitLab 项目名，如 `h5player`）；只登记了一个项目时可省 |
+| `kind` | `defect` 缺陷 / `requirement` 需求 |
+| `text` | **原话**：人怎么说的就怎么写（可去掉寒暄），不改写成方案、不加你的推测 |
+| `source_type` | `conversation` 对话 / `meeting` 会议 / `document` 文档 / `gitlab_issue` / `customer_feedback` 客户反馈 / `mr_review` 合入请求审核 / `during_work` 执行中发现 |
+| `source_ref` | 能找回出处的东西：issue 链接、文档路径、会议名 + 日期；对话里录的写 `session:${CLAUDE_SESSION_ID}` |
+| `decided` | 只有人**明说**「就做 / 一定要做」才填 `true`（以后立项卡会跳过）；否则不填 |
+
+一次说了几件事 → 拆成几条分别录；同一件事说了几遍 → 录一条。录完把返回的 `L-n` 和 `next` 告诉人（`next.command` 一般是「在 GIX 上给线索 L-n 立项」——要立项就走 `gix-intake`）。
+
+## 改、撤回、标重复、列
+
+- 人改口 / 补充：`lead_amend { project, lead: "L-3", text?, kind?, source_ref?, decided? }`
+- 不要了：`lead_withdraw { project, lead, reason }`（reason 写人的原话）
+- 和已有的重复：`lead_mark_duplicate { project, lead: "L-4", of: "L-2" }`
+- 看有哪些：`lead_list { project, status?: ["pending"], kind? }`，把 `code / text / status_label` 列给人
+
+## 失败码
+
+- `lead_not_pending`：线索已并入任务 / 已撤回，不能改。告诉人去改对应任务（`task_get`）。
+- `not_found`：编号不对，`lead_list` 查一下。
+- `bad_input` 且提示「登记了不止一个项目」：带上 `project`。
+
+## 不要做
+
+- 不要顺手查代码、写方案、估档位；不要自己调 `intake_draft`（除非人接着说「立项」）。
+- 不要替人把 `decided` 设成 true。

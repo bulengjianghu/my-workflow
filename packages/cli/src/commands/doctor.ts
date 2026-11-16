@@ -1,4 +1,209 @@
-import { todo } from "./types.ts";
+import { execFile } from "node:child_process";
+import { accessSync, constants, existsSync, readdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import YAML from "yaml";
+import { loadClientConfig, type ClientConfig } from "../client.ts";
+import type { Command, CommandEnv } from "./types.ts";
 
-/** gix3 doctor：装机诊断（W4 写：服务、库、令牌、MCP 注册、技能同步）。 */
-export const doctor = todo("doctor", "装机诊断", "W4");
+/**
+ * gix3 doctor：装机诊断。逐项打印 ✓ / ! / ✕ 与「怎么办」；有 ✕ 时退出码 1。
+ * 查：服务在不在、令牌、库版本（对仓库迁移）、MCP 是否注册且地址 / 令牌一致、技能版本与仓库一致、GitLab 可达性、mediactl。
+ * 外部探测都经 DoctorProbes，测试注入假的。
+ */
+
+export interface DoctorProbes {
+  config(): ClientConfig;
+  /** GET <url>，返回状态码与正文；网络错返回 { status: 0, error } */
+  get(url: string, timeoutMs: number): Promise<{ status: number; body: string; error?: string }>;
+  /** `claude mcp get <name>` 的输出；没装 claude / 没注册返回 null */
+  mcpGet(name: string): Promise<string | null>;
+  exists(p: string): boolean;
+  executable(p: string): boolean;
+  readText(p: string): string | null;
+  listDirs(p: string): string[];
+  listFiles(p: string): string[];
+  env: NodeJS.ProcessEnv;
+  /** gix3 仓库根（含 skills/、packages/core/migrations/） */
+  repoRoot: string;
+}
+
+type Level = "ok" | "warn" | "fail";
+interface Item {
+  level: Level;
+  name: string;
+  detail: string;
+  fix?: string;
+}
+
+const MARK: Record<Level, string> = { ok: "✓", warn: "!", fail: "✕" };
+const expandHome = (p: string) => (p === "~" || p.startsWith("~/") ? path.join(homedir(), p.slice(1)) : p);
+
+export function versionOf(skillMd: string | null): string | null {
+  if (!skillMd) return null;
+  const m = /^---\n([\s\S]*?)\n---/.exec(skillMd);
+  const v = m ? /^version:\s*(\S+)/m.exec(m[1]!) : null;
+  return v ? v[1]! : null;
+}
+
+function gitlabHost(p: DoctorProbes): string {
+  const home = expandHome(p.env.GIX3_HOME ?? "~/.gix3");
+  const raw = p.readText(path.join(home, "config.yaml"));
+  const cfg = (raw ? (YAML.parse(raw) as { gitlab?: { host?: string } } | null) : null) ?? {};
+  return cfg.gitlab?.host ?? "gitlab.iptco.me";
+}
+
+export async function diagnose(p: DoctorProbes, env: CommandEnv): Promise<Item[]> {
+  const items: Item[] = [];
+  const c = p.config();
+
+  // 1 服务
+  const h = await p.get(`${c.baseUrl}/healthz`, 3000);
+  let schemaVersion: string | null = null;
+  if (h.status === 200) {
+    const j = JSON.parse(h.body) as { data?: { schemaVersion?: string | null; tools?: number } };
+    schemaVersion = j.data?.schemaVersion ?? null;
+    items.push({ level: "ok", name: "服务", detail: `${c.baseUrl} 在跑，${j.data?.tools ?? "?"} 个工具` });
+  } else if (h.status === 503) {
+    items.push({ level: "fail", name: "服务", detail: `${c.baseUrl} 在跑但连不上库：${h.body.slice(0, 200)}`, fix: "检查 Postgres 是否在跑、config.yaml 的 databaseUrl" });
+  } else {
+    items.push({ level: "fail", name: "服务", detail: `${c.baseUrl}/healthz 不通（${h.error ?? h.status}）`, fix: "deploy/gix3.sh status 看服务；没装就 deploy/gix3.sh install；装了看 deploy/gix3.sh logs" });
+  }
+
+  // 2 令牌
+  if (!c.token) items.push({ level: "fail", name: "令牌", detail: "没有令牌（config.yaml 的 token 或 <GIX3_HOME>/token）", fix: "deploy/gix3.sh install 会生成" });
+  else if (h.status === 200) {
+    const r = await env.client.call("ping", { echo: "doctor" }).catch((e: Error) => ({ ok: false as const, code: "network", message: e.message, hint: "" }));
+    if (r.ok) items.push({ level: "ok", name: "令牌", detail: "令牌有效（ping 通）" });
+    else items.push({ level: "fail", name: "令牌", detail: `ping 失败：${r.code} ${r.message}`, fix: r.code === "unauthorized" ? "令牌和服务不一致：服务读 config.yaml 的 token 或 <GIX3_HOME>/token；改了要 restart" : r.hint });
+  }
+
+  // 3 库版本
+  const migDir = path.join(p.repoRoot, "packages/core/migrations");
+  const files = p.listFiles(migDir).filter((f) => /^\d{4}_.+\.sql$/.test(f)).sort();
+  const want = files.length ? files[files.length - 1]!.slice(0, 4) : null;
+  if (h.status === 200) {
+    if (!want) items.push({ level: "warn", name: "库版本", detail: `库 ${schemaVersion ?? "?"}；没找到仓库迁移目录 ${migDir}` });
+    else if (schemaVersion === want) items.push({ level: "ok", name: "库版本", detail: `迁移到 ${schemaVersion}（仓库最新 ${want}）` });
+    else items.push({ level: "fail", name: "库版本", detail: `库 ${schemaVersion ?? "无"}，仓库最新迁移 ${want}`, fix: "deploy/gix3.sh install（会同步代码并跑迁移），或 restart（服务启动时跑迁移）" });
+  }
+
+  // 4 MCP
+  const mcpName = p.env.GIX3_MCP_NAME ?? "gix3";
+  if (p.env.GIX3_SKIP_MCP === "1") items.push({ level: "warn", name: "MCP", detail: "GIX3_SKIP_MCP=1，没查" });
+  else {
+    const out = await p.mcpGet(mcpName);
+    if (!out) items.push({ level: "fail", name: "MCP", detail: `claude 里没有 MCP 服务 ${mcpName}`, fix: "deploy/gix3.sh install 会注册（claude mcp add --scope user --transport http …）" });
+    else {
+      const url = /URL:\s*(\S+)/.exec(out)?.[1] ?? null;
+      const tok = /Authorization:\s*Bearer\s+(\S+)/i.exec(out)?.[1] ?? null;
+      const wantUrl = `${c.baseUrl}/mcp`;
+      if (url !== wantUrl) items.push({ level: "fail", name: "MCP", detail: `${mcpName} 指向 ${url ?? "?"}，应为 ${wantUrl}`, fix: "deploy/gix3.sh install 重新注册" });
+      else if (tok && c.token && tok !== c.token) items.push({ level: "fail", name: "MCP", detail: `${mcpName} 带的令牌和服务的不一致`, fix: "deploy/gix3.sh install 重新注册" });
+      else items.push({ level: "ok", name: "MCP", detail: `${mcpName} → ${url}${/Connected/.test(out) ? "（已连上）" : ""}` });
+    }
+  }
+
+  // 5 技能
+  const dst = expandHome(p.env.CLAUDE_SKILLS_DIR ?? "~/.claude/skills");
+  const repoSkills = p.listDirs(path.join(p.repoRoot, "skills"));
+  const bad: string[] = [];
+  const good: string[] = [];
+  for (const name of repoSkills) {
+    const want = versionOf(p.readText(path.join(p.repoRoot, "skills", name, "SKILL.md")));
+    const have = versionOf(p.readText(path.join(dst, name, "SKILL.md")));
+    if (have === want) good.push(`${name} ${have}`);
+    else bad.push(`${name}（仓库 ${want ?? "?"}，已装 ${have ?? "无"}）`);
+  }
+  if (!repoSkills.length) items.push({ level: "warn", name: "技能", detail: `没找到仓库技能目录 ${path.join(p.repoRoot, "skills")}` });
+  else if (bad.length) items.push({ level: "fail", name: "技能", detail: `与仓库不一致：${bad.join("、")}`, fix: "deploy/gix3.sh install 同步技能（旧同名技能会先备份）" });
+  else items.push({ level: "ok", name: "技能", detail: `${good.length} 个与仓库一致（${dst}）` });
+  if (p.exists(path.join(dst, "gix-signal"))) items.push({ level: "warn", name: "旧技能", detail: "gix-signal 还在（已被 gix-lead 取代）", fix: "deploy/gix3.sh install 会备份后移除" });
+
+  // 6 GitLab
+  const host = gitlabHost(p);
+  const g = await p.get(`https://${host}/api/v4/version`, 5000);
+  if (g.status === 200 || g.status === 401) items.push({ level: "ok", name: "GitLab", detail: `${host} 可达（HTTP ${g.status}）` });
+  else if (g.status === 403) items.push({ level: "fail", name: "GitLab", detail: `${host} 返回 403（外网被 Cloudflare 挡住）`, fix: "切到公司内网 / VPN 后再试；命令行访问要带 NO_PROXY=gitlab.iptco.me no_proxy=gitlab.iptco.me" });
+  else items.push({ level: "fail", name: "GitLab", detail: `${host} 不可达（${g.error ?? `HTTP ${g.status}`}）`, fix: "检查网络 / 内网；代理要绕开 gitlab.iptco.me（NO_PROXY）" });
+
+  // 7 mediactl
+  const mediactl = p.env.GIX3_MEDIACTL ?? "/Applications/Remote.app/Contents/Resources/mediactl";
+  if (p.executable(mediactl)) items.push({ level: "ok", name: "mediactl", detail: mediactl });
+  else items.push({ level: "warn", name: "mediactl", detail: `没有 ${mediactl}`, fix: "装 Remote.app 才能做真机验证（gix-verify）；不做真机可忽略" });
+
+  return items;
+}
+
+const run = (cmd: string, args: string[], timeoutMs: number) =>
+  new Promise<{ code: number; out: string }>((resolve) => {
+    execFile(cmd, args, { timeout: timeoutMs, cwd: homedir() }, (err, stdout, stderr) => {
+      resolve({ code: err ? 1 : 0, out: `${stdout}${stderr}` });
+    });
+  });
+
+export const realProbes = (): DoctorProbes => ({
+  config: () => loadClientConfig(),
+  async get(url, timeoutMs) {
+    try {
+      const r = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+      return { status: r.status, body: await r.text() };
+    } catch (e) {
+      return { status: 0, body: "", error: (e as Error).message };
+    }
+  },
+  async mcpGet(name) {
+    const r = await run("claude", ["mcp", "get", name], 30000);
+    return r.code === 0 && r.out.includes("URL:") ? r.out : null;
+  },
+  exists: existsSync,
+  executable(p) {
+    try {
+      accessSync(p, constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  readText(p) {
+    try {
+      return readFileSync(p, "utf8");
+    } catch {
+      return null;
+    }
+  },
+  listDirs(p) {
+    try {
+      return readdirSync(p, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort();
+    } catch {
+      return [];
+    }
+  },
+  listFiles(p) {
+    try {
+      return readdirSync(p);
+    } catch {
+      return [];
+    }
+  },
+  env: process.env,
+  repoRoot: path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../.."),
+});
+
+export const makeDoctor = (probes: () => DoctorProbes): Command => ({
+  name: "doctor",
+  summary: "装机诊断（服务、令牌、库版本、MCP、技能、GitLab、mediactl）",
+  async run(_args, env) {
+    const items = await diagnose(probes(), env);
+    for (const it of items) {
+      env.out(`${MARK[it.level]} ${it.name}：${it.detail}`);
+      if (it.fix && it.level !== "ok") env.out(`    怎么办：${it.fix}`);
+    }
+    const fails = items.filter((i) => i.level === "fail").length;
+    env.out(fails ? `\n${fails} 项有问题` : "\n全部正常");
+    return fails ? 1 : 0;
+  },
+});
+
+export const doctor = makeDoctor(realProbes);
