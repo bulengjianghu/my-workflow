@@ -4,6 +4,7 @@ import { defineModule, defineTool } from "../../tools/define.ts";
 import { runWrite } from "../../write/run-write.ts";
 import { claimCommand, computeNext } from "../task/next.ts";
 import { resolveTask, taskById } from "../task/repo.ts";
+import { fetchAfterReport } from "../evidence/service.ts";
 import { buildHandoff, claimRound, releaseRound, renewRound, reportRound, roundActor, roundKindLabel } from "./service.ts";
 
 /** 领取轮次（G4）：task_claim / task_renew / task_release / round_report。 */
@@ -97,7 +98,7 @@ export const roundReport = defineTool({
     source_branch: z.string().optional(),
     head_sha: z.string().optional(),
     changed_paths: z.array(z.string()).optional(),
-    evidence: z.array(EvidenceRef).optional(),
+    evidence: z.array(z.union([z.string().min(1), EvidenceRef])).optional().describe("证据位置：对象，或字符串 ci:mr/<iid>、ci:pipeline/<id>、ci:job/<id>、remote:<登记号>:<debugId 或 ->:<runId>[,…]、smoke:<检查项>:<报告路径>"),
     review_findings: z.array(FindingRef).optional(),
     log: z.string().optional().describe("执行记录（路径或摘要）"),
     cost: z.record(z.string(), z.unknown()).optional(),
@@ -106,9 +107,32 @@ export const roundReport = defineTool({
     const { t, actor } = await prep(ctx, i);
     const { project: _p, task: _t, sessionId: _s, ...report } = i;
     const out = await runWrite(ctx.deps.db, actor, { action: "round.report", projectId: t.project_id, requestId: ctx.requestId }, (w) => reportRound(w, ctx.deps, t.id, report));
+    // 汇报后 GIX 按证据位置去取（W3 接线；取证失败不影响汇报结果，记事件 round.report_fetch_failed）
+    let autoFetch: Record<string, unknown> | null = null;
+    if ((report.evidence ?? []).length) {
+      const p = await ctx.deps.db.query<{ key: string }>("select key from project where id = $1", [t.project_id]);
+      try {
+        const got = await fetchAfterReport({ ...ctx, actor }, p.rows[0]!.key, t.code);
+        autoFetch = { fetched: got.fetched, locked: got.locked, test_changed: got.test_changed, unrecognized: got.unrecognized ?? [], errors: got.errors ?? [] };
+        if (got.errors?.length) await recordFetchFailure(ctx, t, out.round.n, got.errors);
+      } catch (e) {
+        autoFetch = { fetched: [], errors: [{ code: (e as { code?: string }).code ?? "error", message: (e as Error).message }] };
+        await recordFetchFailure(ctx, t, out.round.n, autoFetch.errors as unknown[]);
+      }
+    }
     const task = await taskById(ctx.deps.db, t.id);
-    return { data: { task: task.code, n: out.round.n, stage: task.stage, report: out.round.report }, next: await computeNext(ctx.deps.db, task) };
+    return { data: { task: task.code, n: out.round.n, stage: task.stage, report: out.round.report, auto_fetch: autoFetch }, next: await computeNext(ctx.deps.db, task) };
   },
 });
+
+async function recordFetchFailure(ctx: ToolCtx, t: { id: string; code: string; project_id: string }, n: number, errors: unknown[]): Promise<void> {
+  try {
+    await runWrite(ctx.deps.db, { kind: "system", id: "after-report" }, { action: "round.report_fetch_failed", projectId: t.project_id, requestId: ctx.requestId }, async (w) =>
+      w.emit({ action: "round.report_fetch_failed", projectId: t.project_id, subjectType: "task", subjectId: t.id, payload: { task: t.code, n, errors } }),
+    );
+  } catch {
+    /* 记事件失败也不影响汇报 */
+  }
+}
 
 export const module = defineModule({ name: "round", owner: "W1", tools: [taskClaim, taskRenew, taskRelease, roundReport] });

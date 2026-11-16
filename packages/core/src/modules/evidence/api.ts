@@ -4,10 +4,9 @@
  * - fetchAfterReport：W1 的 round_report 汇报后调，按汇报里的证据位置去取
  * - scanBypass：定时任务（W3 jobs/）每天调的绕过核对
  */
-export { setW2Hooks, resetW2Hooks, w2Hooks, type W2Hooks, type TestChangedInfo, type MissingRuleItem } from "./hooks.ts";
+export { setW2Hooks, resetW2Hooks, w2Hooks, preMergeMissingByRule, type W2Hooks, type TestChangedInfo, type MissingRuleItem } from "./hooks.ts";
 export { fetchAfterReport, parseEvidenceRef } from "./service.ts";
 export { scanBypass, gateCheck, NOTE_PREFIX } from "../gate/service.ts";
-export { defaultMissingByRule } from "../gate/missing-by-rule.ts";
 export { buildHashOf, sha256Hex, stableHash } from "./hash.ts";
 export { judgeRemote, judgeRemoteRun, REMOTE_REPORT_SCHEMA, REMOTE_RUN_SCHEMA } from "./judge-remote.ts";
 export { judgeL3, L3_SCHEMA } from "./judge-l3.ts";

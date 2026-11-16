@@ -7,6 +7,7 @@ import { latestPlan, latestVerify } from "../plan/service.ts";
 import { CATEGORY_LABEL } from "../rule/match.ts";
 import { missingByRule, ruleHitsFor, taskPaths } from "../rule/service.ts";
 import { CARD_TYPE_LABEL, claimCommand, computeNext } from "./next.ts";
+import { taskGateVerdicts } from "../release/acceptance.ts";
 import { dependencies, issuesOf, pendingCards, TIER_LABEL, type CardRow, type TaskRow } from "./repo.ts";
 
 /** 任务详情（支撑任务详情页 / 下一步提示条 / 吸顶条）：八格、关口、锁定三行、图解摘要、拍板记录。 */
@@ -93,6 +94,10 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   const leads = (await q.query("select l.code, l.kind, l.text, l.source_type, l.source_ref, l.recorder, l.created_at from task_lead tl join lead l on l.id = tl.lead_id where tl.task_id = $1 order by l.no", [t.id])).rows;
   const mrs = (await q.query("select mr_iid, source_branch, head_sha, state from task_mr where task_id = $1 order by mr_iid", [t.id])).rows;
   const deps2 = await dependencies(q, t.id);
+  // 合入前 / 验收两道关口按六状态判（W3 接线，W1 遗留 3）；发版里的任务验收按候选包指纹判
+  const relFp = (await q.query("select r.candidate_fingerprint from release_task rt join release r on r.id = rt.release_id where rt.task_id = $1 order by r.created_at desc limit 1", [t.id])).rows[0]?.candidate_fingerprint ?? null;
+  const gv = await taskGateVerdicts(q, deps, t.id);
+  const gvAccept = relFp ? await taskGateVerdicts(q, deps, t.id, { packageFp: relFp }) : gv;
   const next = await computeNext(q, t);
 
   const verState = (locked: { version: number; locked_at: string | null } | null, last: { version: number; status: string } | null, kind: "plan" | "verify") => {
@@ -130,8 +135,18 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     gates: {
       current: gateNow,
       cards: { passed: cardsPassed, total: expected, skipped: [t.intake_skipped_reason ? `立项 免 · ${t.intake_skipped_reason}` : null, t.tier === "small" ? "方案 不出" : null].filter(Boolean) },
-      pre_merge: gate ? { result: gate.result, missing: gate.missing, head_sha: gate.head_sha, mr_iid: gate.mr_iid, at: gate.created_at } : null,
-      accept: { post_merge_checks: checks.rows.filter((c) => c.when === "post_merge").map((c) => c.code) },
+      pre_merge: {
+        ...(gate ? { result: gate.result, missing: gate.missing, head_sha: gate.head_sha, mr_iid: gate.mr_iid, at: gate.created_at } : { result: null }),
+        subject: gv.subject,
+        summary: gv.pre_merge_summary,
+        checks: gv.pre_merge,
+      },
+      accept: {
+        post_merge_checks: checks.rows.filter((c) => c.when === "post_merge").map((c) => c.code),
+        subject: gvAccept.subject,
+        summary: gvAccept.accept_summary,
+        checks: gvAccept.post_merge,
+      },
       release,
     },
     lock: {

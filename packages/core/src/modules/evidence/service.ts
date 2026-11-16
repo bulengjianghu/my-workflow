@@ -464,16 +464,19 @@ export function parseEvidenceRef(ref: unknown): EvidenceRef | null {
   if (ref && typeof ref === "object") {
     const o = ref as Record<string, unknown>;
     const num = (k: string) => (typeof o[k] === "number" ? (o[k] as number) : typeof o[k] === "string" && /^\d+$/.test(o[k] as string) ? Number(o[k]) : undefined);
-    if (o.source === "ci") return { source: "ci", mr_iid: num("mr_iid"), pipeline_id: num("pipeline_id"), job_id: num("job_id"), check: typeof o.check === "string" ? o.check : undefined };
-    if (o.source === "remote" && typeof o.registration === "string" && Array.isArray(o.run_ids))
+    // W1 round_report 的对象写法别名（W3 接线）：pipeline / job / run_id / report_path
+    if (o.source === "ci") return { source: "ci", mr_iid: num("mr_iid"), pipeline_id: num("pipeline_id") ?? num("pipeline"), job_id: num("job_id") ?? num("job"), check: typeof o.check === "string" ? o.check : undefined };
+    const runIds = Array.isArray(o.run_ids) ? o.run_ids.map(String) : typeof o.run_id === "string" ? o.run_id.split(",").map((x) => x.trim()).filter(Boolean) : null;
+    if (o.source === "remote" && typeof o.registration === "string" && runIds)
       return {
         source: "remote",
         registration: o.registration,
-        run_ids: o.run_ids.map(String),
+        run_ids: runIds,
         debug_id: typeof o.debug_id === "string" ? o.debug_id : undefined,
         export_dir: typeof o.export_dir === "string" ? o.export_dir : undefined,
       };
-    if (o.source === "local_smoke" && typeof o.check === "string" && typeof o.path === "string") return { source: "local_smoke", check: o.check, path: o.path };
+    const smokePath = typeof o.path === "string" ? o.path : typeof o.report_path === "string" ? o.report_path : null;
+    if (o.source === "local_smoke" && typeof o.check === "string" && smokePath) return { source: "local_smoke", check: o.check, path: smokePath };
     return null;
   }
   if (typeof ref !== "string") return null;

@@ -1,5 +1,5 @@
 import Fastify, { type FastifyInstance } from "fastify";
-import { allTools, type AnyToolDef, type ServiceDeps } from "@gix3/core";
+import { allTools, installHooks, type AnyToolDef, type ServiceDeps } from "@gix3/core";
 import { bearer, tokenOk } from "./auth.ts";
 import { registerExplainRoutes } from "./routes/explain.ts";
 import { registerMcpRoute } from "./routes/mcp.ts";
@@ -22,6 +22,8 @@ const isPublic = (url: string): boolean => {
 export async function createApp(o: AppOptions): Promise<FastifyInstance> {
   const app = Fastify({ logger: { level: o.logLevel ?? "info" }, bodyLimit: 8 * 1024 * 1024 });
   const tools = o.tools ?? allTools();
+  // W1 + W2 接线（测试有改动出卡、合入门用正式守下限）
+  installHooks(o.deps.config);
 
   app.addHook("onRequest", async (req, reply) => {
     if (isPublic(req.url)) return;

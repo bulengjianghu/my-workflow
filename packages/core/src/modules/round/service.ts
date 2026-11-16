@@ -132,7 +132,7 @@ export interface ReportInput {
   source_branch?: string;
   head_sha?: string;
   changed_paths?: string[];
-  evidence?: Array<Record<string, unknown>>;
+  evidence?: Array<string | Record<string, unknown>>;
   review_findings?: Array<Record<string, unknown>>;
   log?: string;
   cost?: Record<string, unknown>;

@@ -14,3 +14,4 @@ export * from "./repo/project.ts";
 export * from "./repo/task.ts";
 export { MODULES, allTools } from "./modules/registry.ts";
 export * as w2 from "./modules/evidence/api.ts";
+export { installHooks } from "./wiring.ts";

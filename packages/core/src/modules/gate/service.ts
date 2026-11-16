@@ -12,7 +12,6 @@ import { listChecks } from "../evidence/repo.ts";
 import { fetchCi, fetchFromRoundReports, noteTestChanged, testFilesOf, testFingerprintAt, type FetchResult } from "../evidence/service.ts";
 import { openFindings } from "../review/service.ts";
 import { judgeCheck, latestPackageFp, persistVerdict, subjectKindOf, type CheckVerdict } from "../verdict/service.ts";
-import { defaultMissingByRule } from "./missing-by-rule.ts";
 
 /** 合入门（G8）与绕过核对。 */
 
@@ -89,7 +88,7 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
   const verdicts: CheckVerdict[] = [];
   for (const c of checks) verdicts.push(await judgeCheck(deps.db, c, { headSha: head, packageFp }, curFp.has(c.id) ? { currentTestFp: curFp.get(c.id)?.fingerprint ?? null } : {}));
 
-  const missingRule: MissingRuleItem[] = await (w2Hooks().missingByRule ?? defaultMissingByRule)(deps.db, task.id);
+  const missingRule: MissingRuleItem[] = await w2Hooks().missingByRule(deps.db, task.id);
   const findings = await openFindings(deps.db, task.id);
   const deps0 = await deps.db.query(
     `select t.code, t.stage, exists(select 1 from task_mr m where m.task_id = t.id and m.state = 'merged') as merged

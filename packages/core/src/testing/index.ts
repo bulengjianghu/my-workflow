@@ -5,6 +5,7 @@ import { defaultCoreConfig, type ServiceDeps, type ToolCtx } from "../context.ts
 import type { Actor } from "../domain/actor.ts";
 import { createFakePorts, type FakePorts } from "../ports/fakes/index.ts";
 import { createTestDb, type TestDb } from "./db.ts";
+import { installHooks } from "../wiring.ts";
 
 export { createTestDb, TEST_DATABASE_URL, type TestDb } from "./db.ts";
 export * from "../ports/fakes/index.ts";
@@ -26,5 +27,6 @@ export async function createTestEnv(name: string): Promise<TestEnv> {
     config: defaultCoreConfig({ dataDir: mkdtempSync(path.join(tmpdir(), "gix3-test-")) }),
     now: () => clock.now,
   };
+  installHooks(deps.config);
   return { ...t, deps, clock, ctx: (actor = { kind: "agent", id: "test-session" } as Actor) => ({ deps, actor, requestId: null }) };
 }
