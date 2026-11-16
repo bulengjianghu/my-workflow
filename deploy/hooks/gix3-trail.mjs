@@ -65,9 +65,9 @@ export function summarizeTranscript(text) {
     }
     if (o.type === "assistant" && m) {
       if (Array.isArray(m.content)) toolCalls += m.content.filter((b) => b && b.type === "tool_use").length;
-      const t = textOf(m.content);
-      if (t && !o.isSidechain) lastReply = t;
       const model = typeof m.model === "string" ? m.model : null;
+      const t = textOf(m.content);
+      if (t && !o.isSidechain && model !== "<synthetic>") lastReply = t;
       if (m.usage && model && model !== "<synthetic>") byMsg.set(m.id ?? `${o.uuid ?? byMsg.size}`, { model, usage: m.usage });
     }
   }
