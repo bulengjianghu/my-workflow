@@ -126,6 +126,8 @@ export interface PlanSubmitInput {
   body: string;
   impact_paths: string[];
   explain_html?: string;
+  /** 图解 HTML 的 sha256（F3-D2：记进提交事件） */
+  explain_sha256?: string;
   questions?: z.infer<typeof Question>[];
 }
 
@@ -147,7 +149,7 @@ export async function submitPlan(w: WriteScope, deps: ServiceDeps, taskId: strin
     [task.id, n, i.body, explainPath, i.impact_paths, JSON.stringify(i.questions ?? []), actorText(w.actor)],
   );
   let pv = PV.parse(r.rows[0]);
-  w.emit({ action: "plan.submit", projectId: task.project_id, subjectType: "plan_version", subjectId: pv.id, payload: { task_id: task.id, task: task.code, version: n, impact_paths: i.impact_paths, questions: (i.questions ?? []).length } });
+  w.emit({ action: "plan.submit", projectId: task.project_id, subjectType: "plan_version", subjectId: pv.id, payload: { task_id: task.id, task: task.code, version: n, impact_paths: i.impact_paths, questions: (i.questions ?? []).length, explain_sha256: i.explain_sha256 ?? null } });
   task = await raiseTier(w, task, [...task.impact_paths, ...i.impact_paths]);
   const lockedBefore = await latestPlan(w.tx, task.id, "locked");
   const changed = !!lockedBefore;
@@ -179,6 +181,7 @@ export async function submitPlan(w: WriteScope, deps: ServiceDeps, taskId: strin
 export interface VerifySubmitInput {
   checks: CheckInput[];
   explain_html?: string;
+  explain_sha256?: string;
   questions?: z.infer<typeof Question>[];
 }
 
@@ -236,7 +239,7 @@ export async function submitVerify(w: WriteScope, deps: ServiceDeps, taskId: str
     [task.id, n, explainPath, JSON.stringify(snaps), JSON.stringify(missing), JSON.stringify(i.questions ?? []), actorText(w.actor)],
   );
   let vd = VD.parse(r.rows[0]);
-  w.emit({ action: "verify.submit", projectId: task.project_id, subjectType: "verify_design", subjectId: vd.id, payload: { task_id: task.id, task: task.code, version: n, checks: snaps.map((c) => c.code), missing_by_rule: missing.length } });
+  w.emit({ action: "verify.submit", projectId: task.project_id, subjectType: "verify_design", subjectId: vd.id, payload: { task_id: task.id, task: task.code, version: n, checks: snaps.map((c) => c.code), missing_by_rule: missing.length, explain_sha256: i.explain_sha256 ?? null } });
   const lockedBefore = await latestVerify(w.tx, task.id, "locked");
   // F2-4：极小档的合入请求实际改动命中更高档规则 → 先升档，不再自动锁定
   if (task.tier === "tiny") task = await raiseTier(w, task, await mrChangedPaths(w, deps, task));

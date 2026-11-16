@@ -17,7 +17,11 @@ export const CARD_TYPE_LABEL: Record<string, string> = {
 export const claimCommand = (code: string) => `领取 GIX 任务 ${code}`;
 
 /** 当前阶段领取后干什么（轮次说明） */
-export function roundLabelOf(t: Pick<TaskRow, "stage" | "kind">, hadImplementRound = false): string | null {
+/**
+ * hadImplementRound：做过实现 / 修复 / 返工轮且已登记过合入请求（F3-D1：没登记合入请求时，
+ * 再领仍是实现 / 修复的继续，不叫返工）。
+ */
+export function roundLabelOf(t: Pick<TaskRow, "stage" | "kind">, hadImplementRound = false, continuing = false): string | null {
   switch (t.stage) {
     case "intake":
       return "立项草稿";
@@ -26,7 +30,7 @@ export function roundLabelOf(t: Pick<TaskRow, "stage" | "kind">, hadImplementRou
     case "verify_design":
       return "验证设计";
     case "implement":
-      return hadImplementRound ? "返工" : t.kind === "defect" ? "修复" : "实现";
+      return hadImplementRound ? "返工" : `${t.kind === "defect" ? "修复" : "实现"}${continuing ? "，继续" : ""}`;
     case "review_verify":
       return "返工";
     default:
@@ -51,11 +55,13 @@ export async function computeNext(q: Queryable, t: TaskRow): Promise<Next> {
   const active = r.rows[0];
   if (active) return { text: `智能体在做：${t.code} 第 ${active.n} 轮（${active.actor}），${active.expires_at} 前要汇报或续期`, waiting_on: "agent" };
   if (["merge", "accept"].includes(t.stage)) return { text: `${t.code} 等合入后验收项的证据`, waiting_on: "evidence" };
-  const prev = await q.query<{ n: number; implemented: boolean }>(
-    "select coalesce(max(n), 0)::int as n, bool_or(kind in ('implement','fix','rework')) as implemented from round where task_id = $1",
+  const prev = await q.query<{ n: number; implemented: boolean; has_mr: boolean }>(
+    `select coalesce(max(n), 0)::int as n, coalesce(bool_or(kind in ('implement','fix','rework')), false) as implemented,
+            exists(select 1 from task_mr where task_id = $1) as has_mr from round where task_id = $1`,
     [t.id],
   );
-  const label = roundLabelOf(t, !!prev.rows[0]?.implemented);
+  const { implemented, has_mr } = prev.rows[0] ?? { implemented: false, has_mr: false };
+  const label = roundLabelOf(t, implemented && has_mr, implemented && !has_mr);
   if (!label) return { text: `${t.code} 当前阶段 ${t.stage}`, waiting_on: "none" };
   const deps = (await dependencies(q, t.id)).filter((d) => !d.merged);
   const depNote = deps.length ? ` · 依赖 ${deps.map((d) => d.code).join("、")} 还没合入` : "";

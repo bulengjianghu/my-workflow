@@ -1,7 +1,7 @@
 ---
 name: gix-lead
 description: 把对话里冒出来的需求 / 缺陷原样录成 GIX 线索（原文 + 来源，不查代码、不加工），也用来改写、撤回、标重复、列线索。用户说「记一下 / 录成线索 / 提个缺陷 / 这个以后做 / 记到 GIX」，或讨论、会议、客户反馈、审核里出现不在当前任务范围内的新问题时使用。取代旧的 gix-signal。
-version: 3.0.1
+version: 3.0.4
 ---
 
 # gix-lead：录线索
@@ -15,12 +15,19 @@ version: 3.0.1
 
 | 入参 | 怎么填 |
 |---|---|
-| `project` | 项目 key（= GitLab 项目名，如 `h5player`）；只登记了一个项目时可省 |
+| `project` | **必带**：项目 key（= GitLab 项目名，如 `h5player`）。只有一个项目时也带，多项目时漏了会报错 |
 | `kind` | `defect` 缺陷 / `requirement` 需求 |
 | `text` | **原话**：人怎么说的就怎么写（可去掉寒暄），不改写成方案、不加你的推测 |
 | `source_type` | `conversation` 对话 / `meeting` 会议 / `document` 文档 / `gitlab_issue` / `customer_feedback` 客户反馈 / `mr_review` 合入请求审核 / `during_work` 执行中发现 |
 | `source_ref` | 能找回出处的东西：issue 链接、文档路径、会议名 + 日期；对话里录的写 `session:${CLAUDE_SESSION_ID}` |
 | `decided` | 只有人**明说**「就做 / 一定要做」才填 `true`（以后立项卡会跳过）；否则不填 |
+
+示例：
+```jsonc
+{ "project": "h5player", "kind": "defect", "text": "iPhone 上切后台 20 秒再回来，画面卡住不动",
+  "source_type": "customer_feedback", "source_ref": "session:${CLAUDE_SESSION_ID}" }
+```
+其他工具（`lead_amend` / `lead_withdraw` / `lead_mark_duplicate` / `lead_list`）同样都带 `project`。
 
 一次说了几件事 → 拆成几条分别录；同一件事说了几遍 → 录一条。录完把返回的 `L-n` 和 `next` 告诉人（`next.command` 一般是「在 GIX 上给线索 L-n 立项」——要立项就走 `gix-intake`）。
 

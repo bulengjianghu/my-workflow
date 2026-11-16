@@ -24,7 +24,11 @@ export async function invokeTool(def: AnyToolDef, ctx: ToolCtx, raw: unknown): P
     return { ok: false, code: "bad_input", message: `参数不合契约：${z.prettifyError(parsed.error)}`, hint: `按 ${def.name} 的入参说明改正后重试` };
   try {
     const out = await def.handler(ctx, parsed.data);
-    return out.next ? { ok: true, data: out.data, next: out.next } : { ok: true, data: out.data };
+    if (!out.next) return { ok: true, data: out.data };
+    const env = ctx.deps.config.cliEnv;
+    // F3-D4：非默认实例时给 gix3 命令带上实例环境，免得人在终端看错库
+    const next = env && out.next.command?.startsWith("gix3 ") ? { ...out.next, command: `${env} ${out.next.command}` } : out.next;
+    return { ok: true, data: out.data, next };
   } catch (e) {
     return toErrEnvelope(e);
   }

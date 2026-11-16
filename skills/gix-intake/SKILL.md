@@ -1,7 +1,7 @@
 ---
 name: gix-intake
 description: 给 GIX 线索立项：先看代码，再合并 / 拆分线索、写立项草稿（范围、轻重缓急、档位、依赖、issue 处理），生成立项卡后在对话里请人确认。用户说「立项 / 给线索 L-n 立项 / 把这几条线索立成任务 / 在 GIX 上给线索 L-n 立项」，或立项卡被打回「要改」需要重写时使用。
-version: 3.0.1
+version: 3.0.4
 ---
 
 # gix-intake：线索 → 立项卡
@@ -49,6 +49,17 @@ version: 3.0.1
 ```
 
 - `issue`：GitLab 上已有对应 issue 就 `link`，否则 `create`（确认后 GIX 去建）。
+- 档位题 GIX 自动加：只列不低于规则档的选项，预选规则档。
+
+### 提交前自查（前后一致）
+
+逐条对一遍，有一条不一致就先改草稿：
+1. **标题 ↔ 范围题**：有范围题（如「要不要包括其他流 / Android」）时，标题按**最大可能范围**写，不要先收窄（别写死「FHLS 直播」又问要不要包括其他流）；范围题的每个选项都要和标题说得通。
+2. **标题 ↔ `scope.do / not`**：标题说的事在 `do` 里，`not` 里的不出现在标题。
+3. **`severity` ↔ `priority.reason`**：理由里的严重度说法要和 `severity` 一致（`severity: normal` 就别在理由里写「严重度高」）；`severe` / `online_regression` 会跳过立项卡，确认真是才填。
+4. **`priority.level` ↔ 理由**：理由写「严重度 × 频率」两项，推得出这个级别。
+5. **`tier_suggested` ↔ `tier_reason`**：高于规则档必须写理由；`paths` 和你看代码判断的改动路径一致。
+6. **`summary` ↔ `leads` / `duplicates` / `split_out`**：整合结论里说合并 / 拆出的，和这几个字段对得上。
 - 立项卡被「要改」后重写：领取立项轮（`task_claim { project, task, sessionId: "${CLAUDE_SESSION_ID}" }`，handoff 里有人的意见），再 `intake_draft` **带 `task: "B-n"`**，其余照改；写完 `round_report` 结束这一轮（见 `gix-report`）。
 
 ## 4. 看返回

@@ -69,3 +69,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, opts: { ensureT
   }
   return { ...cfg, home, token, publicUrl: cfg.publicUrl ?? `http://127.0.0.1:${cfg.port}` };
 }
+
+/**
+ * F3-D4：服务不是默认实例（数据目录 ≠ ~/.gix3 或端口 ≠ 7331）时，给 next.command 里 `gix3 …` 命令前加的环境：
+ * GIX3_HOME（CLI 从这里读令牌）、GIX3_URL（CLI 直连这个端口）。默认实例返回 undefined。
+ */
+export function cliEnvOf(c: { home: string; port: number }): string | undefined {
+  const q = (v: string) => (/^[\w./:@-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`);
+  const parts: string[] = [];
+  if (path.resolve(c.home) !== path.join(homedir(), ".gix3")) parts.push(`GIX3_HOME=${q(c.home)}`);
+  if (c.port !== 7331) parts.push(`GIX3_URL=http://127.0.0.1:${c.port}`);
+  return parts.length ? parts.join(" ") : undefined;
+}

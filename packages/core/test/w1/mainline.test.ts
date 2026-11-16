@@ -179,7 +179,7 @@ describe("领取轮次（G4）", () => {
     env.clock.now = new Date(env.clock.now.getTime() + 121 * 60000);
     expect(await raw(env, "task_renew", { task, sessionId: "A" }, agent("anonymous"))).toMatchObject({ ok: false, code: "round_expired" });
     const b = await call(env, "task_claim", { task, sessionId: "B" }, agent("anonymous"));
-    expect(b.data).toMatchObject({ expired_previous: 1, handoff: { round: { n: 2, kind: "rework" }, last_round: { n: 1, end_kind: "expired", abnormal: true } } });
+    expect(b.data).toMatchObject({ expired_previous: 1, handoff: { round: { n: 2, kind: "implement" }, last_round: { n: 1, end_kind: "expired", abnormal: true } } }); // F3-D1：没登记 MR，接着做仍是实现
     await call(env, "task_release", { task, sessionId: "B", reason: "交给别人" }, agent("anonymous"));
     expect((await call(env, "task_claim", { task, sessionId: "C" }, agent("anonymous"))).data.handoff.last_round).toMatchObject({ n: 2, end_kind: "release" });
   });

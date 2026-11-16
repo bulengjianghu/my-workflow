@@ -238,7 +238,7 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i: IntakeInp
   const tierQ = {
     id: "tier",
     text: `档位（规则 ${TIER_LABEL[rule.tier]}档；只能等于或高于规则档）`,
-    options: TIER_OPTIONS,
+    options: TIER_OPTIONS.filter((o) => TIER_RANK[o.id] >= TIER_RANK[rule.tier]), // F3-D3：只列不低于规则档的
     preselected: rule.tier,
     ...(suggested !== rule.tier ? { suggestion: { option: suggested, reason: i.tier_reason! } } : {}),
   };
