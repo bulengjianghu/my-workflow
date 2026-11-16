@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 /**
  * 客户端界面演示实例：独立 schema（默认 gix3_test 库的 w5demo）+ 假 GitLab / 假 Remote / 假本机冒烟，
- * 用工具调用（少量状态用 SQL 直插）按 K1 新流程造出任务（= issue）/ 发问 / 立项卡 / 审批卡 / 规则 / 发版，再起 HTTP 服务。
- * （界面第 4 版在 K4 接；K1 起界面旧版的八格 / 档位字段已不再提供。）
+ * 用工具调用（少量状态用 SQL 直插）按新流程造出审阅页 S1–S14 里的多数情况（任务 = issue）、发问两种、立项卡、审批卡、绕过卡、规则、发版，再起 HTTP 服务（界面第 4 版）。
  * 不读写 ~/.gix3：GIX3_HOME 必须显式给（令牌、图解都放那里）。
  *
- *   GIX3_HOME=<临时目录> node scripts/ui-demo.ts [--port 7339] [--schema w5demo] [--seed-only]
+ *   GIX3_HOME=<临时目录> node scripts/ui-demo.ts [--port 7339] [--schema k4demo] [--seed-only]
  */
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -27,7 +26,7 @@ if (!process.env.GIX3_HOME) {
   process.exit(2);
 }
 const port = Number(arg("port", "7339"));
-const schema = arg("schema", "w5demo");
+const schema = arg("schema", "k4demo");
 const dbUrl = process.env.GIX3_DATABASE_URL ?? TEST_DATABASE_URL;
 const cfg = loadConfig({ ...process.env, GIX3_PORT: String(port) }, { ensureToken: true });
 
@@ -35,7 +34,7 @@ await dropSchema(dbUrl, schema);
 await migrate(dbUrl, schema);
 const db = createPool({ connectionString: dbUrl, schema, max: 8 });
 const ports = createFakePorts();
-const clock = { now: new Date() };
+const clock = { now: new Date(), fixed: false };
 const deps: ServiceDeps & { ports: typeof ports } = {
   db,
   ports,
@@ -57,43 +56,77 @@ async function ok(tool: string, input: Record<string, unknown>, actor = "agent:s
 }
 const q = (sql: string, params: unknown[] = []) => db.query(sql, params);
 
-/* ── 图解：优先用原型目录里的样例，没有就用技能里带的 ── */
+/* ── 图解：原型第 4 版的样例（work2/gix-ui-v2-20261113/explain/<issue>.html，带 #gix-explain 数据块与高度回报）；没有就用一段最简 HTML ── */
 const PROTO = "/Users/techbosch/Documents/work2/gix-ui-v2-20261113/explain";
-const SKILL = path.join(HERE, "../../../skills/gix-claim/explain");
-const explain = (name: string, fallback: string) => {
-  for (const p of [path.join(PROTO, name), path.join(SKILL, name), path.join(SKILL, fallback)]) if (existsSync(p)) return readFileSync(p, "utf8");
-  return `<!doctype html><meta charset="utf-8"><h1>${name}</h1>`;
+const explain = (name: string) => {
+  const p = path.join(PROTO, name);
+  return existsSync(p) ? readFileSync(p, "utf8") : `<!doctype html><meta charset="utf-8"><p>${name}（演示：本机没有原型图解样例）</p>`;
 };
+const summaryOf = (html: string, fallback: string) => {
+  const m = /<script[^>]*id="gix-explain"[^>]*>([\s\S]*?)<\/script>/.exec(html);
+  try {
+    return m ? (JSON.parse(m[1]!).summary as string) || fallback : fallback;
+  } catch {
+    return fallback;
+  }
+};
+void HERE;
+
+/** 演示时钟：造数据时按「多少分钟前」拨，造完回到真实时间（时间线、已等多久才有真实的先后） */
+const ago = (min: number) => {
+  clock.now = new Date(Date.now() - min * 60000);
+};
+deps.now = () => (clock.fixed ? clock.now : new Date());
+
+const MP_PATH = "lsst/lss/backend/media-platform";
+/** 在假 GitLab 上灌一条流水线 + junit（任意项目路径；seedCi 只认 h5player） */
+function ciAt(gl: string, o: { mrIid: number; head: string; pipelineId: number; jobId: number; pass: boolean; testFileSha: string }) {
+  const g = ports.gitlab;
+  const xml = junit(o.pass ? "pass" : "assertion");
+  g.seedMr(gl, { iid: o.mrIid, sha: o.head, source_branch: `feat/${o.mrIid}` });
+  g.seedPipeline(gl, { id: o.pipelineId, sha: o.head, ref: `refs/merge-requests/${o.mrIid}/head`, status: o.pass ? "success" : "failed", web_url: "", created_at: clock.now.toISOString() }, [
+    { id: o.jobId, name: "test", stage: "test", status: o.pass ? "success" : "failed", pipeline_id: o.pipelineId, sha: o.head, web_url: "", finished_at: clock.now.toISOString(), failure_reason: o.pass ? null : "script_failure" },
+  ]);
+  g.seedArtifact(gl, o.jobId, "reports/junit.xml", xml);
+  g.seedFile(gl, o.head, TEST_REF.split(" › ")[0]!, o.testFileSha);
+}
 
 /**
- * K1：按新流程造数据——任务 = issue（task_open / task_claim 直接建），执行段里报节点、发问、上报方案档案与检查项，
- * 汇报合入请求、取证、门判；只有没 issue 的线索出立项卡；归因走审批卡。
+ * K4：按新流程造出审阅页 S1–S14 里尽量多的情况（V4-SPEC Z3）：
+ * S1 #505 门绿 · S2 #501 测试改过 + 问过 1 次 · S3 #498 合入后由人看 · S4 #511 规则不要求检查 · S5/S8 #488 缺证据 + 意见没结论 ·
+ * S6 media-platform#509 未通过 · S7 #496 改到图解外 · S9 #521 依赖没合入 · S11 #470 已合入 · S14 #520 进行中（发问停着等）；
+ * 发问两种（#520 停着等、#521 先按建议做）、立项卡一张、审批卡两张（含归因）、绕过卡一张、发版 5.2.8。
  */
 async function seed() {
+  clock.fixed = true;
+  ago(26 * 60);
   await runWrite(db, { kind: "system", id: "ui-demo" }, { action: "project.upsert" }, (w) => upsertProject(w, { key: "h5player", gitlab_path: GL_PATH }));
-  const issue = (iid: number, title: string, labels: string[] = []) => ports.gitlab.seedIssue(GL_PATH, { iid, title, labels, description: `${title}（演示 issue 原文）` });
+  await runWrite(db, { kind: "system", id: "ui-demo" }, { action: "project.upsert" }, (w) => upsertProject(w, { key: "media-platform", gitlab_path: MP_PATH }));
+  const issue = (iid: number, title: string, labels: string[] = [], gl = GL_PATH) => ports.gitlab.seedIssue(gl, { iid, title, labels, description: `${title}（演示 issue 原文）` });
   issue(470, "回直播后延迟数字为负", ["bug"]);
-  issue(480, "播放统计改用媒体起点");
   issue(488, "回看拖动进度条预览缩略图");
   issue(496, "MP4 音频在前的文件不能播", ["bug"]);
   issue(498, "设置页加「关于」入口");
   issue(501, "iPhone 切到后台 20 秒再回来，画面卡住", ["bug"]);
   issue(505, "弱网时自动降清晰度");
   issue(507, "Android 切清晰度偶发黑屏", ["bug"]);
-  issue(509, "直播延迟显示到状态栏");
   issue(511, "更新接入文档");
   issue(512, "iPad 横竖屏切换后画面拉伸", ["bug"]);
   issue(520, "Safari 17 下音量记忆失效", ["bug"]);
   issue(521, "弱网下首帧更快");
+  issue(509, "直播延迟显示到状态栏", [], MP_PATH);
 
   /* ── 回归场景与规则（人手写，直接生效） ── */
   await ok("scenario_upsert", { code: "#407", name: "长暂停恢复", smoke_case: { cases: ["b07-long-pause"] } }, HUMAN);
   await ok("scenario_upsert", { code: "#411", name: "首帧 1 秒内出画", smoke_case: { cases: ["b11-first-frame"] } }, HUMAN);
-  const R = (paths: string[], must: Array<{ category: string; scenario?: string }>, run_when = "pre_merge", reason = "手写") => ok("rule_upsert", { paths, must_have: must, run_when, reason }, HUMAN);
+  const R = (paths: string[], must: Array<{ category: string; scenario?: string }>, run_when = "pre_merge", reason = "手写", project = "h5player") =>
+    ok("rule_upsert", { project, paths, must_have: must, run_when, reason }, HUMAN);
   await R(["src/core/fhls/**"], [{ category: "iphone" }, { category: "android" }, { category: "local_smoke" }]);
   await R(["src/fhls/background*", "src/fhls/foreground*"], [{ category: "iphone" }, { category: "regression", scenario: "#407" }], "pre_merge", "后台恢复两次漏网，必须真机 + 回归场景");
-  await R(["src/abr/**"], [{ category: "unit" }, { category: "iphone" }]);
-  await R(["src/ui/**"], [{ category: "unit" }, { category: "manual" }], "post_merge", "界面改动合入后人看");
+  await R(["src/abr/**"], [{ category: "unit" }]);
+  await R(["src/ui/**"], [{ category: "manual" }], "post_merge", "界面改动合入后人看");
+  await R(["src/demux/**"], [{ category: "unit" }]);
+  await R(["web/**"], [{ category: "unit" }], "pre_merge", "手写", "media-platform");
 
   /* ── 线索：没 issue 的出立项卡 ── */
   const lead = async (kind: string, text: string, source_type: string, o: Record<string, unknown> = {}, actor = "agent:sess-notes") =>
@@ -101,88 +134,202 @@ async function seed() {
   const L1 = await lead("requirement", "「首帧统计口径不一致：埋点从点击算，看板从加载算」", "during_work", { source_ref: "#521 执行中发现" });
   await lead("defect", "「弹幕层会挡住字幕」", "meeting", { source_ref: "周会纪要 11-12" });
   await lead("requirement", "接入文档评审：「缺少低延迟直播参数说明」", "document", {}, HUMAN);
-  await ok("intake_draft", {
-    kind: "requirement", title: "首帧统计口径统一", leads: [L1], summary: "埋点与看板的首帧起点不一致，统一成从点击算。",
-    scope: { do: ["埋点与看板统一从点击算"], not: ["历史数据回刷"] }, priority: { level: "medium", reason: "影响 #521 的验收数字" }, paths: ["src/stats/**"], issue: { mode: "create" },
-  }, "agent:sess-521");
 
-  /* ── 任务：做 #xxx ── */
-  const claim = (iid: number, sess: string) => ok("task_claim", { task: `#${iid}`, sessionId: sess }, `agent:${sess}`);
-  const ms = (iid: number, sess: string, name: string, note?: string) => ok("milestone", { task: `#${iid}`, sessionId: sess, name, note }, `agent:${sess}`);
-  const plan = (iid: number, sess: string, body: string, impact: string[], html: string, rejected: Array<{ option: string; why: string }> = []) =>
-    ok("plan_submit", { task: `#${iid}`, body, impact_paths: impact, explain_html: html, rejected }, `agent:${sess}`);
-  const checks = (iid: number, sess: string, list: Array<Record<string, unknown>>) => ok("checks_upsert", { task: `#${iid}`, checks: list }, `agent:${sess}`);
+  const claim = (iid: number, sess: string, project = "h5player") => ok("task_claim", { project, task: `#${iid}`, sessionId: sess }, `agent:${sess}`);
+  const ms = (iid: number, sess: string, name: string, note?: string, project = "h5player") => ok("milestone", { project, task: `#${iid}`, sessionId: sess, name, note }, `agent:${sess}`);
+  const plan = (iid: number, sess: string, body: string, impact: string[], html: string, rejected: Array<{ option: string; why: string }> = [], project = "h5player") =>
+    ok("plan_submit", { project, task: `#${iid}`, body, summary: summaryOf(html, body), impact_paths: impact, explain_html: html, rejected }, `agent:${sess}`);
+  const checks = (iid: number, sess: string, list: Array<Record<string, unknown>>, project = "h5player") => ok("checks_upsert", { project, task: `#${iid}`, checks: list }, `agent:${sess}`);
+  const unit = (name: string, text: string) => ({ name, category: "unit", criteria: { text, tests: [TEST_REF] } });
+  const report = (iid: number, sess: string, mr: number, head: string, extra: Record<string, unknown> = {}, project = "h5player") =>
+    ok("round_report", { project, task: `#${iid}`, sessionId: sess, done: "实现并建合入请求", mr_iid: mr, head_sha: head, evidence: [`ci:mr/${mr}`], ...extra }, `agent:${sess}`);
+  const judge = (mr: number, sess: string, project = "h5player") => ok("gate_check", { project, mr_iid: mr }, `agent:${sess}`);
+  const trail = (iid: number, sess: string, model: string, minutes: number, out: number, cny: number, project = "h5player") =>
+    ok("trail_report", { project, task: `#${iid}`, session_id: `${sess}-cc`, executor: "claude_code", model, started_at: new Date(clock.now.getTime() - minutes * 60000).toISOString(), ended_at: clock.now.toISOString(), input_tokens: out * 6, output_tokens: out, cost_cny: cny, transcript_path: `~/.claude/projects/demo/${sess}.jsonl`, summary: `#${iid} 的一段执行（演示）`, source: "manual" }, `agent:${sess}`).catch(() => null);
 
-  // #505 门绿、没什么要留意
-  await claim(505, "sess-505");
-  await ms(505, "sess-505", "看完代码", "降档逻辑在 src/abr/policy.ts");
-  await plan(505, "sess-505", "连续两段慢就降一档；稳住 10 秒才升回；手动选过不动。", ["src/abr/**"], explain("R-41-plan.html", "R-41-plan.html"), [{ option: "按平均网速降档", why: "反应太慢" }]);
-  await checks(505, "sess-505", [{ code: "C1", name: "连续两段慢就降一档", category: "unit", criteria: { text: "两段下载速度都低于所需 1.2 倍时降一档", tests: [TEST_REF] } }]);
-  seedCi({ deps } as never, { mrIid: 307, head: sha("c"), pipelineId: 8812, jobId: 98812, junit: junit("pass"), testFileSha: hex64("7") });
-  await ok("round_report", { task: "#505", sessionId: "sess-505", done: "实现降档", mr_iid: 307, head_sha: sha("c"), evidence: ["ci:mr/307"] }, "agent:sess-505");
-  await ok("evidence_fetch", { task: "#505", source: "manual", check: "C2", outcome: "pass", note: "演示：人工确认 iPhone 弱网转圈" }, HUMAN).catch(() => null);
-  await ok("gate_check", { mr_iid: 307 }, "agent:sess-505").catch(() => null);
-
-  // #488 门红：有一条审核意见没结论
-  await claim(488, "sess-488");
-  await plan(488, "sess-488", "拖动时取缩略图，取不到显示占位。", ["src/ui/seekbar*", "src/core/fhls/seek*"], "<!doctype html><meta charset=utf-8><p>拖动进度条时先显示缩略图，取不到显示占位。</p>");
-  await checks(488, "sess-488", [{ name: "缩略图取不到时显示占位", category: "unit", criteria: { text: "取图失败时渲染占位", tests: [TEST_REF] } }]);
-  seedCi({ deps } as never, { mrIid: 301, head: sha("d"), pipelineId: 8813, jobId: 98813, junit: junit("pass"), testFileSha: hex64("8") });
-  await ok("round_report", {
-    task: "#488", sessionId: "sess-488", done: "实现拖动预览", mr_iid: 301, head_sha: sha("d"), evidence: ["ci:mr/301"],
-    review_findings: [
-      { text: "缩略图缓存没有上限", by_kind: "model", by: "GLM 审 Opus", conclusion: "fixed", fix_commit: "c3d4e5f" },
-      { text: "占位图的时间文本没有本地化", by_kind: "human", by: "你", conclusion: "wont_fix", detail: "播放器暂只支持中文" },
-      { text: "占位图在深色模式下太亮", by_kind: "human", by: "你", conclusion: "open" },
-    ],
-  }, "agent:sess-488");
-  await ok("gate_check", { mr_iid: 301 }, "agent:sess-488");
-
-  // #520 发问 · 停着等；#521 发问 · 先按建议做（依赖 #505）
-  await claim(520, "sess-520");
-  await ms(520, "sess-520", "复现中", "Safari 17 上 20 次 0 次复现");
-  await ok("ask_human", { task: "#520", sessionId: "sess-520", question: "复现不了，要不要加日志观察？", context: "Safari 17 上 20 次都没复现", options: [{ id: "a", label: "加日志等下次出现" }, { id: "b", label: "按代码推断直接修" }], suggestion: { option: "a", reason: "没复现就修风险大" }, why_human: "要不要先上观测是产品取舍", mode: "blocking" }, "agent:sess-520");
-  await ok("task_open", { task: "#521", depends_on: ["#505"] }, HUMAN);
-  await claim(521, "sess-521");
-  await ok("ask_human", { task: "#521", sessionId: "sess-521", question: "低清起播用 360p 还是 480p？", options: [{ id: "a", label: "360p" }, { id: "b", label: "480p" }], suggestion: { option: "b", reason: "多数机型上够清楚" }, why_human: "体验取舍", mode: "proceeding" }, "agent:sess-521");
-
-  // #501 问过人一次、回答了
-  await claim(501, "sess-501");
-  await ms(501, "sess-501", "复现完成", "切后台 20 秒 ×10 → 7 次卡住");
-  const a501 = await ok("ask_human", { task: "#501", sessionId: "sess-501", question: "回到前台后，最后一帧旧到多久就重新拉？", options: [{ id: "a", label: "3 秒" }, { id: "b", label: "5 秒" }], suggestion: { option: "a", reason: "门槛低更保险" }, why_human: "黑屏 0.5 秒与卡住之间的取舍", mode: "blocking" }, "agent:sess-501");
-  await ok("card_decide", { card: a501.card, decision: "confirm", answers: { q: "a" }, text: "3 秒，按建议", via: "ui" }, HUMAN);
-  await plan(501, "sess-501", "回到前台后看最后一帧时间，旧到 3 秒就重新拉。", ["src/fhls/foreground*"], explain("B-17-plan.html", "R-41-plan.html"));
-
-  // #512、#509、#511、#498：刚建 / 只领了
-  await ok("task_open", { task: "#512" }, HUMAN);
-  await claim(509, "sess-509");
-  await claim(511, "sess-511");
-  await ok("task_open", { task: "#498" }, HUMAN);
-
-  // #470 已合入 → 完成；之后溯源 → 审批卡 · 规则变更（归因）
+  // S11 #470 已合入 → 完成；之后溯源 → 审批卡 · 规则变更（归因）
+  ago(25 * 60);
   await claim(470, "sess-470");
-  await checks(470, "sess-470", [{ name: "回直播后延迟数字不为负", category: "unit", criteria: { text: "切回直播后 delayMs ≥ 0", tests: [TEST_REF] } }]);
+  await ms(470, "sess-470", "复现完成", "回看 10 次后回直播，延迟 3 次为负");
+  await checks(470, "sess-470", [unit("回直播后延迟数字不为负", "切回直播后 delayMs ≥ 0")]);
+  ago(24 * 60);
   seedCi({ deps } as never, { mrIid: 295, head: sha("9"), pipelineId: 8501, jobId: 98501, junit: junit("pass"), testFileSha: hex64("3") });
-  await ok("round_report", { task: "#470", sessionId: "sess-470", done: "回直播时同步统计起点", mr_iid: 295, head_sha: sha("9"), evidence: ["ci:mr/295"] }, "agent:sess-470");
-  await ok("gate_check", { mr_iid: 295 }, "agent:sess-470");
-  ports.gitlab.seedMr(GL_PATH, { iid: 295, sha: sha("9"), state: "merged", merged_at: new Date(Date.now() - 86400000).toISOString(), title: "回直播后延迟数字为负" });
+  await report(470, "sess-470", 295, sha("9"));
+  await judge(295, "sess-470");
+  await trail(470, "sess-470", "claude-opus", 160, 52000, 6.4);
+  ports.gitlab.seedMr(GL_PATH, { iid: 295, sha: sha("9"), state: "merged", merged_at: new Date(Date.now() - 22 * 3600000).toISOString(), title: "回直播后延迟数字为负" });
   await reconcileAll(deps, {}, { project: "h5player" });
   ports.gitlab.seedMr(GL_PATH, { iid: 262, sha: sha("7"), state: "merged", merged_at: "2026-10-20T00:00:00Z", title: "回直播按钮" });
   const commit = ports.gitlab.seedCommit(GL_PATH, { id: sha("7"), title: "回直播按钮" }, [262]);
   ports.gitlab.seedBlame(GL_PATH, "src/player/switch/live.ts", "main", [{ commit, start: 40, end: 60 }]);
+  ago(21 * 60);
   await ok("trace", { task: "#470", file: "src/player/switch/live.ts", line: 52 }, "agent:sess-470");
-  await ok("attribution_propose", { task: "#470", category: "missing_check", note: "当时只有单测，没查统计数字", rule: { paths: ["src/player/switch/**"], must_have: [{ category: "iphone" }] } }, "agent:sess-470");
+  await ok("attribution_propose", { task: "#470", category: "missing_check", note: "当时只有单测，没查真机上回直播的延迟数字", rule: { paths: ["src/player/switch/**"], must_have: [{ category: "iphone" }] } }, "agent:sess-470");
 
-  /* ── 审批卡 · 规则变更（智能体提）、绕过卡、发版与豁免 ── */
-  await ok("rule_upsert", { paths: ["src/render/**"], must_have: [{ category: "android" }, { category: "regression", scenario: "#411" }], reason: "首帧黑屏修好后留下的回归场景没有规则可挂" }, "agent:sess-b11");
+  // S7 #496 门绿，但改到了图解没提的地方；一条审核意见不改
+  ago(22 * 60);
+  await claim(496, "sess-496");
+  await ms(496, "sess-496", "复现完成", "3 个声音在前的样本都打不开");
+  const h496 = explain("496.html");
+  await plan(496, "sess-496", "读文件头时按类型找画面那一路，不再固定取第一路。", ["src/demux/mp4/demuxer.ts"], h496);
+  await checks(496, "sess-496", [{ code: "C1", ...unit("声音在前的样本读出画面信息", "3 个声音在前的样本都读出画面信息") }, unit("画面在前的样本照旧", "5 个画面在前的样本读出结果与改前一致")]);
+  ago(21 * 60);
+  seedCi({ deps } as never, { mrIid: 298, head: sha("4"), pipelineId: 8602, jobId: 98602, junit: junit("pass"), testFileSha: hex64("4") });
+  ports.gitlab.seedMrChanges(GL_PATH, 298, ["src/demux/mp4/demuxer.ts", "src/demux/mp4/box.ts", "test/demux/mp4.test.ts"]);
+  await report(496, "sess-496", 298, sha("4"), {
+    review_findings: [
+      { text: "读文件头的循环里，找不到画面那一路时要不要报错", by_kind: "model", by: "GLM", conclusion: "wont_fix", detail: "保持原来静默跳过；报错会让只有声音的旧文件直接播不了" },
+      { text: "按类型找画面那一路时，先比类型再比编号", by_kind: "model", by: "GLM", conclusion: "fixed", fix_commit: sha("4") },
+    ],
+  });
+  await judge(298, "sess-496");
+  await trail(496, "sess-496", "claude-opus", 90, 21000, 4.2);
+
+  // S2 #501 缺陷 · 大版 · 问过你 1 次 · 测试第一次失败后被改过 · 门绿
+  ago(20 * 60);
+  await claim(501, "sess-501");
+  await ms(501, "sess-501", "复现完成", "切后台 20 秒 ×10 → 7 次卡住");
+  const h501v1 = explain("501-v1.html");
+  await plan(501, "sess-501", "回前台把等画面的时间从 5 秒拉长到 15 秒。", ["src/player/resume/foreground.ts"], h501v1);
+  ago(19 * 60);
+  const a501 = await ok("ask_human", { task: "#501", sessionId: "sess-501", question: "重新拉取会黑约 0.5 秒，能不能接受？", context: "回到前台后看最后一帧，旧于 3 秒就重新拉取；重新拉取时画面会黑约 0.5 秒。", options: [{ id: "a", label: "接受" }, { id: "b", label: "不接受，改成先显示最后一帧再换" }], suggestion: { option: "a", reason: "黑 0.5 秒比卡住好得多" }, why_human: "黑屏与卡住之间的体验取舍", mode: "blocking" }, "agent:sess-501");
+  ago(18 * 60 + 45);
+  await ok("card_decide", { card: a501.card, decision: "confirm", answers: { q: "a" }, text: "接受", via: "ui" }, HUMAN);
+  const h501 = explain("501.html");
+  await plan(501, "sess-501", "回到前台时看画面动没动：最后一帧旧于 3 秒就重新拉取。", ["src/player/resume/foreground.ts"], h501, [{ option: "把等画面的时间拉长到 15 秒", why: "复现后发现多等也不会自己好" }]);
+  await checks(501, "sess-501", [{ ...unit("只切走 2 秒，不重新拉、不黑", "最后一帧没旧于 3 秒，不重新拉取"), needs_red_first: true }]);
+  ago(18 * 60);
+  seedCi({ deps } as never, { mrIid: 307, head: sha("1"), pipelineId: 8701, jobId: 98701, junit: junit("assertion"), testFileSha: hex64("1") });
+  await report(501, "sess-501", 307, sha("1"));
+  await judge(307, "sess-501").catch(() => null);
+  ago(17 * 60);
+  await claim(501, "sess-501");
+  seedCi({ deps } as never, { mrIid: 307, head: sha("2"), pipelineId: 8702, jobId: 98702, junit: junit("pass"), testFileSha: hex64("2") });
+  ports.gitlab.seedMrChanges(GL_PATH, 307, ["src/player/resume/foreground.ts", "src/fhls/__tests__/foreground.test.ts"]);
+  await report(501, "sess-501", 307, sha("2"), { review_findings: [{ text: "3 秒这个门槛写成常量，别散在两处", by_kind: "model", by: "GLM", conclusion: "fixed", fix_commit: sha("2") }] });
+  await judge(307, "sess-501");
+  await trail(501, "sess-501", "claude-opus", 100, 61000, 18.0);
+
+  // S3 #498 一屏版 · 合入后由人看
+  ago(80);
+  await claim(498, "sess-498");
+  const h498 = explain("498.html");
+  await plan(498, "sess-498", "设置列表最后加「关于」。", ["src/ui/settings/list.ts", "src/ui/settings/about.ts"], h498);
+  await checks(498, "sess-498", [unit("设置列表最后一项是「关于」", "列表最后一项是关于")]);
+  ago(70);
+  seedCi({ deps } as never, { mrIid: 304, head: sha("5"), pipelineId: 8801, jobId: 98801, junit: junit("pass"), testFileSha: hex64("5") });
+  ports.gitlab.seedMrChanges(GL_PATH, 304, ["src/ui/settings/list.ts", "src/ui/settings/about.ts"]);
+  await report(498, "sess-498", 304, sha("5"));
+  await judge(304, "sess-498");
+  await trail(498, "sess-498", "glm-5", 25, 4000, 0.8);
+
+  // S4 #511 只改文档 · 规则不要求检查
+  ago(40);
+  await claim(511, "sess-511");
+  const h511 = explain("511.html");
+  await plan(511, "sess-511", "接入文档补两个设置项。", ["docs/integration.md"], h511);
+  ago(30);
+  ports.gitlab.seedMr(GL_PATH, { iid: 305, sha: sha("6"), source_branch: "docs/511" });
+  ports.gitlab.seedMrChanges(GL_PATH, 305, ["docs/integration.md"]);
+  await ok("round_report", { task: "#511", sessionId: "sess-511", done: "改文档", mr_iid: 305, head_sha: sha("6") }, "agent:sess-511");
+  await judge(305, "sess-511");
+
+  // S1 #505 需求 · 标准版 · 门绿 · 没什么要留意
+  ago(130);
+  await claim(505, "sess-505");
+  await ms(505, "sess-505", "看完代码", "降档逻辑在 src/abr/controller.ts");
+  const h505 = explain("505.html");
+  await plan(505, "sess-505", "连续两段慢就降一档；稳住 10 秒才升回；手动选过不动。", ["src/abr/controller.ts"], h505, [{ option: "按平均网速降档", why: "反应太慢" }]);
+  await checks(505, "sess-505", [{ code: "C1", ...unit("连续两段慢就降一档", "两段下载速度都低于所需 1.2 倍时降一档") }, unit("网速回来稳住 10 秒才升回", "9 秒内不升、第 10 秒升回")]);
+  ago(120);
+  seedCi({ deps } as never, { mrIid: 306, head: sha("c"), pipelineId: 8812, jobId: 98812, junit: junit("pass"), testFileSha: hex64("7") });
+  ports.gitlab.seedMrChanges(GL_PATH, 306, ["src/abr/controller.ts", "test/abr/controller.test.ts"]);
+  await report(505, "sess-505", 306, sha("c"), { review_findings: [{ text: "降档前要排除只慢一段的偶发情况", by_kind: "model", by: "GLM", conclusion: "fixed", fix_commit: sha("c") }] });
+  await judge(306, "sess-505");
+  await trail(505, "sess-505", "claude-opus", 130, 48000, 14.2);
+
+  // S5 / S8 #488 门红：缺真机与冒烟证据 + 一条你的意见没结论
+  ago(320);
+  await claim(488, "sess-488");
+  await plan(488, "sess-488", "拖动时停 0.2 秒就取缩略图，取不到显示灰色占位。", ["src/core/fhls/thumb.ts", "src/ui/seekbar/preview.ts"], "<!doctype html><meta charset=utf-8><p>拖动进度条时停 0.2 秒就显示那一刻的缩略图，取不到时显示灰色占位和时间。</p>");
+  await checks(488, "sess-488", [unit("取不到时显示灰色占位 + 时间", "取图失败时渲染占位")]);
+  ago(260);
+  seedCi({ deps } as never, { mrIid: 301, head: sha("d"), pipelineId: 8813, jobId: 98813, junit: junit("pass"), testFileSha: hex64("8") });
+  ports.gitlab.seedMrChanges(GL_PATH, 301, ["src/core/fhls/thumb.ts", "src/ui/seekbar/preview.ts"]);
+  await report(488, "sess-488", 301, sha("d"), {
+    review_findings: [
+      { text: "缩略图缓存没有上限", by_kind: "model", by: "GLM", conclusion: "fixed", fix_commit: "c3d4e5f" },
+      { text: "占位图在深色模式下太亮", by_kind: "model", by: "Opus", conclusion: "open" },
+    ],
+  });
+  await judge(301, "sess-488");
+  ago(40);
+  await claim(488, "sess-488");
+  await ms(488, "sess-488", "补 iPhone 真机证据", "Remote 作业排队中");
+  await trail(488, "sess-488", "glm-5", 320, 70000, 18.6);
+
+  // S6 media-platform#509 门红 · 有未通过
+  ago(7 * 60);
+  await claim(509, "sess-509", "media-platform");
+  await plan(509, "sess-509", "状态栏右侧显示直播延迟秒数，每秒刷新。", ["web/statusbar/latency.tsx"], "<!doctype html><meta charset=utf-8><p>状态栏右侧显示直播延迟秒数，每秒刷新。</p>", [], "media-platform");
+  await checks(509, "sess-509", [{ code: "C1", ...unit("延迟数字每秒刷新", "10 秒内刷新 10 次") }], "media-platform");
+  ciAt(MP_PATH, { mrIid: 88, head: sha("a"), pipelineId: 9120, jobId: 99120, pass: false, testFileSha: hex64("a") });
+  ports.gitlab.seedMrChanges(MP_PATH, 88, ["web/statusbar/latency.tsx"]);
+  await report(509, "sess-509", 88, sha("a"), {}, "media-platform");
+  await judge(88, "sess-509", "media-platform").catch(() => null);
+  await claim(509, "sess-509", "media-platform");
+  await ms(509, "sess-509", "修窄屏换行", undefined, "media-platform");
+
+  // S14 #520 进行中 · 还没建合入请求 · 发问停着等
+  ago(40);
+  await claim(520, "sess-520");
+  await ms(520, "sess-520", "复现中", "Safari 17.4 普通窗口与隐私窗口各试 6 次都记住了");
+  ago(25);
+  await ok("ask_human", { task: "#520", sessionId: "sess-520", question: "复现不了，要不要加日志观察？", context: "issue 说 Safari 17 下调了音量刷新后变回默认。我在 Safari 17.4 普通窗口和隐私窗口各试了 6 次，音量都记住了。", options: [{ id: "a", label: "加日志观察" }, { id: "b", label: "先不做，等更多反馈" }, { id: "c", label: "我来提供复现环境" }], suggestion: { option: "a", reason: "没复现就修风险大；加日志 1–3 天能等到" }, why_human: "继续盲试很费时间，加日志要改线上代码", mode: "blocking" }, "agent:sess-520");
+
+  // S9 #521 依赖 #505 没合入 · 发问先按建议做
+  ago(75);
+  await ok("task_open", { task: "#521", depends_on: ["#505"] }, HUMAN);
+  await claim(521, "sess-521");
+  await ok("ask_human", { task: "#521", sessionId: "sess-521", question: "低清起播用 360p 还是 480p？", context: "起播先用低清再升档。360p 出画快约 0.6 秒，但前 3 秒画面明显糊；480p 慢约 0.3 秒、清楚不少。", options: [{ id: "a", label: "360p" }, { id: "b", label: "480p" }], suggestion: { option: "a", reason: "出画最快" }, why_human: "两个都能 3 秒内出画，差别在前 3 秒清不清楚，是体验取舍", mode: "proceeding" }, "agent:sess-521");
+  await plan(521, "sess-521", "弱网时先用 360p 起播，3 秒内出画，再按网速往上升。", ["src/abr/startup.ts"], "<!doctype html><meta charset=utf-8><p>弱网时先用 360p 起播，3 秒内出画，再按网速往上升。</p>");
+  await checks(521, "sess-521", [{ code: "C1", ...unit("弱网时先用 360p 起播", "模拟 4G 弱信号，起播清晰度是 360p") }]);
+  ago(60);
+  seedCi({ deps } as never, { mrIid: 310, head: sha("b"), pipelineId: 8901, jobId: 98901, junit: junit("pass"), testFileSha: hex64("b") });
+  ports.gitlab.seedMrChanges(GL_PATH, 310, ["src/abr/startup.ts"]);
+  await report(521, "sess-521", 310, sha("b"));
+  await judge(310, "sess-521").catch(() => null);
+
+  // #507 进行中；#512 已有 issue 直接成为任务（还没领取）
+  ago(110);
+  await claim(507, "sess-507");
+  await ms(507, "sess-507", "复现中", "20 次 0 次");
+  ago(90);
+  await ms(507, "sess-507", "加日志观察");
+  ago(60);
+  await ok("task_open", { task: "#512" }, HUMAN);
+
+  /* ── 立项卡（线索还没有 issue）── */
+  ago(300);
+  await ok("intake_draft", {
+    kind: "requirement", title: "首帧统计口径统一", leads: [L1], summary: "1 条线索 → 1 个需求：埋点和看板统一从「点击播放」算首帧。",
+    scope: { do: ["埋点与看板统一从点击算"], not: ["历史数据回补"] }, priority: { level: "medium", reason: "看板和埋点对不上；#521 的「3 秒内出画」也要按新口径看" }, paths: ["src/stats/**"], issue: { mode: "create" },
+  }, "agent:sess-521");
+
+  /* ── 审批卡 · 规则变更（智能体提）、绕过卡、发版 ── */
+  ago(48 * 60);
+  await ok("rule_upsert", { paths: ["src/render/**"], must_have: [{ category: "android" }, { category: "regression", scenario: "#411" }], reason: "首帧黑屏修好后留下的回归场景，它改的目录还没有规则可挂" }, "agent:sess-b11");
+  ago(20 * 60);
   ports.gitlab.seedMr(GL_PATH, { iid: 299, sha: sha("e"), state: "merged", merged_at: new Date(Date.now() - 20 * 3600000).toISOString(), title: "调整播放器默认音量" });
   ports.gitlab.seedMrChanges(GL_PATH, 299, ["src/ui/volume/default.ts"]);
   await ok("gate_bypass_scan", {}, HUMAN);
   const CANDIDATE = w2.buildHashOf([{ path: "h5player.js", sha256: "5".repeat(64) }, { path: "h5player.wasm", sha256: "d".repeat(64) }]);
-  await ok("release_create", { version: "5.2.8", candidate_fingerprint: CANDIDATE, candidate_label: "rc2", candidate_built_at: new Date(Date.now() - 3 * 3600000).toISOString(), tasks: ["#488", "#505", "#470"] }, HUMAN);
+  ago(3 * 60);
+  await ok("release_create", { version: "5.2.8", candidate_fingerprint: CANDIDATE, candidate_label: "rc2", candidate_built_at: clock.now.toISOString(), tasks: ["#488", "#501", "#496", "#470"] }, HUMAN);
 
   /* ── 需要留意（演示直接写，真实由定时对账生成） ── */
-  await q(`insert into reminder(project_id, kind, task_id, detail, dedupe_key, first_seen, last_seen) select t.project_id, 'stuck', t.id, $2::jsonb, 'stuck:' || t.code, now(), now() from task t where t.code = $1`, ["#509", JSON.stringify({ task: "#509", text: "第 1 段领取超过 6 小时没汇报" })]);
+  await q(`insert into reminder(project_id, kind, task_id, detail, dedupe_key, first_seen, last_seen) select t.project_id, 'stuck', t.id, $2::jsonb, 'stuck:' || t.code, now(), now() from task t join project p on p.id = t.project_id where p.key = 'media-platform' and t.code = $1`, ["#509", JSON.stringify({ task: "#509", text: "7 小时没报阶段" })]);
+  clock.fixed = false;
   void REMOTE_DIR;
   void REMOTE_REG;
   return { cards: (await q("select count(*)::int as n from card where status = 'pending'")).rows[0].n };

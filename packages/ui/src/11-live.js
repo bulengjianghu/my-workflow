@@ -136,7 +136,7 @@ function attention(t){
   const out=[];
   (t.agentAttn||[]).forEach(a=>out.push({src:"智能体写的",text:a}));
   (t._v.attention||[]).forEach(a=>{
-    if(a.kind==="out_of_scope")(a.files||[]).forEach(f=>out.push({src:"GIX 算的",text:`改到了图解没提的地方：${f}`,link:"看这个文件的改动 ›",act:"to-file",path:f}));
+    if(a.kind==="out_of_scope")(a.files||[]).filter(f=>!isTest(f)).forEach(f=>out.push({src:"GIX 算的",text:`改到了图解没提的地方：${f}`,link:"看这个文件的改动 ›",act:"to-file",path:f}));
     else if(a.kind==="test_changed")out.push({src:"GIX 算的",text:`${a.check} 这条测试第一次失败后被改过`,link:"看改了什么 ›",act:"ev-changed",id:a.check});
     else if(a.kind==="wont_fix"){const c=(t.comments||[]).find(x=>x.id===a.finding);out.push({src:"GIX 算的",text:c?`有一条审核意见不改：「${c.t}」· 理由「${a.detail||c.why||"—"}」`:(a.text||"有不改的审核意见")})}
     else if(a.kind==="ask_unanswered"){const as=(S.askList||[]).find(x=>x.id===a.card);out.push({src:"GIX 算的",text:as?`智能体先按建议做的发问你还没回答：「${as.q.replace(/？$/,"")}」${as.hasRec?`（按建议 ${as.opts[as.recIdx].t} 在做）`:""}`:(a.text||"有先按建议做、你还没回答的发问"),link:"去回答 ›",href:"#/waiting/ask-"+a.card})}
