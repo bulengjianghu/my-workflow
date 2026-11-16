@@ -1,0 +1,47 @@
+---
+name: gix-merge
+description: 合入 GIX 任务的合入请求——只能走这里：先过 GIX 合入门（gate_check），过了才用 glab 按门判时的头提交合入。用户说「合入 / 合并 !n / merge 这个 MR / 把 B-n 合进去」时使用；不经这个技能不要合入任何 GIX 任务的合入请求。
+version: 3.0.0
+---
+
+# gix-merge：先过合入门，再按头提交合入
+
+不经合入门直接合，GIX 每天的绕过核对会出「绕过卡」给人处理。
+工具在 MCP 服务 `gix3`；返回 `{ ok, data, next }`，失败按 `hint` 办；**`next.text` 原样告诉人，`next.command` 单独一行贴出来。**
+
+## 1. 判：`gate_check`
+
+```jsonc
+{ "project": "h5player", "mr_iid": 307,
+  "task": "B-1",                         // MR 还没经汇报登记到任务时才需要
+  "package_fingerprint": "<可省；不给用本任务最近登记的包指纹>" }
+```
+GIX 会取 MR 当前头提交，先按各轮汇报里的证据位置去取证、取头提交的 CI，再判全部合入前检查项、规则缺项、未结论审核意见、测试指纹冲突、依赖是否合入。
+
+## 2. 不过（`data.result = "fail"`）
+
+把 `data.missing` 逐条列给人：`ref`（检查项 / 规则 / 意见 / 依赖）· `state` · `hint`（补证据指引）。然后：
+- 缺证据 / 证据不完整：按 hint 补（CI 没跑完就等；真机走 `gix-verify`；冒烟报告交路径），补完重新 `gate_check`。
+- 冲突（测试有改动）：等人确认「测试有改动」验证卡 → `gix-decide`。
+- 审核意见未结论：`review_finding_conclude`（见 `gix-report`）。
+- 依赖没合入：先合依赖。
+**不过就不合，不要找别的办法合。**
+
+## 3. 过了（`data.result = "pass"`）才合入
+
+用返回的 `head_sha`（门判时的头提交），一字不改：
+```bash
+NO_PROXY=gitlab.iptco.me no_proxy=gitlab.iptco.me glab mr merge <mr_iid> --sha <head_sha> --yes
+```
+- 不在项目仓库目录里时加 `-R <GitLab 项目路径>`。
+- `--sha` 保证只合门判过的那个提交：报「SHA 不匹配」= 门判后又有人推了提交 → 回第 1 步重新 `gate_check`。
+- glab 报 403 / Cloudflare：在外网，请人切内网后重试（`gix3 doctor` 可查 GitLab 可达性）。
+- 流水线还在跑时 glab 默认设成「流水线成功后自动合并」，照实告诉人。
+
+合入后告诉人：合了哪个提交、MR 上 GIX 的备注「GIX 通过 · 版本 <短指纹>」；还有合入后验收的检查项时，提醒人后面要补这些证据（`task_get` 看下一步）。
+
+## 失败码
+
+- `not_found`「MR 对应的任务」：MR 还没登记到任务 → 带 `task` 重判，或先 `gix-report` 汇报 `mr_iid`。
+- `bad_input`「不是待合入」：MR 已合 / 已关。
+- `port_error`：GitLab 连不上 → 内网 / 令牌问题，`gix3 doctor`。

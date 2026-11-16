@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- gix3 服务的 launchd 用户服务模板，由 deploy/gix3.sh install 渲染；@@名字@@ 为占位符。 -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>@@LABEL@@</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@@NODE@@</string>
+    <string>@@APP@@/packages/server/src/bin.ts</string>
+  </array>
+  <!-- 跑的是 install 时同步到数据目录的副本：launchd 起的进程读不了 ~/Documents（macOS 隐私保护） -->
+  <key>WorkingDirectory</key><string>@@APP@@/packages/server</string>
+  <key>RunAtLoad</key><true/>
+  <!-- 不管怎么退出都拉起；最快 5 秒拉一次，避免启动即崩时狂拉 -->
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>5</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>ExitTimeOut</key><integer>20</integer>
+  <!-- pino 日志写 stdout -->
+  <key>StandardOutPath</key><string>@@HOME_DIR@@/logs/server.log</string>
+  <key>StandardErrorPath</key><string>@@HOME_DIR@@/logs/server.stderr.log</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+@@ENV@@
+  </dict>
+</dict>
+</plist>

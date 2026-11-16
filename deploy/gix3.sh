@@ -1,0 +1,264 @@
+#!/bin/bash
+# gix3 装机：gix3.sh install|restart|status|uninstall|logs [-f]|project <key> <gitlab_path> [--repo <本机仓库>] [--branch main]
+#
+# install   建数据目录（config.yaml、token、evidence/、explain/、logs/、backup/）→ 同步运行副本 → 跑迁移 →
+#           装 launchd 服务并等 /healthz → 注册 MCP（claude mcp add）→ 同步技能到 ~/.claude/skills（旧同名技能先备份）。
+#           重复执行 = 升级（配置与令牌已存在时不动）。
+# restart   重启服务（不同步代码；改了代码请重新 install）
+# status    服务状态、健康检查、已登记项目、MCP 与技能概况
+# uninstall 卸服务、删 MCP 注册、删本次装的技能并从备份还原旧技能；数据目录保留
+# logs      看服务日志（-f 跟随）
+# project   登记 / 更新项目（GIX 里的项目 = 一个 GitLab 项目）
+#
+# 环境变量（全部可省，默认就是本机正式装法；测试时指向临时目录）：
+#   GIX3_HOME          数据目录，默认 ~/.gix3
+#   GIX3_PORT          端口，默认 7331（只在首次生成 config.yaml 时写入）
+#   GIX3_DATABASE_URL  库，默认 postgres://gix3_app:gix3_app_dev@127.0.0.1:5432/gix3（同上）
+#   GIX3_DB_SCHEMA     schema，默认 public（同上）
+#   GIX3_LABEL         launchd 标签，默认 com.iptco.gix3.server
+#   LAUNCHD_DIR        plist 放哪，默认 ~/Library/LaunchAgents
+#   CLAUDE_SKILLS_DIR  技能装到哪，默认 ~/.claude/skills
+#   GIX3_SKIP_MCP=1    不调 claude mcp add / remove；GIX3_MCP_NAME 默认 gix3；GIX3_MCP_SCOPE 默认 user
+#   GIX3_NODE          node 22 可执行文件；默认 nvm which 22
+#   GIX3_PROJECT       install 时顺带登记项目，写法 <key>=<gitlab_path>，如 h5player=lsst/lss/frontend/h5player
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"   # gix3/
+expand() { case "$1" in "~") echo "$HOME" ;; "~/"*) echo "$HOME/${1#\~/}" ;; *) echo "$1" ;; esac; }
+
+HOME_DIR="$(expand "${GIX3_HOME:-$HOME/.gix3}")"
+PORT="${GIX3_PORT:-7331}"
+DB_URL="${GIX3_DATABASE_URL:-postgres://gix3_app:gix3_app_dev@127.0.0.1:5432/gix3}"
+SCHEMA="${GIX3_DB_SCHEMA:-public}"
+LABEL="${GIX3_LABEL:-com.iptco.gix3.server}"
+AGENTS_DIR="$(expand "${LAUNCHD_DIR:-$HOME/Library/LaunchAgents}")"
+SKILLS_DST="$(expand "${CLAUDE_SKILLS_DIR:-$HOME/.claude/skills}")"
+MCP_NAME="${GIX3_MCP_NAME:-gix3}"
+MCP_SCOPE="${GIX3_MCP_SCOPE:-user}"
+APP_DIR="$HOME_DIR/app"
+PLIST="$AGENTS_DIR/$LABEL.plist"
+DOMAIN="gui/$(id -u)"
+MARKER=".gix3-installed"            # 本脚本装的技能目录里放这个文件，卸载 / 升级时据此认
+REPLACED_OLD=(gix-signal)          # 被新技能取代、装时备份后移除的旧技能
+
+say() { printf '%s\n' "$*"; }
+die() { printf '错误：%s\n' "$*" >&2; exit 1; }
+
+resolve_node() {
+  if [[ -n "${GIX3_NODE:-}" ]]; then echo "$GIX3_NODE"; return; fi
+  # shellcheck disable=SC1091
+  source "${NVM_DIR:-$HOME/.nvm}/nvm.sh" >/dev/null 2>&1 || true
+  local n
+  n="$(nvm which 22 2>/dev/null || true)"
+  [[ -x "$n" ]] || die "找不到 Node 22（nvm install 22，或设 GIX3_NODE）"
+  echo "$n"
+}
+
+conf_port() { awk '/^port:/{print $2; exit}' "$HOME_DIR/config.yaml" 2>/dev/null || true; }
+port() { local p; p="$(conf_port)"; echo "${p:-$PORT}"; }
+token() { tr -d ' \n\r\t' <"$HOME_DIR/token" 2>/dev/null || true; }
+health_url() { echo "http://127.0.0.1:$(port)/healthz"; }
+
+wait_health() {
+  local i
+  for i in $(seq 1 60); do
+    curl -sf --noproxy '*' --max-time 1 "$(health_url)" >/dev/null 2>&1 && return 0
+    sleep 0.5
+  done
+  return 1
+}
+
+# ───── 数据目录、配置、令牌 ─────
+write_home() {
+  mkdir -p "$HOME_DIR"/{evidence,explain,logs,backup,bin}
+  chmod 700 "$HOME_DIR"
+  if [[ ! -e "$HOME_DIR/config.yaml" ]]; then
+    ( umask 077
+      cat >"$HOME_DIR/config.yaml" <<EOF
+# gix3 服务配置，由 deploy/gix3.sh install 生成；已存在时不覆盖。改完 gix3.sh restart。
+port: $PORT
+databaseUrl: $DB_URL
+schema: $SCHEMA
+logLevel: info
+gitlab:
+  host: gitlab.iptco.me
+EOF
+    )
+    say "已生成 $HOME_DIR/config.yaml"
+  fi
+  if [[ ! -s "$HOME_DIR/token" ]]; then
+    ( umask 077; printf 'gix3_%s\n' "$(openssl rand -base64 24 | tr '+/' '-_' | tr -d '=\n')" >"$HOME_DIR/token" )
+    chmod 600 "$HOME_DIR/token"
+    say "已生成令牌 $HOME_DIR/token（0600）"
+  fi
+}
+
+# ───── 运行副本（launchd 读不了 ~/Documents）─────
+sync_app() {
+  [[ -d "$ROOT/node_modules" ]] || (cd "$ROOT" && PATH="$(dirname "$NODE"):$PATH" pnpm install --frozen-lockfile) || die "pnpm install 失败"
+  mkdir -p "$APP_DIR"
+  rsync -a --delete --exclude '.git' "$ROOT/" "$APP_DIR/"
+  # 命令行入口
+  cat >"$HOME_DIR/bin/gix3" <<EOF
+#!/bin/bash
+GIX3_HOME="\${GIX3_HOME:-$HOME_DIR}" exec "$NODE" "$APP_DIR/packages/cli/src/bin.ts" "\$@"
+EOF
+  chmod 755 "$HOME_DIR/bin/gix3"
+  say "运行副本已同步：$APP_DIR；命令行：$HOME_DIR/bin/gix3"
+}
+
+ops() { GIX3_HOME="$HOME_DIR" "$NODE" "$APP_DIR/packages/server/src/ops.ts" "$@"; }
+
+# ───── launchd ─────
+xml_escape() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' <<<"$1"; }
+service_path() {
+  local p="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" c d
+  for c in glab git; do
+    d="$(dirname "$(command -v "$c" 2>/dev/null || echo /usr/bin/x)")"
+    [[ ":$p:" == *":$d:"* ]] || p="$d:$p"
+  done
+  d="$(dirname "$NODE")"; [[ ":$p:" == *":$d:"* ]] || p="$d:$p"
+  echo "$p"
+}
+render_plist() {
+  local np="gitlab.iptco.me,127.0.0.1,localhost" envf tmp kv
+  envf="$(mktemp)"; tmp="$(mktemp)"
+  for kv in "HOME=$HOME" "PATH=$(service_path)" "GIX3_HOME=$HOME_DIR" "NO_PROXY=$np" "no_proxy=$np"; do
+    printf '    <key>%s</key><string>%s</string>\n' "${kv%%=*}" "$(xml_escape "${kv#*=}")" >>"$envf"
+  done
+  awk -v envfile="$envf" '/@@ENV@@/ { while ((getline l < envfile) > 0) print l; next } { print }' \
+    "$ROOT/deploy/launchd/com.iptco.gix3.server.plist.tmpl" |
+    sed -e "s|@@LABEL@@|$LABEL|g" -e "s|@@NODE@@|$NODE|g" -e "s|@@APP@@|$APP_DIR|g" -e "s|@@HOME_DIR@@|$HOME_DIR|g" >"$tmp"
+  plutil -lint -s "$tmp" >/dev/null || die "plist 渲染不合法：$tmp"
+  mkdir -p "$AGENTS_DIR"
+  mv "$tmp" "$PLIST"; rm -f "$envf"
+}
+bootout() {
+  if launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
+    launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+    for _ in $(seq 1 50); do launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1 || break; sleep 0.2; done
+  fi
+}
+
+# ───── MCP ─────
+mcp_add() {
+  if [[ "${GIX3_SKIP_MCP:-}" == "1" ]]; then say "跳过 MCP 注册（GIX3_SKIP_MCP=1）；手动：claude mcp add --scope $MCP_SCOPE --transport http $MCP_NAME http://127.0.0.1:$(port)/mcp --header \"Authorization: Bearer <$HOME_DIR/token>\""; return 0; fi
+  command -v claude >/dev/null 2>&1 || { say "没找到 claude 命令，MCP 没注册；装好 Claude Code 后重跑 install"; return 0; }
+  (cd "$HOME" && claude mcp remove "$MCP_NAME" --scope "$MCP_SCOPE" >/dev/null 2>&1) || true
+  # --header 是变长参数，必须放在名字和地址之后
+  (cd "$HOME" && claude mcp add --scope "$MCP_SCOPE" --transport http "$MCP_NAME" "http://127.0.0.1:$(port)/mcp" --header "Authorization: Bearer $(token)" >/dev/null) \
+    || die "claude mcp add 失败"
+  say "已注册 MCP $MCP_NAME（scope $MCP_SCOPE）→ http://127.0.0.1:$(port)/mcp"
+}
+mcp_remove() {
+  if [[ "${GIX3_SKIP_MCP:-}" == "1" ]]; then say "跳过 MCP 删除（GIX3_SKIP_MCP=1）"; return 0; fi
+  command -v claude >/dev/null 2>&1 || { say "没找到 claude 命令：请自己 claude mcp remove $MCP_NAME --scope $MCP_SCOPE"; return 0; }
+  if (cd "$HOME" && claude mcp remove "$MCP_NAME" --scope "$MCP_SCOPE" >/dev/null 2>&1); then say "已删除 MCP $MCP_NAME"; else say "MCP $MCP_NAME 本来就没注册"; fi
+}
+
+# ───── 技能 ─────
+skill_version() { awk '/^version:/{print $2; exit}' "$1/SKILL.md" 2>/dev/null || true; }
+install_skills() {
+  local ts bdir name src dst
+  ts="$(date +%Y%m%d-%H%M%S)"; bdir="$HOME_DIR/backup/skills-$ts"
+  mkdir -p "$SKILLS_DST"
+  backup_one() { # $1 = 技能目录名；不是本脚本装的才备份
+    local d="$SKILLS_DST/$1"
+    [[ -d "$d" && ! -e "$d/$MARKER" ]] || return 0
+    mkdir -p "$bdir"; cp -R "$d" "$bdir/$1"; echo "$1" >>"$bdir/manifest.txt"
+    say "  已备份旧技能 $1 → $bdir/$1"
+  }
+  for src in "$ROOT"/skills/*/; do
+    name="$(basename "$src")"; dst="$SKILLS_DST/$name"
+    backup_one "$name"
+    rm -rf "$dst"; cp -R "$src" "$dst"; date -u +%Y-%m-%dT%H:%M:%SZ >"$dst/$MARKER"
+    say "  技能 $name v$(skill_version "$dst")"
+  done
+  for name in "${REPLACED_OLD[@]}"; do
+    [[ -d "$SKILLS_DST/$name" ]] || continue
+    backup_one "$name"; rm -rf "${SKILLS_DST:?}/$name"; say "  已移除旧技能 $name（被 gix-lead 取代）"
+  done
+  say "技能已同步到 $SKILLS_DST"
+}
+uninstall_skills() {
+  local d name b
+  for d in "$SKILLS_DST"/*/; do
+    [[ -e "$d$MARKER" ]] || continue
+    rm -rf "$d"; say "  已删除技能 $(basename "$d")"
+  done
+  # 从最早的备份开始还原：每个技能取第一次被覆盖前的那份
+  for b in $(ls -d "$HOME_DIR"/backup/skills-* 2>/dev/null | sort); do
+    for d in "$b"/*/; do
+      [[ -d "$d" ]] || continue
+      name="$(basename "$d")"
+      [[ -e "$SKILLS_DST/$name" ]] && continue
+      cp -R "$d" "$SKILLS_DST/$name"; say "  已还原旧技能 $name（来自 $b）"
+    done
+  done
+}
+
+# ───── 命令 ─────
+cmd_install() {
+  NODE="$(resolve_node)"
+  command -v rsync >/dev/null || die "缺 rsync"
+  write_home
+  sync_app
+  say "迁移数据库 …"; ops migrate
+  if [[ -n "${GIX3_PROJECT:-}" ]]; then ops project "${GIX3_PROJECT%%=*}" "${GIX3_PROJECT#*=}"; fi
+  bootout
+  render_plist
+  launchctl bootstrap "$DOMAIN" "$PLIST"
+  wait_health || die "服务 30 秒内没有健康，看 $0 logs"
+  say "服务 $LABEL 已启动：$(health_url)"
+  mcp_add
+  say "同步技能 …"; install_skills
+  say "安装完成。新开 Claude Code 会话后生效；自检：$HOME_DIR/bin/gix3 doctor"
+  say "会话结束提醒钩子（可选）：见 $ROOT/deploy/hooks/session-end.sh 文件头"
+}
+cmd_uninstall() {
+  bootout; rm -f "$PLIST"; say "已卸载服务 $LABEL"
+  mcp_remove
+  say "还原技能 …"; uninstall_skills
+  say "数据目录 $HOME_DIR 保留（令牌、证据、备份都在）；彻底删除请自己 rm -rf"
+}
+cmd_restart() {
+  launchctl kickstart -k "$DOMAIN/$LABEL" || die "服务没装：先 install"
+  wait_health && say "已重启：$(health_url)" || die "重启后 30 秒内没有健康，看 $0 logs"
+}
+cmd_status() {
+  local ok=0 st pid h name
+  if launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
+    st="$(launchctl print "$DOMAIN/$LABEL" | awk '/^\tstate = /{print $3; exit}')"
+    pid="$(launchctl print "$DOMAIN/$LABEL" | awk '/^\tpid = /{print $3; exit}')"
+    say "服务 $LABEL：state=${st:-?} pid=${pid:--}"
+    [[ "$st" == "running" ]] || ok=1
+  else
+    say "服务 $LABEL：未安装"; ok=1
+  fi
+  if h="$(curl -sf --noproxy '*' --max-time 2 "$(health_url)")"; then say "health：$h"; else say "health：不通（$(health_url)）"; ok=1; fi
+  if [[ -x "$HOME_DIR/bin/gix3" ]]; then
+    NODE="$(resolve_node)"
+    say "已登记项目（key / GitLab 路径 / 默认分支 / 本机仓库）："
+    ops projects | sed 's/^/  /' || ok=1
+  fi
+  say "技能（$SKILLS_DST）："
+  for d in "$ROOT"/skills/*/; do
+    name="$(basename "$d")"
+    say "  $name 仓库 v$(skill_version "$d") / 已装 v$(skill_version "$SKILLS_DST/$name")"
+  done
+  return $ok
+}
+cmd_logs() {
+  local files=("$HOME_DIR/logs/server.log" "$HOME_DIR/logs/server.stderr.log")
+  if [[ "${1:-}" == "-f" ]]; then tail -n 50 -F "${files[@]}"; else tail -n 50 "${files[@]}" 2>/dev/null || true; fi
+}
+
+case "${1:-}" in
+  install) cmd_install ;;
+  uninstall) cmd_uninstall ;;
+  restart) cmd_restart ;;
+  status) cmd_status ;;
+  logs) shift; cmd_logs "$@" ;;
+  project) shift; NODE="$(resolve_node)"; [[ -d "$APP_DIR" ]] || die "先 install"; ops project "$@" ;;
+  *) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+esac
