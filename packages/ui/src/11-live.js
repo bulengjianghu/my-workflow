@@ -8,7 +8,7 @@
 const BOOT=window.GIX3_BOOT||{};
 const ME=String(BOOT.actor||"human:me").replace(/^human:/,"");
 const PENDING=new Set();      // 已在界面上处理、还没提交到服务端的卡（撤销窗口内）
-const LV={projects:[],main:null,explain:{},stats:{},loaded:false};
+const LV={projects:[],main:null,explain:{},stats:{},glossary:{},loaded:false};
 let LOADING=null, OFFT=null;
 
 /* ── 调工具 ── */
@@ -38,7 +38,7 @@ async function loadAll(){
       LV.main=BOOT.project&&LV.projects.includes(BOOT.project)?BOOT.project:LV.projects[0]||null;
       const per=await Promise.all(LV.projects.map(async project=>{
         const P={project};
-        const [tl,cl,ll,rl,rs,st]=await Promise.all([api("task_list",{...P,include_closed:true}),api("card_list",P),api("lead_list",P),api("rule_list",P),api("release_status",P),soft(api("stats",P))]);
+        const [tl,cl,ll,rl,rs,st,gl]=await Promise.all([api("task_list",{...P,include_closed:true}),api("card_list",P),api("lead_list",P),api("rule_list",P),api("release_status",P),soft(api("stats",P)),soft(api("glossary_get",P))]);
         const tasks=await Promise.all(tl.data.tasks.map(async row=>{
           const v=(await api("task_get",{...P,task:row.ref})).data;
           const hasCk=((v.checks&&v.checks.rule)||[]).length+((v.checks&&v.checks.agent)||[]).length;
@@ -47,7 +47,7 @@ async function loadAll(){
         }));
         const cards=await Promise.all(cl.data.cards.map(c=>api("card_get",{...P,card:c.code}).then(x=>x.data)));
         const rels=await Promise.all((rs.data.releases||[]).map(r=>api("release_status",{...P,version:r.version}).then(x=>x.data)));
-        return {project,tasks,cards,leads:ll.data.leads,rules:rl.data.rules,scen:rl.data.scenarios||[],rels,stats:st&&st.data};
+        return {project,tasks,cards,leads:ll.data.leads,rules:rl.data.rules,scen:rl.data.scenarios||[],rels,stats:st&&st.data,glossary:gl&&gl.data};
       }));
       const keep={answers:S.answers,polDone:S.polDone,handled:S.handled,notify:S.notify,serverMode:S.serverMode};
       const NS=Object.assign(seed(),keep,{offline:false});
@@ -56,7 +56,7 @@ async function loadAll(){
       for(const k in REVIEW_WAIT)delete REVIEW_WAIT[k];
       let glOk=null;
       for(const p of per){
-        LV.stats[p.project]=p.stats;
+        LV.stats[p.project]=p.stats;LV.glossary[p.project]=p.glossary||null;
         p.tasks.forEach(({v,ev,ex})=>{const t=lvTask(v,{me:ME,mainProject:LV.main,evidence:ev,explain:ex});NS.tasks.push(t);if(v.issue)glOk=(glOk||false)||!!v.issue.fetched});
         const intakeOf={};
         p.cards.forEach(c=>{
@@ -172,7 +172,7 @@ function nudgeText(t){
 function conclHTML(t,from){
   const g=gate(t), re=g.k==="re";
   const yb=re?`<div class="ybar" role="status">↻ 你打开后又有新提交 <b>${esc(t.commit||"")}</b>，正在重新判定</div>`:"";
-  const watch=t.watch&&!t.merged?`<p class="watchl">${t.watch.ic} 需要留意 · ${esc(t.watch.t)}${t.watch.d?" · "+esc(t.watch.d):""}</p>`:"";
+  const watch=(t.watch&&!t.merged?`<p class="watchl">${t.watch.ic} 需要留意 · ${esc(t.watch.t)}${t.watch.d?" · "+esc(t.watch.d):""}</p>`:"")+(t.glFail?`<p class="watchl">⚠ 门的结果没写到 GitLab：${esc(t.glFail)}（下次判定再写）</p>`:"");
   const one=t.x&&t.x.summary?`<p class="one">${esc(t.x.summary)}${t.x.audit===false?' <span class="srcb">来自没通过核对的图解</span>':""}</p>`:`<p class="one"><span class="faint">智能体还没交方案</span></p>`;
   const mr=t.mr?`合入请求 ${extA(t.mr,t.mrUrl)}`:"还没有合入请求";
   return `<section class="concl card" id="concl">
@@ -263,7 +263,7 @@ function evHTML(t,c,focusChanged){
   const f=e.facts||{};
   const ver=c.reuse?`复用别的检查项的证据 · 提交 ${lvShort(e.commit_sha)}`:e.commit_sha?(lvShort(e.commit_sha)===t.commit?`验的就是最新提交 ${t.commit}`:`验的是提交 ${lvShort(e.commit_sha)}（最新 ${t.commit||"—"}）`):(e.subject_fingerprint?`包 ${lvShort(e.subject_fingerprint,6)}`:"—");
   const fp=[c.fp?`测试 ${lvShort(c.fp,6)}`:null,e.subject_fingerprint?`包 ${lvShort(e.subject_fingerprint,6)}`:null].filter(Boolean).join(" · ");
-  const raw=/^https?:/.test(e.raw_ref||"")?extA(`打开原始报告（${lvEvFrom(e)}）`,e.raw_ref):e.raw_ref?`<span class="mono xs">${esc(e.raw_ref)}</span> <span class="faint xs">（GIX 存的原始记录副本）</span>`:'<span class="faint">没有原始报告</span>';
+  const raw=/^https?:/.test(e.raw_ref||"")?extA(`打开原始报告（${lvEvFrom(e)}）`,e.raw_ref):e.raw_ref?`<span class="mono xs" style="word-break:break-all">${esc(e.raw_ref)}</span> <span class="faint xs">（GIX 存的原始记录副本）</span>`:'<span class="faint">没有原始报告</span>';
   const cases=Array.isArray(f.cases)&&f.cases.length?`<div class="code out"><div class="code-h"><b>用例</b><span>${esc(e.job_ref||"")}</span></div><div class="code-b">${f.cases.map(k=>`<div class="ln ${k.status==="passed"?"good":"bad"}"><i>${k.status==="passed"?"✓":"✕"}</i>${esc(k.ref)}</div>`).join("")}</div></div>`:"";
   const tc=c.tc?`<div class="chgd ${focusChanged?"focus":""}" id="ev-changed"><h4>改了什么 <small>第一次失败后${c.tc.commit?" · 提交 "+esc(lvShort(c.tc.commit)):""}</small></h4><p class="sm">${esc((c.tc.files||[]).join("、")||"测试文件")}：测试指纹 <span class="mono">${esc(lvShort(c.tc.old,6))}</span> → <span class="mono">${esc(lvShort(c.tc.new,6))}</span></p>${t.mrUrl?`<p>${extA("在 GitLab 看改动",t.mrUrl+"/diffs")}</p>`:""}</div>`:"";
   return head+`<div class="dr-b">
@@ -456,6 +456,19 @@ function leadSt(l){
   if(l.st==="shelf")return `<span class="lst shelf">先放着</span>`;
   return `<span class="lst gone">${LST[l.st]}${l.why?"（"+esc(l.why)+"）":""}</span>`;
 }
+function glossaryCard(repo){
+  const g=LV.glossary[repo];
+  if(!g)return `<div class="card"><div class="sec-h pad16"><h3>技术名词表 · —</h3></div><p class="sm faint pad16">— 没读到名词表</p></div>`;
+  const rows=(g.entries||[]).map(e=>`<tr><td>${esc(e.word)}</td><td class="sm">${esc(e.use||"—")}</td><td class="r"><button class="btn sm ghost" data-act="gl-rm" data-w="${esc(e.word)}" data-submit>删</button></td></tr>`).join("");
+  return `<div class="card"><div class="sec-h pad16"><h3>技术名词表 · ${g.count??(g.entries||[]).length} 个</h3><small>${g.is_default?"现在用的是默认表；":""}项目可编辑，改了立即生效、留历史</small>${g.is_default?"":`<button class="btn sm sp" data-act="gl-reset" data-submit>恢复默认表</button>`}</div>
+    <table class="tbl"><thead><tr><th>名词</th><th>改用</th><th></th></tr></thead><tbody>${rows}
+    <tr><td><input class="inp" id="gl-word" placeholder="加一个词"></td><td><input class="inp" id="gl-use" placeholder="改用的大白话（可选）"></td><td class="r"><button class="btn sm" data-act="gl-add" data-submit>＋ 加词</button></td></tr></tbody></table>
+    <p class="xs faint pad16">允许：MP4、Safari、Chrome、iPhone、iPad、Android、Wi-Fi、4G、版本号、检查项编号。</p></div>`;
+}
+function glossarySet(body,msg){
+  const repo=CUR.qs.get("repo")||LV.main;
+  api("glossary_set",Object.assign({project:repo},body)).then(()=>{toast(msg);return reload()}).catch(e=>toast(`没保存：${e.message}`,{bad:true}));
+}
 function ruleSugg(repo){return Object.values(S.pol).filter(p=>p.kind==="rule"&&!S.polDone[p.id]&&(!repo||p.project===repo))}
 function renderRules(){
   const q=CUR.qs, view=q.get("view")||"paths", repo=q.get("repo")||LV.main||"";
@@ -480,8 +493,7 @@ function renderRules(){
       <div class="card pad"><h3>怎么选大小（智能体自选，以图解模板为准）</h3><p class="sm">一屏版：一句话说得清、只碰一处、没有要人权衡的取舍 · 标准版：默认 · 大版：风险高的路径，或问题跟先后顺序有关 · 拿不准往大选，不许为省字往小选</p><p class="xs faint">GIX 只核「该有的部分都有、字数不超」，不替人判断选得对不对。</p></div>
       <div class="rgrid2"><div class="card pad"><h3>自动核对四项</h3><ul class="bul2"><li>该有的部分都有</li><li>字数不超</li><li>不用技术名词</li><li>能点到证据和代码</li></ul><p class="xs faint">不合格退回智能体改；「讲没讲清楚」留给人审阅时判断。</p>
         <p class="sm" style="margin-top:12px">近 30 天核对退回 <b>—</b> 次</p></div>
-      <div class="card"><div class="sec-h pad16"><h3>技术名词表 · ${TERMS.length||"—"}</h3><small>项目可编辑，改了立即生效、留历史</small><button class="btn sm sp" data-act="term-add" ${TERMS.length?"":"disabled"}>＋ 加词</button></div>
-        ${TERMS.length?`<table class="tbl"><thead><tr><th>名词</th><th>改用</th><th class="r">近 30 天被拦</th></tr></thead><tbody>${TERMS.map(r=>`<tr><td>${esc(r[0])}</td><td class="sm">${esc(r[1])}</td><td class="r num">${r[2]??'<span class="faint">—</span>'}</td></tr>`).join("")}</tbody></table>`:'<p class="sm faint pad16">— 名词表还没接上（图解核对上线后在这里编辑）</p>'}</div></div>`;
+      ${glossaryCard(repo)}</div>`;
   }
   const fold=store.get("gix-rules-purpose")==="closed";
   return `<div class="page"><div class="purpose"><h2>改到哪里，至少要怎么证明。每个合入请求都对照这里。</h2>${fold?"":`<div class="icons"><span><i>▣</i>守下限：规则要求的检查项自动带上、智能体删不掉</span><span><i>◇</i>没有任务的合入也知道该验什么</span><span><i>↺</i>漏网教训落在这里</span><span><i>✎</i>图解按这里的标准核对</span></div>`}<button class="tlink" data-act="purpose-fold">${fold?"展开说明":"收起说明"}</button></div>
@@ -659,7 +671,9 @@ function liveAct(a,d,el,e,t){
     case "old-open":UI.oldOpen[d.key]=!UI.oldOpen[d.key];render();return true;
     case "rf-save":saveRule();return true;
     case "rf-when":if(RF){RF.when=d.v;drawRuleEdit()}return true;
-    case "term-add":toast("名词表编辑等图解核对（K3）的接口接上");return true;
+    case "gl-add":{const w=($("#gl-word")?.value||"").trim(),u=($("#gl-use")?.value||"").trim();if(!w){toast("先写一个词",{bad:true});return true}glossarySet({add:[u?{word:w,use:u}:{word:w}]},`已加词「${w}」`);return true}
+    case "gl-rm":glossarySet({remove:[d.w]},`已删「${d.w}」`);return true;
+    case "gl-reset":glossarySet({reset:true},"已恢复默认名词表");return true;
     case "move-out":toast("移出本版由智能体做：在对话里让它用 release_update 移出");return true;
     case "copy-vchk":copyCmd(d.name,"已复制补跑指令，去智能体里说一句");return true;
     case "mark-ok":{const ver=d.ver,r=S.rel[ver];if(!r||blockers(ver).length||S.offline)return true;

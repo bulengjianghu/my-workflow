@@ -31,15 +31,14 @@ function lvExplainPath(u){if(!u)return null;const m=/\/explain\/(.+?)(?:[?#].*)?
 /* 花费（K2）：数字或 {cny, tokens}；没有给 null */
 function lvCost(c){if(c==null)return null;if(typeof c==="number")return c;if(typeof c==="object"&&c.cny!=null&&!isNaN(+c.cny))return +c.cny;return null}
 function lvTokens(c){const k=c&&typeof c==="object"?c.tokens:null;const n=k&&typeof k==="object"?Object.values(k).reduce((a,x)=>a+(+x||0),0):+k;if(!(n>0))return null;return n>=10000?`约 ${Math.round(n/10000)} 万 token`:`约 ${n} token`}
-/* 图解核对（K3）：{passed|ok, size, words, limit, reasons|items}；K1 恒 null */
+/* 图解核对（K3 LintResult）：{ ok, size, size_label, words, limit, problems[{kind,detail,word,use}] }；没交图解为 null */
+const LV_SIZE={one_screen:"一屏版",standard:"标准版",large:"大版"};
 function lvExplainCheck(x){
   if(!x||typeof x!=="object")return null;
-  const passed=x.passed??x.ok??x.pass;
+  const passed=x.ok??x.passed;
   if(passed==null)return null;
-  let why=Array.isArray(x.reasons)?x.reasons.slice():Array.isArray(x.why)?x.why.slice():[];
-  if(!why.length&&Array.isArray(x.items))why=x.items.filter(i=>!i.ok).map(i=>i.name||i.key);
-  const words=x.words&&typeof x.words==="object"?x.words.count:x.words, limit=x.limit??(x.words&&typeof x.words==="object"?x.words.limit:null);
-  return {passed:!!passed,why,size:x.size||null,words:words??null,limit:limit??null};
+  const why=(Array.isArray(x.problems)?x.problems:[]).map(p=>p.kind==="words"?`超出字数（${x.words??"—"} / ${x.limit??"—"}）`:p.kind==="term"&&p.word?`用了技术名词「${p.word}」${p.use?`（改用：${p.use}）`:""}`:(p.detail||p.kind));
+  return {passed:!!passed,why,size:x.size_label||LV_SIZE[x.size]||x.size||null,words:x.words??null,limit:x.limit??null};
 }
 /* 图解自带的数据块（<script id="gix-explain">）：大小、字数、智能体写的留意 */
 function lvExplainBlock(html){
@@ -110,7 +109,8 @@ function lvGate(v,checks,comments,me){
       if(c&&c.human&&c.who==="你")m.push({k:"yours",lab:"你的意见",text:`「${c.t}」`,go:"cmt-"+i});
       else m.push({k:"cmt",lab:"意见没结论",text:c?`审核意见「${c.t}」还没结论`:(x.reason||"审核意见还没结论"),go:i>=0?"cmt-"+i:"comments"})}
     else if(x.kind==="dependency")m.push({k:"dep",lab:"依赖",text:`依赖 ${x.ref} 还没合入`,dep:lvRefKey(x.ref,v.project)});
-    else if(x.kind==="explain"||x.kind==="explain_check")m.push({k:"audit",lab:"图解核对",text:`图解没通过核对：${x.reason||""} · 已退回智能体`,go:"explain"});
+    else if(x.kind==="explain"||x.kind==="explain_check"){const xc0=lvExplainCheck(g.explain_check);
+      m.push({k:"audit",lab:x.state==="missing"?"图解":"图解核对",text:x.state==="missing"?`${x.reason||"还没交图解"}`:x.state==="env_error"?`图解文件读不到：${x.reason||""}`:`图解没通过核对：${(xc0&&xc0.why.join(" · "))||x.reason||""} · 已退回智能体`,go:"explain",hint:x.hint})}
     else m.push({k:"miss",lab:x.kind==="env"?"环境异常":"缺项",text:x.reason||x.ref||"",hint:x.hint});
   });
   const xc=lvExplainCheck(g.explain_check);
@@ -154,7 +154,7 @@ function lvTask(v,o){
   const checks=[...((v.checks&&v.checks.rule)||[]),...((v.checks&&v.checks.agent)||[])].map(c=>lvCheck(c,evs,merged));
   const comments=lvComments(v.process&&v.process.review_rounds,me);
   const g=lvGate(v,checks,comments,me);
-  const plan=v.plan, ex=o.explain||null, xc=lvExplainCheck(v.gate&&v.gate.explain_check);
+  const plan=v.plan, ex=o.explain||null, xc=lvExplainCheck((v.gate&&v.gate.explain_check)||(plan&&plan.explain_lint));
   const sum=(v.process&&v.process.summary)||{};
   const base=lvBase(v.issue&&v.issue.url);
   const mr=v.mr||null;
@@ -170,7 +170,7 @@ function lvTask(v,o){
     key,repo:v.project,num:v.issue_iid??v.code,code:v.code,ref:o.mainProject&&v.project!==o.mainProject?v.ref:v.code,
     type:v.kind==="defect"?"bug":"req",title:(v.issue&&v.issue.fetched&&v.issue.title)||v.title,
     mr:mr?"!"+mr.iid:null,mrIid:mr?mr.iid:null,commit:lvShort((v.gate&&v.gate.head_sha)||(mr&&mr.head_sha))||null,
-    now:(v.now&&v.now.text)||"—",ago:lvAgo(v.now&&v.now.at,now),
+    now:(v.now&&v.now.text)||((v.process&&v.process.timeline||[]).slice(-1)[0]||{}).text||"—",ago:lvAgo((v.now&&v.now.at)||((v.process&&v.process.timeline||[]).slice(-1)[0]||{}).at,now),
     cost,costPartial:!!(sum.cost&&sum.cost.partial),dur:lvDur(sum.duration_ms),tok:lvTokens(sum.cost),asked:sum.asks||0,headline:sum.headline||null,
     sessions:((v.process&&v.process.sessions)||[]).map(x=>({id:x.session_id,model:x.model||x.executor||"—",dur:lvDur(x.duration_ms),cost:x.cost_cny??null,path:x.transcript_path||null,summary:x.summary||"",at:lvMd(x.started_at)})),
     rounds:sum.review_rounds?`审核 ${sum.review_rounds} 轮`:"没有审核",
@@ -189,7 +189,7 @@ function lvTask(v,o){
     unpushed:(v.attention||[]).some(a=>a.kind==="unpushed"),
     model:(sum.cost&&(sum.cost.models||[]).length?sum.cost.models.join("、"):null)||(segs.length?lvWho(segs[segs.length-1].actor,me):"—"),
     rules:((v.checks&&v.checks.rules_hit)||[]).flatMap(r=>r.paths||[]),noRule:!!(v.checks&&v.checks.none_required),
-    gateAt:v.gate&&v.gate.at,pageUrl:v.page_url,issueUrl:v.issue&&v.issue.url,base,
+    gateAt:v.gate&&v.gate.at,glFail:v.gate&&v.gate.gitlab&&v.gate.gitlab.ok===false?([v.gate.gitlab.status&&v.gate.gitlab.status.error,v.gate.gitlab.note&&v.gate.gitlab.note.error].filter(Boolean).join("；")||"写入失败"):null,pageUrl:v.page_url,issueUrl:v.issue&&v.issue.url,base,
     mrUrl:base&&mr?`${base}/-/merge_requests/${mr.iid}`:null,
     nextCmd:v.next&&(v.next.claim_command||v.next.command)||null,
     state:v.state,status:v.status,

@@ -72,6 +72,27 @@ const summaryOf = (html: string, fallback: string) => {
 };
 void HERE;
 
+/**
+ * 没有原型样例的任务，用 #511 的一屏版当模板换字（标题、一句话、改前改后、怎么证明、数据块），让图解核对能过。
+ * 改前改后图换成两个方框各一行字；数据块不列检查项（编号由 GIX 分配，避免引用对不上）。
+ */
+function oneScreen(o: { issue: number; type: string; title: string; summary: string; before: string; after: string; proof: string; scope: string[] }) {
+  let h = explain("511.html");
+  if (!h.includes('id="gix-explain"')) return `<!doctype html><meta charset="utf-8"><p>${o.summary}</p>`;
+  const svg = `<svg viewBox="0 0 720 120" role="img" aria-label="改前改后"><text class="t tl tr bold" x="10" y="20">改前</text><rect class="bx" x="10" y="30" width="320" height="80" rx="10"/><text class="t ts" x="26" y="76">${o.before}</text><line class="ln" x1="340" y1="70" x2="384" y2="70" marker-end="url(#ah)"/><text class="t tl tg bold" x="390" y="20">改后</text><rect class="bx" x="390" y="30" width="320" height="80" rx="10"/><text class="t ts tb bold" x="406" y="76">${o.after}</text></svg>`;
+  h = h.replace(/<title>#511 图解<\/title>/, `<title>#${o.issue} 图解</title>`)
+    .replace(/<span>#511<\/span>/, `<span>#${o.issue}</span>`)
+    .replace(/<span class="tag blue">需求<\/span>/, o.type === "缺陷" ? '<span class="tag red">缺陷</span>' : '<span class="tag blue">需求</span>')
+    .replace(/<h1 data-nocount>更新接入文档<\/h1>/, `<h1 data-nocount>${o.title}</h1>`)
+    .replace(/<p class="verdict" data-part="summary">[\s\S]*?<\/p>/, `<p class="verdict" data-part="summary">${o.summary}</p>`)
+    .replace(/<svg viewBox="0 0 720 196"[\s\S]*?<\/svg>/, svg)
+    .replace(/(<p class="proofline" data-part="proof"><span class="k">怎么证明的<\/span><span>)[\s\S]*?(<\/span><\/p>)/, `$1${o.proof}$2`);
+  const m = /(<script type="application\/json" id="gix-explain">)([\s\S]*?)(<\/script>)/.exec(h)!;
+  const d = JSON.parse(m[2]!);
+  Object.assign(d, { issue: o.issue, type: o.type, title: o.title, summary: o.summary, checks: [], refs: [], scope_files: o.scope });
+  return h.replace(m[0], `${m[1]}\n${JSON.stringify(d, null, 2)}\n${m[3]}`);
+}
+
 /** 演示时钟：造数据时按「多少分钟前」拨，造完回到真实时间（时间线、已等多久才有真实的先后） */
 const ago = (min: number) => {
   clock.now = new Date(Date.now() - min * 60000);
@@ -94,7 +115,7 @@ function ciAt(gl: string, o: { mrIid: number; head: string; pipelineId: number; 
 /**
  * K4：按新流程造出审阅页 S1–S14 里尽量多的情况（V4-SPEC Z3）：
  * S1 #505 门绿 · S2 #501 测试改过 + 问过 1 次 · S3 #498 合入后由人看 · S4 #511 规则不要求检查 · S5/S8 #488 缺证据 + 意见没结论 ·
- * S6 media-platform#509 未通过 · S7 #496 改到图解外 · S9 #521 依赖没合入 · S11 #470 已合入 · S14 #520 进行中（发问停着等）；
+ * S6 media-platform#509 未通过 · S7 #496 改到图解外 · S9 #521 依赖没合入 · S11 #470 已合入 · S12 #507 图解没过核对 · S14 #520 进行中（发问停着等）；
  * 发问两种（#520 停着等、#521 先按建议做）、立项卡一张、审批卡两张（含归因）、绕过卡一张、发版 5.2.8。
  */
 async function seed() {
@@ -147,11 +168,26 @@ async function seed() {
   const trail = (iid: number, sess: string, model: string, minutes: number, out: number, cny: number, project = "h5player") =>
     ok("trail_report", { project, task: `#${iid}`, session_id: `${sess}-cc`, executor: "claude_code", model, started_at: new Date(clock.now.getTime() - minutes * 60000).toISOString(), ended_at: clock.now.toISOString(), input_tokens: out * 6, output_tokens: out, cost_cny: cny, transcript_path: `~/.claude/projects/demo/${sess}.jsonl`, summary: `#${iid} 的一段执行（演示）`, source: "manual" }, `agent:${sess}`).catch(() => null);
 
+  /** 按图解数据块里的检查项建检查项（编号、名字对上，图解核对的「引用」才过）；真机 / 冒烟 / 人工看放到合入后验（演示里没有真机证据） */
+  const KIND: Record<string, string> = { 自动测试: "unit", 本机冒烟: "local_smoke", "iPhone 真机": "iphone", "Android 真机": "android", 弱网真机: "iphone", 人工看: "manual" };
+  const checksFromExplain = (iid: number, sess: string, html: string) => {
+    const m = /<script[^>]*id="gix-explain"[^>]*>([\s\S]*?)<\/script>/.exec(html);
+    const list = m ? (JSON.parse(m[1]!).checks as Array<{ id: string; name: string; kind: string }>) : [];
+    if (!list.length) return Promise.resolve(null);
+    // 新检查项由 GIX 按顺序分配编号（C1、C2…），按图解里的编号排好再交
+    const sorted = list.slice().sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
+    return checks(iid, sess, sorted.map((c) => {
+      const cat = KIND[c.kind] ?? "manual";
+      return cat === "unit" ? { ...unit(c.name, c.name), needs_red_first: iid === 501 } : { name: c.name, category: cat, when: "post_merge", criteria: { text: c.name } };
+    }));
+  };
+
   // S11 #470 已合入 → 完成；之后溯源 → 审批卡 · 规则变更（归因）
   ago(25 * 60);
   await claim(470, "sess-470");
   await ms(470, "sess-470", "复现完成", "回看 10 次后回直播，延迟 3 次为负");
   await checks(470, "sess-470", [unit("回直播后延迟数字不为负", "切回直播后 delayMs ≥ 0")]);
+  await plan(470, "sess-470", "回直播后延迟从直播画面的时间算。", ["src/player/switch/clock.ts"], oneScreen({ issue: 470, type: "缺陷", title: "回直播后延迟数字为负", summary: "回直播后，延迟改从直播画面的时间算，不再从页面打开时算；延迟不再出现负数。", before: "延迟从页面打开时算，会出现负数", after: "延迟从直播画面的时间算", proof: "自动测试：回直播后延迟数字不小于零。", scope: ["src/player/switch/clock.ts"] }));
   ago(24 * 60);
   seedCi({ deps } as never, { mrIid: 295, head: sha("9"), pipelineId: 8501, jobId: 98501, junit: junit("pass"), testFileSha: hex64("3") });
   await report(470, "sess-470", 295, sha("9"));
@@ -171,8 +207,8 @@ async function seed() {
   await claim(496, "sess-496");
   await ms(496, "sess-496", "复现完成", "3 个声音在前的样本都打不开");
   const h496 = explain("496.html");
+  await checksFromExplain(496, "sess-496", h496);
   await plan(496, "sess-496", "读文件头时按类型找画面那一路，不再固定取第一路。", ["src/demux/mp4/demuxer.ts"], h496);
-  await checks(496, "sess-496", [{ code: "C1", ...unit("声音在前的样本读出画面信息", "3 个声音在前的样本都读出画面信息") }, unit("画面在前的样本照旧", "5 个画面在前的样本读出结果与改前一致")]);
   ago(21 * 60);
   seedCi({ deps } as never, { mrIid: 298, head: sha("4"), pipelineId: 8602, jobId: 98602, junit: junit("pass"), testFileSha: hex64("4") });
   ports.gitlab.seedMrChanges(GL_PATH, 298, ["src/demux/mp4/demuxer.ts", "src/demux/mp4/box.ts", "test/demux/mp4.test.ts"]);
@@ -196,8 +232,8 @@ async function seed() {
   ago(18 * 60 + 45);
   await ok("card_decide", { card: a501.card, decision: "confirm", answers: { q: "a" }, text: "接受", via: "ui" }, HUMAN);
   const h501 = explain("501.html");
+  await checksFromExplain(501, "sess-501", h501);
   await plan(501, "sess-501", "回到前台时看画面动没动：最后一帧旧于 3 秒就重新拉取。", ["src/player/resume/foreground.ts"], h501, [{ option: "把等画面的时间拉长到 15 秒", why: "复现后发现多等也不会自己好" }]);
-  await checks(501, "sess-501", [{ ...unit("只切走 2 秒，不重新拉、不黑", "最后一帧没旧于 3 秒，不重新拉取"), needs_red_first: true }]);
   ago(18 * 60);
   seedCi({ deps } as never, { mrIid: 307, head: sha("1"), pipelineId: 8701, jobId: 98701, junit: junit("assertion"), testFileSha: hex64("1") });
   await report(501, "sess-501", 307, sha("1"));
@@ -214,8 +250,8 @@ async function seed() {
   ago(80);
   await claim(498, "sess-498");
   const h498 = explain("498.html");
+  await checksFromExplain(498, "sess-498", h498);
   await plan(498, "sess-498", "设置列表最后加「关于」。", ["src/ui/settings/list.ts", "src/ui/settings/about.ts"], h498);
-  await checks(498, "sess-498", [unit("设置列表最后一项是「关于」", "列表最后一项是关于")]);
   ago(70);
   seedCi({ deps } as never, { mrIid: 304, head: sha("5"), pipelineId: 8801, jobId: 98801, junit: junit("pass"), testFileSha: hex64("5") });
   ports.gitlab.seedMrChanges(GL_PATH, 304, ["src/ui/settings/list.ts", "src/ui/settings/about.ts"]);
@@ -239,8 +275,8 @@ async function seed() {
   await claim(505, "sess-505");
   await ms(505, "sess-505", "看完代码", "降档逻辑在 src/abr/controller.ts");
   const h505 = explain("505.html");
+  await checksFromExplain(505, "sess-505", h505);
   await plan(505, "sess-505", "连续两段慢就降一档；稳住 10 秒才升回；手动选过不动。", ["src/abr/controller.ts"], h505, [{ option: "按平均网速降档", why: "反应太慢" }]);
-  await checks(505, "sess-505", [{ code: "C1", ...unit("连续两段慢就降一档", "两段下载速度都低于所需 1.2 倍时降一档") }, unit("网速回来稳住 10 秒才升回", "9 秒内不升、第 10 秒升回")]);
   ago(120);
   seedCi({ deps } as never, { mrIid: 306, head: sha("c"), pipelineId: 8812, jobId: 98812, junit: junit("pass"), testFileSha: hex64("7") });
   ports.gitlab.seedMrChanges(GL_PATH, 306, ["src/abr/controller.ts", "test/abr/controller.test.ts"]);
@@ -251,7 +287,7 @@ async function seed() {
   // S5 / S8 #488 门红：缺真机与冒烟证据 + 一条你的意见没结论
   ago(320);
   await claim(488, "sess-488");
-  await plan(488, "sess-488", "拖动时停 0.2 秒就取缩略图，取不到显示灰色占位。", ["src/core/fhls/thumb.ts", "src/ui/seekbar/preview.ts"], "<!doctype html><meta charset=utf-8><p>拖动进度条时停 0.2 秒就显示那一刻的缩略图，取不到时显示灰色占位和时间。</p>");
+  await plan(488, "sess-488", "拖动时停 0.2 秒就取缩略图，取不到显示灰色占位。", ["src/core/fhls/thumb.ts", "src/ui/seekbar/preview.ts"], oneScreen({ issue: 488, type: "需求", title: "回看拖动进度条预览缩略图", summary: "拖动进度条时停 0.2 秒就显示那一刻的缩略图，取不到时显示灰色占位和时间。", before: "拖动时只有时间数字", after: "停 0.2 秒出缩略图，取不到显示占位", proof: "自动测试验占位；iPhone、Android 真机和本机冒烟验出图速度。", scope: ["src/core/fhls/thumb.ts", "src/ui/seekbar/preview.ts"] }));
   await checks(488, "sess-488", [unit("取不到时显示灰色占位 + 时间", "取图失败时渲染占位")]);
   ago(260);
   seedCi({ deps } as never, { mrIid: 301, head: sha("d"), pipelineId: 8813, jobId: 98813, junit: junit("pass"), testFileSha: hex64("8") });
@@ -271,7 +307,7 @@ async function seed() {
   // S6 media-platform#509 门红 · 有未通过
   ago(7 * 60);
   await claim(509, "sess-509", "media-platform");
-  await plan(509, "sess-509", "状态栏右侧显示直播延迟秒数，每秒刷新。", ["web/statusbar/latency.tsx"], "<!doctype html><meta charset=utf-8><p>状态栏右侧显示直播延迟秒数，每秒刷新。</p>", [], "media-platform");
+  await plan(509, "sess-509", "状态栏右侧显示直播延迟秒数，每秒刷新。", ["web/statusbar/latency.tsx"], oneScreen({ issue: 509, type: "需求", title: "直播延迟显示到状态栏", summary: "状态栏右侧显示直播延迟秒数，每秒刷新。", before: "状态栏不显示延迟", after: "右侧显示延迟秒数，每秒刷新", proof: "自动测试：延迟数字每秒刷新。", scope: ["web/statusbar/latency.tsx"] }), [], "media-platform");
   await checks(509, "sess-509", [{ code: "C1", ...unit("延迟数字每秒刷新", "10 秒内刷新 10 次") }], "media-platform");
   ciAt(MP_PATH, { mrIid: 88, head: sha("a"), pipelineId: 9120, jobId: 99120, pass: false, testFileSha: hex64("a") });
   ports.gitlab.seedMrChanges(MP_PATH, 88, ["web/statusbar/latency.tsx"]);
@@ -292,7 +328,7 @@ async function seed() {
   await ok("task_open", { task: "#521", depends_on: ["#505"] }, HUMAN);
   await claim(521, "sess-521");
   await ok("ask_human", { task: "#521", sessionId: "sess-521", question: "低清起播用 360p 还是 480p？", context: "起播先用低清再升档。360p 出画快约 0.6 秒，但前 3 秒画面明显糊；480p 慢约 0.3 秒、清楚不少。", options: [{ id: "a", label: "360p" }, { id: "b", label: "480p" }], suggestion: { option: "a", reason: "出画最快" }, why_human: "两个都能 3 秒内出画，差别在前 3 秒清不清楚，是体验取舍", mode: "proceeding" }, "agent:sess-521");
-  await plan(521, "sess-521", "弱网时先用 360p 起播，3 秒内出画，再按网速往上升。", ["src/abr/startup.ts"], "<!doctype html><meta charset=utf-8><p>弱网时先用 360p 起播，3 秒内出画，再按网速往上升。</p>");
+  await plan(521, "sess-521", "弱网时先用 360p 起播，3 秒内出画，再按网速往上升。", ["src/abr/startup.ts"], oneScreen({ issue: 521, type: "需求", title: "弱网下首帧更快", summary: "弱网时先用 360p 起播，3 秒内出画，再按网速往上升。", before: "弱网起播沿用上次清晰度，转圈 6 到 8 秒", after: "先用 360p 起播，3 秒内出画", proof: "自动测试：模拟 4G 弱信号，起播清晰度是 360p。", scope: ["src/abr/startup.ts"] }));
   await checks(521, "sess-521", [{ code: "C1", ...unit("弱网时先用 360p 起播", "模拟 4G 弱信号，起播清晰度是 360p") }]);
   ago(60);
   seedCi({ deps } as never, { mrIid: 310, head: sha("b"), pipelineId: 8901, jobId: 98901, junit: junit("pass"), testFileSha: hex64("b") });
@@ -306,6 +342,15 @@ async function seed() {
   await ms(507, "sess-507", "复现中", "20 次 0 次");
   ago(90);
   await ms(507, "sess-507", "加日志观察");
+  ago(70);
+  await ms(507, "sess-507", "复现 1 次", "日志抓到");
+  await plan(507, "sess-507", "切清晰度时先留住上一帧，新清晰度第一帧出来再换。", ["src/core/fhls/switch.ts"], explain("507.html"));
+  ago(50);
+  seedCi({ deps } as never, { mrIid: 309, head: sha("f"), pipelineId: 8951, jobId: 98951, junit: junit("pass"), testFileSha: hex64("f") });
+  ports.gitlab.seedMrChanges(GL_PATH, 309, ["src/core/fhls/switch.ts"]);
+  await report(507, "sess-507", 309, sha("f"));
+  await judge(309, "sess-507").catch(() => null);
+  await ms(507, "sess-507", "按核对意见改图解");
   ago(60);
   await ok("task_open", { task: "#512" }, HUMAN);
 
