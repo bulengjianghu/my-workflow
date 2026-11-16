@@ -192,6 +192,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   const reminders = (await q.query("select kind, detail, first_seen from reminder where task_id = $1 and resolved_at is null", [t.id])).rows;
   const segments = (await q.query("select n, actor, claimed_at, expires_at, renewed_at, ended_at, end_kind, report from round where task_id = $1 order by n", [t.id])).rows;
   const gates = (await q.query("select result, head_sha, mr_iid, missing, created_at from gate_decision where task_id = $1 order by created_at", [t.id])).rows;
+  const release = (await q.query("select r.version, r.status from release_task rt join release r on r.id = rt.release_id where rt.task_id = $1 order by r.created_at desc limit 1", [t.id])).rows[0] ?? null;
   const statusEvents = (await q.query("select at, payload from event where subject_type = 'task' and subject_id = $1 and action = 'task.status' order by id", [t.id])).rows;
 
   // 改动文件（合入请求实际改动 vs 方案影响范围）
@@ -268,6 +269,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
       none_required: hits.length === 0,
     },
     changes,
+    release,
     process: {
       summary: { started_at: first, ended_at: end, duration_ms: first && end ? Date.parse(end) - Date.parse(first) : null, asks: asks.length, review_rounds: review.rounds.length, segments: segments.length, cost: null },
       timeline,

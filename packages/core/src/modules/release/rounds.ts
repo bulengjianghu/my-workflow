@@ -64,8 +64,8 @@ export async function claimRelease(ctx: ToolCtx, i: Base): Promise<ToolOk<unknow
   return {
     data: {
       resumed: out.resumed,
-      handoff: {
-        round: { n: out.round.n, kind: "release_check", label: "版本级检查", actor: out.round.actor, expires_at: out.round.expires_at, renew_every_minutes: ctx.deps.config.renewMinutes },
+      package: {
+        segment: { n: out.round.n, label: "版本级检查", actor: out.round.actor, expires_at: out.round.expires_at, renew_every_minutes: ctx.deps.config.renewMinutes },
         release: { version: rel.version, candidate: st.candidate, status: rel.status },
         goal: `在 ${rel.version} 候选包 ${st.candidate.short} 上跑完版本级检查（回归场景全集 + 发版冒烟），证据绑候选包指纹`,
         version_checks: st.version_checks,
@@ -78,7 +78,7 @@ export async function claimRelease(ctx: ToolCtx, i: Base): Promise<ToolOk<unknow
         ],
       },
     },
-    next: { text: `已领取 ${rel.version} 版本级检查第 ${out.round.n} 轮：还差 ${todo.length} 项`, waiting_on: "agent" },
+    next: { text: `已领取 ${rel.version} 版本级检查第 ${out.round.n} 段：还差 ${todo.length} 项`, waiting_on: "agent" },
   };
 }
 

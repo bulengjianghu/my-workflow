@@ -27,22 +27,22 @@ const l3 = (cases: Array<[string, string]>, artifacts = ARTIFACTS) => ({
 });
 
 let projectId = "";
-async function seedTask(code: string, stage: string, checks: Array<{ code: string; category: string; run_when?: string }>) {
+async function seedTask(code: string, _was: string, checks: Array<{ code: string; category: string; run_when?: string }>) {
   const db = t.env.db;
   const r = await db.query(
-    `insert into task(project_id, no, code, kind, title, stage, created_by) values ($1,$2,$3,$4,$5,$6,'human:qingkong') returning id`,
-    [projectId, Number(code.split("-")[1]), code, code.startsWith("B") ? "defect" : "requirement", `${code} 的标题`, stage],
+    `insert into task(project_id, no, code, kind, title, created_by) values ($1,$2,$3,$4,$5,'human:qingkong') returning id`,
+    [projectId, Number(code.split("-")[1]), code, code.startsWith("B") ? "defect" : "requirement", `${code} 的标题`],
   );
   for (const c of checks)
     await db.query(`insert into "check"(task_id, code, name, category, run_when, required_level) values ($1,$2,$3,$4,$5,'independent')`, [r.rows[0].id, c.code, `${c.code} ${c.category}`, c.category, c.run_when ?? "pre_merge"]);
   return r.rows[0].id as string;
 }
-/** 模拟合入：MR 合入、阶段 merge；gatePass = 合入门判过这个头提交 */
+/** 模拟合入：MR 合入、事实 merged；gatePass = 合入门判过这个头提交 */
 async function merge(code: string, mr: number, head: string, o: { gatePass: boolean; ciPass?: string[] }) {
   const db = t.env.db;
   const id = (await db.query("select id from task where code = $1", [code])).rows[0].id;
   await db.query(`insert into task_mr(project_id, mr_iid, task_id, head_sha, state, merged_at) values ($1,$2,$3,$4,'merged',now())`, [projectId, mr, id, head]);
-  await db.query("update task set stage = 'merge' where id = $1", [id]);
+  await db.query("update task set status = 'merged' where id = $1", [id]);
   if (o.gatePass) await db.query(`insert into gate_decision(project_id, task_id, mr_iid, head_sha, result, created_by) values ($1,$2,$3,$4,'pass','agent:x')`, [projectId, id, mr, head]);
   for (const c of o.ciPass ?? []) {
     const ck = await db.query(`select * from "check" where task_id = $1 and code = $2`, [id, c]);
@@ -87,8 +87,8 @@ describe("场景二：5.2.8 发版", () => {
 
     // 智能体领取「5.2.8 版本级检查」（task_claim 填版本号）
     const cl = await ok("task_claim", { project: "h5player", task: "5.2.8", sessionId: "sess-rel" });
-    expect(cl.data.handoff.round).toMatchObject({ n: 1, kind: "release_check", label: "版本级检查" });
-    expect(cl.data.handoff.todo[0]).toBe(`V1 ↺B-07 长暂停恢复：在 5.2.8 候选包 ${CANDIDATE.slice(0, 6)} 上补跑回归场景 ↺B-07 长暂停恢复`);
+    expect(cl.data.package.segment).toMatchObject({ n: 1, label: "版本级检查" });
+    expect(cl.data.package.todo[0]).toBe(`V1 ↺B-07 长暂停恢复：在 5.2.8 候选包 ${CANDIDATE.slice(0, 6)} 上补跑回归场景 ↺B-07 长暂停恢复`);
     const busy = await api("task_claim", { project: "h5player", task: "5.2.8", sessionId: "sess-other" });
     expect(busy).toMatchObject({ ok: false, code: "round_busy" });
 
@@ -140,7 +140,7 @@ describe("场景二：5.2.8 发版", () => {
       expect.arrayContaining([expect.objectContaining({ code: "C1", state: "pass" }), expect.objectContaining({ code: "C2", state: "missing", waived: true })]),
     );
     // 任务详情的发版关口
-    expect((await ok("task_get", { task: "R-38" })).data.gates.release).toEqual({ version: "5.2.8", status: "preparing" });
+    expect((await ok("task_get", { task: "R-38" })).data.release).toEqual({ version: "5.2.8", status: "preparing" });
 
     // 智能体在候选包上补跑 ↺B-14，汇报（只给报告位置）→ GIX 取证 → 0 阻塞
     env.deps.ports.localSmoke.put("/reports/rc2-b14.json", l3([["b14-live-delay", "passed"]]));
