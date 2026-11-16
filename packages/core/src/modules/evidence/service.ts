@@ -135,7 +135,7 @@ export async function fetchCi(ctx: ToolCtx, project: Project, task: Task, i: CiI
   const gl = ctx.deps.ports.gitlab;
   const path = project.gitlab_path;
   const checks = i.check ? [await getCheck(ctx.deps.db, task.id, i.check)] : (await listChecks(ctx.deps.db, task.id)).filter((c) => c.category === "unit");
-  if (checks.length === 0) throw new GixError("bad_input", "本任务没有单测类检查项", "CI 证据只用于单测类检查项；指定 check 或先锁定验证设计");
+  if (checks.length === 0) throw new GixError("bad_input", "本任务没有单测类检查项", "CI 证据只用于单测类检查项；先用 checks_upsert 加单测检查项（判据写测试名），或指定 check");
   const pipeline = await resolvePipeline(ctx, project, task, i);
   const jobs = await gl.listPipelineJobs(path, pipeline.id);
 
@@ -469,9 +469,9 @@ export function assertCoversCriteria(check: Pick<CheckRow, "code" | "criteria">,
   const have = new Set(assertions.map((a) => stableJson(a)));
   const lost = want.filter((a) => !have.has(stableJson(a)));
   if (lost.length)
-    throw new GixError("bad_input", `${who}少了检查项 ${check.code} 判据里的 ${lost.length} 条断言`, `断言只能在判据之上加，不能删改；判据要改走验证设计（verify_submit）。缺：${lost.map((a) => stableJson(a)).join("；").slice(0, 400)}`);
+    throw new GixError("bad_input", `${who}少了检查项 ${check.code} 判据里的 ${lost.length} 条断言`, `断言只能在判据之上加，不能删改；判据要改用 checks_upsert 改检查项。缺：${lost.map((a) => stableJson(a)).join("；").slice(0, 400)}`);
   const wantRuns = typeof check.criteria.expect?.min_runs === "number" ? (check.criteria.expect.min_runs as number) : 1;
-  if (minRuns < wantRuns) throw new GixError("bad_input", `${who}的通过次数下限 ${minRuns} 低于检查项 ${check.code} 判据的 ${wantRuns}`, `min_runs 至少 ${wantRuns}；判据要改走验证设计`);
+  if (minRuns < wantRuns) throw new GixError("bad_input", `${who}的通过次数下限 ${minRuns} 低于检查项 ${check.code} 判据的 ${wantRuns}`, `min_runs 至少 ${wantRuns}；判据要改用 checks_upsert 改检查项`);
 }
 
 export async function registerVerify(ctx: ToolCtx, i: RegisterInput) {

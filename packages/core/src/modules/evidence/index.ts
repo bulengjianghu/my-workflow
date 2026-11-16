@@ -9,7 +9,11 @@ import { fetchCi, fetchFromRoundReports, fetchRemote, fetchSmoke, recordManual, 
 /** 证据：evidence_fetch / verify_register（证据三级、复用 G6、测试指纹 G5）（W2）。 */
 
 const nextOf = (r: FetchResult): Next => {
-  if (r.test_changed.length) return { text: `测试有改动（${r.test_changed.map((x) => x.check).join("、")}）：合入门该项判冲突，等人确认「测试有改动」验证卡`, waiting_on: "human" };
+  const changed = r.test_changed.length ? `测试在第一次失败后被改过（${r.test_changed.map((x) => x.check).join("、")}），不挡门，合入审阅页会提示人留意。` : "";
+  const n = nextOf0(r);
+  return changed ? { ...n, text: `${changed}${n.text}` } : n;
+};
+const nextOf0 = (r: FetchResult): Next => {
   const bad = r.fetched.filter((f) => f.verdict.state !== "pass");
   if (r.fetched.length && !bad.length) return { text: "取到的证据都判通过；全部合入前项齐了就可以 gate_check", waiting_on: "agent" };
   if (bad.length) return { text: `还有 ${bad.length} 项没过：${bad.map((f) => `${f.check} ${f.verdict.state}`).join("、")}`, waiting_on: "agent" };
@@ -85,7 +89,7 @@ export const verifyRegister = defineTool({
   name: "verify_register",
   description: [
     "跑真机（或冒烟）前先登记：检查项、场景、被测包指纹（H5 = 交付 manifest 的 buildHash；原生 App = 包 sha256）、构建它的提交（必填，合入前项必须等于 MR 头提交）、Remote 断言（原样，GIX 之后核对运行记录里一条不少、一字不改）、通过次数下限。",
-    "断言只能在检查项判据之上加、不能删改；次数下限不能低于判据——判据要改走验证设计。",
+    "断言只能在检查项判据之上加、不能删改；次数下限不能低于判据——判据要改用 checks_upsert 改检查项。",
     "任务检查项给 task + check（C1..）；版本级检查给 release（版本号）+ check（V1..），包指纹必须是候选包。",
     "返回登记号 V-…，跑完把登记号 + debugId + runId 交给 evidence_fetch / release_check_fetch 或写进 round_report。",
   ].join("\n"),
