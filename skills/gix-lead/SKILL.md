@@ -1,7 +1,7 @@
 ---
 name: gix-lead
 description: 把对话里冒出来的需求 / 缺陷原样录成 GIX 线索（原文 + 来源，不查代码、不加工），也用来改写、撤回、标重复、列线索。用户说「记一下 / 录成线索 / 提个缺陷 / 这个以后做 / 记到 GIX」，或讨论、会议、客户反馈、审核里出现不在当前任务范围内的新问题时使用。取代旧的 gix-signal。
-version: 3.0.0
+version: 3.0.1
 ---
 
 # gix-lead：录线索
@@ -35,7 +35,8 @@ version: 3.0.0
 
 - `lead_not_pending`：线索已并入任务 / 已撤回，不能改。告诉人去改对应任务（`task_get`）。
 - `not_found`：编号不对，`lead_list` 查一下。
-- `bad_input` 且提示「登记了不止一个项目」：带上 `project`。
+- `bad_input` 且提示「登记了不止一个项目」：带上 `project`（`project_list` 看有哪些）。
+- `no_project`：还没登记项目，请人 `gix3 project add <key> <gitlab_path> --repo <本机仓库路径>`。
 
 ## 不要做
 

@@ -1,7 +1,7 @@
 ---
 name: gix-intake
 description: 给 GIX 线索立项：先看代码，再合并 / 拆分线索、写立项草稿（范围、轻重缓急、档位、依赖、issue 处理），生成立项卡后在对话里请人确认。用户说「立项 / 给线索 L-n 立项 / 把这几条线索立成任务 / 在 GIX 上给线索 L-n 立项」，或立项卡被打回「要改」需要重写时使用。
-version: 3.0.0
+version: 3.0.1
 ---
 
 # gix-intake：线索 → 立项卡
@@ -62,7 +62,8 @@ version: 3.0.0
 - `tier_below_rule`：建议档低于规则档。档位只升不降：去掉 `tier_suggested` 或改成规则档。
 - `lead_not_pending`：线索已并入 / 撤回，从 `leads` 里拿掉，或告诉人。
 - `bad_input`：按 `hint` 改字段（常见：issue 号在 GitLab 上不存在、多项目没带 `project`）。
-- `port_error`：GitLab 连不上（建 / 查 issue 时）。外网会 403：请人切内网后重试；`gix3 doctor` 可查。
+- GitLab 连不上（外网 403 等）：立项照常，任务照建；返回 / 确认结果里 issue 是 `pending: true`（「issue 待建」），GIX 在途对账会自动重试建 / 关联，成功后补上。告诉人一句即可，不用等。
+- `no_project`：还没登记项目，请人 `gix3 project add <key> <gitlab_path> --repo <本机仓库路径>`。
 
 ## 不要做
 

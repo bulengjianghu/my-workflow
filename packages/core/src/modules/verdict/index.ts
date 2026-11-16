@@ -29,7 +29,14 @@ export const checkStatus = defineTool({
     return {
       data: { task: task.code, head_sha: subj.headSha, package_fingerprint: subj.packageFp, mr_iid: subj.mr_iid, checks: verdicts },
       next: notPass.length
-        ? { text: `${notPass.length} 项未通过：${notPass.map((v) => `${v.code} ${v.state}`).join("、")}`, waiting_on: notPass.some((v) => v.state === "conflict") ? "human" : "agent" }
+        ? {
+            // 区分「缺证据」与「未通过」（W4 走查缺陷 6）：缺证据 = missing；未通过 = 其余非通过状态
+            text: [
+              notPass.some((v) => v.state === "missing") ? `缺证据 ${notPass.filter((v) => v.state === "missing").length} 项：${notPass.filter((v) => v.state === "missing").map((v) => v.code).join("、")}` : null,
+              notPass.some((v) => v.state !== "missing") ? `未通过 ${notPass.filter((v) => v.state !== "missing").length} 项：${notPass.filter((v) => v.state !== "missing").map((v) => `${v.code} ${v.state}`).join("、")}` : null,
+            ].filter(Boolean).join("；"),
+            waiting_on: notPass.some((v) => v.state === "conflict") ? "human" : "agent",
+          }
         : { text: "全部通过；合入前调 gate_check", waiting_on: "agent" },
     };
   },

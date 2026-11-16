@@ -4,7 +4,7 @@ import type { ToolCtx } from "../../context.ts";
 import type { Queryable } from "../../db/pool.ts";
 import { allocNo } from "../../db/numbering.ts";
 import { GixError, notFound } from "../../tools/result.ts";
-import { runWrite } from "../../write/run-write.ts";
+import { runWrite, type WriteScope } from "../../write/run-write.ts";
 import { loadTask } from "../evidence/repo.ts";
 
 /** 审核意见：只记事实与结论；未结论的意见挡合入门（G8）。 */
@@ -53,7 +53,17 @@ export async function concludeFinding(ctx: ToolCtx, i: ConcludeInput) {
   if (r0.rows.length !== 1) throw notFound(`审核意见 ${i.finding}`, "用 review_finding_add 返回的 id（或其前 8 位）");
   const row = r0.rows[0];
   if (row.conclusion !== "open") throw new GixError("conflict", `审核意见已有结论（${row.conclusion}）`, "不重复下结论");
-  return runWrite(ctx.deps.db, ctx.actor, { action: "review.conclude", projectId: row.project_id, requestId: ctx.requestId }, async (w) => {
+  return runWrite(ctx.deps.db, ctx.actor, { action: "review.conclude", projectId: row.project_id, requestId: ctx.requestId }, (w) => concludeInTx(w, row, i, ctx.deps.now()));
+}
+
+/** 下结论（写事务内）：范围外没给线索号时自动录一条线索（W2-D7）。round_report 汇报带结论时也走这里（W3-D10）。 */
+export async function concludeInTx(
+  w: WriteScope,
+  row: { id: string; project_id: string; task_code: string; text: string },
+  i: Pick<ConcludeInput, "conclusion" | "detail" | "fix_commit" | "lead">,
+  now: Date,
+) {
+  {
     let leadId: string | null = null;
     let leadCode: string | null = null;
     if (i.conclusion === "out_of_scope") {
@@ -66,7 +76,7 @@ export async function concludeFinding(ctx: ToolCtx, i: ConcludeInput) {
         const { no, code } = await allocNo(w.tx, row.project_id, "L");
         const l = await w.tx.query(
           `insert into lead(project_id, no, code, kind, text, source_type, source_ref, recorder) values ($1,$2,$3,'requirement',$4,'mr_review',$5,$6) returning id`,
-          [row.project_id, no, code, row.text + (i.detail ? `\n\n（审核结论：${i.detail}）` : ""), `${row.task_code} 审核意见 ${row.id}`, actorText(ctx.actor)],
+          [row.project_id, no, code, row.text + (i.detail ? `\n\n（审核结论：${i.detail}）` : ""), `${row.task_code} 审核意见 ${row.id}`, actorText(w.actor)],
         );
         [leadId, leadCode] = [l.rows[0].id, code];
         w.emit({ action: "lead.record", projectId: row.project_id, subjectType: "lead", subjectId: leadId!, payload: { code, source_type: "mr_review", from_finding: row.id } });
@@ -74,12 +84,53 @@ export async function concludeFinding(ctx: ToolCtx, i: ConcludeInput) {
     }
     const r = await w.tx.query(
       `update review_finding set conclusion = $2, conclusion_detail = $3, fix_commit = $4, lead_id = $5, concluded_at = $6 where id = $1 returning *`,
-      [row.id, i.conclusion, i.detail ?? null, i.fix_commit ?? null, leadId, ctx.deps.now().toISOString()],
+      [row.id, i.conclusion, i.detail ?? null, i.fix_commit ?? null, leadId, now.toISOString()],
     );
     const f = ReviewFinding.parse(r.rows[0]);
     w.emit({ action: "review.conclude", projectId: row.project_id, subjectType: "review_finding", subjectId: f.id, payload: { task: row.task_code, conclusion: f.conclusion, lead: leadCode } });
     return { ...f, lead_code: leadCode };
-  });
+  }
+}
+
+export interface ReportFinding {
+  text: string;
+  by_kind: "model" | "human";
+  by: string;
+  conclusion: "open" | "fixed" | "wont_fix" | "out_of_scope";
+  detail?: string;
+  fix_commit?: string;
+  lead?: string;
+}
+
+export function checkConclusion(f: Pick<ReportFinding, "conclusion" | "fix_commit" | "detail">): void {
+  if (f.conclusion === "fixed" && !f.fix_commit) throw new GixError("bad_input", "「已改」要给改它的提交", "fix_commit = 提交号");
+  if (f.conclusion === "wont_fix" && !f.detail) throw new GixError("bad_input", "「不改」要写理由", "detail = 为什么不改");
+}
+
+/**
+ * 汇报里的审核意见落表（W3-D10）：同任务同原文已有的不重复记；有结论且原来未结论的补结论；返回各条 id 与结论。
+ */
+export async function recordReportFindings(w: WriteScope, task: { id: string; project_id: string; code: string }, roundId: string, list: ReportFinding[], now: Date) {
+  const out: Array<{ id: string; text: string; conclusion: string; lead: string | null; existed: boolean }> = [];
+  for (const f of list) {
+    checkConclusion(f);
+    const ex = await w.tx.query(`select * from review_finding where task_id = $1 and text = $2 order by created_at limit 1`, [task.id, f.text]);
+    let row = ex.rows[0] ? ReviewFinding.parse(ex.rows[0]) : null;
+    const existed = !!row;
+    if (!row) {
+      const r = await w.tx.query(`insert into review_finding(task_id, round_id, text, by_kind, by, created_at) values ($1,$2,$3,$4,$5,$6) returning *`, [task.id, roundId, f.text, f.by_kind, f.by, now.toISOString()]);
+      row = ReviewFinding.parse(r.rows[0]);
+      w.emit({ action: "review.add", projectId: task.project_id, subjectType: "review_finding", subjectId: row.id, payload: { task: task.code, by_kind: row.by_kind, by: row.by, via: "round_report" } });
+    }
+    let lead: string | null = null;
+    if (f.conclusion !== "open" && row.conclusion === "open") {
+      const c = await concludeInTx(w, { id: row.id, project_id: task.project_id, task_code: task.code, text: row.text }, { ...f, conclusion: f.conclusion }, now);
+      row = c;
+      lead = c.lead_code;
+    }
+    out.push({ id: row.id, text: row.text, conclusion: row.conclusion, lead, existed });
+  }
+  return out;
 }
 
 export async function openFindings(q: Queryable, taskId: string) {

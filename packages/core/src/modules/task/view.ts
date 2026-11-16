@@ -129,6 +129,9 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     stage: t.stage, stage_label: STAGE_LABEL[t.stage], sub_status: t.sub_status, severity: t.severity, priority: t.priority, priority_reason: t.priority_reason,
     summary: t.summary, scope: t.scope, impact_paths: t.impact_paths, intake_skipped_reason: t.intake_skipped_reason,
     issues: await issuesOf(q, t.id), mrs, dependencies: deps2, leads,
+    issue_pending: ((r) => (r ? { text: "issue 待建（GitLab 不可达）", mode: r.plan?.mode ?? null, attempts: r.attempts, last_error: r.last_error, since: r.created_at } : null))(
+      (await q.query("select plan, attempts, last_error, created_at from task_issue_pending where task_id = $1", [t.id])).rows[0],
+    ),
     grid: gridOf(t, pending),
     next: { ...next, claim_command: claimCommand(t.code), dependency_note: deps2.some((d) => !d.merged) ? `依赖 ${deps2.filter((d) => !d.merged).map((d) => d.code).join("、")} 还没合入` : null },
     pending_cards: pending.map((c) => ({ code: c.code, type: c.type, type_label: CARD_TYPE_LABEL[c.type], reason: c.reason, reason_text: c.reason_text, title: c.title })),

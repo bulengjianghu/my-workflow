@@ -1,7 +1,7 @@
 ---
 name: gix-merge
 description: 合入 GIX 任务的合入请求——只能走这里：先过 GIX 合入门（gate_check），过了才用 glab 按门判时的头提交合入。用户说「合入 / 合并 !n / merge 这个 MR / 把 B-n 合进去」时使用；不经这个技能不要合入任何 GIX 任务的合入请求。
-version: 3.0.0
+version: 3.0.1
 ---
 
 # gix-merge：先过合入门，再按头提交合入
@@ -23,7 +23,7 @@ GIX 会取 MR 当前头提交，先按各轮汇报里的证据位置去取证、
 把 `data.missing` 逐条列给人：`ref`（检查项 / 规则 / 意见 / 依赖）· `state` · `hint`（补证据指引）。然后：
 - 缺证据 / 证据不完整：按 hint 补（CI 没跑完就等；真机走 `gix-verify`；冒烟报告交路径），补完重新 `gate_check`。
 - 冲突（测试有改动）：等人确认「测试有改动」验证卡 → `gix-decide`。
-- 审核意见未结论：`review_finding_conclude`（见 `gix-report`）。
+- 审核意见未结论：处理后在下一次汇报的 `review_findings` 里带结论，或直接 `review_finding_conclude`（见 `gix-report`）。
 - 依赖没合入：先合依赖。
 **不过就不合，不要找别的办法合。**
 

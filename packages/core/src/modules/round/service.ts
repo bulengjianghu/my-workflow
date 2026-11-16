@@ -133,7 +133,7 @@ export interface ReportInput {
   head_sha?: string;
   changed_paths?: string[];
   evidence?: Array<string | Record<string, unknown>>;
-  review_findings?: Array<Record<string, unknown>>;
+  review_findings?: Array<{ text: string; by_kind: "model" | "human"; by: string; conclusion: "open" | "fixed" | "wont_fix" | "out_of_scope"; detail?: string; fix_commit?: string; lead?: string }>;
   log?: string;
   cost?: Record<string, unknown>;
 }

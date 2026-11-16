@@ -7,6 +7,7 @@ import { runWrite, type WriteScope } from "../../write/run-write.ts";
 import { scanBypass } from "../gate/service.ts";
 import { listChecks } from "../evidence/repo.ts";
 import { testFilesOf } from "../evidence/service.ts";
+import { retryPendingIssues } from "../intake/service.ts";
 
 /**
  * 在途对账（G10）：只生成提醒（reminder 表），不进待确认（绕过合入门由 W2 出绕过卡，这里只挂提醒）。
@@ -208,6 +209,14 @@ export async function reconcileProject(deps: ServiceDeps, p: ProjectT, o: Partia
   const errors: Array<{ what: string; message: string }> = [];
   const mr = await syncMrs(deps, p);
   errors.push(...mr.errors.map((m) => ({ what: "mr_sync", message: m })));
+  // M-6：GitLab 不可达时立项记的「待建」issue，在这里重试
+  let issues: { created: string[]; failed: string[] } = { created: [], failed: [] };
+  const hasPending = await deps.db.query("select 1 from task_issue_pending p join task t on t.id = p.task_id where t.project_id = $1 limit 1", [p.id]);
+  if (hasPending.rows.length) try {
+    issues = await runWrite(deps.db, SYSTEM, { action: "reconcile.issue_retry", projectId: p.id }, (w) => retryPendingIssues(w, deps, p));
+  } catch (e) {
+    errors.push({ what: "issue_retry", message: (e as Error).message });
+  }
   const kinds: ReminderKind[] = ["stuck"];
   const wants: Want[] = [...(await wantStuck(deps, p, cfg))];
   if (p.local_repo_path) {
@@ -237,7 +246,7 @@ export async function reconcileProject(deps: ServiceDeps, p: ProjectT, o: Partia
     w.emit({ action: "reconcile.run", projectId: p.id, subjectType: "project", subjectId: p.id, payload: { kinds, opened: r.opened.length, resolved: r.resolved.length, errors: errors.length } });
     return r;
   });
-  return { project: p.key, kinds, ...res, open: wants.map((x) => ({ kind: x.kind, key: x.key, ...x.detail })), mr_merged: mr.merged, bypass_scan: scanned, errors };
+  return { project: p.key, kinds, ...res, open: wants.map((x) => ({ kind: x.kind, key: x.key, ...x.detail })), mr_merged: mr.merged, issues, bypass_scan: scanned, errors };
 }
 
 /** 对账全部项目（定时任务调） */

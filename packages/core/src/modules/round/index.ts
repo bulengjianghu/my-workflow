@@ -5,6 +5,7 @@ import { runWrite } from "../../write/run-write.ts";
 import { claimCommand, computeNext } from "../task/next.ts";
 import { resolveTask, taskById } from "../task/repo.ts";
 import { fetchAfterReport } from "../evidence/service.ts";
+import { checkConclusion, recordReportFindings } from "../review/service.ts";
 import { claimRelease, releaseRefOf, releaseReleaseRound, renewRelease, reportRelease } from "../release/rounds.ts";
 import { buildHandoff, claimRound, releaseRound, renewRound, reportRound, roundActor, roundKindLabel } from "./service.ts";
 
@@ -65,33 +66,37 @@ export const taskRelease = defineTool({
   },
 });
 
+/** 证据位置对象：字段名与 W2 取证实际读的一致（W3-D2，W4 走查缺陷 1）；不 passthrough */
 const EvidenceRef = z
   .object({
-    check: z.string().optional().describe("检查项编号 C1..（版本级可空）"),
-    source: z.enum(["ci", "remote", "local_smoke", "manual"]),
-    pipeline: z.number().int().optional(),
-    job: z.number().int().optional(),
-    run_id: z.string().optional().describe("Remote 作业号，如 rm-77131"),
-    report_path: z.string().optional().describe("本机冒烟报告路径"),
-    registration: z.string().optional().describe("verify_register 返回的登记号"),
-    note: z.string().optional(),
+    source: z.enum(["ci", "remote", "local_smoke"]),
+    check: z.string().optional().describe("检查项编号 C1..（本机冒烟必填；版本级检查填 V1..）"),
+    mr_iid: z.number().int().positive().optional().describe("ci：按合入请求头提交取流水线"),
+    pipeline_id: z.number().int().positive().optional().describe("ci：流水线号"),
+    job_id: z.number().int().positive().optional().describe("ci：job 号"),
+    registration: z.string().optional().describe("remote：verify_register 返回的登记号 V-…"),
+    run_ids: z.array(z.string().min(1)).optional().describe("remote：Remote 运行号 run-…"),
+    debug_id: z.string().optional().describe("remote：调试报告号（mediactl 导出要它）"),
+    export_dir: z.string().optional().describe("remote：已导出的报告目录"),
+    path: z.string().optional().describe("local_smoke：L3 冒烟报告绝对路径"),
   })
-  .passthrough();
+  .strict();
 const FindingRef = z
   .object({
-    text: z.string().min(1),
+    text: z.string().min(1).describe("意见原文"),
     by_kind: z.enum(["model", "human"]),
     by: z.string().min(1).describe("谁提的（模型名 / 人名）"),
     conclusion: z.enum(["open", "fixed", "wont_fix", "out_of_scope"]),
-    detail: z.string().optional().describe("不改的理由 / 范围外记成的线索号"),
-    fix_commit: z.string().optional(),
+    detail: z.string().optional().describe("不改的理由 / 范围外的说明"),
+    fix_commit: z.string().optional().describe("已改：改它的提交"),
+    lead: z.string().optional().describe("范围外：已录的线索号 L-n（不给 GIX 自动录一条）"),
   })
-  .passthrough();
+  .strict();
 
 export const roundReport = defineTool({
   name: "round_report",
   description:
-    "阶段汇报（每轮结束必须做，结束本轮）：做了什么、新增决策、还剩什么、合入请求（mr_iid / 链接 / 分支 / 头提交）、改动路径、证据位置（CI pipeline / job、Remote runId、冒烟报告路径——GIX 自己去取，不要转述结果）、审核意见及结论、执行记录。实现轮带合入请求汇报后任务进审核与验证。",
+    "阶段汇报（每轮结束必须做，结束本轮）：做了什么、新增决策、还剩什么、合入请求（mr_iid / 链接 / 分支 / 头提交）、改动路径、证据位置（CI pipeline / job、Remote runId、冒烟报告路径——汇报后 GIX 自己去取，结果在 auto_fetch，不要转述结果）、审核意见及结论（落审核意见表，未结论的挡合入门）、执行记录。实现轮带合入请求汇报后任务进审核与验证。",
   input: z.object({
     ...Base,
     done: z.string().min(1).describe("本轮做了什么"),
@@ -103,7 +108,7 @@ export const roundReport = defineTool({
     head_sha: z.string().optional(),
     changed_paths: z.array(z.string()).optional(),
     evidence: z.array(z.union([z.string().min(1), EvidenceRef])).optional().describe("证据位置：对象，或字符串 ci:mr/<iid>、ci:pipeline/<id>、ci:job/<id>、remote:<登记号>:<debugId 或 ->:<runId>[,…]、smoke:<检查项>:<报告路径>"),
-    review_findings: z.array(FindingRef).optional(),
+    review_findings: z.array(FindingRef).optional().describe("审核意见及结论：写进审核意见表（同原文不重复），未结论的挡合入门"),
     log: z.string().optional().describe("执行记录（路径或摘要）"),
     cost: z.record(z.string(), z.unknown()).optional(),
   }),
@@ -111,7 +116,12 @@ export const roundReport = defineTool({
     if (releaseRefOf(i.task)) return reportRelease(ctx, i);
     const { t, actor } = await prep(ctx, i);
     const { project: _p, task: _t, sessionId: _s, ...report } = i;
-    const out = await runWrite(ctx.deps.db, actor, { action: "round.report", projectId: t.project_id, requestId: ctx.requestId }, (w) => reportRound(w, ctx.deps, t.id, report));
+    for (const f of report.review_findings ?? []) checkConclusion(f);
+    const out = await runWrite(ctx.deps.db, actor, { action: "round.report", projectId: t.project_id, requestId: ctx.requestId }, async (w) => {
+      const r = await reportRound(w, ctx.deps, t.id, report);
+      const findings = report.review_findings?.length ? await recordReportFindings(w, { id: t.id, project_id: t.project_id, code: t.code }, r.round.id, report.review_findings, ctx.deps.now()) : [];
+      return { ...r, findings };
+    });
     // 汇报后 GIX 按证据位置去取（W3 接线；取证失败不影响汇报结果，记事件 round.report_fetch_failed）
     let autoFetch: Record<string, unknown> | null = null;
     if ((report.evidence ?? []).length) {
@@ -126,7 +136,7 @@ export const roundReport = defineTool({
       }
     }
     const task = await taskById(ctx.deps.db, t.id);
-    return { data: { task: task.code, n: out.round.n, stage: task.stage, report: out.round.report, auto_fetch: autoFetch }, next: await computeNext(ctx.deps.db, task) };
+    return { data: { task: task.code, n: out.round.n, stage: task.stage, report: out.round.report, review_findings: out.findings, auto_fetch: autoFetch }, next: await computeNext(ctx.deps.db, task) };
   },
 });
 

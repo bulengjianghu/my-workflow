@@ -111,7 +111,7 @@ export async function releaseReleaseRound(ctx: ToolCtx, i: Base & { reason: stri
   return { data: { task: rel.version, n: cur.n, end_kind: "release" }, next: { text: `已释放；接着做：领取 GIX 任务 ${rel.version}`, waiting_on: "agent", command: `领取 GIX 任务 ${rel.version}` } };
 }
 
-/** 版本级检查的证据位置：smoke:<V>:<路径>、remote:<V>:<debugId 或 ->:<runId,…>，或对象 { source, check, run_ids | run_id, debug_id, path | report_path } */
+/** 版本级检查的证据位置：smoke:<V>:<路径>、remote:<V>:<debugId 或 ->:<runId,…>，或对象 { source, check, run_ids, debug_id, export_dir, path } */
 export function parseReleaseRef(ref: unknown): { check: string; source: "remote" | "local_smoke"; run_ids?: string[]; debug_id?: string; export_dir?: string; path?: string } | null {
   if (typeof ref === "string") {
     let m = /^smoke:(V\d+):(.+)$/i.exec(ref.trim());
@@ -124,11 +124,10 @@ export function parseReleaseRef(ref: unknown): { check: string; source: "remote"
   const o = ref as Record<string, unknown>;
   if (typeof o.check !== "string") return null;
   if (o.source === "local_smoke") {
-    const p = typeof o.path === "string" ? o.path : typeof o.report_path === "string" ? o.report_path : null;
-    return p ? { check: o.check, source: "local_smoke", path: p } : null;
+    return typeof o.path === "string" ? { check: o.check, source: "local_smoke", path: o.path } : null;
   }
   if (o.source === "remote") {
-    const runs = Array.isArray(o.run_ids) ? o.run_ids.map(String) : typeof o.run_id === "string" ? o.run_id.split(",").map((x) => x.trim()).filter(Boolean) : [];
+    const runs = Array.isArray(o.run_ids) ? o.run_ids.map(String) : [];
     return runs.length ? { check: o.check, source: "remote", run_ids: runs, debug_id: typeof o.debug_id === "string" ? o.debug_id : undefined, export_dir: typeof o.export_dir === "string" ? o.export_dir : undefined } : null;
   }
   return null;

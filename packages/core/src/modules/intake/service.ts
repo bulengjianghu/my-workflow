@@ -6,6 +6,7 @@ import { CardQuestion, type Lead, type Project } from "../../domain/entities.ts"
 import { Severity, TaskKind, Tier } from "../../domain/enums.ts";
 import { setStage } from "../../repo/task.ts";
 import { GixError } from "../../tools/result.ts";
+import { PortError } from "../../ports/index.ts";
 import type { WriteScope } from "../../write/run-write.ts";
 import { createCard, voidPendingCards } from "../card/create.ts";
 import { insertLead } from "../lead/index.ts";
@@ -55,11 +56,63 @@ export interface IntakeResult {
   skipped_reason: string | null;
   card: CardRow | null;
   split_leads: string[];
-  issue: { iid: number; url: string | null } | null;
+  issue: IssueResult | null;
 }
 
-/** 建 issue（新建）或关联已有 issue，写 task_issue。 */
-export async function applyIssuePlan(w: WriteScope, deps: ServiceDeps, project: Project, task: TaskRow, plan: IssuePlan, body: string): Promise<{ iid: number; url: string | null }> {
+/** issue 处理结果；pending = GitLab 不可达，记「待建」由在途对账重试（M-6） */
+export interface IssueResult {
+  iid: number | null;
+  url: string | null;
+  pending?: boolean;
+  error?: string;
+}
+
+/**
+ * 建 issue（新建）或关联已有 issue，写 task_issue。GitLab 不可达（PortError）时不回滚：记 task_issue_pending「待建」，
+ * 事件 task.issue_pending，由在途对账 retryPendingIssues 重试（M-6，W3-D12）。
+ */
+export async function applyIssuePlan(w: WriteScope, deps: ServiceDeps, project: Project, task: TaskRow, plan: IssuePlan, body: string): Promise<IssueResult> {
+  try {
+    const r = await applyIssuePlanNow(w, deps, project, task, plan, body);
+    await w.tx.query("delete from task_issue_pending where task_id = $1", [task.id]);
+    return r;
+  } catch (e) {
+    if (!(e instanceof PortError)) throw e;
+    await w.tx.query(
+      `insert into task_issue_pending(task_id, plan, body, last_error) values ($1,$2,$3,$4)
+       on conflict (task_id) do update set plan = excluded.plan, body = excluded.body, last_error = excluded.last_error, updated_at = now()`,
+      [task.id, JSON.stringify(plan), body, e.message],
+    );
+    w.emit({ action: "task.issue_pending", projectId: task.project_id, subjectType: "task", subjectId: task.id, payload: { task_id: task.id, task: task.code, mode: plan.mode, error: e.message } });
+    return { iid: null, url: null, pending: true, error: e.message };
+  }
+}
+
+/** 在途对账重试「待建」issue：成功 → 写 task_issue、删待建、记 task.issue_late；失败 → 记次数与错误 */
+export async function retryPendingIssues(w: WriteScope, deps: ServiceDeps, project: Project): Promise<{ created: string[]; failed: string[] }> {
+  const rows = await w.tx.query<{ task_id: string; plan: IssuePlan; body: string }>(
+    "select p.task_id, p.plan, p.body from task_issue_pending p join task t on t.id = p.task_id where t.project_id = $1 for update of p",
+    [project.id],
+  );
+  const created: string[] = [];
+  const failed: string[] = [];
+  for (const row of rows.rows) {
+    const task = await lockTask(w.tx, row.task_id);
+    try {
+      const r = await applyIssuePlanNow(w, deps, project, task, row.plan, row.body);
+      await w.tx.query("delete from task_issue_pending where task_id = $1", [task.id]);
+      w.emit({ action: "task.issue_late", projectId: project.id, subjectType: "task", subjectId: task.id, payload: { task_id: task.id, task: task.code, main: r.iid } });
+      created.push(task.code);
+    } catch (e) {
+      if (!(e instanceof PortError)) throw e;
+      await w.tx.query("update task_issue_pending set attempts = attempts + 1, last_error = $2, updated_at = now() where task_id = $1", [task.id, e.message]);
+      failed.push(task.code);
+    }
+  }
+  return { created, failed };
+}
+
+async function applyIssuePlanNow(w: WriteScope, deps: ServiceDeps, project: Project, task: TaskRow, plan: IssuePlan, body: string): Promise<IssueResult & { iid: number }> {
   await w.tx.query("delete from task_issue where task_id = $1", [task.id]);
   if (plan.mode === "create") {
     const issue = await deps.ports.gitlab.createIssue(project.gitlab_path, { title: `${task.code} ${task.title}`, description: body, labels: ["gix", task.kind === "defect" ? "bug" : "feature"] });
@@ -126,7 +179,11 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i: IntakeInp
   if (i.kind === "defect" && i.severity === "severe") skip.push("严重缺陷");
   if (i.kind === "defect" && i.severity === "online_regression") skip.push("线上回归缺陷");
   if (i.issue.mode === "link") {
-    const iss = await deps.ports.gitlab.getIssue(project.gitlab_path, i.issue.main);
+    // GitLab 不可达时查不到是否已排期，按没排期处理（M-6）
+    const iss = await deps.ports.gitlab.getIssue(project.gitlab_path, i.issue.main).catch((e) => {
+      if (e instanceof PortError) return null;
+      throw e;
+    });
     if (iss?.milestone) skip.push(`GitLab 上已排期 issue #${iss.iid}（${iss.milestone}）`);
   }
   if (suggested === "tiny") skip.push("极小档：规则免确认");
@@ -211,7 +268,7 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i: IntakeInp
 }
 
 /** 立项卡确认：定档位（只升不降，上调写理由）→ 建 / 关联 issue → stage=plan。 */
-export async function confirmIntake(w: WriteScope, deps: ServiceDeps, card: CardRow, answers: Record<string, string>, reason: string | null): Promise<{ issue: { iid: number; url: string | null } }> {
+export async function confirmIntake(w: WriteScope, deps: ServiceDeps, card: CardRow, answers: Record<string, string>, reason: string | null): Promise<{ issue: IssueResult }> {
   const task = await lockTask(w.tx, card.task_id!);
   const p = card.payload as { tier: { rule: z.infer<typeof Tier>; suggested: z.infer<typeof Tier>; reason: string | null }; issue: IssuePlan };
   const chosen = Tier.parse(answers.tier ?? p.tier.rule);

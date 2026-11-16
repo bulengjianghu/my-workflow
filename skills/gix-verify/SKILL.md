@@ -1,7 +1,7 @@
 ---
 name: gix-verify
 description: 在 Remote 上做真机验证（iPhone / Android 真机、回归场景），让 GIX 按 Remote 的原始记录判定。检查项是真机或回归场景类、缺陷要真机复现、或合入门报某真机项缺证据时使用。先登记，再自己驱动 Remote，跑完只把登记号、debugId、runId 交给 GIX，不要转述结果。
-version: 3.0.0
+version: 3.0.1
 ---
 
 # gix-verify：先登记 → 驱动 Remote → 把作业号交给 GIX
@@ -46,7 +46,7 @@ Remote 命令行：`/Applications/Remote.app/Contents/Resources/mediactl`（下�
 
 二选一：
 - 当场取：`evidence_fetch { project, task, source: "remote", registration: "V-…", run_ids: ["run-…", …], debug_id: "dbg-…" }`（拿不到 debugId 但已导出：给 `export_dir`）。
-- 写进本轮汇报（`gix-report` 的 `evidence`）：`{ "source": "remote", "check": "C3", "registration": "V-…", "debug_id": "dbg-…", "run_ids": ["run-…"] }`；合入门判之前 GIX 会自动去取。
+- 写进本轮汇报（`gix-report` 的 `evidence`）：`{ "source": "remote", "check": "C3", "registration": "V-…", "debug_id": "dbg-…", "run_ids": ["run-…"] }`；汇报后 GIX 马上去取（结果在汇报返回的 `auto_fetch`），合入门判之前也会再取一遍。
 
 Remote 闭合报告只保留 7 天，别拖。
 

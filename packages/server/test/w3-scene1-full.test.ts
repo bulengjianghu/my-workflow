@@ -101,7 +101,7 @@ describe("完整场景一 ①–㉑（接线后）", () => {
     // ⑱⑲ 汇报（只给作业号）→ 接线：GIX 汇报后自动去取，5/5 通过
     const rep = await ok("round_report", {
       task: "B-1", sessionId: "sess-impl", done: "先推测试再推修复；iPhone 跑 5 次", mr_iid: 307, head_sha: HEAD_FIX,
-      evidence: ["ci:mr/307", `remote:${reg3.data.registration}:dbg-b17:${RUNS.join(",")}`, { source: "remote", registration: reg2.data.registration, run_id: RUNS.join(","), debug_id: "dbg-b17" }],
+      evidence: ["ci:mr/307", `remote:${reg3.data.registration}:dbg-b17:${RUNS.join(",")}`, { source: "remote", registration: reg2.data.registration, run_ids: RUNS, debug_id: "dbg-b17" }],
     });
     expect(rep.data.stage).toBe("review_verify");
     expect(rep.data.auto_fetch.errors).toEqual([]);

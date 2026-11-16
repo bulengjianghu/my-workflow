@@ -28,7 +28,8 @@ function probes(over: Partial<DoctorProbes> & { files?: Record<string, string>; 
     ...over,
   };
 }
-const client = (env: Envelope): ToolClient => ({ call: async () => env });
+const PROJECTS: Envelope = { ok: true, data: { projects: [{ key: "h5player", local_repo_path: "/repo/h5player" }] } };
+const client = (env: Envelope): ToolClient => ({ call: async (name: string) => (name === "project_list" && env.ok ? PROJECTS : env) });
 async function doctor(p: DoctorProbes, ping: Envelope = { ok: true, data: { pong: true } }) {
   const lines: string[] = [];
   const code = await makeDoctor(() => p).run([], { client: client(ping), out: (l) => lines.push(l) });
@@ -41,6 +42,7 @@ describe("gix3 doctor", () => {
     expect(r.code).toBe(0);
     expect(r.out).toContain("✓ 服务：http://127.0.0.1:7331 在跑，40 个工具");
     expect(r.out).toContain("✓ 令牌");
+    expect(r.out).toContain("✓ 项目：h5player");
     expect(r.out).toContain("✓ 库版本：迁移到 0101（仓库最新 0101）");
     expect(r.out).toContain("✓ MCP：gix3 → http://127.0.0.1:7331/mcp（已连上）");
     expect(r.out).toContain("✓ 技能：1 个与仓库一致");

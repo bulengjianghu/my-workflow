@@ -79,6 +79,18 @@ export async function diagnose(p: DoctorProbes, env: CommandEnv): Promise<Item[]
     else items.push({ level: "fail", name: "令牌", detail: `ping 失败：${r.code} ${r.message}`, fix: r.code === "unauthorized" ? "令牌和服务不一致：服务读 config.yaml 的 token 或 <GIX3_HOME>/token；改了要 restart" : r.hint });
   }
 
+  // 2b 项目（W3-D11）
+  if (c.token && h.status === 200) {
+    const r = await env.client.call("project_list", {}).catch((e: Error) => ({ ok: false as const, code: "network", message: e.message, hint: "" }));
+    const list = r.ok ? ((r.data as { projects?: Array<{ key: string; local_repo_path: string | null }> }).projects ?? []) : null;
+    if (!list) items.push({ level: "warn", name: "项目", detail: `查不到项目：${r.ok ? "" : `${r.code} ${r.message}`}` });
+    else if (!list.length) items.push({ level: "fail", name: "项目", detail: "还没有登记项目", fix: "gix3 project add <key> <gitlab_path> --repo <本机仓库路径>" });
+    else {
+      const noRepo = list.filter((p) => !p.local_repo_path).map((p) => p.key);
+      items.push({ level: noRepo.length ? "warn" : "ok", name: "项目", detail: `${list.map((p) => p.key).join("、")}${noRepo.length ? `；${noRepo.join("、")} 没给本机仓库路径（在途对账不查未推送 / 可能过期）` : ""}`, ...(noRepo.length ? { fix: "gix3 project add <key> <gitlab_path> --repo <本机仓库路径>" } : {}) });
+    }
+  }
+
   // 3 库版本
   const migDir = path.join(p.repoRoot, "packages/core/migrations");
   const files = p.listFiles(migDir).filter((f) => /^\d{4}_.+\.sql$/.test(f)).sort();
@@ -193,7 +205,7 @@ export const realProbes = (): DoctorProbes => ({
 
 export const makeDoctor = (probes: () => DoctorProbes): Command => ({
   name: "doctor",
-  summary: "装机诊断（服务、令牌、库版本、MCP、技能、GitLab、mediactl）",
+  summary: "装机诊断（服务、令牌、项目、库版本、MCP、技能、GitLab、mediactl）",
   async run(_args, env) {
     const items = await diagnose(probes(), env);
     for (const it of items) {

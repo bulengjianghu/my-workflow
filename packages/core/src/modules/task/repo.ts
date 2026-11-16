@@ -40,7 +40,8 @@ export async function resolveProject(q: Queryable, key?: string | null): Promise
   }
   const r = await q.query("select * from project order by created_at limit 2");
   if (r.rows.length === 1) return Project.parse(r.rows[0]);
-  throw new GixError("bad_input", "没给项目，且登记了不止一个项目", "入参加 project（如 h5player）");
+  if (r.rows.length === 0) throw new GixError("no_project", "还没有登记项目", "先登记项目：gix3 project add <key> <gitlab_path> [--repo <本机仓库路径>]（或 deploy/gix3.sh project …）");
+  throw new GixError("bad_input", "没给项目，且登记了不止一个项目", "入参加 project（如 h5player）；gix3 project list 看已登记的");
 }
 
 /** 按编号在项目内（或全部项目里唯一地）找一行；table 只取本文件内的常量。 */

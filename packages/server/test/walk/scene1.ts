@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FastifyInstance } from "fastify";
-import { runWrite, upsertProject, w2 } from "@gix3/core";
+import { runWrite, upsertProject } from "@gix3/core";
 import { createTestEnv, type TestEnv } from "@gix3/core/testing";
 import { createApp } from "../../src/app.ts";
 import { GL_PATH, REMOTE_DIR, REMOTE_REG, hex64, junit, seedCi, sha } from "../../../core/test/w2/seed.ts";
@@ -191,17 +191,10 @@ export async function runWalk(o: { port: number; keep?: boolean; log?: (line: st
     for (const id of RUNS) env.deps.ports.remote.put(id, readFileSync(path.join(REMOTE_DIR, "runs", `${id}.json`), "utf8"), { report });
     say({ n: ++n, skill: "gix-verify", tool: "（假 Remote：5 次运行封存，debugId=dbg-b17）", ok: true, summary: RUNS.join(",") });
 
-    // 审核意见（gix-report：先登记、下结论）
-    const f = await call("gix-report", "review_finding_add", { project: P, task, text: "重新拉流前没清旧的计时器", by_kind: "model", by: "gpt-review" }, AGENT, (e) => `意见 ${String(e.data.finding).slice(0, 8)}`);
-    await call("gix-report", "review_finding_conclude", { project: P, finding: f.data.finding, conclusion: "fixed", fix_commit: HEAD_FIX }, AGENT, (e) => `${e.data.conclusion ?? "已下结论"}`);
-
-    // 探针：W2-D5 的字符串写法、W1 schema 的字段名
-    await call("（探针）", "round_report", { project: P, task, sessionId: S_FIX, done: "探针", evidence: ["ci:mr/307"] }, AGENT, () => "", { probe: true, expectFail: "bad_input" });
-    findings.push("round_report.evidence 只收对象：W2-D5 写的字符串写法（ci:mr/307、remote:V-…:dbg:run…）被 zod 拒（bad_input）；技能改用对象写法");
-
     // ── gix-report（修复轮）──
+    // 证据位置：字符串写法（W2-D5）与对象写法（字段名同 W2 取证）都认；审核意见及结论直接写在汇报里（落审核意见表）
     const ev = [
-      { source: "ci", mr_iid: MR },
+      `ci:mr/${MR}`,
       { source: "remote", check: "C2", registration, debug_id: "dbg-b17", run_ids: RUNS },
     ];
     await call(
@@ -215,19 +208,13 @@ export async function runWalk(o: { port: number; keep?: boolean; log?: (line: st
         log: "/tmp/walk.log",
       },
       AGENT,
-      (e) => `第 ${e.data.n} 轮结束，stage=${e.data.stage}；存下的证据位置 ${e.data.report.evidence.length} 条`,
+      (e) => `第 ${e.data.n} 轮结束，stage=${e.data.stage}；存下的证据位置 ${e.data.report.evidence.length} 条；汇报后自动取证 ${e.data.auto_fetch?.fetched?.length ?? 0} 条；审核意见 ${e.data.review_findings.map((f: { conclusion: string }) => f.conclusion).join(" ")}`,
     );
     const stored = await env.db.query("select report from round where task_id = (select id from task where code = $1) and n = 2", [task]);
     const kept = stored.rows[0].report.evidence[1];
     if (!Array.isArray(kept.run_ids)) findings.push("round_report 没保住 evidence 的 run_ids / debug_id（passthrough 失效）");
     await call("gix-report", "evidence_fetch", { project: P, task, source: "report" }, AGENT, (e) => `取到 ${e.data.fetched.map((f: { check: string; outcome: string; level: string }) => `${f.check}:${f.outcome}/${f.level}`).join(" ")}、认不出 ${e.data.unrecognized.length}、出错 ${e.data.errors.length}`);
     await call("gix-report", "check_status", { project: P, task, mr_iid: MR }, AGENT, (e) => e.data.checks.map((c: { code: string; state: string }) => `${c.code}:${c.state}`).join(" "));
-
-    // 探针：用 W1 schema 描述里的字段名（run_id / pipeline）写证据位置，GIX 认不出
-    const w1Style = { source: "remote", check: "C2", registration, run_id: RUNS[0] };
-    const parsed = w2.parseEvidenceRef(w1Style);
-    say({ n: ++n, skill: "（探针）", tool: "w2.parseEvidenceRef（W1 描述的字段名 run_id）", ok: parsed !== null, probe: true, summary: parsed ? JSON.stringify(parsed) : "认不出（null）：W1 round_report 描述写 run_id / pipeline / job / report_path，W2 取证读 run_ids / pipeline_id / job_id / path" });
-    if (!parsed) findings.push("round_report.evidence 的字段说明（run_id / pipeline / job / report_path）与 W2 取证读的字段（run_ids / pipeline_id / job_id / path / debug_id）不一致；照 W1 说明写会被当成「认不出」；技能按 W2 字段名写");
 
     // ── gix-merge ──
     const g = await call("gix-merge", "gate_check", { project: P, mr_iid: MR }, AGENT, (e) => `result=${e.data.result} head_sha=${String(e.data.head_sha).slice(0, 8)} 版本 ${e.data.version}；缺 ${e.data.missing.length}${e.data.missing.length ? `：${e.data.missing.map((m: { ref: string; state?: string }) => `${m.ref} ${m.state ?? ""}`).join("、")}` : ""}；自动取证 ${e.data.auto_fetch?.fetched?.length ?? 0} 条`);
