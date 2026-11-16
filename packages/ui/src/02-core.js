@@ -1,15 +1,12 @@
-"use strict";
 /* ════════════ 工具 ════════════ */
 const $=(s,r=document)=>r.querySelector(s);
 const $$=(s,r=document)=>[...r.querySelectorAll(s)];
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const clone=o=>JSON.parse(JSON.stringify(o));
 const isMobile=()=>window.matchMedia("(max-width:760px)").matches;
-const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}},del(k){try{localStorage.removeItem(k)}catch(e){}}};
-const cidOf=id=>String(id).toLowerCase().replace("-","");
-const pct=(a,b)=>b?Math.round(a*100/b)+"%":"—";
+const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
 const yuan=n=>"¥"+(Math.round(n*10)/10).toFixed(1);
-function now(){const d=new Date();return `今天 ${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")}`}
+function waitTxt(m){if(m>=2880)return Math.round(m/1440)+" 天";if(m>=1440)return "1 天";if(m>=60){const h=Math.floor(m/60),r=m%60;return h+" 小时"+(r?" "+r+" 分":"")}return m+" 分钟"}
 const ICON={
   inbox:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13h4l1.5 3h5L16 13h4"/><path d="M5.5 5h13L21 13v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5z"/></svg>',
   tasks:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1.2"/><circle cx="4.5" cy="12" r="1.2"/><circle cx="4.5" cy="18" r="1.2"/></svg>',
@@ -27,45 +24,33 @@ const ICON={
   x:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>',
   copy:'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h10"/></svg>',
 };
-const arrow='<span class="carr">→</span>';
+Object.assign(ICON,{
+  drill:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="6" r="2"/><circle cx="19" cy="18" r="2"/><path d="M7 6h7a3 3 0 0 1 0 6H10a3 3 0 0 0 0 6h7"/></svg>',
+  back:'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 6l-6 6 6 6"/></svg>',
+});
 
-/* ════════════ 组件 ════════════ */
-const ST={ok:["ok","✓","通过"],fail:["fail","✕","未通过"],miss:["miss","","缺证据"],part:["part","","证据不完整"],env:["env","⚠","环境异常"],conf:["conf","⇄","冲突"],idle:["idle","","还没到"],na:["idle","","不要求"]};
-function stTag(k,note,label){const s=ST[k]||ST.idle;return `<span class="st ${s[0]}"><i>${s[1]}</i>${esc(label||s[2])}${note?`<span class="stn">· ${esc(note)}</span>`:""}</span>`}
+/* ════════════ 小组件 ════════════ */
+/* 六种状态 + 合入后（灰）+ 还没到 */
+const ST={ok:["ok","✓","通过"],fail:["fail","✕","未通过"],miss:["miss","","缺证据"],part:["part","","证据不完整"],env:["env","⚠","环境异常"],conf:["conf","⇄","冲突"],post:["idle","","合入后由人看"],idle:["idle","","还没到"]};
+function stTag(k,note,label){const s=ST[k]||ST.idle;return `<span class="st ${s[0]}"><i>${s[1]}</i>${esc(label||s[2])}${note?`<span class="stn"> · ${esc(note)}</span>`:""}</span>`}
 function tierTag(k){
   if(k==="ind")return '<span class="tier ind"><span class="sq"></span>独立</span>';
-  if(k==="seal")return `<span class="tier seal"><span class="sq"></span>${ICON.lock}工具封存</span>`;
+  if(k==="seal")return `<span class="tier seal"><span class="sq"></span>工具封存</span>`;
   if(k==="self")return '<span class="tier self">自述 · 只作参考</span>';
-  return '<span class="faint">—</span>';
+  if(k==="hum")return '<span class="tier ind"><span class="sq"></span>人工勾选</span>';
+  return '<span class="faint xs">—</span>';
 }
-const TIER_OF={"独立":"ind","工具封存":"seal","自述":"self"};
-const TIER_TXT={ind:"独立",seal:"工具封存",self:"自述"};
-function tyTag(t){return t==="feature"?'<span class="ty req">需求</span>':t==="bug"?'<span class="ty bug">缺陷</span>':`<span class="ty gen">${esc(t)}</span>`}
-/* 档位：大 / 中 / 小 / 极小 */
-const LVS={L:["大","◆◆"],M:["中","◆"],S:["小","◇"],XS:["极小","—"]};
-const LV_ORDER=["XS","S","M","L"];
-const LV_CARDS={L:"立项卡 → 方案卡 → 验证卡",M:"立项卡 → 方案与验证卡",S:"立项卡 → 验证卡",XS:"规则免确认（立项也免）"};
-const LV_N={L:3,M:2,S:2,XS:0};
-function lvTag(k,title){const l=LVS[k]||LVS.M;return `<span class="lv ${k}" ${title?`title="${esc(title)}"`:""}>${l[1]} ${l[0]}</span>`}
-function lvUp(a,b,title){return `<span class="lvup" ${title?`title="${esc(title)}"`:""}>档位 ${lvTag(a)} → ${lvTag(b)}</span>`}
-function ktTag(t){return `<span class="kt">${esc(t)}</span>`}
-function chgTag(k){return `<span class="chg">△ ${k==="plan"?"方案有改动":"测试有改动"}</span>`}
-const RTAG='<span class="rtag" title="满足命中规则的「必须有」">规则</span>';
-function scnTag(sid,o={}){const s=S.scen[sid]||SCEN_DEF[sid];if(!s)return "";return `<a class="scn ${o.pend?"pend":""}" href="#/rules/scenarios/${sid}" title="回归场景 · 来源 ${esc(s.bug)}">↺ ${esc(s.name)} <small>${esc(s.platform)}</small></a>`}
-function catTag(c){return `<span class="cat">${esc(c)}</span>`}
-function code(o){
-  const hl=new Set(o.hl||[]);
-  const body=o.lines.map((l,i)=>{const n=(o.start||1)+i;const cls=hl.has(n)?"hl":o.out?(/FAIL|✕|×|error|Error|失败/.test(l)&&!/PASS/.test(l)?"bad":/✓|PASS|passed/.test(l)?"good":""):"";return `<div class="ln ${cls}"><i>${n}</i>${esc(l)}</div>`}).join("");
-  return `<div class="code ${o.out?"out":""}"><div class="code-h">${o.path?`<span class="p">${esc(o.path)}</span>`:""}${o.range?`<span>${esc(o.range)}</span>`:""}${o.title?`<b>${esc(o.title)}</b>`:""}${o.tier?tierTag(o.tier):""}${o.note?`<span>${esc(o.note)}</span>`:""}${o.verdict||""}${o.gitlab?`<span class="sp"><a href="#" data-act="noop">在 GitLab 打开完整文件 ↗</a></span>`:""}</div><div class="code-b">${body}</div></div>`;
+function tyTag(t){return t==="req"?'<span class="ty req">需求</span>':t==="bug"?'<span class="ty bug">缺陷</span>':`<span class="ty gen">${esc(t)}</span>`}
+/* 门状态标签（大 / 小号同一组件） */
+function gateTag(g,sm){
+  const m={green:["green","●","可以合"],red:["red","✕","还不能合"],none:["none","○","还没到"],re:["re","↻","重新判定中"],merged:["merged","✓","已合入"],bypass:["bypass","⤳","已合入 · 绕过"]}[g.k]||["none","○","还没到"];
+  return `<span class="gate ${m[0]} ${sm?"sm":""}" data-gate="${g.k}"><i>${m[1]}</i>${m[2]}${g.why&&g.k==="red"?`<small> · ${esc(g.why)}</small>`:""}</span>`;
 }
-/* 一生八格 */
-const STAGES=["线索","立项","方案","验证设计","实现","审核验证","合入","验收"];
-function skel(){return `<div class="page"><div class="sk" style="height:24px;width:240px;margin-bottom:8px"></div><div class="sk" style="height:16px;width:400px;margin-bottom:32px"></div>${[0,1,2,3,4].map(()=>`<div class="sk" style="height:56px;margin-bottom:8px"></div>`).join("")}</div>`}
-/* 复制到剪贴板（原型：失败也当成功） */
-function copyText(t){try{navigator.clipboard?.writeText(t).catch(()=>{})}catch(e){}LASTCOPY=t}
+
+/* ════════════ 复制 ════════════ */
 let LASTCOPY="";
-const claimCmd=id=>`领取 GIX 任务 ${id}`;
-function copyClaim(id){copyText(claimCmd(id));toast(`已复制领取指令「${claimCmd(id)}」`)}
+function copyText(t){LASTCOPY=t;try{navigator.clipboard?.writeText(t).catch(()=>{})}catch(e){}}
+function copyCmd(t,msg){copyText(t);toast(msg||"已复制，去智能体里说一句",{sub:t})}
 
 /* ════════════ 主题 ════════════ */
 let themePref=store.get("gix-theme")||"system";
@@ -74,21 +59,24 @@ function effTheme(){return themePref==="system"?(mq.matches?"dark":"light"):them
 function applyTheme(){
   if(themePref==="system")document.documentElement.removeAttribute("data-theme");else document.documentElement.setAttribute("data-theme",themePref);
   if($("#themeBtn"))$("#themeBtn").innerHTML=effTheme()==="dark"?ICON.sun:ICON.moon;
-  refreshFrames();
+  $$("iframe.xframe").forEach(f=>{try{f.contentWindow.postMessage({type:"gix-theme",theme:effTheme()},"*")}catch(e){}});
 }
-function setTheme(p,silent){themePref=p;store.set("gix-theme",p);applyTheme();if(!silent)toast(p==="system"?"外观：跟随系统":p==="dark"?"已切到深色":"已切到浅色");if(CUR.page==="settings")refresh()}
+function setTheme(p,silent){themePref=p;store.set("gix-theme",p);applyTheme();if(!silent)toast(p==="system"?"外观：跟随系统":p==="dark"?"已切到深色":"已切到浅色");if(CUR.page==="settings")render()}
 mq.addEventListener?.("change",()=>{if(themePref==="system")applyTheme()});
 
-/* ════════════ toast ════════════ */
-/* o.next = {text:"下一步：在智能体里领取 R-41 第 2 轮（实现）", task:"R-41"} → 第二行 + 复制领取指令 */
+/* ════════════ toast（左下，最多 3 条；可撤销 5 秒，其他 4 秒；带指令的两行） ════════════ */
 let toastSeq=0;
 function toast(text,o={}){
   const box=$("#toasts"); const id=++toastSeq; const ms=o.ms||(o.undo?5000:4000);
-  const el=document.createElement("div"); el.className="toast"+(o.next?" two":""); el.dataset.id=id;
-  const l1=`<span class="${o.bad?"badm":"okm"}">${o.bad?"!":"✓"}</span><span class="tx">${esc(text)}</span>${o.action?`<button class="ta-btn" data-ta>${esc(o.action.label)}</button>`:""}${o.undo?`<button class="ta-btn" data-undo style="${o.action?"margin-left:0":""}">撤销</button><span class="cd">5 秒</span>`:""}`;
-  el.innerHTML=o.next?`<div class="l1">${l1}</div><div class="l2"><span>${esc(o.next.text)}</span><button class="cp" data-cp>复制领取指令</button></div>${o.undo?'<span class="tbar"></span>':""}`:l1+(o.undo?'<span class="tbar"></span>':"");
+  const el=document.createElement("div"); el.className="toast"+(o.copy||o.sub||o.line2?" two":""); el.dataset.id=id;
+  const l1=`<span class="${o.bad?"badm":"okm"}">${o.bad?"!":"✓"}</span><span class="tx">${esc(text)}</span>${o.action?`<button class="ta-btn" data-ta>${esc(o.action.label)}</button>`:""}${o.undo?`<button class="ta-btn" data-undo>撤销 <span class="cd">5 秒</span></button>`:""}`;
+  let l2="";
+  if(o.line2)l2+=`<div class="l2"><span>${esc(o.line2)}</span></div>`;
+  if(o.copy)l2+=`<div class="l2"><code>${esc(o.copy)}</code><button class="cp" data-cp>${esc(o.copyLabel||"复制「"+o.copy+"」")}</button></div>`;
+  else if(o.sub)l2+=`<div class="l2"><code>${esc(o.sub)}</code></div>`;
+  el.innerHTML=l2?`<div class="l1">${l1}</div>${l2}${o.undo?'<span class="tbar"></span>':""}`:l1+(o.undo?'<span class="tbar"></span>':"");
   box.prepend(el);
-  while(box.children.length>3){const last=box.lastElementChild;last._kill?.(true)}
+  while(box.children.length>2){box.lastElementChild._kill?.(true)}
   let left=ms, done=false;
   const bar=el.querySelector(".tbar"); if(bar){bar.style.width="100%";bar.style.transition=`width ${ms}ms linear`;requestAnimationFrame(()=>requestAnimationFrame(()=>bar.style.width="0%"))}
   const tick=o.undo?setInterval(()=>{left-=1000;const cd=el.querySelector(".cd");if(cd)cd.textContent=`${Math.max(0,Math.ceil(left/1000))} 秒`},1000):null;
@@ -97,45 +85,42 @@ function toast(text,o={}){
   const tm=setTimeout(()=>kill(true),ms);
   el.querySelector("[data-undo]")?.addEventListener("click",()=>{done=true;clearInterval(tick);clearTimeout(tm);el.remove();o.undo()});
   el.querySelector("[data-ta]")?.addEventListener("click",()=>{kill(false);o.action.fn()});
-  el.querySelector("[data-cp]")?.addEventListener("click",()=>{copyText(claimCmd(o.next.task));const b=el.querySelector("[data-cp]");b.textContent="已复制";toast(`已复制领取指令「${claimCmd(o.next.task)}」`)});
+  el.querySelector("[data-cp]")?.addEventListener("click",()=>{copyText(o.copy);const b=el.querySelector("[data-cp]");b.textContent="已复制";});
   return id;
 }
-/* 可撤销动作：apply 立即生效；撤销把快照整体还原（所有联动数字一起回去） */
+/* 可撤销动作：apply 立即生效；撤销把快照整体还原（联动数字一起回去） */
 function withUndo(text,apply,o={}){
-  if(S.offline&&!o.force)return;
+  if(S.offline&&!o.force){toast("GIX 服务连不上，提交暂时禁用",{bad:true});return false}
   const snap=clone(S);
   apply();
-  refresh();
-  toast(text,{undo:()=>{S=snap;if(o.onUndo)o.onUndo();refresh();toast("已撤销")},action:o.action,next:o.next});
+  render();
+  toast(text,Object.assign({},o,{undo:()=>{S=snap;if(o.onUndo)o.onUndo();render();toast("已撤销")}}));
+  return true;
 }
 
-/* ════════════ 弹层 ════════════ */
+/* ════════════ 弹层（只给不可撤回的动作） ════════════ */
 let MD=null, MDRET=null;
 function openModal(o){
   if(!MD)MDRET=document.activeElement;
   MD=o; const m=$("#modal"); m.inert=false;
-  m.style.width=o.width||"";
-  m.innerHTML=`<div class="md-h">${esc(o.title)}</div><div class="md-b">${o.body||""}</div><div class="md-f">${o.foot||""}${o.cancel===false?"":`<button class="btn" data-act="modal-cancel">${esc(o.cancel||"再看看")}</button>`}${o.ok?`<button class="btn ${o.okClass||"primary"}" data-act="modal-ok" ${o.submit!==false?"data-submit":""}>${esc(o.ok)} <kbd>↵</kbd></button>`:""}</div>`;
+  m.innerHTML=`<div class="md-h">${esc(o.title)}</div><div class="md-b">${o.body||""}</div><div class="md-f"><button class="btn" data-act="modal-cancel">${esc(o.cancel||"再看看")}</button>${o.ok?`<button class="btn ${o.okClass||"primary"}" data-act="modal-ok">${esc(o.ok)}</button>`:""}</div>`;
   m.classList.add("on");$("#mdScrim").classList.add("on");
-  setTimeout(()=>{(m.querySelector("[data-autofocus]")||m.querySelector("[data-act=modal-ok]"))?.focus()},30);
+  setTimeout(()=>{m.querySelector("[data-act=modal-ok]")?.focus()},30);
 }
 function retFocus(el){try{if(el&&document.contains(el)&&el.offsetParent!==null)el.focus({preventScroll:true})}catch(e){}}
-function closeModal(){if($("#modal").contains(document.activeElement))document.activeElement.blur();const cb=MD&&MD.onCancel;MD=null;$("#modal").classList.remove("on");$("#modal").inert=true;$("#mdScrim").classList.remove("on");retFocus(MDRET);return cb}
-function modalOk(){if(!MD)return;if(MD.submit!==false&&S.offline)return;const f=MD.onOk;const keep=f&&f($("#modal"))===false;if(!keep&&MD===null)return;if(!keep){MD=null;$("#modal").classList.remove("on");$("#modal").inert=true;$("#mdScrim").classList.remove("on");retFocus(MDRET)}}
+function closeModal(){const m=$("#modal");if(m.contains(document.activeElement))document.activeElement.blur();MD=null;m.classList.remove("on");m.inert=true;$("#mdScrim").classList.remove("on");retFocus(MDRET)}
+function modalOk(){if(!MD)return;const f=MD.onOk;closeModal();f&&f()}
 
-/* ════════════ 抽屉 ════════════ */
-const DR={mode:null,onClose:null,dirty:false};
+/* ════════════ 抽屉（证据 / 代码 / 新建 / 规则编辑） ════════════ */
+const DR={mode:null,ret:null,hist:[],dirty:false};
 function openDrawer(html,mode,o={}){
-  const d=$("#drawer"); if(!d.classList.contains("on"))DR.ret=document.activeElement; d.inert=false; d.innerHTML=html; d.classList.toggle("narrow",!!o.narrow); d.classList.add("on"); $("#drScrim").classList.add("on");
-  DR.mode=mode; DR.onClose=o.onClose||null; DR.dirty=false;
+  const d=$("#drawer"); if(!d.classList.contains("on"))DR.ret=document.activeElement;
+  d.inert=false; d.innerHTML=html; d.className="drawer on "+(o.cls||""); $("#drScrim").classList.add("on"); document.body.classList.add("dr-open");
+  DR.mode=mode; DR.dirty=false; d.scrollTop=0; const b=d.querySelector(".dr-b"); if(b)b.scrollTop=0;
+  setTimeout(()=>{(d.querySelector("[data-autofocus]")||d.querySelector(".dr-x"))?.focus({preventScroll:true})},40);
 }
-function closeDrawer(silent){
-  const cb=DR.onClose;
-  if($("#drawer").contains(document.activeElement))document.activeElement.blur();
-  $("#drawer").classList.remove("on");$("#drawer").inert=true;$("#drScrim").classList.remove("on");retFocus(DR.ret);DR.ret=null;DR.mode=null;DR.onClose=null;DR.dirty=false;
-  if(!silent&&cb)cb();
-}
-/* 有未保存内容时关闭：页面内弹层询问（不用 confirm()） */
-function askDiscard(title,yes){
-  openModal({title,body:`<p class="muted">关掉后这次填的内容不保留。</p>`,ok:"放弃",okClass:"",cancel:"继续编辑",submit:false,onOk:()=>{yes()}});
+function closeDrawer(){
+  const d=$("#drawer"); if(!d.classList.contains("on"))return;
+  if(d.contains(document.activeElement))document.activeElement.blur();
+  d.classList.remove("on");d.inert=true;$("#drScrim").classList.remove("on");document.body.classList.remove("dr-open");retFocus(DR.ret);DR.ret=null;DR.mode=null;DR.hist=[];DR.dirty=false;
 }
