@@ -70,13 +70,17 @@ async function raiseTier(w: WriteScope, task: TaskRow, paths: string[]): Promise
   return TaskRow.parse(r.rows[0]);
 }
 
-/** 改动卡的「回哪一格」：被顶掉的同类待确认卡记的优先（否则顶掉后会记成方案格），没有就取当前阶段 */
+/**
+ * 改动卡的「回哪一格」：同类最近一张没作废的卡还没了结（待确认 / 要改）时取它记的（F1-D14；F2-D2：「要改」后任务停在方案格，
+ * 再交新版本仍要回改动前那一格），直到改动卡被确认或驳回；否则取当前阶段。
+ */
 async function returnStageOf(q: Queryable, task: TaskRow, types: string[]): Promise<Stage> {
-  const r = await q.query<{ ret: Stage | null }>(
-    "select payload->>'return_stage' as ret from card where task_id = $1 and status = 'pending' and type = any($2) order by no desc limit 1",
+  const r = await q.query<{ ret: Stage | null; status: string }>(
+    "select payload->>'return_stage' as ret, status from card where task_id = $1 and status <> 'void' and type = any($2) order by no desc limit 1",
     [task.id, types],
   );
-  return r.rows[0]?.ret ?? task.stage;
+  const c = r.rows[0];
+  return c && ["pending", "revise"].includes(c.status) && c.ret ? c.ret : task.stage;
 }
 
 /** 开工之后（实现 / 审核与验证）：小 / 极小档改方案不再自动锁定（F1-5） */
@@ -178,8 +182,20 @@ export interface VerifySubmitInput {
   questions?: z.infer<typeof Question>[];
 }
 
+/** F2-4：任务已登记合入请求时取它的实际改动（取不到当空，合入门照样按改动判档位） */
+async function mrChangedPaths(w: WriteScope, deps: ServiceDeps, task: TaskRow): Promise<string[]> {
+  const m = await w.tx.query<{ mr_iid: number }>("select mr_iid from task_mr where task_id = $1 order by updated_at desc limit 1", [task.id]);
+  if (!m.rows[0]) return [];
+  const project = await projectById(w.tx, task.project_id);
+  try {
+    return (await deps.ports.gitlab.getMrChanges(project.gitlab_path, m.rows[0].mr_iid)) ?? [];
+  } catch {
+    return [];
+  }
+}
+
 export async function submitVerify(w: WriteScope, deps: ServiceDeps, taskId: string, i: VerifySubmitInput) {
-  const task = await lockTask(w.tx, taskId);
+  let task = await lockTask(w.tx, taskId);
   assertWritable(task, "验证设计");
   if (task.tier === "large" && !(await latestPlan(w.tx, task.id, "locked")))
     throw new GixError("plan_not_locked", `${task.code} 是大档，方案还没确认`, "大档先确认方案卡，再提交验证设计");
@@ -222,6 +238,8 @@ export async function submitVerify(w: WriteScope, deps: ServiceDeps, taskId: str
   let vd = VD.parse(r.rows[0]);
   w.emit({ action: "verify.submit", projectId: task.project_id, subjectType: "verify_design", subjectId: vd.id, payload: { task_id: task.id, task: task.code, version: n, checks: snaps.map((c) => c.code), missing_by_rule: missing.length } });
   const lockedBefore = await latestVerify(w.tx, task.id, "locked");
+  // F2-4：极小档的合入请求实际改动命中更高档规则 → 先升档，不再自动锁定
+  if (task.tier === "tiny") task = await raiseTier(w, task, await mrChangedPaths(w, deps, task));
   let card: CardRow | null = null;
   if (task.tier === "medium") card = await tryPlanVerifyCard(w, deps, task);
   else if (task.tier === "tiny") {

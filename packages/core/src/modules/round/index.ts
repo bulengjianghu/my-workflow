@@ -8,7 +8,7 @@ import { fetchAfterReport } from "../evidence/service.ts";
 import { advanceAfterMerge } from "../release/acceptance.ts";
 import { checkConclusion, recordReportFindings } from "../review/service.ts";
 import { claimRelease, releaseRefOf, releaseReleaseRound, renewRelease, reportRelease } from "../release/rounds.ts";
-import { buildHandoff, claimRound, releaseRound, renewRound, reportRound, roundActor, roundKindLabel } from "./service.ts";
+import { buildHandoff, claimRound, reassignMr, releaseRound, renewRound, reportRound, roundActor, roundKindLabel } from "./service.ts";
 
 /** 领取轮次（G4）：task_claim / task_renew / task_release / round_report。 */
 
@@ -152,4 +152,23 @@ async function recordFetchFailure(ctx: ToolCtx, t: { id: string; code: string; p
   }
 }
 
-export const module = defineModule({ name: "round", owner: "W1", tools: [taskClaim, taskRenew, taskRelease, roundReport] });
+export const mrReassign = defineTool({
+  name: "mr_reassign",
+  description: "人把合入请求改挂到另一个任务（F2-1）：round_report 不许把已登记在别的未关闭任务上的 MR 改挂过来，挂错了由人用这个改。只许人调，不暴露给 MCP。",
+  input: z.object({
+    project: z.string().optional().describe("项目 key；只登记一个项目时可省"),
+    mr_iid: z.number().int().positive(),
+    task: z.string().describe("改挂到的任务编号 R-n / B-n"),
+    reason: z.string().min(1).describe("为什么改挂"),
+  }),
+  actors: ["human"],
+  expose: { mcp: false },
+  http: { method: "POST", path: "/api/mr/reassign" },
+  async handler(ctx, i) {
+    const t = await resolveTask(ctx.deps.db, i.task, i.project);
+    const r = await runWrite(ctx.deps.db, ctx.actor, { action: "task_mr.reassign", projectId: t.project_id, requestId: ctx.requestId }, (w) => reassignMr(w, t, i.mr_iid, i.reason));
+    return { data: r, next: { text: `MR !${r.mr_iid} 已从 ${r.from ?? "（未登记）"} 改挂到 ${r.to}；合入门按 ${r.to} 判`, waiting_on: "none" } };
+  },
+});
+
+export const module = defineModule({ name: "round", owner: "W1", tools: [taskClaim, taskRenew, taskRelease, roundReport, mrReassign] });

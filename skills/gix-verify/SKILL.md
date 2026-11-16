@@ -1,7 +1,7 @@
 ---
 name: gix-verify
 description: 在 Remote 上做真机验证（iPhone / Android 真机、回归场景），让 GIX 按 Remote 的原始记录判定。检查项是真机或回归场景类、缺陷要真机复现、或合入门报某真机项缺证据时使用。先登记，再自己驱动 Remote，跑完只把登记号、debugId、runId 交给 GIX，不要转述结果。
-version: 3.0.2
+version: 3.0.3
 ---
 
 # gix-verify：先登记 → 驱动 Remote → 把作业号交给 GIX
@@ -15,6 +15,9 @@ Remote 命令行：`/Applications/Remote.app/Contents/Resources/mediactl`（下�
 - **H5**：包指纹 = 交付 manifest 的 `buildHash`（64 位十六进制）。测试页会打出 `gix-build <包指纹前 16 位> <目录>`。
 - **原生 App**：包指纹 = 安装包文件的 sha256。
 - 包必须由 MR 当前头提交构建（`commit` **必填**，写这个提交）。之后再推提交，要重新构建、重新登记、重新跑——GIX 合入门只认「登记里 commit = MR 头提交」的包，旧包上的证据判「证据不完整」。
+- **一个包只由一个提交构建**：同一包指纹已经以别的提交登记过，再登记成另一个提交 → `bad_input`。新提交要构建出新包（新指纹）。
+- **先登记、后跑**：Remote 运行的开始时间早于登记时间（容差 1 分钟）→ 证据不完整，要重跑。
+- **一次运行只算一个登记**：交过给某个登记的 runId 不能再交给另一个登记（`evidence_fetch` 直接 `bad_input`）；两个检查项各跑各的。
 
 ## 2. 登记：`verify_register`
 

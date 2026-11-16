@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { GL_PATH, REMOTE_DIR, REMOTE_REG, TEST_REF, hex64, junit, seedCi, sha } from "../../core/test/w2/seed.ts";
+import { GL_PATH, REMOTE_DIR, REMOTE_REG, TEST_REF, hex64, junit, putRemoteRunsAs, seedCi, sha } from "../../core/test/w2/seed.ts";
 import { reconcileAll } from "@gix3/core";
 import { HUMAN, startW3, type W3App } from "./w3-helpers.ts";
 
@@ -98,11 +98,12 @@ describe("完整场景一 ①–㉑（接线后）", () => {
     const reg2 = await ok("verify_register", { project: "h5player", task: "B-1", check: "C2", package_fingerprint: FP, commit: HEAD_FIX, assertions: REMOTE_REG.assertions, min_runs: 5 }, "agent:sess-impl");
     const report = JSON.parse(readFileSync(path.join(REMOTE_DIR, "report.json"), "utf8"));
     for (const id of RUNS) env.deps.ports.remote.put(id, readFileSync(path.join(REMOTE_DIR, "runs", `${id}.json`), "utf8"), { report });
+    const RUNS2 = putRemoteRunsAs(env, "run-b1-c2"); // F2-3：一次运行只挂一个登记，C2 另跑一组
 
     // ⑱⑲ 汇报（只给作业号）→ 接线：GIX 汇报后自动去取，5/5 通过
     const rep = await ok("round_report", {
       task: "B-1", sessionId: "sess-impl", done: "先推测试再推修复；iPhone 跑 5 次", mr_iid: 307, head_sha: HEAD_FIX,
-      evidence: ["ci:mr/307", `remote:${reg3.data.registration}:dbg-b17:${RUNS.join(",")}`, { source: "remote", registration: reg2.data.registration, run_ids: RUNS, debug_id: "dbg-b17" }],
+      evidence: ["ci:mr/307", `remote:${reg3.data.registration}:dbg-b17:${RUNS.join(",")}`, { source: "remote", registration: reg2.data.registration, run_ids: RUNS2, debug_id: "dbg-b17" }],
     });
     expect(rep.data.stage).toBe("review_verify");
     expect(rep.data.auto_fetch.errors).toEqual([]);

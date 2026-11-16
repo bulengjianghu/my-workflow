@@ -188,6 +188,14 @@ fs.appendFileSync(${JSON.stringify(counter)}, argv.join(" ") + "\\n");
 const a = JSON.parse(argv[argv.indexOf("--args") + 1]);
 const out = path.join(a.directory, "remote-report-" + a.debugId);
 fs.cpSync(${JSON.stringify(REMOTE_DIR)}, out, { recursive: true });
+// F2-3：一次运行只挂一个登记——本用例的运行改名 run-b203-*（B-202 已用过 run-b17-*）
+const ren = (t) => t.replace(/("runId":\s*")run-b17-/g, "$1run-b203-");
+fs.writeFileSync(path.join(out, "report.json"), ren(fs.readFileSync(path.join(out, "report.json"), "utf8")));
+for (const f of fs.readdirSync(path.join(out, "runs"))) {
+  const src = path.join(out, "runs", f);
+  fs.writeFileSync(path.join(out, "runs", f.replace("run-b17-", "run-b203-")), ren(fs.readFileSync(src, "utf8")));
+  fs.rmSync(src);
+}
 if (fs.existsSync(${JSON.stringify(tamper)})) fs.writeFileSync(path.join(out, "device-log-run-b17-1.txt"), "被改过");
 process.stdout.write(JSON.stringify({ ok: true, result: { value: { path: out, debugId: a.debugId, selfContained: true } } }));
 `,
@@ -196,7 +204,7 @@ process.stdout.write(JSON.stringify({ ok: true, result: { value: { path: out, de
     const remote = new RemoteMediactl({ exportRoot: path.join(dir, "export"), mediactlPath: bin });
     const deps = withPorts({ remote });
     const reg = (await invokeTool(tool("verify_register"), ctx(deps), { project: "h5player", task: "B-203", check: "C2", package_fingerprint: REMOTE_REG.fingerprint, commit: sha("2"), min_runs: 5 })) as { data: { registration: string } };
-    const runIds = [1, 2, 3, 4, 5].map((i) => `run-b17-${i}`);
+    const runIds = [1, 2, 3, 4, 5].map((i) => `run-b203-${i}`);
     const r = await invokeTool(tool("evidence_fetch"), ctx(deps), { project: "h5player", task: "B-203", source: "remote", registration: reg.data.registration, debug_id: "dbg-b17", run_ids: runIds });
     expect(r).toMatchObject({ ok: true, data: { fetched: [expect.objectContaining({ outcome: "pass" })] } });
     const lines = readFileSync(counter, "utf8").trim().split("\n");

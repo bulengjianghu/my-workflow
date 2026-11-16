@@ -145,6 +145,19 @@ export async function reportRound(w: WriteScope, deps: ServiceDeps, taskId: stri
   const cur = await myRound(w, task);
   const r = await w.tx.query("update round set ended_at = $2, end_kind = 'report', report = $3 where id = $1 returning *", [cur.id, deps.now().toISOString(), JSON.stringify(i)]);
   if (i.mr_iid) {
+    // F2-1：MR 已登记在别的任务上——那个任务还没关（非 done / dropped）或 MR 已合入 → 拒；改挂只能人用 mr_reassign
+    const owner = await w.tx.query<{ code: string; stage: string; state: string }>(
+      "select t.code, t.stage, m.state from task_mr m join task t on t.id = m.task_id where m.project_id = $1 and m.mr_iid = $2 and m.task_id <> $3 for update of m",
+      [task.project_id, i.mr_iid, task.id],
+    );
+    const o = owner.rows[0];
+    if (o && (!["done", "dropped"].includes(o.stage) || o.state === "merged"))
+      throw new GixError(
+        "bad_input",
+        `MR !${i.mr_iid} 已登记在 ${o.code}（${o.state === "merged" ? "已合入" : o.stage}），不能改挂到 ${task.code}`,
+        `MR !${i.mr_iid} 属于 ${o.code}；确实挂错了要人处理：人用 mr_reassign（project, mr_iid: ${i.mr_iid}, task: ${task.code}, reason）改挂。本次汇报先不带 mr_iid，或给 ${task.code} 另建合入请求`,
+        { task: o.code },
+      );
     await w.tx.query(
       `insert into task_mr(project_id, mr_iid, task_id, source_branch, head_sha) values ($1,$2,$3,$4,$5)
        on conflict (project_id, mr_iid) do update set task_id = excluded.task_id, source_branch = coalesce(excluded.source_branch, task_mr.source_branch),
@@ -164,6 +177,23 @@ export async function reportRound(w: WriteScope, deps: ServiceDeps, taskId: stri
     payload: { task_id: task.id, task: task.code, n: cur.n, kind: cur.kind, mr_iid: i.mr_iid ?? null, evidence: (i.evidence ?? []).length, review_findings: (i.review_findings ?? []).length, decisions: (i.decisions ?? []).length, duration_ms: deps.now().getTime() - Date.parse(cur.claimed_at), cost: i.cost ?? null },
   });
   return { round: r.rows[0] as RoundRow, stage: task.stage };
+}
+
+/** F2-1：人把 MR 改挂到另一个任务（智能体的 round_report 不许改挂未关闭任务的 MR） */
+export async function reassignMr(w: WriteScope, task: TaskRow, mrIid: number, reason: string): Promise<{ mr_iid: number; from: string | null; to: string }> {
+  const cur = await w.tx.query<{ code: string; task_id: string }>(
+    "select t.code, m.task_id from task_mr m join task t on t.id = m.task_id where m.project_id = $1 and m.mr_iid = $2 for update of m",
+    [task.project_id, mrIid],
+  );
+  const from = cur.rows[0]?.code ?? null;
+  if (cur.rows[0]?.task_id === task.id) throw new GixError("bad_input", `MR !${mrIid} 已经登记在 ${task.code}`, "不用改挂");
+  await w.tx.query(
+    `insert into task_mr(project_id, mr_iid, task_id) values ($1,$2,$3)
+     on conflict (project_id, mr_iid) do update set task_id = excluded.task_id, updated_at = now()`,
+    [task.project_id, mrIid, task.id],
+  );
+  w.emit({ action: "task_mr.reassign", projectId: task.project_id, subjectType: "task", subjectId: task.id, payload: { task_id: task.id, mr_iid: mrIid, from, to: task.code, reason } });
+  return { mr_iid: mrIid, from, to: task.code };
 }
 
 /* ───────── 接手资料 ───────── */

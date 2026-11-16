@@ -113,3 +113,18 @@ export function seedCi(env: TestEnv, o: { mrIid: number; head: string; pipelineI
   if (o.junit !== null) gl.seedArtifact(GL_PATH, o.jobId, "reports/junit.xml", o.junit);
   gl.seedFile(GL_PATH, o.head, TEST_FILE, o.testFileSha);
 }
+
+/**
+ * 把夹具 Remote 报告的 5 次运行换一套 runId 放进假 Remote（F2-3：同一 runId 只许挂一个登记，同一测试库里多个登记各用各的）。
+ * 报告的运行列表跟着改名；返回新 runId。
+ */
+export function putRemoteRunsAs(env: TestEnv, prefix: string, fp: string | null = null): string[] {
+  const report0 = JSON.parse(readFileSync(path.join(REMOTE_DIR, "report.json"), "utf8"));
+  const ids = [1, 2, 3, 4, 5].map((i) => `${prefix}-${i}`);
+  const report = { ...report0, runs: (report0.runs as Array<Record<string, unknown>>).map((r, k) => ({ ...r, runId: ids[k] })) };
+  ids.forEach((id, k) => {
+    const run = JSON.parse(readFileSync(path.join(REMOTE_DIR, "runs", `run-b17-${k + 1}.json`), "utf8"));
+    env.deps.ports.remote.put(id, { ...run, runId: id }, { report, packageFingerprint: fp });
+  });
+  return ids;
+}

@@ -10,7 +10,7 @@ import { reviewFindingAdd, reviewFindingConclude } from "../../src/modules/revie
 import { resetW2Hooks, setW2Hooks, type TestChangedInfo } from "../../src/modules/evidence/hooks.ts";
 import { fetchAfterReport, parseEvidenceRef } from "../../src/modules/evidence/service.ts";
 import type { Actor } from "../../src/domain/actor.ts";
-import { GL_PATH, L3_BUILD_HASH, L3_FILE, REMOTE_DIR, REMOTE_REG, TEST_FILE, hex64, seedCi, seedTask, sha, junit } from "./seed.ts";
+import { GL_PATH, L3_BUILD_HASH, L3_FILE, REMOTE_DIR, REMOTE_REG, TEST_FILE, hex64, seedCi, seedTask, sha, junit, putRemoteRunsAs } from "./seed.ts";
 
 let env: TestEnv;
 beforeAll(async () => {
@@ -114,15 +114,15 @@ describe("Remote / 本机冒烟取证", () => {
 
   it("登记后断言被改写 → 冲突；原始记录归档带 sha256", async () => {
     await seedTask(env, { task: "B-106", mrIid: 406 });
-    putRemoteRuns();
+    const [run1] = putRemoteRunsAs(env, "run-b106"); // F2-3：runId 不跨登记复用
     const extra = [...REMOTE_REG.assertions, { kind: "log", absent: "decoder reset" }];
     const reg = await call(verifyRegister, { project: "h5player", task: "B-106", check: "C2", package_fingerprint: REMOTE_REG.fingerprint, commit: sha("1"), assertions: extra, min_runs: 5 });
-    const f = await call(evidenceFetch, { project: "h5player", task: "B-106", source: "remote", registration: reg.data.registration, debug_id: "dbg-b17", run_ids: ["run-b17-1"] });
+    const f = await call(evidenceFetch, { project: "h5player", task: "B-106", source: "remote", registration: reg.data.registration, debug_id: "dbg-b17", run_ids: [run1] });
     expect(f.data.fetched[0]).toMatchObject({ verdict: { state: "conflict" } });
     const ev = await env.db.query(`select raw_ref, raw_sha256 from evidence where id = $1`, [f.data.fetched[0].evidence_id]);
     expect(ev.rows[0].raw_sha256).toMatch(/^[0-9a-f]{64}$/);
     const bundle = JSON.parse(readFileSync(path.join(env.deps.config.dataDir, ev.rows[0].raw_ref), "utf8"));
-    expect(bundle.runs[0]).toMatchObject({ runId: "run-b17-1" });
+    expect(bundle.runs[0]).toMatchObject({ runId: run1 });
   });
 
   it("L3 冒烟：按判据用例通过、包指纹相符 → 通过；同一包同判据另一检查项复用（G6）", async () => {
@@ -233,9 +233,9 @@ describe("轮次汇报里的证据位置", () => {
 
   it("fetchAfterReport 取汇报里的位置，已取过的跳过", async () => {
     const s = await seedTask(env, { task: "B-115", mrIid: 415 });
-    putRemoteRuns();
-    const reg = await call(verifyRegister, { project: "h5player", task: "B-115", check: "C2", package_fingerprint: REMOTE_REG.fingerprint, min_runs: 5, commit: sha("a") });
-    const runs = [1, 2, 3, 4, 5].map((i) => `run-b17-${i}`).join(",");
+    // F2-3：同一包只由一个提交构建（本文件里夹具包登记为 sha("1")），runId 不跨登记复用
+    const runs = putRemoteRunsAs(env, "run-b115").join(",");
+    const reg = await call(verifyRegister, { project: "h5player", task: "B-115", check: "C2", package_fingerprint: REMOTE_REG.fingerprint, min_runs: 5, commit: sha("1") });
     await env.db.query(`update round set report = $2 where task_id = $1`, [s.taskId, JSON.stringify({ evidence_refs: [`remote:${reg.data.registration}:dbg-b17:${runs}`, "已在 iPhone 验证通过（自述）"] })]);
     const r = await fetchAfterReport(env.ctx(), "h5player", "B-115");
     expect(r.fetched).toHaveLength(1);

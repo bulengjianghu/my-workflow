@@ -164,6 +164,9 @@ export async function decideCard(w: WriteScope, deps: ServiceDeps, card0: CardRo
         const curVerify = await latestVerify(w.tx, task!.id, "locked");
         const pv = curPlan?.id === pvId ? curPlan : await lockPlan(w, task!, pvId, by);
         const vd = curVerify?.id === vdId ? curVerify : await lockVerify(w, task!, vdId, by);
+        // F2-4：卡里带着的已锁验证设计是极小档时自动锁的 → 人这次确认了，记成人锁定
+        if (curVerify?.id === vdId && curVerify.locked_by?.startsWith("system:"))
+          await w.tx.query("update verify_design set locked_by = $2, locked_at = now() where id = $1", [vdId, by]);
         effects.locked = { plan: pv.version, verify: vd.version };
         await toStage("implement", decisionText);
       } else if (i.decision === "revise") {

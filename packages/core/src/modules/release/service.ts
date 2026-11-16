@@ -13,7 +13,7 @@ import { stableHash, stableJson } from "../evidence/hash.ts";
 import { judgeL3, L3_SCHEMA } from "../evidence/judge-l3.ts";
 import { judgeRemote } from "../evidence/judge-remote.ts";
 import { getRegistration, insertEvidence, regCode, toCheck, type CheckRow, type EvidenceInsert } from "../evidence/repo.ts";
-import { assertCoversCriteria } from "../evidence/service.ts";
+import { assertCoversCriteria, assertRunsNotClaimed, runsBeforeRegistration } from "../evidence/service.ts";
 import { criteriaHashOf, judgeCheck, persistVerdict, regCriteria, type CheckVerdict } from "../verdict/service.ts";
 import { STAGE_LABEL } from "../task/view.ts";
 import { resolveTask } from "../task/repo.ts";
@@ -393,6 +393,7 @@ export async function fetchReleaseCheck(ctx: ToolCtx, project: Project, rel: Rel
     if (i.check && check.code !== i.check.trim().toUpperCase()) throw new GixError("bad_input", `登记 ${regCode(reg.id)} 是 ${check.code} 的，不是 ${i.check}`, "核对登记号与检查项编号");
     if (reg.subject_fingerprint !== fp) throw new GixError("bad_input", `登记 ${regCode(reg.id)} 的包 ${reg.subject_fingerprint.slice(0, 12)} 不是候选包 ${fp.slice(0, 12)}`, "候选包换了要重新登记、重跑");
     if (!i.run_ids?.length) throw new GixError("bad_input", "没给 runId", "把 Remote 的 runId 列在 run_ids 里");
+    await assertRunsNotClaimed(ctx.deps.db, project.id, reg.id, i.run_ids); // F2-3
     const expect = (reg.expect ?? {}) as Record<string, unknown>;
     const assertions = Array.isArray(expect.assertions) ? expect.assertions : [];
     const minRuns = typeof expect.min_runs === "number" ? expect.min_runs : 1;
@@ -405,7 +406,9 @@ export async function fetchReleaseCheck(ctx: ToolCtx, project: Project, rel: Rel
     }
     const reportJson = (sealed.find((s) => s.report)?.report?.json ?? null) as Record<string, unknown> | null;
     const records = sealed.map((s) => (s.json && typeof s.json === "object" ? (s.json as Record<string, unknown>) : { runId: s.runId, schemaVersion: "unparsable" }));
-    const j = judgeRemote(reportJson, records, { fingerprint: fp, assertions, minRuns });
+    const j0 = judgeRemote(reportJson, records, { fingerprint: fp, assertions, minRuns });
+    const early = runsBeforeRegistration(reg.created_at, records, reportJson); // F2-3
+    const j = early.length && j0.outcome === "pass" ? { ...j0, outcome: "incomplete" as const, reason: `运行 ${early.join("、")} 开始早于登记 ${regCode(reg.id)}（${reg.created_at}）：先登记后跑，重跑 Remote` } : j0;
     const bundle = archiveRaw(dataDir, stableJson({ kind: "remote-bundle", release: rel.version, debug_id: i.debug_id ?? null, runs: sealed.map((s) => ({ runId: s.runId, ...archiveRaw(dataDir, s.raw) })) }));
     const scenario = reg.scenario ?? (check.scenario_code ? `↺${check.scenario_code}` : check.name);
     ins = {

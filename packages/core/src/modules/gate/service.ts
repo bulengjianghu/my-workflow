@@ -5,7 +5,8 @@ import { allocNo } from "../../db/numbering.ts";
 import { getProject } from "../../repo/project.ts";
 import { getTaskByCode } from "../../repo/task.ts";
 import type { Queryable } from "../../db/pool.ts";
-import { TIER_LABEL } from "../task/repo.ts";
+import { TIER_LABEL, TIER_RANK } from "../task/repo.ts";
+import { ruleHitsFor, ruleTierOf } from "../rule/service.ts";
 import { GixError, notFound } from "../../tools/result.ts";
 import { runWrite } from "../../write/run-write.ts";
 import { shortFp } from "../evidence/hash.ts";
@@ -18,7 +19,7 @@ import { criteriaHashOf, judgeCheck, persistVerdict, subjectKindOf, type CheckVe
 /** 合入门（G8）与绕过核对。 */
 
 export interface GateMissing {
-  kind: "check" | "rule" | "review_finding" | "dependency" | "stage" | "card" | "verify_design" | "no_checks" | "env";
+  kind: "check" | "rule" | "review_finding" | "dependency" | "stage" | "card" | "verify_design" | "no_checks" | "env" | "tier";
   ref: string;
   state?: string;
   reason: string;
@@ -152,8 +153,24 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
   const cards = await deps.db.query(`select code, type from card where task_id = $1 and status = 'pending' and type = any($2) order by no`, [task.id, HUMAN_GATE_CARDS]);
   for (const c of cards.rows)
     structural.push({ kind: "card", ref: c.code, state: "pending", reason: `${task.code} 在等人确认 ${c.code}（${c.type}）`, hint: `等人确认 ${c.code} 后再判（gix3 card ${c.code}）` });
-  const vd = await deps.db.query(`select version from verify_design where task_id = $1 and status = 'locked' limit 1`, [task.id]);
+  // F2-4：按 MR 实际改动算规则档位，高于任务档位 → 先上调档位走对应的卡（与 plan_submit 自动升档同一算法）
+  if (changedPaths.length) {
+    const hits = await ruleHitsFor(deps.db, project.id, changedPaths);
+    const rt = hits.length ? ruleTierOf(hits) : null;
+    if (rt && TIER_RANK[rt.tier] > TIER_RANK[task.tier])
+      structural.push({
+        kind: "tier",
+        ref: task.code,
+        state: rt.tier,
+        reason: `合入请求实际改动命中更高档规则：${rt.reason}；任务是${TIER_LABEL[task.tier]}档`,
+        hint: `先上调档位到${TIER_LABEL[rt.tier]}档：plan_submit 把改动路径（${hits.flatMap((h) => h.matched).slice(0, 5).join("、")}）写进 impact_paths，GIX 自动升档并出方案 / 验证卡，人确认后再判`,
+      });
+  }
+  const vd = await deps.db.query(`select version, locked_by from verify_design where task_id = $1 and status = 'locked' limit 1`, [task.id]);
   if (!vd.rows[0]) structural.push({ kind: "verify_design", ref: task.code, state: "missing", reason: `${task.code} 没有已锁定的验证设计`, hint: "先 verify_submit 并等人确认验证卡（极小档自动锁定）" });
+  // F2-4：极小档时自动锁定的验证设计，升档后要人确认
+  else if (task.tier !== "tiny" && String(vd.rows[0].locked_by).startsWith("system:"))
+    structural.push({ kind: "verify_design", ref: task.code, state: "auto_locked", reason: `${task.code} 已是${TIER_LABEL[task.tier]}档，验证设计 v${vd.rows[0].version} 却是极小档时自动锁定的，没经人确认`, hint: "重交 verify_submit（沿用检查项编号），等人确认验证卡后再判" });
   if (checks.length === 0 && task.tier !== "tiny")
     structural.push({ kind: "no_checks", ref: task.code, state: "missing", reason: `${task.code} 是${TIER_LABEL[task.tier]}档，却没有任何「合入前」检查项`, hint: "验证设计补合入前检查项（只有极小档允许零检查项）" });
 

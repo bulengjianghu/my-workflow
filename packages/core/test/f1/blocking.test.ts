@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestEnv, type TestEnv } from "../../src/testing/index.ts";
 import { reconcileAll } from "../../src/modules/reconcile/service.ts";
 import { agent, call, HUMAN, intakeBase, raw, rule, seedProject } from "../w1/helpers.ts";
-import { GL_PATH, L3_BUILD_HASH, L3_FILE, REMOTE_DIR, REMOTE_REG, TEST_FILE, hex64, junit, seedCi, seedTask, sha } from "../w2/seed.ts";
+import { GL_PATH, L3_BUILD_HASH, L3_FILE, REMOTE_DIR, REMOTE_REG, TEST_FILE, hex64, junit, putRemoteRunsAs, seedCi, seedTask, sha } from "../w2/seed.ts";
 
 /**
  * GIX3 独立审核阻塞项 1–10 的回归测试（F1）。审核探测 P1–P5 改写在对应条目里。
@@ -119,7 +119,7 @@ describe("3 包类证据绑头提交", () => {
 describe("4 登记不能改写判据", () => {
   it("P2 登记少断言 / 降次数 → 拒", async () => {
     await seedTask(env, { task: "B-310", mrIid: 610, checks: [{ code: "C2", category: "iphone", criteria: { expect: { assertions: [...REMOTE_REG.assertions, { kind: "log", contains: "never-present-xyz" }], min_runs: 5 } }, required_level: "sealed" }] });
-    const base = { project: "h5player", task: "B-310", check: "C2", package_fingerprint: REMOTE_REG.fingerprint, commit: sha("9") };
+    const base = { project: "h5player", task: "B-310", check: "C2", package_fingerprint: REMOTE_REG.fingerprint, commit: sha("7") }; // F2-3：夹具包已登记为 sha("7") 构建
     expect(await raw(env, "verify_register", { ...base, assertions: REMOTE_REG.assertions.slice(0, 1) })).toMatchObject({ ok: false, code: "bad_input" });
     expect(await raw(env, "verify_register", { ...base, min_runs: 1 })).toMatchObject({ ok: false, code: "bad_input" });
     // 只加不减可以
@@ -263,11 +263,11 @@ describe("9 版本级检查真机走登记", () => {
   it("verify_register(release, check V1) → release_check_fetch 只认登记", async () => {
     await call(env, "scenario_upsert", { project: "h5player", code: "B-17", name: "切后台 20 秒回前台", remote_scenario: { assertions: REMOTE_REG.assertions, min_runs: 5 } }, HUMAN);
     await call(env, "release_create", { project: "h5player", version: "9.9.2", candidate_fingerprint: REMOTE_REG.fingerprint, tasks: [] });
-    putRemoteRuns();
+    const RUNS = putRemoteRunsAs(env, "run-v1"); // F2-3：runId 不跨登记复用
     expect(await raw(env, "release_check_fetch", { project: "h5player", version: "9.9.2", check: "V1", source: "remote", run_ids: RUNS, debug_id: "dbg-b17" })).toMatchObject({ ok: false, code: "bad_input" });
-    expect(await raw(env, "verify_register", { project: "h5player", release: "9.9.2", check: "V1", package_fingerprint: hex64("3"), commit: sha("2") })).toMatchObject({ ok: false, code: "bad_input" });
-    expect(await raw(env, "verify_register", { project: "h5player", release: "9.9.2", check: "V1", package_fingerprint: REMOTE_REG.fingerprint, commit: sha("2"), min_runs: 1 })).toMatchObject({ ok: false, code: "bad_input" });
-    const reg = await call(env, "verify_register", { project: "h5player", release: "9.9.2", check: "V1", package_fingerprint: REMOTE_REG.fingerprint, commit: sha("2") });
+    expect(await raw(env, "verify_register", { project: "h5player", release: "9.9.2", check: "V1", package_fingerprint: hex64("3"), commit: sha("7") })).toMatchObject({ ok: false, code: "bad_input" });
+    expect(await raw(env, "verify_register", { project: "h5player", release: "9.9.2", check: "V1", package_fingerprint: REMOTE_REG.fingerprint, commit: sha("7"), min_runs: 1 })).toMatchObject({ ok: false, code: "bad_input" });
+    const reg = await call(env, "verify_register", { project: "h5player", release: "9.9.2", check: "V1", package_fingerprint: REMOTE_REG.fingerprint, commit: sha("7") });
     const f = await call(env, "release_check_fetch", { project: "h5player", version: "9.9.2", check: "V1", source: "remote", registration: reg.data.registration, run_ids: RUNS, debug_id: "dbg-b17" });
     expect(f.data).toMatchObject({ outcome: "pass", verdict: { state: "pass" } });
   });

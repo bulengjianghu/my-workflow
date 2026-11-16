@@ -1,4 +1,5 @@
 import { actorText } from "../../domain/actor.ts";
+import type { Queryable } from "../../db/pool.ts";
 import type { Project, Task, VerifyRegistration } from "../../domain/entities.ts";
 import type { EvidenceLevel, EvidenceOutcome } from "../../domain/enums.ts";
 import type { ToolCtx } from "../../context.ts";
@@ -254,6 +255,46 @@ export interface RemoteInput {
 
 export const remoteJobRef = (i: RemoteInput) => `remote:${i.debug_id ?? "-"}/${[...i.run_ids].sort().join(",")}`;
 
+/** F2-3：同一 runId 只许挂一个登记——已有别的登记的 Remote 证据用过这些 runId → 拒（同一登记重取可以） */
+export async function assertRunsNotClaimed(q: Queryable, projectId: string, regId: string, runIds: readonly string[]): Promise<void> {
+  const r = await q.query<{ job_ref: string; registration_id: string }>(
+    `select e.job_ref, e.registration_id from evidence e join verify_registration vr on vr.id = e.registration_id
+      where vr.project_id = $1 and e.source = 'remote' and e.registration_id <> $2 and e.job_ref is not null`,
+    [projectId, regId],
+  );
+  const want = new Set(runIds);
+  for (const row of r.rows) {
+    const used = row.job_ref.slice(row.job_ref.lastIndexOf("/") + 1).split(",").filter((x) => want.has(x));
+    if (used.length)
+      throw new GixError(
+        "bad_input",
+        `Remote 运行 ${used.join("、")} 已挂在登记 ${regCode(row.registration_id)} 下，不能再交给 ${regCode(regId)}`,
+        "一次运行只算一个登记的证据：按这个登记的包与断言重新跑 Remote，交新的 runId",
+      );
+  }
+}
+
+/** Remote 运行的开始时间（毫秒）：运行记录 startedAt / createdAt，没有再找报告运行列表里的同名项；都没有返回 null */
+function runStartMs(record: Record<string, unknown>, report: Record<string, unknown> | null): number | null {
+  const ms = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" && !Number.isNaN(Date.parse(v)) ? Date.parse(v) : null);
+  const own = ms(record.startedAt) ?? ms(record.createdAt);
+  if (own !== null) return own;
+  const listed = Array.isArray(report?.runs) ? (report!.runs as Array<Record<string, unknown>>).find((x) => x && x.runId === record.runId) : undefined;
+  return listed ? (ms(listed.startedAt) ?? ms(listed.createdAt)) : null;
+}
+
+/** 容忍 Remote 主机与 GIX 的时钟差 */
+const RUN_CLOCK_SKEW_MS = 60_000;
+
+/** F2-3：运行开始早于登记（减时钟容差）的 runId；报告里没有时间字段的不核 */
+export function runsBeforeRegistration(regCreatedAt: string, records: Array<Record<string, unknown>>, report: Record<string, unknown> | null): string[] {
+  const at = Date.parse(regCreatedAt);
+  return records.filter((rec) => {
+    const t = runStartMs(rec, report);
+    return t !== null && t < at - RUN_CLOCK_SKEW_MS;
+  }).map((rec) => String(rec.runId));
+}
+
 export async function fetchRemote(ctx: ToolCtx, project: Project, task: Task, i: RemoteInput, opts: { skipIfExists?: boolean } = {}): Promise<FetchResult> {
   const reg = await getRegistration(ctx.deps.db, project.id, i.registration);
   const check = await getCheckById(ctx.deps.db, reg.check_id);
@@ -261,6 +302,7 @@ export async function fetchRemote(ctx: ToolCtx, project: Project, task: Task, i:
   if (!i.run_ids.length) throw new GixError("bad_input", "没给 runId", "把 Remote 的 runId（run-…）列在 run_ids 里");
   const jobRef = remoteJobRef(i);
   if (opts.skipIfExists && (await evidenceExists(ctx.deps.db, check.id, jobRef, criteriaHashOf(check)))) return { ...emptyResult(), skipped: [jobRef] };
+  await assertRunsNotClaimed(ctx.deps.db, project.id, reg.id, i.run_ids);
   const expect0 = (reg.expect ?? {}) as Record<string, unknown>;
   // F1-4：登记要覆盖当前判据（判据在登记之后改过 → 要重新登记）
   assertCoversCriteria(check, Array.isArray(expect0.assertions) ? expect0.assertions : [], typeof expect0.min_runs === "number" ? expect0.min_runs : 1, `登记 ${regCode(reg.id)} `);
@@ -292,6 +334,8 @@ export async function fetchRemote(ctx: ToolCtx, project: Project, task: Task, i:
   let outcome: EvidenceOutcome = j.outcome === "conflict" ? "incomplete" : j.outcome;
   let reason = j.reason;
   if (badArtifacts.length && outcome === "pass") [outcome, reason] = ["incomplete", `产物 sha256 复核不符：${badArtifacts.join("、")}`];
+  const early = runsBeforeRegistration(reg.created_at, records, reportJson);
+  if (early.length && outcome === "pass") [outcome, reason] = ["incomplete", `运行 ${early.join("、")} 开始早于登记 ${regCode(reg.id)}（${reg.created_at}）：先登记后跑，重跑 Remote`];
 
   const res = emptyResult();
   await runWrite(ctx.deps.db, ctx.actor, { action: "evidence.fetch", projectId: project.id, requestId: ctx.requestId }, async (w) => {
@@ -473,9 +517,22 @@ export async function registerVerify(ctx: ToolCtx, i: RegisterInput) {
   const scenario = i.scenario === undefined ? null : typeof i.scenario === "string" ? i.scenario : stableJson(i.scenario);
   const expect = { assertions, min_runs: minRuns, commit };
   return runWrite(ctx.deps.db, ctx.actor, { action: "evidence.register", projectId, requestId: ctx.requestId }, async (w) => {
+    // F2-3：一个包只由一个提交构建——同一包指纹已以别的提交登记过 → 拒（短提交号按前缀算同一个）
+    await w.tx.query("select pg_advisory_xact_lock(hashtext($1))", [`verify_registration:${projectId}:${fp}`]);
+    const prev = await w.tx.query<{ id: string; commit: string }>(
+      `select id, expect->>'commit' as commit from verify_registration where project_id = $1 and subject_fingerprint = $2 and expect ? 'commit'`,
+      [projectId, fp],
+    );
+    const other = prev.rows.find((x) => x.commit && !x.commit.startsWith(commit) && !commit.startsWith(x.commit));
+    if (other)
+      throw new GixError(
+        "bad_input",
+        `包 ${fp.slice(0, 12)} 已在登记 ${regCode(other.id)} 里登记为提交 ${other.commit.slice(0, 8)} 构建，不能再登记成 ${commit.slice(0, 8)}`,
+        `一个包只由一个提交构建：提交 ${commit.slice(0, 8)} 要重新构建出它自己的包再登记；包确实是 ${other.commit.slice(0, 8)} 构建的就照实填 commit`,
+      );
     const r = await w.tx.query(
-      `insert into verify_registration(project_id, check_id, scenario, subject_fingerprint, expect, created_by) values ($1,$2,$3,$4,$5,$6) returning id, created_at`,
-      [projectId, check.id, scenario, fp, expect, actorText(ctx.actor)],
+      `insert into verify_registration(project_id, check_id, scenario, subject_fingerprint, expect, created_by, created_at) values ($1,$2,$3,$4,$5,$6,$7) returning id, created_at`,
+      [projectId, check.id, scenario, fp, expect, actorText(ctx.actor), ctx.deps.now().toISOString()],
     );
     const id = r.rows[0].id as string;
     w.emit({
