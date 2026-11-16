@@ -21,6 +21,9 @@ import { module as release } from "./release/index.ts";
 import { module as stats } from "./stats/index.ts";
 // W5
 import { module as view } from "./view/index.ts";
+// K2
+import { module as trail } from "./trail/index.ts";
+import { module as capability } from "./capability/index.ts";
 
 /**
  * 全部模块。W0 已把每个模块的 index.ts 建好并在这里登记，W1/W2/W3 只改各自模块目录，不改本文件。
@@ -32,6 +35,7 @@ export const MODULES: readonly GixModule[] = [
   evidence, verdict, review, gate,
   trace, reconcile, release, stats,
   view,
+  trail, capability,
 ];
 
 /** 全部工具（查重：工具名、HTTP 别名都必须唯一）。 */

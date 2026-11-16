@@ -6,10 +6,11 @@ import { dependencies, projectById, taskRef, type TaskRow } from "../task/repo.t
 import { taskStateOf } from "../task/state.ts";
 import { asksOf, checkGroups, issueOf, milestonesOf, reviewRounds } from "../task/view.ts";
 import type { RoundRow } from "./service.ts";
+import { capabilitySummaries } from "../capability/service.ts";
 
 /**
  * 任务包（K1，X5）：领取时一次给齐智能体要的上下文——issue 原文、来源线索、最新方案档案、检查项及缺什么、规则要求、
- * 未结论审核意见、发问与回答、依赖、上一段汇报；能力目录（capabilities）留给 K2 填。
+ * 未结论审核意见、发问与回答、依赖、上一段汇报、能力目录摘要（K2：名称 + 一句话 + 怎么取全文）。
  * 不规定做法，只列「必须上报什么」。
  */
 
@@ -51,8 +52,8 @@ export async function buildTaskPackage(q: Queryable, deps: ServiceDeps, task: Ta
     mrs,
     dependencies: await dependencies(q, task.id),
     last_segment: last ? { n: last.n, actor: last.actor, end_kind: last.end_kind, abnormal: last.end_kind !== "report", report: last.report, ended_at: last.ended_at } : null,
-    /** K2 能力目录（CI / Remote / 本机冒烟 / 人工的使用指南）接上后填 */
-    capabilities: null as null | unknown[],
+    /** K2 能力目录摘要（CI / Remote / 本机冒烟 / 人工）；全文用 capabilities 工具取 */
+    capabilities: await capabilitySummaries(q, task.project_id, p.key),
     must_report: MUST_REPORT,
   };
 }
