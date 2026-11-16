@@ -30,7 +30,7 @@ function lvBase(issueUrl){const m=/^(.*?)\/-\/issues\/\d+/.exec(issueUrl||"");re
 function lvExplainPath(u){if(!u)return null;const m=/\/explain\/(.+?)(?:[?#].*)?$/.exec(u);return m?m[1]:null}
 /* 花费（K2）：数字或 {cny, tokens}；没有给 null */
 function lvCost(c){if(c==null)return null;if(typeof c==="number")return c;if(typeof c==="object"&&c.cny!=null&&!isNaN(+c.cny))return +c.cny;return null}
-function lvTokens(c){const n=c&&typeof c==="object"?+(c.tokens??c.total_tokens):NaN;if(!(n>0))return null;return n>=10000?`约 ${Math.round(n/10000)} 万 token`:`约 ${n} token`}
+function lvTokens(c){const k=c&&typeof c==="object"?c.tokens:null;const n=k&&typeof k==="object"?Object.values(k).reduce((a,x)=>a+(+x||0),0):+k;if(!(n>0))return null;return n>=10000?`约 ${Math.round(n/10000)} 万 token`:`约 ${n} token`}
 /* 图解核对（K3）：{passed|ok, size, words, limit, reasons|items}；K1 恒 null */
 function lvExplainCheck(x){
   if(!x||typeof x!=="object")return null;
@@ -171,7 +171,8 @@ function lvTask(v,o){
     type:v.kind==="defect"?"bug":"req",title:(v.issue&&v.issue.fetched&&v.issue.title)||v.title,
     mr:mr?"!"+mr.iid:null,mrIid:mr?mr.iid:null,commit:lvShort((v.gate&&v.gate.head_sha)||(mr&&mr.head_sha))||null,
     now:(v.now&&v.now.text)||"—",ago:lvAgo(v.now&&v.now.at,now),
-    cost,dur:lvDur(sum.duration_ms),tok:lvTokens(sum.cost),asked:sum.asks||0,
+    cost,costPartial:!!(sum.cost&&sum.cost.partial),dur:lvDur(sum.duration_ms),tok:lvTokens(sum.cost),asked:sum.asks||0,headline:sum.headline||null,
+    sessions:((v.process&&v.process.sessions)||[]).map(x=>({id:x.session_id,model:x.model||x.executor||"—",dur:lvDur(x.duration_ms),cost:x.cost_cny??null,path:x.transcript_path||null,summary:x.summary||"",at:lvMd(x.started_at)})),
     rounds:sum.review_rounds?`审核 ${sum.review_rounds} 轮`:"没有审核",
     rel:v.release?v.release.version:null,relTxt:"不进版本",
     x:plan?{size:(xc&&xc.size)||(ex&&ex.size)||null,version:"v"+plan.version,words:(xc&&xc.words)??(ex&&ex.words)??null,limit:(xc&&xc.limit)??(ex&&ex.limit)??null,
@@ -186,7 +187,7 @@ function lvTask(v,o){
     shelf:v.status==="shelved",dropped:v.status==="dropped",
     watch:watchA&&!merged?{k:LV_WATCH[watchA.kind][0],ic:LV_WATCH[watchA.kind][1],t:LV_WATCH[watchA.kind][2],d:watchA.text||(watchA.detail&&watchA.detail.text)||""}:null,
     unpushed:(v.attention||[]).some(a=>a.kind==="unpushed"),
-    model:segs.length?lvWho(segs[segs.length-1].actor,me):"—",
+    model:(sum.cost&&(sum.cost.models||[]).length?sum.cost.models.join("、"):null)||(segs.length?lvWho(segs[segs.length-1].actor,me):"—"),
     rules:((v.checks&&v.checks.rules_hit)||[]).flatMap(r=>r.paths||[]),noRule:!!(v.checks&&v.checks.none_required),
     gateAt:v.gate&&v.gate.at,pageUrl:v.page_url,issueUrl:v.issue&&v.issue.url,base,
     mrUrl:base&&mr?`${base}/-/merge_requests/${mr.iid}`:null,

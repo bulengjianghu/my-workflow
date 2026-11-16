@@ -145,7 +145,7 @@ function attention(t){
   });
   return out.slice(0,3);
 }
-function procLine(t){return `${t.dur} · ${t.cost!=null?"约 "+yuan(t.cost):"花费 —"}${t.tok?" · "+t.tok:""} · 问过你 ${t.asked} 次 · ${t.rounds}`}
+function procLine(t){if(t.headline)return t.headline;return `${t.dur} · ${t.cost!=null?"约 "+yuan(t.cost):"花费 —"}${t.tok?" · "+t.tok:""} · 问过你 ${t.asked} 次 · ${t.rounds}`}
 function queue(){
   const it=[];
   (S.askList||[]).forEach(a=>{if(S.answers[a.id])return;const t=T(a.task);if(!t)return;
@@ -235,7 +235,7 @@ function processHTML(t){
   return `<section class="card pcard" id="process"><details class="fold" data-act="fold" data-k="proc-${t.key}" ${open?"open":""}><summary class="fsum"><b>过程</b><span class="muted">${esc(procLine(t))}</span></summary>
     <div class="pbody"><div class="row xs"><button class="tlink" data-act="proc-qa" data-key="${t.key}">${UI.procQA[t.key]?"看全部节点":"只看问答与审核"}</button><span class="faint">从上往下是时间</span></div>
     <ol class="tl">${nodes}</ol>
-    <p class="sess">会话：${esc(t.model)} · ${esc(t.dur)} · ${t.cost!=null?"约 "+yuan(t.cost):"花费 —"}${t.tok?" · "+esc(t.tok):""} <span class="faint">（只显示摘要；执行记录等 K2 接上）</span></p>
+    ${t.sessions.length?t.sessions.map(x=>`<p class="sess">会话：${esc(x.model)} · ${esc(x.at)} · ${esc(x.dur)} · ${x.cost!=null?"约 "+yuan(x.cost):"花费 —"}${x.path?` · 本机 <span class="mono">${esc(x.path)}</span>`:""}${x.summary?` · ${esc(x.summary)}`:""} <span class="faint">（只显示摘要）</span></p>`).join(""):`<p class="sess">会话：${esc(t.model)} · ${esc(t.dur)} · 还没有执行记录 <span class="faint">（执行端结束会话时自动上报）</span></p>`}
     <h3 class="arch-h">档案</h3>
     <dl class="kv"><dt>线索来源</dt><dd>${esc(t.src)}</dd><dt>关联 issue</dt><dd>${esc(t.links)}</dd><dt>命中的规则</dt><dd>${t.rules.length?t.rules.map(r=>`<a class="mono" href="#/rules?q=${encodeURIComponent(r)}&repo=${encodeURIComponent(t.repo)}">${esc(r)}</a>`).join(" + "):"无"}</dd>
     <dt>依赖</dt><dd>${deps}</dd><dt>所在版本</dt><dd>${rel}</dd><dt>执行端</dt><dd>${esc(t.model)}</dd></dl></div></details>${recent}</section>`;
@@ -561,25 +561,29 @@ function renderStats(){
   const head=`<div class="page-h"><div><h1>统计</h1><p class="concl-line">${s?`${esc(repo)} · ${esc(lvMd(s.window.since).slice(0,5))} – ${esc(lvMd(s.window.until).slice(0,5))}（近 90 天）· 只看不改`:"没读到统计"}</p></div></div>
     <div class="stk"><select class="sel" data-act="stats-repo" aria-label="仓库">${repoOpts(repo)}</select><select class="sel" aria-label="视图"><option>内置视图</option><option disabled>让 AI 定制视图…（二期）</option></select></div>`;
   if(!s)return `<div class="page">${head}</div>`;
-  const ids=a=>`#/tasks?from=stats&ids=${(a||[]).map(x=>String(x).replace(/^#/,"")).join(",")}`;
-  const ask=s.gates&&s.gates.asked_in_plan;
+  const ids=a=>`#/tasks?from=stats&ids=${(a||[]).map(x=>String(x&&x.task||x).replace(/^.*#/,"")).join(",")}`;
+  const ar=s.ask_vs_rework||null, vr=s.verify_reuse||null, cd=s.cost_distribution||null;
+  const ESC={missed_with_check:"有检查项仍漏",missing_check:"漏写检查项",preexisting:"原本就有",external:"外部变化",pending:"还没归因",unattributed:"没归因"};
   const cards=[
     ["首轮过门率",pct(s.first_round_pass.rate),`${s.first_round_pass.passed} / ${s.first_round_pass.total}`,s.first_round_pass.note,s.first_round_pass.failed_tasks?.length?ids(s.first_round_pass.failed_tasks):null],
     ["有证据的合入",pct(s.merged_with_final_evidence.rate),`${s.merged_with_final_evidence.with_evidence} / ${s.merged_with_final_evidence.merged}`,s.merged_with_final_evidence.note,null],
-    ["验证复用省下的花费",s.verify_cost.cost_cny!=null?"约 "+yuan(s.verify_cost.cost_cny):"—",`复用 ${s.verify_cost.reuse_saved} 次 · 真机 ${s.verify_cost.device_runs} 次`,s.verify_cost.note,null],
-    ["漏网缺陷",String(s.escapes.total),"近 90 天",Object.entries(s.escapes.by_category).filter(([,n])=>n).map(([k,n])=>`${({missed_with_check:"有检查项仍漏",missing_check:"漏写检查项",preexisting:"原本就有",external:"外部变化",pending:"还没归因",unattributed:"没归因"})[k]||k} ${n}`).join(" · ")||"没有",s.escapes.items.length?ids(s.escapes.items.map(x=>x.task)):null],
+    ["验证复用省下的花费",vr&&vr.saved_cny!=null?"约 "+yuan(vr.saved_cny):"—",vr?`复用 ${vr.reused} 次 · 省 ${vr.saved_device_runs} 次真机`:"—",vr?vr.note:"",null],
+    ["漏网缺陷",String(s.escapes.total),"近 90 天",Object.entries(s.escapes.by_category).filter(([,n])=>n).map(([k,n])=>`${ESC[k]||k} ${n}`).join(" · ")||"没有",s.escapes.items.length?ids(s.escapes.items.map(x=>x.task)):null],
     ["绕过次数",String(s.bypass.count),`${s.bypass.count} / ${s.bypass.merged}`,(s.bypass.mrs||[]).map(x=>"!"+x).join("、")||"没有",null],
-    ["问人与打回",`${pct(ask&&ask.rate)} ／ —`,ask?`问人 ${ask.asked} / ${ask.tasks} · 打回 —`:"—","打回比例等统计口径改造（K2）接上",null]];
+    ["问人与打回",ar?`${pct(ar.asked_in_plan.rate)} ／ ${pct(ar.reworked_at_merge.rate)}`:"—",ar?`问人 ${ar.asked_in_plan.tasks} / ${ar.tasks} · 打回 ${ar.reworked_at_merge.tasks} / ${ar.tasks}`:"—",ar?ar.note:"",ar&&(ar.reworked_at_merge.items||[]).length?ids(ar.reworked_at_merge.items):null]];
   const cardH=cards.map(c=>`<div class="mcard"><small>${esc(c[0])}</small>${c[4]?`<a class="big dl" href="${c[4]}">${esc(c[1])}</a>`:`<span class="big">${esc(c[1])}</span>`}<span class="n">${esc(c[2])}</span><p>${esc(c[3]||"")}</p></div>`).join("");
-  const tabs=[["attribution","归因"],["release","版本"],["model","模型"],["change","改动类型"],["cost","花费分布"]];
+  const tabs=[["attribution","归因"],["model","模型"],["cost","花费分布"],["release","版本"],["change","改动类型"]];
   let tbl="";
-  if(dim==="attribution"){const L={missed_with_check:"有检查项仍漏",missing_check:"漏写检查项",preexisting:"原本就有",external:"外部变化",pending:"还没归因",unattributed:"没归因"};
-    tbl=`<table class="tbl"><thead><tr><th>归因</th><th class="r">漏网</th><th>任务</th></tr></thead><tbody>${Object.entries(s.escapes.by_category).map(([k,n])=>`<tr><td>${L[k]||k}</td><td class="r num">${n}</td><td class="sm">${esc(s.escapes.items.filter(x=>x.category===k).map(x=>x.task).join("、"))}</td></tr>`).join("")}<tr class="sum"><td>合计</td><td class="r">${s.escapes.total}</td><td></td></tr></tbody></table>`}
-  else if(dim==="cost"){const ts=S.tasks.filter(t=>t.repo===repo);tbl=`<table class="tbl"><thead><tr><th>任务</th><th>耗时</th><th>花费</th></tr></thead><tbody>${ts.map(t=>`<tr class="click" data-href="#/tasks/${t.key}" tabindex="0"><td><span class="tid">${esc(t.ref)}</span> ${esc(t.title)}</td><td>${esc(t.dur)}</td><td>${t.cost!=null?yuan(t.cost):"—"}</td></tr>`).join("")}</tbody></table><p class="xs faint">花费由执行记录自动采集（K2）接上后才有数；现在多为「—」。</p>`}
-  else tbl=`<p class="sm faint">— 这个维度等统计口径改造（K2）接上</p>`;
+  const ms=x=>x==null?"—":lvDur(x), cy=x=>x==null?"—":yuan(x);
+  if(dim==="attribution")tbl=`<table class="tbl"><thead><tr><th>归因</th><th class="r">漏网</th><th>任务</th></tr></thead><tbody>${Object.entries(s.escapes.by_category).map(([k,n])=>`<tr><td>${ESC[k]||k}</td><td class="r num">${n}</td><td class="sm">${esc(s.escapes.items.filter(x=>x.category===k).map(x=>x.task).join("、"))}</td></tr>`).join("")}<tr class="sum"><td>合计</td><td class="r">${s.escapes.total}</td><td></td></tr></tbody></table>`;
+  else if(dim==="model")tbl=cd&&(cd.by_model||[]).length?`<table class="tbl"><thead><tr><th>模型</th><th class="r">会话</th><th class="r">输出 token</th><th class="r">花费</th></tr></thead><tbody>${cd.by_model.map(m=>`<tr><td>${esc(m.model)}</td><td class="r num">${m.sessions}</td><td class="r num">${m.output_tokens}</td><td class="r num">${cy(m.cost_cny)}</td></tr>`).join("")}</tbody></table>`:'<p class="sm faint">— 还没有执行记录</p>';
+  else if(dim==="cost"){const it=(cd&&cd.items)||[];
+    tbl=`<p class="sm" style="margin-bottom:12px">${cd&&cd.tasks?`${cd.tasks} 个任务有执行记录 · 耗时中位 ${ms(cd.duration_ms&&cd.duration_ms.p50)}、九成 ≤ ${ms(cd.duration_ms&&cd.duration_ms.p90)} · 花费中位 ${cy(cd.cost_cny&&cd.cost_cny.p50)}、九成 ≤ ${cy(cd.cost_cny&&cd.cost_cny.p90)}`:"还没有执行记录"}</p>
+      ${it.length?`<table class="tbl"><thead><tr><th>任务</th><th>耗时</th><th>花费</th><th class="r">会话</th></tr></thead><tbody>${it.map(x=>{const key=lvRefKey(x.task,repo),t=T(key);return `<tr class="click" data-href="#/tasks/${key}" tabindex="0"><td><span class="tid">${esc(t?t.ref:x.task)}</span> ${esc(t?t.title:"")}</td><td>${ms(x.duration_ms)}</td><td>${cy(x.cost_cny)}${x.partial?' <small class="faint">部分</small>':""}</td><td class="r num">${x.sessions}</td></tr>`}).join("")}</tbody></table>`:""}${cd&&cd.note?`<p class="xs faint">${esc(cd.note)}</p>`:""}`}
+  else tbl=`<p class="sm faint">— 统计接口还没给这个维度</p>`;
   return `<div class="page">${head}<div class="mcards">${cardH}</div>
     <div class="card" style="margin-top:16px"><div class="tabs">${tabs.map(([k,l])=>`<a class="${dim===k?"on":""}" href="#/stats?dim=${k}&repo=${encodeURIComponent(repo)}">${l}</a>`).join("")}</div><div class="pad16">${tbl}</div></div>
-    <details class="fold" style="margin-top:16px"><summary>指标与维度说明</summary><div class="sm muted" style="padding:8px 0 0 16px">${esc(s.first_round_pass.note||"")}<br>${esc((ask&&ask.note)||"")}<br>0 样本写「—」。</div></details></div>`;
+    <details class="fold" style="margin-top:16px"><summary>指标与维度说明</summary><div class="sm muted" style="padding:8px 0 0 16px">${esc(s.first_round_pass.note||"")}<br>${esc((ar&&ar.note)||"")}<br>0 样本写「—」。</div></details></div>`;
 }
 function sideHTML(){
   const c=qcounts(), on=CUR.page, from=CUR.qs.get("from")==="waiting";
