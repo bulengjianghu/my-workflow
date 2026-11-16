@@ -10,6 +10,7 @@ import { advanceAfterMerge } from "../release/acceptance.ts";
 import { checkConclusion, recordReportFindings } from "../review/service.ts";
 import { claimRelease, releaseRefOf, releaseReleaseRound, renewRelease, reportRelease } from "../release/rounds.ts";
 import { buildTaskPackage } from "./package.ts";
+import { registerSession } from "../trail/service.ts";
 import { addMilestone, claimRound, reassignMr, releaseRound, renewRound, reportRound, roundActor } from "./service.ts";
 
 /** 执行段（K1，X5）：task_claim（任务包 + 租约）/ task_renew / task_release / milestone / round_report。 */
@@ -30,7 +31,7 @@ export const taskClaim = defineTool({
   description:
     "领取任务（做 / 继续做）：返回任务包（issue 原文、来源线索、最新方案档案、检查项及缺什么、规则要求、未结论审核意见、发问与回答、依赖、上一段汇报、必须上报什么）+ 2 小时租约（同一任务同时只一个人做，每 30 分钟 task_renew）。" +
     "任务还没建但 GitLab 上有这个 issue → 直接建任务（不出立项卡）。不分阶段、不规定做法；同一会话重复领取返回同一段。版本级检查：task 填版本号。",
-  input: z.object(Base),
+  input: z.object({ ...Base, session_id: z.string().min(1).optional().describe("执行端真实会话 id（Claude Code 的 session_id），GIX 据此把 hook 上报的 token / 耗时记到这个任务；不给用 sessionId") }),
   async handler(ctx, i) {
     if (releaseRefOf(i.task)) return claimRelease(ctx, i);
     const actor = roundActor(ctx.actor, i.sessionId);
@@ -38,6 +39,9 @@ export const taskClaim = defineTool({
       const ensured = await ensureTaskForIssue(w, ctx.deps, i.task, i.project, { via: "claim" });
       const t = ensured?.task ?? (await resolveTask(w.tx, i.task, i.project));
       const r = await claimRound(w, ctx.deps, t.id);
+      // K2：会话 id → 任务（hook 上报执行记录时按它找任务）
+      const sid = i.session_id ?? (actor.kind === "agent" && actor.id !== "anonymous" ? actor.id : null);
+      if (sid) await registerSession(w, sid, t.id, r.round.id, ctx.deps.now().toISOString());
       return { ...r, taskId: t.id, created: ensured?.created ?? false };
     });
     const task = await taskById(ctx.deps.db, out.taskId);

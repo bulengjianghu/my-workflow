@@ -37,7 +37,7 @@ describe("一条已有 issue 直接成任务 → 门变绿，全程不出固定�
       issue: { iid: 104, title: "时移事件对外通知", fetched: true },
       plan: null,
       checks: [],
-      capabilities: null,
+      capabilities: [], // K2：没登记能力 = 空数组
     });
     expect(pkg.must_report.join("\n")).toContain("plan_submit");
     // issue 上写了一条评论：任务页链接 + 一行状态

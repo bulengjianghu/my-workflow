@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { createPool, defaultCoreConfig, migrate } from "@gix3/core";
+import { createPool, DEFAULT_PRICING, defaultCoreConfig, migrate } from "@gix3/core";
 import { createPorts } from "./adapters/index.ts";
 import { createApp } from "./app.ts";
 import { cliEnvOf, loadConfig } from "./config.ts";
@@ -20,6 +20,7 @@ const app = await createApp({
       renewMinutes: config.renewMinutes,
       cliEnv: cliEnvOf(config),
       reconcile: { unpushedHours: config.reconcile.unpushedHours, stuckHours: config.reconcile.stuckHours, bypassEveryHours: config.reconcile.bypassEveryHours },
+      ...(config.pricing ? { pricing: { models: { ...DEFAULT_PRICING.models, ...config.pricing.models }, remoteRunCny: config.pricing.remoteRunCny } } : {}),
     }),
     now: () => new Date(),
   },

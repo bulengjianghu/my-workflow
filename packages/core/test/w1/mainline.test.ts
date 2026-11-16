@@ -138,7 +138,7 @@ describe("执行段：领取 = 任务包 + 租约（X5）", () => {
     const task = "h5player#304";
     expect(await raw(env, "task_claim", { task }, agent("anonymous"))).toMatchObject({ ok: false, code: "need_session_id" });
     const a = await call(env, "task_claim", { task, sessionId: "A" }, agent("anonymous"));
-    expect(a.data).toMatchObject({ created: true, package: { segment: { n: 1, actor: "agent:A" }, task: { ref: task, state: "open" }, capabilities: null } });
+    expect(a.data).toMatchObject({ created: true, package: { segment: { n: 1, actor: "agent:A" }, task: { ref: task, state: "open" }, capabilities: [] } });
     expect(Date.parse(a.data.package.segment.expires_at) - Date.parse(a.data.package.segment.claimed_at)).toBe(120 * 60000);
     expect((await call(env, "task_claim", { task, sessionId: "A" }, agent("anonymous"))).data.resumed).toBe(true);
     expect(await raw(env, "task_claim", { task, sessionId: "B" }, agent("anonymous"))).toMatchObject({ ok: false, code: "round_busy" });

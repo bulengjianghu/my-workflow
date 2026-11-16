@@ -1,4 +1,5 @@
 import type { ServiceDeps } from "../../context.ts";
+import { processHeadline, trailCost, trailsOf } from "../trail/service.ts";
 import type { Queryable } from "../../db/pool.ts";
 import type { Project } from "../../domain/entities.ts";
 import { latestPlanDoc, planDocView, planHistory } from "../plan/service.ts";
@@ -262,6 +263,8 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   const first = segments[0]?.claimed_at ?? null;
   const end = mrs.find((m) => m.merged_at)?.merged_at ?? (segments.length ? (segments[segments.length - 1]!.ended_at ?? deps.now().toISOString()) : null);
   const askedInPlan = asks.some((a) => a.before_mr === true);
+  const durationMs = first && end ? Date.parse(end) - Date.parse(first) : null;
+  const cost = await trailCost(q, t.id);
   const next = await computeNext(q, t);
   const conclusion = plan?.summary ?? null;
 
@@ -291,7 +294,12 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     changes,
     release,
     process: {
-      summary: { started_at: first, ended_at: end, duration_ms: first && end ? Date.parse(end) - Date.parse(first) : null, asks: asks.length, review_rounds: review.rounds.length, segments: segments.length, cost: null },
+      summary: {
+        started_at: first, ended_at: end, duration_ms: durationMs, asks: asks.length, review_rounds: review.rounds.length, segments: segments.length,
+        cost, // K2：执行记录合计（没有执行记录为 null）
+        headline: processHeadline({ duration_ms: durationMs, cny: cost?.cny ?? null, asks: asks.length, review_rounds: review.rounds.length }),
+      },
+      sessions: await trailsOf(q, t.id), // K2：会话摘要 + 本机路径
       timeline,
       segments,
       review_rounds: review.rounds,

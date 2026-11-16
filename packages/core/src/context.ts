@@ -1,6 +1,7 @@
 import type { Actor } from "./domain/actor.ts";
 import type { Db } from "./db/pool.ts";
 import type { Ports } from "./ports/index.ts";
+import type { PricingConfig } from "./modules/trail/pricing.ts";
 
 /** 服务层需要的配置（由 server 从 ~/.gix3/config.yaml 组装；测试直接给）。 */
 export interface CoreConfig {
@@ -21,6 +22,8 @@ export interface CoreConfig {
   cliEnv?: string;
   /** 在途对账阈值（W3，G10）；不给用默认：未推送 4 小时、卡住 4 小时、绕过核对每 24 小时 */
   reconcile?: { unpushedHours?: number; stuckHours?: number; bypassEveryHours?: number };
+  /** K2 费用估算价目表（元 / 百万 token）；不给用 modules/trail/pricing.ts 的默认表 */
+  pricing?: PricingConfig;
 }
 
 export const defaultCoreConfig = (o: Partial<CoreConfig> & Pick<CoreConfig, "dataDir">): CoreConfig => ({
