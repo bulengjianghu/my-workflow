@@ -18,3 +18,19 @@ describe("界面拼接", () => {
     expect(out).toBe('a<script>window.GIX3_BOOT={"token":"t\\u003c/script>","actor":"human:me"};</script>b');
   });
 });
+
+describe("界面第 4 版", () => {
+  it("拼成一个脚本也能编译：各段没有重复声明的 const / let", async () => {
+    const { readFileSync } = await import("node:fs");
+    const path = await import("node:path");
+    const vm = await import("node:vm");
+    const { SRC_DIR } = await import("../src/build.ts");
+    const all = uiSources().map((f) => readFileSync(path.join(SRC_DIR, f), "utf8").replace(/^"use strict";/m, "")).join("\n;\n");
+    expect(() => new vm.Script(all)).not.toThrow();
+  });
+  it("不再出现第 4 版删掉的说法（V4-SPEC 第一节）", () => {
+    const html = buildUiHtml();
+    for (const w of ["八格", "档位", "方案卡", "验证卡", "归因卡", "gix-merge", "领取轮次", "方案锁定", "拦下率", "否决率"]) expect(html, w).not.toContain(w);
+    expect(html).not.toMatch(/[^A-Za-z.\-][RB]-\d+\b/);
+  });
+});

@@ -1,0 +1,171 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { describe, expect, it } from "vitest";
+import { SRC_DIR } from "../src/build.ts";
+
+/** 10-map.js 是浏览器里的普通脚本（全局函数）；这里放进 vm 沙箱跑，取出换算函数直接测 */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const M: any = (() => {
+  const ctx = vm.createContext({});
+  vm.runInContext(`${readFileSync(path.join(SRC_DIR, "10-map.js"), "utf8")}\n;globalThis.__M={lvTask,lvGate,lvCheck,lvAsk,lvPolicy,lvLead,lvRelease,lvExplainCheck,lvExplainBlock,lvExplainPath,lvRefKey,lvCost,lvTokens,lvTimeline,lvComments,lvDur};`, ctx);
+  return (ctx as { __M: unknown }).__M;
+})();
+
+const NOW = Date.parse("2026-11-16T14:20:00Z");
+const ck = (o: Record<string, unknown>) => ({ code: "C1", name: "连续两段慢就降一档", category: "unit", category_label: "单测", when: "pre_merge", source: "rule", state: "pass", reason: "1 条单测全部通过", hint: "", evidence_ids: ["e1"], reused: false, test_fingerprint: "a".repeat(64), test_changed: null, criteria: { text: "两段都慢就降", tests: ["t › x"] }, ...o });
+function view(o: Record<string, unknown> = {}) {
+  return {
+    ref: "h5player#505", project: "h5player", code: "#505", issue_iid: 505, title: "弱网时自动降清晰度", kind: "requirement", status: "open", state: "in_review",
+    page_url: "http://127.0.0.1:7331/ui/#/tasks/h5player-505",
+    issue: { iid: 505, url: "https://gitlab.x/g/h5player/-/issues/505", title: "弱网时自动降清晰度", fetched: true },
+    mr: { iid: 306, head_sha: "c".repeat(40), state: "opened", merged_at: null },
+    gate: { state: "pass", label: "可以合", head_sha: "c".repeat(40), at: "2026-11-16T12:20:00Z", missing: [], explain_check: { ok: true, size: "standard", size_label: "标准版", words: 471, limit: 600, problems: [] }, gitlab: { ok: true } },
+    conclusion: "网变慢时自动降一档清晰度。", attention: [],
+    plan: { version: 3, summary: "网变慢时自动降一档", explain_url: "http://127.0.0.1:7331/explain/h5player/505/v3", impact_paths: ["src/abr/controller.ts"] },
+    checks: { rule: [ck({})], agent: [ck({ code: "C2", name: "稳住 10 秒才升回", source: "agent", evidence_ids: [] })], rules_hit: [{ paths: ["src/abr/**"] }], none_required: false },
+    changes: { fetched: true, files: [{ path: "src/abr/controller.ts", in_scope: true }, { path: "src/abr/box.ts", in_scope: false }] },
+    release: { version: "5.2.9", status: "preparing" },
+    process: {
+      summary: { duration_ms: 7800000, asks: 1, review_rounds: 1, cost: { cny: 14.2, partial: false, tokens: { input: 200000, output: 130000, cache_read: 0, cache_write: 0 }, models: ["claude-opus"] }, headline: "2 小时 10 分 · 约 ¥14 · 问过你 1 次 · 审核 1 轮" },
+      timeline: [
+        { at: "2026-11-16T10:10:00Z", kind: "milestone", text: "看完代码", note: "在 controller", actor: "agent:s1" },
+        { at: "2026-11-16T10:20:00Z", kind: "plan", text: "方案 v1", version: 1, explain_url: "http://127.0.0.1:7331/explain/h5player/505/v1" },
+        { at: "2026-11-16T10:40:00Z", kind: "plan", text: "方案 v3", version: 3, explain_url: "http://127.0.0.1:7331/explain/h5player/505/v3" },
+        { at: "2026-11-16T10:50:00Z", kind: "ask", text: "降档要提示吗？", card: "K-2", mode: "blocking" },
+        { at: "2026-11-16T11:00:00Z", kind: "answer", text: "不用", card: "K-2", option: "不提示", by: "human:me" },
+        { at: "2026-11-16T11:50:00Z", kind: "review_round", n: 1, by: "GLM", by_kind: "model", findings: [{ id: "f1" }] },
+        { at: "2026-11-16T12:20:00Z", kind: "gate", text: "门：通过", result: "pass", head_sha: "c".repeat(40) },
+      ],
+      asks: [{ code: "K-2", status: "confirmed", options: [{ id: "a", label: "不提示" }, { id: "b", label: "提示" }], suggestion: { option: "a" } }],
+      review_rounds: [{ n: 1, by_kind: "model", by: "GLM", findings: [{ id: "f1", text: "排除偶发", conclusion: "fixed", fix_commit: "6b21aaaa" }] }],
+      segments: [{ n: 1, actor: "agent:s1" }],
+      sessions: [{ session_id: "s1", model: "claude-opus", duration_ms: 3600000, cost_cny: 14.2, transcript_path: "~/.claude/x.jsonl", summary: "做完", started_at: "2026-11-16T10:10:00Z" }],
+    },
+    archive: { leads: [], issues: [{ role: "main", issue_iid: 505 }], dependencies: [] },
+    now: { text: "门变绿，等你看", at: "2026-11-16T12:20:00Z" },
+    next: { claim_command: "继续做 #505" },
+    ...o,
+  };
+}
+const EV = [{ id: "e1", check: "C1", source: "ci", level: "independent", outcome: "pass", commit_sha: "c".repeat(40), job_ref: "ci:pipeline/8812/job/1", facts: { pipeline_id: 8812, cases: [{ ref: "t › x", status: "passed" }], reason: "1 条单测全部通过" }, fetched_at: "2026-11-16T12:10:00Z" }];
+
+describe("任务换算（task_get → 审阅页）", () => {
+  it("门绿：key / 门 / 图解 / 检查项两组 / 改动文件 / 花费都按服务端给的来", () => {
+    const t = M.lvTask(view(), { me: "me", mainProject: "h5player", evidence: EV, now: NOW });
+    expect(t.key).toBe("h5player-505");
+    expect(t.ref).toBe("#505");
+    expect(t._g).toEqual({ k: "green" });
+    expect(t.mr).toBe("!306");
+    expect(t.mrUrl).toBe("https://gitlab.x/g/h5player/-/merge_requests/306");
+    expect(t.x).toMatchObject({ size: "标准版", version: "v3", words: 471, limit: 600, audit: true, file: "h5player/505/v3", summary: "网变慢时自动降一档清晰度。" });
+    expect(t.checks.map((c: { id: string; src: string; st: string; tier: string | null }) => [c.id, c.src, c.st, c.tier])).toEqual([["C1", "rule", "ok", "ind"], ["C2", "self", "ok", null]]);
+    expect(t.checks[0].from).toBe("CI 流水线 #8812");
+    expect(t.files).toEqual([["src/abr/controller.ts", null, null, null, true], ["src/abr/box.ts", null, null, null, false]]);
+    expect(t.cost).toBe(14.2);
+    expect(t.tok).toBe("约 33 万 token");
+    expect(t.headline).toContain("约 ¥14");
+    expect(t.sessions[0]).toMatchObject({ model: "claude-opus", cost: 14.2, dur: "1 小时" });
+    expect(t.rel).toBe("5.2.9");
+  });
+  it("过程时间线：节点种类、旧版方案能点开、问答原话、审核意见下标", () => {
+    const t = M.lvTask(view(), { me: "me", now: NOW });
+    expect(t.tl.map((n: { k: string }) => n.k)).toEqual(["stage", "stage", "stage", "ask", "ans", "review", "gate"]);
+    expect(t.tl[1].old).toBe("h5player/505/v1");
+    expect(t.tl[2].old).toBeNull();
+    expect(t.tl[2].note).toBe("当前版");
+    expect(t.tl[3].opts).toBe("A 不提示（建议） / B 提示");
+    expect(t.tl[4]).toMatchObject({ title: "你答：不提示", quote: "不用" });
+    expect(t.tl[5].cm).toEqual([0]);
+    expect(t.comments[0]).toMatchObject({ t: "排除偶发", c: "改了", commit: "6b21aaa", who: "复审（换模型 · GLM）" });
+  });
+  it("K2 / K3 字段没有时给 null，不造数据", () => {
+    const v = view({ gate: { state: "pass", head_sha: "c".repeat(40), missing: [], explain_check: null } });
+    (v.process.summary as Record<string, unknown>).cost = null;
+    (v.process.summary as Record<string, unknown>).headline = undefined;
+    const t = M.lvTask(v, { me: "me", now: NOW });
+    expect(t.cost).toBeNull();
+    expect(t.tok).toBeNull();
+    expect(t.x.audit).toBeNull();
+    expect(t.x.size).toBeNull();
+  });
+  it("没交方案、没合入请求：门「还没到」，图解为空，现在取最近节点", () => {
+    const t = M.lvTask(view({ plan: null, mr: null, gate: { state: "not_yet", missing: [] }, now: null, changes: { fetched: false, files: [] } }), { me: "me", now: NOW });
+    expect(t._g.k).toBe("none");
+    expect(t.x).toBeNull();
+    expect(t.files).toBeNull();
+    expect(t.now).toBe("门：通过");
+  });
+  it("已合入 / 完成；绕过合入时标绕过", () => {
+    expect(M.lvTask(view({ status: "done", state: "done", gate: { state: "merged", missing: [] } }), { me: "me" })._g.k).toBe("merged");
+    const b = M.lvTask(view({ status: "merged", gate: { state: "merged", missing: [] }, attention: [{ kind: "gate_bypass" }] }), { me: "me" });
+    expect(b._g.k).toBe("bypass");
+    expect(b.merged).toBeTruthy();
+    expect(b.done).toBe(false);
+  });
+});
+
+describe("门的缺项换算", () => {
+  const base = (missing: unknown[], extra: Record<string, unknown> = {}) => view({ gate: { state: "fail", head_sha: "c".repeat(40), missing, explain_check: null, ...extra } });
+  it("检查项缺证据 / 未通过 / 规则 / 依赖 → 智能体在补；只缺依赖 → 等依赖", () => {
+    const t = M.lvTask(base([{ kind: "check", ref: "C1", state: "fail", reason: "1 条失败" }, { kind: "check", ref: "C2", state: "missing", reason: "没证据" }, { kind: "rule", ref: "r", reason: "规则要求 iPhone 真机" }]), { me: "me" });
+    expect(t._g.r).toBe("agent");
+    expect(t._g.m.map((m: { k: string }) => m.k)).toEqual(["fail", "miss", "rule"]);
+    expect(t._g.m[0].text).toBe("C1 单测 · 1 条失败");
+    expect(t.ruleMiss).toEqual([{ cat: "规则要求 iPhone 真机", after: "C1" }]);
+    const d = M.lvTask(base([{ kind: "dependency", ref: "#505", reason: "依赖没合入" }]), { me: "me" });
+    expect(d._g).toMatchObject({ r: "dep", why: "等依赖" });
+    expect(d._g.m[0]).toMatchObject({ text: "依赖 #505 还没合入", dep: "h5player-505" });
+  });
+  it("你自己的审核意见没结论 → 等智能体处理你的意见", () => {
+    const v = base([{ kind: "review_finding", ref: "f9", reason: "未下结论" }]);
+    v.process.review_rounds = [{ n: 1, by_kind: "human", by: "你", findings: [{ id: "f9", text: "降档时给个提示", conclusion: "open" }] }];
+    const t = M.lvTask(v, { me: "me" });
+    expect(t._g).toMatchObject({ k: "red", r: "yours", why: "等智能体处理你的意见" });
+    expect(t._g.m[0]).toMatchObject({ k: "yours", text: "「降档时给个提示」", go: "cmt-0" });
+  });
+  it("图解没过核对（K3 kind=explain）→ 图解核对缺项，原因去重", () => {
+    const t = M.lvTask(base([{ kind: "explain", ref: "图解 v1", state: "lint_failed", reason: "没过" }], { explain_check: { ok: false, size: "large", words: 802, limit: 750, problems: [{ kind: "words" }, { kind: "words" }, { kind: "term", word: "解码器", use: "把画面解出来的那部分" }] } }), { me: "me" });
+    expect(t._g.m[0].k).toBe("audit");
+    expect(t._g.m[0].text).toBe("图解没通过核对：超出字数（802 / 750） · 用了技术名词「解码器」（改用：把画面解出来的那部分） · 已退回智能体");
+    expect(t.x).toMatchObject({ audit: false, size: "大版" });
+  });
+});
+
+describe("卡、线索、发版、图解数据块", () => {
+  it("发问卡：停着等 / 先按建议做，建议不预选、带理由", () => {
+    const a = M.lvAsk({ code: "K-4", mode: "proceeding", waited_minutes: 75, ask: { question: "360p 还是 480p？", context: "背景", why_human: "体验取舍", options: [{ id: "a", label: "360p" }, { id: "b", label: "480p" }], suggestion: { option: "b", reason: "清楚" } }, explain_url: "http://h/explain/h5player/521/ask/K-4" }, "h5player-521");
+    expect(a).toMatchObject({ id: "K-4", task: "h5player-521", mode: "go", waited: 75, recIdx: 1, hasRec: true, explain: "h5player/521/ask/K-4" });
+    expect(a.opts[1]).toMatchObject({ t: "480p", oid: "b", rec: 1, after: "建议理由：清楚" });
+    expect(M.lvAsk({ code: "K-2", mode: "blocking", ask: { question: "q", options: [] } }, "x").mode).toBe("stop");
+  });
+  it("审批卡 · 归因：改前 / 改后 / 为什么 / 溯源链", () => {
+    const p = M.lvPolicy({ code: "K-5", type: "approval", title: "审批 · 归因后的规则变更 · #470", reason_text: "r", waited_minutes: 3,
+      payload: { before: null, change: { paths: ["src/player/switch/**"], run_when: "pre_merge", must_have: [{ category: "iphone" }, { category: "regression", scenario: "#470" }] }, attribution: { category_label: "漏写检查项", note: "当时只有单测", chain: [{ kind: "line", text: "a.ts:52", file: "a.ts", line: 52 }, { kind: "stop", text: "止于 !262" }] }, proposed_by: "agent:s470" } }, "me");
+    expect(p).toMatchObject({ kind: "rule", title: "归因后的规则变更 · #470", attr: "漏写检查项", why: "当时只有单测", who: "智能体（s470）" });
+    expect(p.after).toBe("src/player/switch/** → 必须有 iPhone 真机 · ↺#470 · 合入前");
+    expect(p.before).toBe("src/player/switch/** 还没有规则");
+    expect(p.chain[0]).toEqual(["根因代码", "a.ts:52", 0, "a.ts:52"]);
+  });
+  it("立项卡与线索：草稿字段、立项中的线索指向卡", () => {
+    const p = M.lvPolicy({ code: "K-1", type: "intake", title: "立项 · x", payload: { draft: { title: "首帧统计口径统一", kind: "requirement", summary: "统一", lead_codes: ["L-1"], scope: { do: ["a"], not: ["b"] } }, issue: { mode: "create" }, leads: [] } }, "me");
+    expect(p).toMatchObject({ kind: "intake", lead: "L-1", title: "首帧统计口径统一", type: "req", issueMode: "create" });
+    const l = M.lvLead({ code: "L-1", kind: "requirement", text: "原文\n第二行", source_type: "during_work", status: "pending", recorder: "human:me", created_at: "2026-11-16T10:00:00Z" }, { me: "me", project: "h5player", intakeCard: "in-K-1" });
+    expect(l).toMatchObject({ id: "L-1", src: "执行中发现", st: "intake", card: "in-K-1", q: "原文", by: "你" });
+  });
+  it("发版就绪矩阵按类别汇总", () => {
+    const r = M.lvRelease({ version: "5.2.8", status: "preparing", candidate: { label: "rc2", built_at: "2026-11-16T08:00:00Z" }, blockers: [], version_checks: [{ code: "V1", name: "发版冒烟", category: "local_smoke", state: "missing" }], waivers: [],
+      tasks: [{ code: "#488", merged: false, checks: [{ category: "unit", state: "pass" }, { category: "iphone", state: "missing" }, { category: "android", state: "fail" }, { category: "manual", state: "missing", run_when: "post_merge" }] }] }, "h5player");
+    expect(r.tasks).toEqual(["h5player-488"]);
+    expect(r.mx["h5player-488"]).toEqual(["ok", "na", "miss1", "fail1", "post", "na"]);
+    expect(r.vchk[0]).toMatchObject({ id: "V1", st: "miss", cat: "本机冒烟" });
+  });
+  it("图解数据块：大小 / 字数 / 智能体写的留意；地址换算", () => {
+    const html = `<p>x</p><script type="application/json" id="gix-explain">{"size":"大版","words":{"count":644,"limit":750},"attention":["切走超过 3 秒会黑一下"]}</script>`;
+    expect(M.lvExplainBlock(html)).toMatchObject({ size: "大版", words: 644, limit: 750, attention: ["切走超过 3 秒会黑一下"] });
+    expect(M.lvExplainBlock("<p>没有数据块</p>")).toBeNull();
+    expect(M.lvExplainPath("http://127.0.0.1:7331/explain/media-platform/104/v2")).toBe("media-platform/104/v2");
+    expect(M.lvRefKey("media-platform#104", "h5player")).toBe("media-platform-104");
+    expect(M.lvRefKey("#505", "h5player")).toBe("h5player-505");
+  });
+});

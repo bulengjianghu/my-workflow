@@ -22,7 +22,7 @@ function lvWho(a,me){if(!a)return "—";if(a==="你")return "你";const m=/^(hum
 const lvIsMe=(by,me)=>by==="你"||by===me||by==="human:"+me;
 /* 任务 key（路由用）：<项目>-<iid>；迁移前没 issue 的旧任务用原编号 */
 function lvKey(project,code){const n=String(code||"").replace(/^#/,"");return `${project}-${n}`}
-/* 依赖引用（"#505" / "h5player#505" / "R-45"）→ key */
+/* 依赖引用（"#505" / "h5player#505" / 迁移前的旧编号）→ key */
 function lvRefKey(ref,project){const m=/^(?:([\w.-]+)#|#)?(\S+)$/.exec(String(ref||""));if(!m)return null;return lvKey(m[1]||project,m[2])}
 /* GitLab 项目网页地址：从 issue 地址推（.../-/issues/<iid>） */
 function lvBase(issueUrl){const m=/^(.*?)\/-\/issues\/\d+/.exec(issueUrl||"");return m?m[1]:null}
@@ -37,7 +37,7 @@ function lvExplainCheck(x){
   if(!x||typeof x!=="object")return null;
   const passed=x.ok??x.passed;
   if(passed==null)return null;
-  const why=(Array.isArray(x.problems)?x.problems:[]).map(p=>p.kind==="words"?`超出字数（${x.words??"—"} / ${x.limit??"—"}）`:p.kind==="term"&&p.word?`用了技术名词「${p.word}」${p.use?`（改用：${p.use}）`:""}`:(p.detail||p.kind));
+  const why=[...new Set((Array.isArray(x.problems)?x.problems:[]).map(p=>p.kind==="words"?`超出字数（${x.words??"—"} / ${x.limit??"—"}）`:p.kind==="term"&&p.word?`用了技术名词「${p.word}」${p.use?`（改用：${p.use}）`:""}`:(p.detail||p.kind)))];
   return {passed:!!passed,why,size:x.size_label||LV_SIZE[x.size]||x.size||null,words:x.words??null,limit:x.limit??null};
 }
 /* 图解自带的数据块（<script id="gix-explain">）：大小、字数、智能体写的留意 */

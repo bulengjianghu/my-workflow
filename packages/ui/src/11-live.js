@@ -69,7 +69,7 @@ async function loadAll(){
         p.leads.forEach(l=>NS.leads.push(Object.assign(lvLead(l,{me:ME,project:p.project,intakeCard:intakeOf[l.code]}),{repo:p.project})));
         const rules=p.rules.map(r=>lvRule(r,p.project));NS.rules.push(...rules);
         p.scen.forEach(s=>SCENARIOS.push(Object.assign(lvScenario(s,rules),{repo:p.project})));
-        p.rels.forEach(r=>{const x=lvRelease(r,p.project);x.project=p.project;NS.rel[LV.projects.length>1?`${p.project}:${r.version}`:r.version]=x});
+        p.rels.forEach(r=>{const x=lvRelease(r,p.project);x.project=p.project;NS.rel[NS.rel[r.version]?`${p.project}:${r.version}`:r.version]=x});
       }
       NS.tasks.forEach(t=>t.deps.forEach(d=>{const o=NS.tasks.find(x=>x.key===d);if(o)o.depBy.push(t.key)}));
       NS.tasks.forEach(t=>{if(t._g.k==="green"||t._g.k==="re")REVIEW_WAIT[t.num]=lvMins(t.gateAt)});
