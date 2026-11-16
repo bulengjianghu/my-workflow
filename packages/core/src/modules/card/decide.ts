@@ -110,8 +110,15 @@ export async function decideCard(w: WriteScope, deps: ServiceDeps, card0: CardRo
         w.emit({
           action: i.decision === "confirm" ? "verify.test_change_confirmed" : "verify.test_change_revise",
           projectId: card.project_id, subjectType: "task", subjectId: task!.id,
-          payload: { task_id: task!.id, card: card.code, check_ids: card.payload.check_ids ?? [], reason: i.reason ?? null },
+          payload: { task_id: task!.id, card: card.code, check_ids: card.payload.check_ids ?? [], fingerprints: card.payload.fingerprints ?? [], reason: i.reason ?? null },
         });
+        if (i.decision === "confirm") {
+          // 人接受测试改动：已锁测试指纹改写成新指纹（G5），合入门的「冲突」随之解除
+          const fps = (card.payload.fingerprints as Array<{ checkId: string; newFingerprint: string }> | undefined) ?? [];
+          for (const f of fps)
+            await w.tx.query(`update "check" set test_fingerprint = $2, fingerprint_locked_at = now(), updated_at = now() where id = $1 and task_id = $3`, [f.checkId, f.newFingerprint, task!.id]);
+          effects.fingerprints = fps.map((f) => ({ check_id: f.checkId, test_fingerprint: f.newFingerprint }));
+        }
         if (i.decision === "confirm" || i.decision === "revise") await toStage(ret === "verify_design" ? "implement" : ret, decisionText);
         break;
       }

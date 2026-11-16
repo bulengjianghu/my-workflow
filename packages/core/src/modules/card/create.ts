@@ -76,6 +76,36 @@ export async function voidPendingCards(w: WriteScope, task: Pick<TaskRow, "id" |
   return r.rows.map((c) => c.code);
 }
 
+/** 测试指纹变化：确认「测试有改动」卡时把 check.test_fingerprint 改写成 newFingerprint */
+export interface FingerprintChange {
+  checkId: string;
+  checkCode?: string;
+  oldFingerprint?: string;
+  newFingerprint: string;
+  commit?: string;
+}
+
+/** 与 W2 evidence/hooks.ts 的 TestChangedInfo 同形（结构类型，不 import W2） */
+export interface TestChangedInfoLike {
+  projectId: string;
+  taskId: string;
+  checkId: string;
+  checkCode: string;
+  oldFingerprint: string;
+  newFingerprint: string;
+  commit: string;
+  files?: Array<{ path: string; content_sha256: string | null }>;
+}
+
+/**
+ * 给 W2 的 setW2Hooks({ onTestChanged }) 用：makeTestChangedHook(deps.config) → (w, info) => 出 / 并入「测试有改动」验证卡。
+ */
+export const makeTestChangedHook = (cfg: Pick<CoreConfig, "publicUrl">) => async (w: WriteScope, info: TestChangedInfoLike): Promise<void> => {
+  await createVerifyChangedCard(w, cfg, info.taskId, `${info.checkCode} 的测试有改动：${info.oldFingerprint.slice(0, 6)} → ${info.newFingerprint.slice(0, 6)}（提交 ${info.commit.slice(0, 8)}）`, {
+    fingerprints: [{ checkId: info.checkId, checkCode: info.checkCode, oldFingerprint: info.oldFingerprint, newFingerprint: info.newFingerprint, commit: info.commit }],
+  });
+};
+
 /**
  * 「测试有改动」验证卡（G2 / G5）：W2 发现已锁测试指纹变了时调。
  * 对象 = 当前锁定的验证设计；只重看验证图解（0 个问题）；任务回到验证设计格，确认后回原阶段。
@@ -86,11 +116,18 @@ export async function createVerifyChangedCard(
   cfg: Pick<CoreConfig, "publicUrl">,
   taskId: string,
   reason: string,
-  opts: { checkIds?: string[] } = {},
+  opts: { checkIds?: string[]; fingerprints?: FingerprintChange[] } = {},
 ): Promise<CardRow> {
   const task = await lockTask(w.tx, taskId);
   const dup = await w.tx.query("select * from card where task_id = $1 and status = 'pending' and type = 'verify' and reason = 'test_changed' limit 1", [taskId]);
-  if (dup.rows[0]) return CardRow.parse(dup.rows[0]);
+  if (dup.rows[0]) {
+    // 已有待确认的「测试有改动」卡：把这次的检查项 / 新指纹并进去（同一检查项取最新）
+    const c = CardRow.parse(dup.rows[0]);
+    const ids = [...new Set([...((c.payload.check_ids as string[] | undefined) ?? []), ...(opts.checkIds ?? []), ...(opts.fingerprints ?? []).map((f) => f.checkId)])];
+    const fps = [...((c.payload.fingerprints as FingerprintChange[] | undefined) ?? []).filter((f) => !(opts.fingerprints ?? []).some((n) => n.checkId === f.checkId)), ...(opts.fingerprints ?? [])];
+    const r = await w.tx.query("update card set payload = payload || $2::jsonb where id = $1 returning *", [c.id, JSON.stringify({ check_ids: ids, fingerprints: fps })]);
+    return CardRow.parse(r.rows[0]);
+  }
   const vd = await w.tx.query<{ id: string; version: number }>("select id, version from verify_design where task_id = $1 and status = 'locked'", [taskId]);
   const v = vd.rows[0];
   if (!v) throw new GixError("no_locked_verify", `${task.code} 还没有锁定的验证设计`, "测试有改动卡只针对已锁定的验证设计");
@@ -104,7 +141,11 @@ export async function createVerifyChangedCard(
     reasonText: reason,
     title: `${task.code} ${task.title} · 测试有改动 · 验证设计 v${v.version}`,
     explainUrl: explainUrl(cfg, task.code, "verify", v.version),
-    payload: { verify_design_id: v.id, verify_version: v.version, return_stage: task.stage, check_ids: opts.checkIds ?? [] },
+    payload: {
+      verify_design_id: v.id, verify_version: v.version, return_stage: task.stage,
+      check_ids: [...new Set([...(opts.checkIds ?? []), ...(opts.fingerprints ?? []).map((f) => f.checkId)])],
+      fingerprints: opts.fingerprints ?? [],
+    },
   });
   await setStage(w, task, "verify_design", `测试有改动：${reason}（${card.code}）`);
   return card;
