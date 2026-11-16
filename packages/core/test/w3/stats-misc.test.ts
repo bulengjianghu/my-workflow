@@ -155,12 +155,12 @@ describe("统计", () => {
     // R-201（上面那条）第一次门判不过 → 也不算首轮过门
     expect(d.first_round_pass).toMatchObject({ rate: 33.3, passed: 1, total: 3 });
     expect([...d.first_round_pass.failed_tasks].sort()).toEqual(["R-201", "R-302"]);
-    expect(d.gates.intake).toMatchObject({ decided: 1, vetoed: 0, avg_wait_hours: 2 });
-    expect(d.gates.asks).toMatchObject({ answered: 2, avg_wait_hours: 2 });
-    expect(d.gates.asked_in_plan).toMatchObject({ tasks: 3, asked: 1 });
-    expect(d.gates.pre_merge.decided).toBeGreaterThanOrEqual(4);
-    expect(d.gates.pre_merge.caught_real).toBeGreaterThanOrEqual(2); // R-302 的 fail + R-201 的审核意见
-    expect(d.verify_cost).toMatchObject({ device_runs: 5, tasks: 1, reruns: 0 });
+    // K2 X15：关口类指标删掉，换成「问人与打回」；R-201 有人的审核意见（命名不清楚）= 合入时被要改
+    expect(d.gates).toBeUndefined();
+    expect(d.ask_vs_rework).toMatchObject({ tasks: 3, asked_in_plan: { tasks: 1 }, reworked_at_merge: { tasks: 1, items: ["R-201"] }, asks: { answered: 2, avg_wait_hours: 2 } });
+    expect(d.ask_vs_rework.cross).toEqual({ asked_reworked: 0, asked_clean: 1, silent_reworked: 1, silent_clean: 1 });
+    expect(d.verify_reuse).toMatchObject({ device_runs: 5, reruns: 0, reused: 0, saved_cny: null });
+    expect(d.cost_distribution).toMatchObject({ tasks: 0, cost_cny: null });
     expect(d.merged_with_final_evidence).toMatchObject({ merged: 3, with_evidence: 1, without: [502, 503] });
     expect(d.bypass).toMatchObject({ count: 1, merged: 3, mrs: [503] });
     expect(d.escapes.total).toBe(0);

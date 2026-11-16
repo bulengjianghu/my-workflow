@@ -1,14 +1,16 @@
 #!/bin/bash
-# gix3 装机：gix3.sh install|restart|status|uninstall|logs [-f]|project <key> <gitlab_path> [--repo <本机仓库>] [--branch main]
+# gix3 装机：gix3.sh install|restart|status|uninstall|logs [-f]|project <key> <gitlab_path> [--repo <本机仓库>] [--branch main]|hooks install|uninstall
 #
 # install   建数据目录（config.yaml、token、evidence/、explain/、logs/、backup/）→ 同步运行副本 → 跑迁移 →
-#           装 launchd 服务并等 /healthz → 注册 MCP（claude mcp add）→ 同步技能到 ~/.claude/skills（旧同名技能先备份）。
+#           装 launchd 服务并等 /healthz → 注册 MCP（claude mcp add）→ 同步技能到 ~/.claude/skills（旧同名技能先备份）→
+#           把执行记录钩子写进 ~/.claude/settings.json 的 Stop / SessionEnd（先备份到 <数据目录>/backup/，幂等）。
 #           重复执行 = 升级（配置与令牌已存在时不动）。
 # restart   重启服务（不同步代码；改了代码请重新 install）
 # status    服务状态、健康检查、已登记项目、MCP 与技能概况
-# uninstall 卸服务、删 MCP 注册、删本次装的技能并从备份还原旧技能；数据目录保留
+# uninstall 卸服务、删 MCP 注册、删本次装的技能并从备份还原旧技能、撤掉执行记录钩子；数据目录保留
 # logs      看服务日志（-f 跟随）
 # project   登记 / 更新项目（GIX 里的项目 = 一个 GitLab 项目）
+# hooks     只写 / 只撤执行记录钩子（install / uninstall 已包含；单独用于补装或测试）
 #
 # 环境变量（全部可省，默认就是本机正式装法；测试时指向临时目录）：
 #   GIX3_HOME          数据目录，默认 ~/.gix3
@@ -21,6 +23,7 @@
 #   GIX3_SKIP_MCP=1    不调 claude mcp add / remove；GIX3_MCP_NAME 默认 gix3；GIX3_MCP_SCOPE 默认 user
 #   GIX3_NODE          node 22 可执行文件；默认 nvm which 22
 #   GIX3_PROJECT       install 时顺带登记项目，写法 <key>=<gitlab_path>，如 h5player=lsst/lss/frontend/h5player
+#   CLAUDE_SETTINGS    Claude Code 用户设置文件，默认 ~/.claude/settings.json；GIX3_SKIP_HOOKS=1 不碰它
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"   # gix3/
@@ -40,6 +43,7 @@ PLIST="$AGENTS_DIR/$LABEL.plist"
 DOMAIN="gui/$(id -u)"
 MARKER=".gix3-installed"            # 本脚本装的技能目录里放这个文件，卸载 / 升级时据此认
 REPLACED_OLD=(gix-signal)          # 被新技能取代、装时备份后移除的旧技能
+CLAUDE_SETTINGS_FILE="$(expand "${CLAUDE_SETTINGS:-$HOME/.claude/settings.json}")"
 
 say() { printf '%s\n' "$*"; }
 die() { printf '错误：%s\n' "$*" >&2; exit 1; }
@@ -197,6 +201,21 @@ uninstall_skills() {
   done
 }
 
+# ───── Claude Code 执行记录钩子（K2，X6）─────
+hooks_install() {
+  if [[ "${GIX3_SKIP_HOOKS:-}" == "1" ]]; then say "跳过执行记录钩子（GIX3_SKIP_HOOKS=1）"; return 0; fi
+  # 钩子跑运行副本里的脚本（launchd 同理读不了 ~/Documents）；GIX3_HOME 非默认时带上
+  local cmd="\"$NODE\" \"$APP_DIR/deploy/hooks/gix3-trail.mjs\""
+  [[ "$HOME_DIR" == "$HOME/.gix3" ]] || cmd="GIX3_HOME=\"$HOME_DIR\" $cmd"
+  "$NODE" "$ROOT/deploy/hooks/claude-settings.mjs" add "$CLAUDE_SETTINGS_FILE" "$HOME_DIR/backup" "$cmd" | sed 's/^/  /' \
+    || { say "  执行记录钩子没写进 $CLAUDE_SETTINGS_FILE（见上面的原因）；不影响其它功能"; return 0; }
+}
+hooks_uninstall() {
+  if [[ "${GIX3_SKIP_HOOKS:-}" == "1" ]]; then say "跳过执行记录钩子（GIX3_SKIP_HOOKS=1）"; return 0; fi
+  [[ -f "$CLAUDE_SETTINGS_FILE" ]] || { say "  $CLAUDE_SETTINGS_FILE 不存在，没有钩子要撤"; return 0; }
+  "$NODE" "$ROOT/deploy/hooks/claude-settings.mjs" remove "$CLAUDE_SETTINGS_FILE" "$HOME_DIR/backup" | sed 's/^/  /' || true
+}
+
 # ───── 命令 ─────
 cmd_install() {
   NODE="$(resolve_node)"
@@ -212,6 +231,7 @@ cmd_install() {
   say "服务 $LABEL 已启动：$(health_url)"
   mcp_add
   say "同步技能 …"; install_skills
+  say "执行记录钩子 …"; hooks_install
   say "安装完成。新开 Claude Code 会话后生效；自检：$HOME_DIR/bin/gix3 doctor"
   say "会话结束提醒钩子（可选）：见 $ROOT/deploy/hooks/session-end.sh 文件头"
 }
@@ -219,6 +239,7 @@ cmd_uninstall() {
   bootout; rm -f "$PLIST"; say "已卸载服务 $LABEL"
   mcp_remove
   say "还原技能 …"; uninstall_skills
+  NODE="$(resolve_node)"; say "撤执行记录钩子 …"; hooks_uninstall
   say "数据目录 $HOME_DIR 保留（令牌、证据、备份都在）；彻底删除请自己 rm -rf"
 }
 cmd_restart() {
@@ -260,5 +281,8 @@ case "${1:-}" in
   status) cmd_status ;;
   logs) shift; cmd_logs "$@" ;;
   project) shift; NODE="$(resolve_node)"; [[ -d "$APP_DIR" ]] || die "先 install"; ops project "$@" ;;
-  *) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+  hooks)
+    NODE="$(resolve_node)"
+    case "${2:-}" in install) hooks_install ;; uninstall) hooks_uninstall ;; *) die "用法：$0 hooks install|uninstall" ;; esac ;;
+  *) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac

@@ -50,7 +50,7 @@ beforeAll(async () => {
   await db.query(`insert into task_issue_pending(task_id, plan, body) values ($1,'{"mode":"create"}','x')`, [ids["R-43"]]);
 
   const r = await migrate(TEST_DATABASE_URL, schema);
-  expect(r.applied).toEqual(["0401_k1_fact_state.sql"]);
+  expect(r.applied[0]).toBe("0401_k1_fact_state.sql"); // 之后的段（K2 0501 等）一并跑
 });
 afterAll(async () => {
   await db.end();

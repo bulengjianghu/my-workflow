@@ -37,6 +37,16 @@ export const ConfigFile = z.object({
       bypassEveryHours: z.number().positive().default(24),
     })
     .default({ enabled: true, intervalMinutes: 30, unpushedHours: 4, stuckHours: 4, bypassEveryHours: 24 }),
+  /**
+   * K2 费用估算价目表（元 / 百万 token）：models 按「模型名包含匹配串」取最长的，和默认表合并（同名覆盖）；
+   * remoteRunCny = Remote 真机跑一次估多少钱（统计「验证复用省下的花费」用）
+   */
+  pricing: z
+    .object({
+      models: z.record(z.string(), z.object({ input: z.number().nonnegative(), output: z.number().nonnegative(), cacheRead: z.number().nonnegative(), cacheWrite: z.number().nonnegative() })).default({}),
+      remoteRunCny: z.number().nonnegative().nullable().default(null),
+    })
+    .optional(),
   logLevel: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
 });
 export type ConfigFile = z.infer<typeof ConfigFile>;
