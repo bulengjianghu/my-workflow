@@ -35,4 +35,21 @@ describe("gix3 decide / cards", () => {
     expect(await run(["cards"], { client: fake({ ok: true, data: { cards: [] } }), out: (l) => lines.push(l) })).toBe(0);
     expect(lines).toEqual(["没有要你决定的卡"]);
   });
+
+  it("glossary：list / add（带改用）/ rm / reset 调对工具（K3）", async () => {
+    const client = fake({ ok: true, data: { project: "media-platform", is_default: false, entries: [{ word: "起播", use: "开始播放" }] } });
+    const lines: string[] = [];
+    expect(await run(["glossary", "media-platform"], { client, out: (l) => lines.push(l) })).toBe(0);
+    expect(await run(["glossary", "media-platform", "add", "起播", "开始", "播放"], { client, out: (l) => lines.push(l) })).toBe(0);
+    expect(await run(["glossary", "media-platform", "rm", "关口"], { client, out: (l) => lines.push(l) })).toBe(0);
+    expect(await run(["glossary", "media-platform", "reset"], { client, out: (l) => lines.push(l) })).toBe(0);
+    expect(client.calls).toEqual([
+      ["glossary_get", { project: "media-platform" }],
+      ["glossary_set", { project: "media-platform", add: [{ word: "起播", use: "开始 播放" }] }],
+      ["glossary_set", { project: "media-platform", remove: ["关口"] }],
+      ["glossary_set", { project: "media-platform", reset: true }],
+    ]);
+    expect(lines).toContain("起播\t改用：开始播放");
+    expect(await run(["glossary"], { client, out: (l) => lines.push(l) })).toBe(1);
+  });
 });

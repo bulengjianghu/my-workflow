@@ -1,0 +1,61 @@
+# GIX 合入门接入 GitLab CI（过渡方案）
+
+GIX 服务端暂不部署（11-16 拍板 4），CI runner 连不到跑在开发机上的 GIX。过渡做法：
+
+1. 智能体对合入请求跑 `gate_check`（之后取证、交新方案时 GIX 会自动重判）。
+2. GIX 判完给合入请求的**头提交**写提交状态 `gix/gate`：`success`（门绿）/ `failed`（还不能合，描述里写缺几项）/ `pending`（判定中）；链接指向合入审阅页。同时在合入请求上写一条 GIX 备注（结果 + 缺项清单 + 审阅页链接），之后每次重判都改这一条。
+3. 项目 CI 里的 `gix-gate` job 读这个提交状态，`success` 才通过。
+4. 人看审阅页，在 GitLab 点合入。智能体不合入。
+
+放行权在人，强制在 GitLab，判定在 GIX。
+
+## 文件
+
+| 文件 | 拷到项目里的位置 | 作用 |
+|---|---|---|
+| `gix-gate.gitlab-ci.yml` | `.gitlab/gix-gate.yml` | 一个 job `gix-gate`，只在合入请求流水线里跑（`stage: check`，镜像 `node:22-bookworm`） |
+| `gix-gate.mjs` | `.gitlab/gix-gate.mjs` | 查头提交上最新一条 `gix/gate`：success 退出 0；failed / canceled 退出 1；pending / 还没有就每 20 秒查一次，600 秒还没结果退出 1。只用 Node 内置 `fetch`，不装依赖 |
+
+项目 `.gitlab-ci.yml` 加：
+
+```yaml
+include:
+  - local: .gitlab/gix-gate.yml
+```
+
+并确认 `stages` 里有 `check`（没有就把 yml 里的 `stage` 改成项目已有的阶段）。合并结果流水线里脚本查的是 `CI_MERGE_REQUEST_SOURCE_BRANCH_SHA`（合入请求源分支的头提交，GIX 判的就是它），不是 GitLab 临时生成的合并提交。
+
+## 令牌：用项目变量里的只读令牌（不用 CI_JOB_TOKEN）
+
+`CI_JOB_TOKEN` 只能调 GitLab 允许的少数接口，**读提交状态（`GET /projects/:id/repository/commits/:sha/statuses`）不在其中**，所以用一个只读令牌：
+
+- 建：项目访问令牌（设置 → 访问令牌；需要 Maintainer）或某人的个人访问令牌，**范围只勾 `read_api`**，角色 **Reporter** 就够（要能读这个项目的提交状态）。设个过期时间。
+- 放：项目 设置 → CI/CD → 变量，键 `GIX_GATE_TOKEN`，勾 **Masked**，**不要勾 Protected**（合入请求流水线跑在没受保护的源分支上，受保护变量拿不到）。加变量需要 Maintainer。
+- 风险：没受保护的变量能被有推送权限的人在自己的流水线里读到，所以只给 `read_api`，不要用能写的令牌。
+
+可选变量：`GIX_GATE_STATUS_NAME`（默认 `gix/gate`）、`GIX_GATE_TIMEOUT_SECONDS`（默认 600）、`GIX_GATE_POLL_SECONDS`（默认 20），在 yml 的 `variables` 里改。
+
+## GIX 一侧要什么权限
+
+GIX 用开发机上的 GitLab 令牌（`glab` 登录的那个，或 `~/.gix3/config.yaml` 的 `gitlab.token`）写：
+
+- 提交状态：`POST /projects/:id/statuses/:sha`——**Developer** 就能写（media-platform 里用户是 Developer，够用）。
+- 合入请求备注：`POST/PUT /projects/:id/merge_requests/:iid/notes`——Developer 够用。
+
+写失败（外网 403、令牌过期）不改判定：`gate_check` 返回和 `task_get` 的 `gate.gitlab` 里带错误，事件 `gate.gitlab_failed`；网络好了再跑一次 `gate_check` 就会补写。审阅页链接前缀默认是服务地址 `http://127.0.0.1:7331`，可在 `~/.gix3/config.yaml` 写 `reviewBaseUrl` 改。
+
+## 需要 Maintainer 做的事
+
+以 media-platform 为例（`release/*` 受保护、合入只能 Maintainer，用户是 Developer）：
+
+1. **合入 CI 改动**：把上面两个文件 + `.gitlab-ci.yml` 的 `include` 作为一个合入请求提上去，请 Maintainer 合入（Developer 改不了受保护分支）。
+2. **加 `GIX_GATE_TOKEN` 变量**（以及建项目访问令牌，如果不用个人令牌）。
+3. **（可选）打开「流水线必须成功」**（设置 → 合并请求 → 合并检查 → Pipelines must succeed）。不开的话 `gix-gate` 失败只是红灯，Maintainer 仍能点合入；开了会影响全仓库所有合入请求（包括不走 GIX 的），要和项目负责人商量。
+
+不改 CI 也能先用：GIX 照样写提交状态和备注，提交状态会出现在合入请求的流水线 / 提交页上（`failed` 也会让那条流水线显示失败），只是没有 job 强制。
+
+## 常见情况
+
+- **门后来变绿了，job 还是红的**：job 只在流水线开始时等最多 600 秒。GIX 重判变绿后，在流水线里点 `gix-gate` 的「重试」即可（或推新提交，GIX 会对新头提交重判）。
+- **推了新提交**：新头提交上还没有 `gix/gate`，job 会等；让智能体重跑 `gate_check`。
+- **人绕过门合入了**：GIX 每天的绕过核对会发现「已合入的合入请求没有对应头提交的通过记录」，出绕过卡给人处理。

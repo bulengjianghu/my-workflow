@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createTestEnv, type TestEnv } from "../../src/testing/index.ts";
+import { createTestEnv, minimalExplainHtml, type TestEnv } from "../../src/testing/index.ts";
 import { agent, call, HUMAN, intakeBase, raw, rule, seedIssue, seedProject } from "../w1/helpers.ts";
 import { sha } from "../w2/seed.ts";
 
@@ -51,9 +51,9 @@ describe("一条已有 issue 直接成任务 → 门变绿，全程不出固定�
     tick();
     const p = await call(env, "plan_submit", {
       task: "media-platform#104", body: "在时移控制器切换点发事件", impact_paths: ["src/timeshift/**"],
-      rejected: [{ option: "轮询状态", why: "延迟高" }], explain_html: "<html><body><h1>图解</h1><p>进入和退出时移时对外发事件。其余不变。</p></body></html>",
+      rejected: [{ option: "轮询状态", why: "延迟高" }], explain_html: minimalExplainHtml({ summary: "进入和退出时移时对外发事件。其余不变。", checks: ["C1"] }),
     }, A);
-    expect(p.data).toMatchObject({ version: 1, summary: "图解 进入和退出时移时对外发事件。", rule_added: ["C1"] });
+    expect(p.data).toMatchObject({ version: 1, summary: "进入和退出时移时对外发事件。", rule_added: ["C1"], explain_lint: { ok: true, size: "one_screen" } });
     const u = await call(env, "checks_upsert", { task: "media-platform#104", checks: [{ name: "人工看事件日志", category: "manual", criteria: { text: "进出时移各一条" } }] }, A);
     expect(u.data.checks.map((x: { code: string; source: string }) => `${x.code}:${x.source}`)).toEqual(["C1:rule", "C2:agent"]);
     tick();
@@ -85,8 +85,8 @@ describe("一条已有 issue 直接成任务 → 门变绿，全程不出固定�
     const v = (await call(env, "task_get", { task: "media-platform#104" }, HUMAN)).data;
     expect(v).toMatchObject({
       ref: "media-platform#104", state: "in_review", state_label: "审阅中",
-      gate: { state: "pass", label: "可以合", mr_iid: 307, head_sha: head, checks: { passed: 2, total: 2 }, explain_check: null },
-      conclusion: "图解 进入和退出时移时对外发事件。",
+      gate: { state: "pass", label: "可以合", mr_iid: 307, head_sha: head, checks: { passed: 2, total: 2 }, explain_check: { ok: true, size: "one_screen", source: "gate", plan_version: 1 }, gitlab: { ok: true, status: { state: "success" } } },
+      conclusion: "进入和退出时移时对外发事件。",
       plan: { version: 1, impact_paths: ["src/timeshift/**"], rejected: [{ option: "轮询状态", why: "延迟高" }] },
       changes: { fetched: true, files: [{ path: "src/timeshift/controller.ts", in_scope: true }] },
       attention: [],

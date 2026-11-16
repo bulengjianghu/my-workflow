@@ -95,7 +95,11 @@ describe("场景一后半：B-17 从推测试到合入门通过", () => {
     expect(g.data.missing).toEqual([expect.objectContaining({ kind: "check", ref: "C2", state: "missing", hint: expect.stringContaining("verify_register") })]);
     // 门判时自动取了头提交的 CI：C1 已过
     expect(g.data.checks.find((c: { code: string }) => c.code === "C1")).toMatchObject({ state: "pass", subject_ref: HEAD_FIX });
-    expect(env.deps.ports.gitlab.notesOf(GL_PATH, 307)).toEqual([]);
+    // K3（X8）：不过也写——头提交提交状态 gix/gate=failed + MR 上一条 GIX 备注（缺项清单 + 审阅页链接）
+    const notes = env.deps.ports.gitlab.notesOf(GL_PATH, 307);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]!.body).toContain("还不能合");
+    expect(env.deps.ports.gitlab.statusesOf(GL_PATH, HEAD_FIX)).toEqual([expect.objectContaining({ name: "gix/gate", state: "failed" })]);
   });
 
   it("⑰⑱ Remote 封存 5 次运行；智能体汇报 MR + 作业号（不转述结果）", async () => {
@@ -117,9 +121,13 @@ describe("场景一后半：B-17 从推测试到合入门通过", () => {
       ["C1", "pass", 1],
       ["C2", "pass", 1],
     ]);
-    expect(g.next).toMatchObject({ waiting_on: "agent", command: `glab mr merge 307 --sha ${HEAD_FIX}` });
+    // K3：智能体不合入，等人在 GitLab 点；同一条 GIX 备注改成通过，提交状态 success
+    expect(g.next).toMatchObject({ waiting_on: "human" });
+    expect(g.next.command).toBeUndefined();
     const notes = env.deps.ports.gitlab.notesOf(GL_PATH, 307);
-    expect(notes.map((n) => n.body)).toEqual([`GIX 通过 · 版本 ${FP.slice(0, 8)}`]);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]!.body).toContain(`GIX 通过 · 版本 ${FP.slice(0, 8)}`);
+    expect(env.deps.ports.gitlab.statusesOf(GL_PATH, HEAD_FIX)).toEqual([expect.objectContaining({ name: "gix/gate", state: "success" })]);
     const d = await env.db.query(`select result, head_sha, package_fingerprint, mr_note_id from gate_decision where mr_iid = 307 and result = 'pass'`);
     expect(d.rows[0]).toEqual({ result: "pass", head_sha: HEAD_FIX, package_fingerprint: FP, mr_note_id: String(notes[0]!.id) });
     // F1-6：门判通过只记 gate_decision，不改任务事实；MR 真合入后由对账记（见下一条）

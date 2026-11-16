@@ -20,6 +20,7 @@ let gl: Server;
 let glBase = "";
 const hits: string[] = [];
 const notes: Array<{ id: number; body: string }> = [];
+const statusBodies: Array<Record<string, string>> = [];
 
 beforeAll(async () => {
   gl = createServer((req, res) => {
@@ -62,6 +63,32 @@ beforeAll(async () => {
       });
       return;
     }
+    // K3：提交状态、MR 备注修改、改动行数
+    if (p === `/statuses/${sha("2")}` && req.method === "POST") {
+      let b = "";
+      req.on("data", (c) => (b += c));
+      req.on("end", () => {
+        const body = JSON.parse(b);
+        statusBodies.push(body);
+        if (body.state === "success" && statusBodies.filter((x) => x.state === "success").length > 1) return json(400, { message: "Cannot transition status via :run from :success" });
+        json(201, { id: 1, ...body });
+      });
+      return;
+    }
+    if (p === `/statuses/${sha("9")}` && req.method === "POST") return json(403, { message: "403 Forbidden" });
+    if (p === "/merge_requests/307/notes/700" && req.method === "PUT") {
+      let b = "";
+      req.on("data", (c) => (b += c));
+      req.on("end", () => json(200, { id: 700, body: JSON.parse(b).body }));
+      return;
+    }
+    if (p === "/merge_requests/307/notes/799" && req.method === "PUT") return json(404, { message: "404 Not found" });
+    if (p === "/merge_requests/309/diffs")
+      return json(200, [
+        { old_path: "a.ts", new_path: "a.ts", diff: "@@ -1,2 +1,3 @@\n-old\n+new\n+more\n ctx" },
+        { old_path: "b.ts", new_path: "b.ts", diff: "--- a\n+++ b\n+x" },
+      ]);
+    if (p === "/merge_requests/310/diffs") return json(200, [{ old_path: "big.bin", new_path: "big.bin", diff: "", too_large: true }]);
     if (p === "/merge_requests/307/diffs") {
       const page = u.searchParams.get("page") ?? "1";
       if (page === "1") return json(200, [{ old_path: "src/fhls/foreground.ts", new_path: "src/fhls/foreground.ts" }], { "x-next-page": "2" });
@@ -138,6 +165,21 @@ describe("GitLabHttp（假 GitLab；未实测 live）", () => {
     expect(await c.updateIssueNote(GL_PATH, 104, 900, "状态：门通过")).toEqual({ id: 900, body: "状态：门通过" });
     expect(await c.updateIssueNote(GL_PATH, 104, 901, "x")).toBeNull();
     expect(hits).toEqual(expect.arrayContaining([`PUT /api/v4/projects/${PID}/issues/104/notes/900`]));
+  });
+
+  it("K3 提交状态写入（同状态重写的 400 按成功）、403 抛 PortError；MR 备注改写 / 不在了返回 null；改动行数", async () => {
+    const c = client();
+    await c.setCommitStatus(GL_PATH, sha("2"), { name: "gix/gate", state: "pending", description: "判定中", target_url: "http://127.0.0.1:7331/ui/#/tasks/h5player-104" });
+    await c.setCommitStatus(GL_PATH, sha("2"), { name: "gix/gate", state: "success", description: "x".repeat(300) });
+    await c.setCommitStatus(GL_PATH, sha("2"), { name: "gix/gate", state: "success", description: "再写一次" });
+    expect(statusBodies[0]).toEqual({ state: "pending", name: "gix/gate", description: "判定中", target_url: "http://127.0.0.1:7331/ui/#/tasks/h5player-104" });
+    expect(statusBodies[1]!.description).toHaveLength(255);
+    await expect(c.setCommitStatus(GL_PATH, sha("9"), { name: "gix/gate", state: "failed", description: "x" })).rejects.toBeInstanceOf(PortError);
+    expect(await c.updateMrNote(GL_PATH, 307, 700, "**GIX 合入门**：通过")).toEqual({ id: 700, body: "**GIX 合入门**：通过" });
+    expect(await c.updateMrNote(GL_PATH, 307, 799, "x")).toBeNull();
+    expect(await c.getMrDiffStat(GL_PATH, 309)).toEqual({ files: 2, lines: 4 });
+    expect(await c.getMrDiffStat(GL_PATH, 310)).toEqual({ files: 1, lines: null });
+    expect(await c.getMrDiffStat(GL_PATH, 999)).toBeNull();
   });
 
   it("已合入 MR 分页拉全并按 merged_at 过滤；备注写入与读回", async () => {

@@ -30,3 +30,4 @@ export async function createTestEnv(name: string): Promise<TestEnv> {
   installHooks(deps.config);
   return { ...t, deps, clock, ctx: (actor = { kind: "agent", id: "test-session" } as Actor) => ({ deps, actor, requestId: null }) };
 }
+export { minimalExplainHtml, seedPlanWithExplain } from "./explain.ts";

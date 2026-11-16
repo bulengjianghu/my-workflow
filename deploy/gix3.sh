@@ -42,7 +42,7 @@ APP_DIR="$HOME_DIR/app"
 PLIST="$AGENTS_DIR/$LABEL.plist"
 DOMAIN="gui/$(id -u)"
 MARKER=".gix3-installed"            # 本脚本装的技能目录里放这个文件，卸载 / 升级时据此认
-REPLACED_OLD=(gix-signal)          # 被新技能取代、装时备份后移除的旧技能
+REPLACED_OLD=(gix-signal gix-merge)  # 被取代 / 删掉、装时备份后移除的旧技能（gix-merge：K3 合入回到人手上）
 CLAUDE_SETTINGS_FILE="$(expand "${CLAUDE_SETTINGS:-$HOME/.claude/settings.json}")"
 
 say() { printf '%s\n' "$*"; }
@@ -180,7 +180,7 @@ install_skills() {
   done
   for name in "${REPLACED_OLD[@]}"; do
     [[ -d "$SKILLS_DST/$name" ]] || continue
-    backup_one "$name"; rm -rf "${SKILLS_DST:?}/$name"; say "  已移除旧技能 $name（被 gix-lead 取代）"
+    backup_one "$name"; rm -rf "${SKILLS_DST:?}/$name"; say "  已移除旧技能 $name"
   done
   say "技能已同步到 $SKILLS_DST"
 }

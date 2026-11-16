@@ -142,6 +142,26 @@ async function gateOf(q: Queryable, t: TaskRow, head: string | null, mr: { mr_ii
   return { state, label: GATE_LABEL[state]!, mr_iid: mr.mr_iid, head_sha: head, judged_head_sha: d.head_sha as string, at: d.created_at as string, missing: d.missing as unknown[] };
 }
 
+/**
+ * K3：门里的图解核对 + 回写 GitLab 的结果。
+ * explain_check：门判过且判的是最新一版方案 → 门判时按实际改动重核的结果（source=gate）；否则最新一版 plan_submit 时的核对（source=plan_submit）；没交图解为 null。
+ * gitlab：最近一次门判写 GitLab 的结果（提交状态 gix/gate、MR 备注、写失败的错误）。
+ */
+async function gateExtrasOf(q: Queryable, t: TaskRow, plan: Awaited<ReturnType<typeof latestPlanDoc>>, gate: { mr_iid: number | null }) {
+  const d = gate.mr_iid
+    ? (await q.query("select explain_check, gitlab_sync, created_at from gate_decision where task_id = $1 and mr_iid = $2 order by created_at desc limit 1", [t.id, gate.mr_iid])).rows[0]
+    : null;
+  const pick = (x: Record<string, unknown>, source: string, at: string) => ({ ok: x.ok, size: x.size, size_label: x.size_label, words: x.words, limit: x.limit, problems: x.problems, changes: x.changes ?? null, plan_version: x.plan_version ?? plan?.version ?? null, source, at });
+  let explain_check: Record<string, unknown> | null = null;
+  if (d?.explain_check && plan && d.explain_check.plan_version === plan.version) explain_check = pick(d.explain_check, "gate", d.created_at);
+  else if (plan?.explain_lint) explain_check = pick({ ...plan.explain_lint, plan_version: plan.version }, "plan_submit", plan.created_at);
+  const sync = d?.gitlab_sync ?? null;
+  const gitlab = sync
+    ? { at: sync.at, status: sync.status, note: sync.note, pending: sync.pending ?? null, ok: !!sync.status?.ok && !!sync.note?.ok && (sync.pending ? !!sync.pending.ok : true) }
+    : null;
+  return { explain_check, gitlab };
+}
+
 /* ───────── 列表一行 ───────── */
 
 export async function taskRow(q: Queryable, deps: ServiceDeps, t: TaskRow) {
@@ -258,7 +278,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     gate: {
       ...gate,
       checks: { passed: groups.pre_merge_summary.passed, total: groups.pre_merge_summary.total, state: groups.pre_merge_summary.state, not_passed: groups.pre_merge_summary.not_passed },
-      explain_check: null as null | Record<string, unknown>, // K3 图解核对接上后填
+      ...(await gateExtrasOf(q, t, plan, gate)),
     },
     conclusion,
     attention,

@@ -1,0 +1,27 @@
+# GIX 合入门（K3，X8 过渡方案：GIX 服务端暂不部署，CI runner 连不到 GIX）
+# GIX 判完给合入请求的头提交写提交状态 `gix/gate`（success / failed / pending）；这个 job 读它，success 才通过。
+#
+# 接入（见 deploy/ci/README.md）：
+#   1. 把本文件拷到项目 .gitlab/gix-gate.yml，把 gix-gate.mjs 拷到 .gitlab/gix-gate.mjs
+#   2. 项目 .gitlab-ci.yml 里 include: - local: .gitlab/gix-gate.yml，并确认 stages 里有下面 job 用的 stage（默认 check）
+#   3. 项目 设置 → CI/CD → 变量 加 GIX_GATE_TOKEN（只读令牌 read_api，Masked，不要勾 Protected）
+#   4. （可选，Maintainer）设置 → 合并请求 → 勾「流水线必须成功」，门红时就合不进去
+#
+# job 名故意不叫 gix/gate：GitLab 里外部提交状态与 job 同名会冲突。
+
+gix-gate:
+  stage: check
+  image: node:22-bookworm
+  # 只在合入请求流水线里跑；不需要代码以外的任何东西
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  needs: []
+  interruptible: true
+  variables:
+    GIT_DEPTH: "1"
+    GIX_GATE_STATUS_NAME: "gix/gate"
+    # 判定中最多等多久（秒）；GIX 判得晚于这个时间，门绿后点这个 job 的「重试」
+    GIX_GATE_TIMEOUT_SECONDS: "600"
+    GIX_GATE_POLL_SECONDS: "20"
+  script:
+    - node .gitlab/gix-gate.mjs

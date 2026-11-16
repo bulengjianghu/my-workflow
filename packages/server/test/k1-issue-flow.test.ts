@@ -2,6 +2,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { HUMAN, TOKEN, startW3, type W3App } from "./w3-helpers.ts";
+import { minimalExplainHtml } from "@gix3/core/testing";
 
 /**
  * K1 端到端（HTTP + MCP + CLI）：MCP 工具表换成新表；「做 h5player#104」经 MCP 领取 → 自动建任务 → 发问 → 人在 CLI 回答 →
@@ -55,7 +56,7 @@ describe("K1 工具表与一条 issue 的全流程", () => {
       const got = await call(client, "card_get", { card: ask.data.card });
       expect(got.data.decided).toMatchObject({ answer_label: "timeshift:enter", quote: "用 timeshift:enter", via: "cli" });
 
-      const p = await call(client, "plan_submit", { task: "h5player#104", body: "在切换点发事件", impact_paths: ["src/timeshift/**"], asks: [ask.data.card], explain_html: "<p>进出时移时发事件。</p>" });
+      const p = await call(client, "plan_submit", { task: "h5player#104", body: "在切换点发事件", impact_paths: ["src/timeshift/**"], asks: [ask.data.card], explain_html: minimalExplainHtml({ summary: "进出时移时发事件。" }) });
       expect(p.data.explain_url).toBe(`${t.base}/explain/h5player/104/v1`);
       const html = await fetch(p.data.explain_url).then((r) => r.text());
       expect(html).toContain("进出时移时发事件");
