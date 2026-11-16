@@ -101,6 +101,7 @@ export const taskSetStatus = defineTool({
   description: "人改任务事实：dropped 不做 / shelved 先放着 / open 改回进行中（必填理由）。合入、完成由 GIX 按合入请求与验收证据自动记，不在这里改。只许人调。",
   input: z.object({ project: Proj, task: TaskArg, status: z.enum(["dropped", "shelved", "open"]), reason: z.string().min(1) }),
   actors: ["human"],
+  expose: { mcp: false },
   http: { method: "POST", path: "/api/tasks/status" },
   async handler(ctx, i) {
     const t0 = await resolveTask(ctx.deps.db, i.task, i.project);

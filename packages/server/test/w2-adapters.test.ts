@@ -35,6 +35,21 @@ beforeAll(async () => {
       res.writeHead(403, { "content-type": "text/html" });
       return res.end("<html><title>Attention Required! | Cloudflare</title></html>");
     }
+    // K1：issue 读取、评论写入 / 修改
+    if (p === "/issues/104" && req.method === "GET") return json(200, { iid: 104, title: "时移事件", description: "原文", state: "opened", labels: ["feature"], web_url: "w104", milestone: null, assignees: [{ username: "dev-a" }] });
+    if (p === "/issues/104/notes" && req.method === "POST") {
+      let b = "";
+      req.on("data", (c) => (b += c));
+      req.on("end", () => json(201, { id: 900, body: JSON.parse(b).body }));
+      return;
+    }
+    if (p === "/issues/104/notes/900" && req.method === "PUT") {
+      let b = "";
+      req.on("data", (c) => (b += c));
+      req.on("end", () => json(200, { id: 900, body: JSON.parse(b).body }));
+      return;
+    }
+    if (p === "/issues/104/notes/901" && req.method === "PUT") return json(404, { message: "404 Not found" });
     if (p === "/merge_requests/307") return json(200, { iid: 307, title: "fix", description: "", state: "opened", source_branch: "fix/b17", target_branch: "release/5.2.8", sha: sha("2"), merge_commit_sha: null, merged_at: null, web_url: "w" });
     if (p === "/merge_requests/999") return json(404, { message: "404 Not found" });
     if (p === "/merge_requests/307/notes" && req.method === "POST") {
@@ -114,6 +129,15 @@ describe("GitLabHttp（假 GitLab；未实测 live）", () => {
     expect(await c.getMrChanges(GL_PATH, 307)).toEqual(["src/fhls/foreground.ts", "src/new.ts", "src/old.ts"]);
     expect(await c.getMrChanges(GL_PATH, 308)).toEqual(["a.ts"]);
     expect(await c.getMrChanges(GL_PATH, 999)).toBeNull();
+  });
+
+  it("K1 issue：读原文 / 标签 / 指派人；评论写入、修改，评论不在了返回 null", async () => {
+    const c = client();
+    expect(await c.getIssue(GL_PATH, 104)).toMatchObject({ iid: 104, title: "时移事件", description: "原文", labels: ["feature"], assignees: ["dev-a"] });
+    expect(await c.addIssueNote(GL_PATH, 104, "GIX 任务页")).toEqual({ id: 900, body: "GIX 任务页" });
+    expect(await c.updateIssueNote(GL_PATH, 104, 900, "状态：门通过")).toEqual({ id: 900, body: "状态：门通过" });
+    expect(await c.updateIssueNote(GL_PATH, 104, 901, "x")).toBeNull();
+    expect(hits).toEqual(expect.arrayContaining([`PUT /api/v4/projects/${PID}/issues/104/notes/900`]));
   });
 
   it("已合入 MR 分页拉全并按 merged_at 过滤；备注写入与读回", async () => {
