@@ -30,6 +30,15 @@ export type CheckInput = z.infer<typeof CheckInput>;
 const SEALED_BY_DEFAULT = new Set(["iphone", "android", "local_smoke", "regression"]);
 export const defaultLevel = (category: string) => (SEALED_BY_DEFAULT.has(category) ? "sealed" : "independent");
 
+/** 分配检查项编号：跳过已占用的（迁移来 / 直插的检查项没走计数器） */
+async function nextCheckCode(w: WriteScope, task: Pick<TaskRow, "id" | "project_id">): Promise<string> {
+  for (;;) {
+    const { code } = await allocNo(w.tx, task.project_id, "C", task.id);
+    const used = await w.tx.query(`select 1 from "check" where task_id = $1 and code = $2 limit 1`, [task.id, code]);
+    if (!used.rows[0]) return code;
+  }
+}
+
 interface ActiveCheck {
   id: string;
   code: string;
@@ -67,7 +76,7 @@ export async function ensureRuleChecks(w: WriteScope, task: Pick<TaskRow, "id" |
   for (const m of missing) {
     const rule = hits.find((h) => h.rule.id === m.rule_id)!.rule;
     const label = m.scenario ? `回归场景 ↺${m.scenario}` : CATEGORY_LABEL[m.category];
-    const { code } = await allocNo(w.tx, task.project_id, "C", task.id);
+    const code = await nextCheckCode(w, task);
     await w.tx.query(
       `insert into "check"(task_id, code, name, category, scenario_id, run_when, required_level, criteria, from_rule_id, source)
        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,'rule')`,
@@ -127,7 +136,7 @@ export async function upsertChecks(w: WriteScope, task: TaskRow, list: CheckInpu
         hits.filter((h) => !h.rule.must_have.every((m) => [...cur.values()].some((x) => x.category === m.category && (!m.scenario || x.scenario_ref === normScenario(m.scenario))))),
         { category: c.category, scenario_ref: scenarioRef },
       );
-      const { code } = await allocNo(w.tx, task.project_id, "C", task.id);
+      const code = await nextCheckCode(w, task);
       const r = await w.tx.query(
         `insert into "check"(task_id, code, name, category, scenario_id, run_when, required_level, criteria, needs_red_first, test_draft, from_rule_id, source)
          values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning id`,

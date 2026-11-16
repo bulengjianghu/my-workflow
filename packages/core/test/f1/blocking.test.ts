@@ -3,12 +3,13 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestEnv, type TestEnv } from "../../src/testing/index.ts";
 import { reconcileAll } from "../../src/modules/reconcile/service.ts";
-import { agent, call, HUMAN, intakeBase, raw, rule, seedProject } from "../w1/helpers.ts";
+import { agent, call, HUMAN, raw, seedProject } from "../w1/helpers.ts";
 import { GL_PATH, L3_BUILD_HASH, L3_FILE, REMOTE_DIR, REMOTE_REG, TEST_FILE, hex64, junit, putRemoteRunsAs, seedCi, seedTask, sha } from "../w2/seed.ts";
 
 /**
  * GIX3 独立审核阻塞项 1–10 的回归测试（F1）。审核探测 P1–P5 改写在对应条目里。
- * 夹具：W2 的 seedTask（SQL 直插任务 / 检查项 / 已锁验证设计）+ W1 的工具流。
+ * K1：第 1 条改成「门不看阶段 / 卡 / 档位」，第 7 条改成「测试改动只提示不阻断」，阶段推进改成事实（merged / done）。
+ * 夹具：W2 的 seedTask（SQL 直插任务 / 检查项）+ 工具流。
  */
 
 let env: TestEnv;
@@ -28,45 +29,24 @@ const putRemoteRuns = () => {
 };
 const gl = () => env.deps.ports.gitlab;
 const kinds = (g: { data: { missing: Array<{ kind: string; ref: string }> } }) => g.data.missing.map((m) => `${m.kind}:${m.ref}`);
-const stageOf = async (code: string) => (await env.db.query("select stage from task where code = $1", [code])).rows[0].stage as string;
+const statusOf = async (code: string) => (await env.db.query("select status from task where code = $1", [code])).rows[0].status as string;
 const manualCheck = (code: string, run_when = "pre_merge") => ({ code, category: "manual", criteria: { text: `看一眼 ${code}` }, run_when });
 
-describe("1 合入门看阶段、待确认卡、已锁验证设计、零检查项", () => {
-  it("P3 任务还在方案格 → 不过（stage）", async () => {
-    await seedTask(env, { task: "R-301", mrIid: 601, checks: [], stage: "plan" });
-    gl().seedMr(GL_PATH, { iid: 601, sha: sha("1") });
-    const g = await call(env, "gate_check", { project: "h5player", mr_iid: 601 });
-    expect(g.data.result).toBe("fail");
-    expect(kinds(g)).toContain("stage:R-301");
-  });
-
-  it("有待确认的方案与验证卡 → 不过，说明等哪张卡", async () => {
-    const s = await seedTask(env, { task: "R-302", mrIid: 602, checks: [manualCheck("C1")] });
-    await env.db.query(`insert into card(project_id, task_id, no, code, type, subject_type, title, created_by) values ($1,$2,9302,'K-9302','plan_verify','plan_and_verify','x','agent:x')`, [s.projectId, s.taskId]);
-    gl().seedMr(GL_PATH, { iid: 602, sha: sha("2") });
-    await call(env, "evidence_fetch", { project: "h5player", task: "R-302", source: "manual", check: "C1", outcome: "pass" }, HUMAN);
-    const g = await call(env, "gate_check", { project: "h5player", mr_iid: 602 });
-    expect(g.data.result).toBe("fail");
-    expect(g.data.missing).toContainEqual(expect.objectContaining({ kind: "card", ref: "K-9302", hint: expect.stringContaining("K-9302") }));
-  });
-
-  it("没有已锁定的验证设计 → 不过", async () => {
-    await seedTask(env, { task: "R-303", mrIid: 603, checks: [manualCheck("C1")], verifyLocked: false });
-    gl().seedMr(GL_PATH, { iid: 603, sha: sha("3") });
-    await call(env, "evidence_fetch", { project: "h5player", task: "R-303", source: "manual", check: "C1", outcome: "pass" }, HUMAN);
-    const g = await call(env, "gate_check", { project: "h5player", mr_iid: 603 });
-    expect(g.data.result).toBe("fail");
-    expect(kinds(g)).toContain("verify_design:R-303");
-  });
-
-  it("零个合入前检查项：非极小档不过，极小档过", async () => {
-    await seedTask(env, { task: "R-304", mrIid: 604, checks: [manualCheck("C1", "post_merge")], tier: "medium" });
+describe("1 合入门只问证据：不看阶段、卡、档位、验证设计", () => {
+  it("零个合入前检查项、没有任何方案 / 验证设计 → 只要没缺项就过", async () => {
+    await seedTask(env, { task: "R-304", mrIid: 604, checks: [manualCheck("C1", "post_merge")] });
     gl().seedMr(GL_PATH, { iid: 604, sha: sha("4") });
     const g = await call(env, "gate_check", { project: "h5player", mr_iid: 604 });
-    expect(g.data.result).toBe("fail");
-    expect(kinds(g)).toContain("no_checks:R-304");
-    await env.db.query("update task set tier = 'tiny' where code = 'R-304'");
-    expect((await call(env, "gate_check", { project: "h5player", mr_iid: 604 })).data.result).toBe("pass");
+    expect(g.data.result).toBe("pass");
+  });
+
+  it("有没答的发问卡（停着等）也不挡门：门只看证据", async () => {
+    const s = await seedTask(env, { task: "R-302", mrIid: 602, checks: [manualCheck("C1")] });
+    await env.db.query(`insert into card(project_id, task_id, no, code, type, subject_type, title, payload, created_by) values ($1,$2,9302,'K-9302','ask','ask','要不要加日志？','{"mode":"blocking"}','agent:x')`, [s.projectId, s.taskId]);
+    gl().seedMr(GL_PATH, { iid: 602, sha: sha("2") });
+    expect(kinds(await call(env, "gate_check", { project: "h5player", mr_iid: 602 }))).toEqual(["check:C1"]);
+    await call(env, "evidence_fetch", { project: "h5player", task: "R-302", source: "manual", check: "C1", outcome: "pass" }, HUMAN);
+    expect((await call(env, "gate_check", { project: "h5player", mr_iid: 602 })).data.result).toBe("pass");
   });
 });
 
@@ -81,8 +61,8 @@ describe("2 gate_check 的任务号", () => {
     expect(nr).toMatchObject({ ok: false, code: "mr_not_reported" });
     expect((nr as { hint: string }).hint).toContain("round_report");
     expect((await env.db.query("select 1 from task_mr where mr_iid = 606")).rows).toHaveLength(0);
-    await env.db.query("update task set stage = 'dropped' where code = 'B-305'");
-    expect(await raw(env, "gate_check", { project: "h5player", mr_iid: 605 })).toMatchObject({ ok: false, code: "bad_stage" });
+    await env.db.query("update task set status = 'dropped' where code = 'B-305'");
+    expect(await raw(env, "gate_check", { project: "h5player", mr_iid: 605 })).toMatchObject({ ok: false, code: "task_closed" });
   });
 });
 
@@ -140,57 +120,43 @@ describe("4 登记不能改写判据", () => {
   });
 });
 
-describe("5 规则缺项看 MR 实际改动；小档开工后改方案出卡", () => {
-  it("影响范围没写、MR 实际改了规则路径 → 规则缺项；取不到改动 → 环境异常不放行", async () => {
+describe("5 规则下限看 MR 实际改动", () => {
+  it("影响范围没写、MR 实际改了规则路径 → GIX 自动补「规则要求」检查项、缺证据不过；取不到改动 → 环境异常不放行", async () => {
     const s = await seedTask(env, { task: "B-312", mrIid: 612, checks: [manualCheck("C1")] });
     await env.db.query(`insert into rule(project_id, paths, must_have, reason, source_kind, created_by) values ($1, $2, $3, '回前台要真机', 'human', 'human:qingkong')`, [s.projectId, ["src/fhls/foreground*"], JSON.stringify([{ category: "iphone" }])]);
     gl().seedMr(GL_PATH, { iid: 612, sha: sha("b") });
     gl().seedMrChanges(GL_PATH, 612, ["src/fhls/foreground.ts"]);
     await call(env, "evidence_fetch", { project: "h5player", task: "B-312", source: "manual", check: "C1", outcome: "pass" }, HUMAN);
     const g = await call(env, "gate_check", { project: "h5player", mr_iid: 612 });
-    expect(kinds(g)).toContain("rule:iphone");
+    expect(g.data.rule_added).toEqual(["C2"]);
+    expect(g.data.missing).toContainEqual(expect.objectContaining({ kind: "check", ref: "C2", state: "missing" }));
+    const c2 = (await env.db.query(`select source, category, from_rule_id from "check" where task_id = $1 and code = 'C2'`, [s.taskId])).rows[0];
+    expect(c2).toMatchObject({ source: "rule", category: "iphone" });
+    expect(c2.from_rule_id).toBeTruthy();
     gl().failMrChanges(GL_PATH, 612, "Cloudflare 403");
     const g2 = await call(env, "gate_check", { project: "h5player", mr_iid: 612 });
     expect(g2.data.result).toBe("fail");
     expect(g2.data.missing).toContainEqual(expect.objectContaining({ kind: "env", state: "env_error" }));
+    await env.db.query("delete from \"check\" where task_id = $1 and code = 'C2'", [s.taskId]);
     await env.db.query("delete from rule where project_id = $1", [s.projectId]);
-  });
-
-  it("小档开工后再 plan_submit → 出方案有改动卡，不自动锁定", async () => {
-    await rule(env, ["src/f1small/**"], [{ category: "manual" }], "small");
-    const l = (await call(env, "lead_record", { kind: "requirement", text: "小改动", source_type: "conversation" })).data.code;
-    const d = await call(env, "intake_draft", { ...intakeBase, kind: "requirement", title: "小改动", leads: [l], paths: ["src/f1small/a.ts"] });
-    await call(env, "card_decide", { card: d.data.card, decision: "confirm", via: "cli" }, HUMAN);
-    const task = d.data.task;
-    await call(env, "plan_submit", { task, body: "v1", impact_paths: ["src/f1small/**"] });
-    const v = await call(env, "verify_submit", { task, checks: [{ name: "看", category: "manual", criteria: { text: "看" } }] });
-    await call(env, "card_decide", { card: v.data.card, decision: "confirm", via: "cli" }, HUMAN);
-    expect(await stageOf(task)).toBe("implement");
-    const p2 = await call(env, "plan_submit", { task, body: "v2 改范围", impact_paths: ["docs/**"] });
-    expect(p2.data.card).toBeTruthy();
-    const k = await call(env, "card_get", { card: p2.data.card });
-    expect(k.data).toMatchObject({ type: "plan", reason: "plan_changed" });
-    const locked = await env.db.query("select version from plan_version pv join task t on t.id = pv.task_id where t.code = $1 and pv.status = 'locked'", [task]);
-    expect(locked.rows.map((r) => r.version)).toEqual([1]);
   });
 });
 
-describe("6 已合入以 task_mr.state='merged' 为准；门判过不推 merge", () => {
-  it("P5 门判过、MR 没合（关了）→ 发版里算未合入；任务阶段不动", async () => {
-    await seedTask(env, { task: "R-313", mrIid: 613, checks: [], stage: "review_verify" });
+describe("6 已合入以 task_mr.state='merged' 为准；门判过不改任务事实", () => {
+  it("P5 门判过、MR 没合（关了）→ 发版里算未合入；任务事实不动", async () => {
+    await seedTask(env, { task: "R-313", mrIid: 613, checks: [] });
     gl().seedMr(GL_PATH, { iid: 613, sha: sha("c") });
     expect((await call(env, "gate_check", { project: "h5player", mr_iid: 613 })).data.result).toBe("pass");
-    expect(await stageOf("R-313")).toBe("review_verify");
+    expect(await statusOf("R-313")).toBe("open");
     gl().seedMr(GL_PATH, { iid: 613, sha: sha("c"), state: "closed" });
-    await env.db.query("update task set stage = 'merge' where code = 'R-313'"); // 旧数据：门判过就进了 merge
     const r = await call(env, "release_create", { project: "h5player", version: "9.9.1", candidate_fingerprint: hex64("a"), tasks: ["R-313"] });
     expect(r.data.tasks[0]).toMatchObject({ code: "R-313", merged: false });
     expect(r.data.blockers.map((b: { kind: string }) => b.kind)).toContain("task_unmerged");
   });
 
-  it("依赖任务阶段是 done 但没有已合入的 MR → 依赖未合入", async () => {
+  it("依赖任务事实是 done 但没有已合入的 MR → 依赖未合入", async () => {
     const s = await seedTask(env, { task: "R-314", mrIid: 614, checks: [] });
-    const dep = await seedTask(env, { task: "R-315", checks: [], stage: "done" });
+    const dep = await seedTask(env, { task: "R-315", checks: [], status: "done" });
     await env.db.query("insert into task_dependency(task_id, depends_on) values ($1,$2)", [s.taskId, dep.taskId]);
     gl().seedMr(GL_PATH, { iid: 614, sha: sha("d") });
     expect(kinds(await call(env, "gate_check", { project: "h5player", mr_iid: 614 }))).toContain("dependency:R-315");
@@ -199,63 +165,37 @@ describe("6 已合入以 task_mr.state='merged' 为准；门判过不推 merge",
   });
 });
 
-describe("7 改动卡驳回 = 驳回改动", () => {
-  it("方案有改动卡 reject：保持原锁定版本、回原阶段；shelve 不允许", async () => {
-    await rule(env, ["src/f1med/**"], [{ category: "manual" }], "medium");
-    const l = (await call(env, "lead_record", { kind: "requirement", text: "中改动", source_type: "conversation" })).data.code;
-    const d = await call(env, "intake_draft", { ...intakeBase, kind: "requirement", title: "中改动", leads: [l], paths: ["src/f1med/a.ts"] });
-    await call(env, "card_decide", { card: d.data.card, decision: "confirm", via: "cli" }, HUMAN);
-    const task = d.data.task;
-    await call(env, "plan_submit", { task, body: "v1", impact_paths: ["src/f1med/**"] });
-    const v = await call(env, "verify_submit", { task, checks: [{ name: "看", category: "manual", criteria: { text: "看" } }] });
-    await call(env, "card_decide", { card: v.data.card, decision: "confirm", via: "cli" }, HUMAN);
-    const p2 = await call(env, "plan_submit", { task, body: "v2", impact_paths: ["src/f1med/**"] });
-    expect(await stageOf(task)).toBe("plan");
-    expect(await raw(env, "card_decide", { card: p2.data.card, decision: "shelve", via: "cli" }, HUMAN)).toMatchObject({ ok: false, code: "bad_input" });
-    const r = await call(env, "card_decide", { card: p2.data.card, decision: "reject", reason: "不改方案", via: "cli" }, HUMAN);
-    expect(r.data.stage).toBe("implement");
-    expect(await stageOf(task)).toBe("implement");
-    const pv = await env.db.query("select version, status from plan_version pv join task t on t.id = pv.task_id where t.code = $1 order by version", [task]);
-    expect(pv.rows).toEqual([{ version: 1, status: "locked" }, { version: 2, status: "void" }]);
-  });
-
-  it("测试有改动卡 reject：冲突保留、指纹不改、任务回原阶段", async () => {
+describe("7 测试在首次失败后被改：只提示，不出卡、不阻断（X11）", () => {
+  it("指纹变了 → 记 evidence.test_changed、不出卡、不判冲突；审阅页「要你留意」里有这条", async () => {
     const s = await seedTask(env, { task: "B-316", mrIid: 616, checks: [{ code: "C1", category: "unit", criteria: { tests: [`${TEST_FILE} › 切后台 20 秒回来画面继续走`] }, needs_red_first: true }] });
     seedCi(env, { mrIid: 616, head: sha("e"), pipelineId: 7101, jobId: 8101, junit: junit("assertion"), testFileSha: hex64("b") });
     await call(env, "evidence_fetch", { project: "h5player", task: "B-316", source: "ci" });
     const locked = (await env.db.query(`select test_fingerprint from "check" where id = $1`, [s.checks.C1])).rows[0].test_fingerprint;
     seedCi(env, { mrIid: 616, head: sha("f"), pipelineId: 7102, jobId: 8102, junit: junit("pass"), testFileSha: hex64("c") });
     await call(env, "evidence_fetch", { project: "h5player", task: "B-316", source: "ci" });
-    expect(await stageOf("B-316")).toBe("verify_design");
-    const card = (await env.db.query("select code from card where task_id = $1 and reason = 'test_changed' and status = 'pending'", [s.taskId])).rows[0].code;
-    await call(env, "card_decide", { card, decision: "reject", reason: "测试不许改", via: "cli" }, HUMAN);
-    expect(await stageOf("B-316")).toBe("implement");
+    expect((await env.db.query("select count(*)::int as n from card where task_id = $1", [s.taskId])).rows[0].n).toBe(0);
     expect((await env.db.query(`select test_fingerprint from "check" where id = $1`, [s.checks.C1])).rows[0].test_fingerprint).toBe(locked);
-    expect((await call(env, "check_status", { project: "h5player", task: "B-316", mr_iid: 616 })).data.checks[0].state).toBe("conflict");
+    expect((await call(env, "check_status", { project: "h5player", task: "B-316", mr_iid: 616 })).data.checks[0].state).toBe("pass");
+    expect((await call(env, "gate_check", { project: "h5player", mr_iid: 616 })).data.result).toBe("pass");
+    const v = await call(env, "task_get", { project: "h5player", task: "B-316" });
+    expect(v.data.attention).toContainEqual(expect.objectContaining({ kind: "test_changed", check: "C1", files: [TEST_FILE], commit: sha("f") }));
+    expect(v.data.checks.agent[0].test_changed).toMatchObject({ commit: sha("f") });
   });
 });
 
-describe("8 阶段推进", () => {
-  it("对账同步到 MR 已合入 → merge；合入后项通过 → accept → done", async () => {
-    await seedTask(env, { task: "R-317", mrIid: 617, checks: [manualCheck("C1"), manualCheck("C2", "post_merge")], stage: "review_verify" });
+describe("8 合入后的事实", () => {
+  it("对账同步到 MR 已合入 → merged；合入后项通过 → done", async () => {
+    await seedTask(env, { task: "R-317", mrIid: 617, checks: [manualCheck("C1"), manualCheck("C2", "post_merge")] });
     gl().seedMr(GL_PATH, { iid: 617, sha: sha("1a") });
     await call(env, "evidence_fetch", { project: "h5player", task: "R-317", source: "manual", check: "C1", outcome: "pass" }, HUMAN);
     expect((await call(env, "gate_check", { project: "h5player", mr_iid: 617 })).data.result).toBe("pass");
     gl().seedMr(GL_PATH, { iid: 617, sha: sha("1a"), state: "merged", merged_at: "2026-11-16T09:30:00.000Z" });
     await reconcileAll(env.deps, {}, { project: "h5player" });
-    expect(await stageOf("R-317")).toBe("merge");
+    expect(await statusOf("R-317")).toBe("merged");
     await call(env, "evidence_fetch", { project: "h5player", task: "R-317", source: "manual", check: "C2", outcome: "pass" }, HUMAN);
-    expect(await stageOf("R-317")).toBe("done");
-    const ev = await env.db.query(`select payload->>'to' as to from event e join task t on t.id::text = e.subject_id where t.code = 'R-317' and e.action = 'task.stage' order by e.id`);
-    expect(ev.rows.map((r) => r.to)).toEqual(["merge", "accept", "done"]);
-  });
-
-  it("merge 阶段但 MR 没合 → 可领返工轮", async () => {
-    await seedTask(env, { task: "R-318", mrIid: 618, checks: [], stage: "merge" });
-    await env.db.query("update round set ended_at = now(), end_kind = 'report' where task_id = (select id from task where code = 'R-318')");
-    const c = await call(env, "task_claim", { project: "h5player", task: "R-318", sessionId: "sess-r318" }, agent("sess-r318"));
-    expect(c.data.handoff.round.kind).toBe("rework");
-    expect(await stageOf("R-318")).toBe("implement");
+    expect(await statusOf("R-317")).toBe("done");
+    const ev = await env.db.query(`select payload->>'to' as to from event e join task t on t.id::text = e.subject_id where t.code = 'R-317' and e.action = 'task.status' order by e.id`);
+    expect(ev.rows.map((r) => r.to)).toEqual(["merged", "done"]);
   });
 });
 

@@ -25,7 +25,7 @@ export const gateCheckTool = defineTool({
     const r = await gateCheck(ctx, i);
     const pass = r.decision.result === "pass";
     return {
-      data: { result: r.decision.result, task: r.task, mr_iid: i.mr_iid, head_sha: r.head_sha, version: r.version, package_fingerprint: r.package_fingerprint, missing: r.missing, checks: r.verdicts, note: r.note, gate_decision_id: r.decision.id, auto_fetch: r.auto_fetch, auto_fetch_errors: r.auto_fetch_errors },
+      data: { result: r.decision.result, task: r.task, mr_iid: i.mr_iid, head_sha: r.head_sha, version: r.version, package_fingerprint: r.package_fingerprint, missing: r.missing, rule_added: r.rule_added, checks: r.verdicts, note: r.note, gate_decision_id: r.decision.id, auto_fetch: r.auto_fetch, auto_fetch_errors: r.auto_fetch_errors },
       next: pass
         ? { text: `合入门通过（版本 ${r.version}）：可以合入，合入时带上头提交`, waiting_on: "agent", command: `glab mr merge ${i.mr_iid} --sha ${r.head_sha}` }
         : { text: `合入门不过，缺 ${r.missing.length} 项：${r.missing.map((m) => `${m.ref}${m.state ? ` ${m.state}` : ""}`).join("、")}；补齐后再 gate_check`, waiting_on: r.missing.some((m) => m.state === "conflict") ? "human" : "agent" },

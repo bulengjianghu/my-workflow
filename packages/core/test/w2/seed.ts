@@ -3,7 +3,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestEnv } from "../../src/testing/index.ts";
 
-/** W2 测试夹具：W1 的任务 / 检查项 / 轮次 / MR 登记直接用 SQL 插（不依赖 W1 模块）。 */
+/**
+ * W2 测试夹具：任务 / 检查项 / 执行段 / MR 登记直接用 SQL 插（不依赖 W1 模块）。
+ * K1-D9：这里插的是「迁移前没有 issue 的旧任务」（原编号 B-17 等，issue_iid 为空），顺带覆盖旧任务按原编号找的路径；
+ * 按 issue 建任务的流程由 test/k1/ 与 server/test/k1-*.test.ts 覆盖。
+ */
 
 export const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
 export const GL_PATH = "lsst/lss/frontend/h5player";
@@ -29,13 +33,10 @@ export async function seedTask(
   o: {
     project?: string;
     task?: string;
-    stage?: string;
+    /** 存的事实：open / merged / done / dropped / shelved，默认 open */
+    status?: string;
     mrIid?: number;
     impactPaths?: string[];
-    /** 档位；不给时没有合入前检查项 = 极小档（F1：非极小档零合入前检查项门判不过），否则中档 */
-    tier?: string;
-    /** 是否插一版已锁定的验证设计（F1：门判要求已锁定验证设计），默认 true */
-    verifyLocked?: boolean;
     checks?: Array<{ code: string; category: string; criteria?: unknown; needs_red_first?: boolean; required_level?: string; run_when?: string }>;
   } = {},
 ): Promise<Seeded> {
@@ -51,17 +52,11 @@ export async function seedTask(
     { code: "C1", category: "unit", criteria: { text: "切后台 20 秒回来画面继续走", tests: [TEST_REF] }, needs_red_first: true },
     { code: "C2", category: "iphone", criteria: { text: "iPhone 切后台 20 秒 ×5 都恢复", expect: { assertions: REMOTE_REG.assertions, min_runs: 5 } }, required_level: "sealed" },
   ];
-  const tier = o.tier ?? (list.some((c) => (c.run_when ?? "pre_merge") === "pre_merge") ? "medium" : "tiny");
   const t = await db.query(
-    `insert into task(project_id, no, code, kind, title, stage, impact_paths, tier, created_by) values ($1,$2,$3,$4,$5,$6,$7,$8,'human:qingkong') returning id`,
-    [projectId, Number(code.split("-")[1]), code, code.startsWith("B") ? "defect" : "requirement", "iPhone 切后台 20 秒回来，画面卡住", o.stage ?? "implement", o.impactPaths ?? [], tier],
+    `insert into task(project_id, no, code, kind, title, status, impact_paths, created_by) values ($1,$2,$3,$4,$5,$6,$7,'human:qingkong') returning id`,
+    [projectId, Number(code.split("-")[1]), code, code.startsWith("B") ? "defect" : "requirement", "iPhone 切后台 20 秒回来，画面卡住", o.status ?? "open", o.impactPaths ?? []],
   );
   const taskId = t.rows[0].id as string;
-  if (o.verifyLocked !== false)
-    await db.query(`insert into verify_design(task_id, version, checks, status, locked_at, locked_by, created_by) values ($1, 1, $2, 'locked', now(), 'human:qingkong', 'agent:sess-b17')`, [
-      taskId,
-      JSON.stringify(list.map((c) => ({ code: c.code, category: c.category }))),
-    ]);
   const checks: Record<string, string> = {};
   for (const c of list) {
     const r = await db.query(
@@ -70,7 +65,7 @@ export async function seedTask(
     );
     checks[c.code] = r.rows[0].id;
   }
-  await db.query(`insert into round(task_id, n, kind, actor, expires_at) values ($1, 1, 'implement', 'agent:sess-b17', now() + interval '2 hours')`, [taskId]);
+  await db.query(`insert into round(task_id, n, actor, expires_at) values ($1, 1, 'agent:sess-b17', now() + interval '2 hours')`, [taskId]);
   if (o.mrIid) await db.query(`insert into task_mr(project_id, mr_iid, task_id) values ($1,$2,$3)`, [projectId, o.mrIid, taskId]);
   return { projectId, taskId, checks };
 }
