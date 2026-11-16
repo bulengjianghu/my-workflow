@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { TestEnv } from "../../src/testing/index.ts";
+import { seedPlanWithExplain, type TestEnv } from "../../src/testing/index.ts";
 
 /**
  * W2 测试夹具：任务 / 检查项 / 执行段 / MR 登记直接用 SQL 插（不依赖 W1 模块）。
@@ -38,6 +38,8 @@ export async function seedTask(
     mrIid?: number;
     impactPaths?: string[];
     checks?: Array<{ code: string; category: string; criteria?: unknown; needs_red_first?: boolean; required_level?: string; run_when?: string }>;
+    /** K3：默认插一版带合格图解的方案档案（合入门要图解）；false = 不插 */
+    explain?: boolean;
   } = {},
 ): Promise<Seeded> {
   const db = env.db;
@@ -67,6 +69,7 @@ export async function seedTask(
   }
   await db.query(`insert into round(task_id, n, actor, expires_at) values ($1, 1, 'agent:sess-b17', now() + interval '2 hours')`, [taskId]);
   if (o.mrIid) await db.query(`insert into task_mr(project_id, mr_iid, task_id) values ($1,$2,$3)`, [projectId, o.mrIid, taskId]);
+  if (o.explain !== false) await seedPlanWithExplain(db, env.deps.config, { taskId, projectKey: key, slug: code, impact_paths: o.impactPaths ?? [] });
   return { projectId, taskId, checks };
 }
 

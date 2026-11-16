@@ -15,6 +15,7 @@ const app = await createApp({
     config: defaultCoreConfig({
       dataDir: config.home,
       publicUrl: config.publicUrl,
+      ...(config.reviewBaseUrl ? { reviewBaseUrl: config.reviewBaseUrl } : {}),
       claimMinutes: config.claimMinutes,
       renewMinutes: config.renewMinutes,
       cliEnv: cliEnvOf(config),

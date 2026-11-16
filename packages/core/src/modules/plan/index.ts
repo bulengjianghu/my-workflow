@@ -6,6 +6,9 @@ import { lockTask, projectById, resolveTask, taskById, taskRef } from "../task/r
 import { CheckInput, upsertChecks } from "./checks.ts";
 import { explainUrl, resolveExplain, taskSlug } from "./explain.ts";
 import { Rejected, submitPlan } from "./service.ts";
+import { openMrChanges } from "../explain/service.ts";
+import { lintSummary } from "../explain/lint.ts";
+import { rejudgeIfJudged } from "../gate/service.ts";
 
 /** 方案档案与检查项（K1，X3 / X4）：plan_submit、checks_upsert。都不出卡、不拦执行。 */
 
@@ -35,13 +38,18 @@ export const planSubmit = defineTool({
   async handler(ctx, i) {
     const t0 = await resolveTask(ctx.deps.db, i.task, i.project);
     const ex = await resolveExplain(i);
+    const lintChanges = ex ? await openMrChanges(ctx.deps, t0.id) : null;
     const out = await runWrite(ctx.deps.db, ctx.actor, { action: "plan.submit", projectId: t0.project_id, requestId: ctx.requestId }, (w) =>
-      submitPlan(w, ctx.deps, t0.id, { ...i, explain_html: ex?.html, explain_sha256: ex?.sha256 }),
+      submitPlan(w, ctx.deps, t0.id, { ...i, explain_html: ex?.html, explain_sha256: ex?.sha256, lint_changes: lintChanges }),
     );
+    // 门判过的任务：图解变了要重判（commit status 跟着变）
+    const regate = await rejudgeIfJudged(ctx, t0.id);
     const task = await taskById(ctx.deps.db, t0.id);
     const p = await projectById(ctx.deps.db, task.project_id);
     const next = await computeNext(ctx.deps.db, task);
-    const extra = out.rule_added.length ? `规则要求的检查项已自动补上：${out.rule_added.join("、")}。` : "";
+    const extra =
+      (out.rule_added.length ? `规则要求的检查项已自动补上：${out.rule_added.join("、")}。` : "") +
+      (out.lint ? `图解${lintSummary(out.lint)}${out.lint.ok ? "。" : "：按 explain_lint.problems 改完再 plan_submit（不拦执行，但合入门要求最新一版图解核对通过）。"}` : "没交图解：合入门要求有图解且核对通过。");
     return {
       data: {
         task: taskRef(p.key, task),
@@ -50,7 +58,9 @@ export const planSubmit = defineTool({
         impact_paths: out.doc.impact_paths,
         explain_url: out.doc.explain_path ? explainUrl(ctx.deps.config, p.key, taskSlug(task), out.doc.version) : null,
         explain_sha256: ex?.sha256 ?? null,
+        explain_lint: out.lint,
         rule_added: out.rule_added,
+        ...(regate ? { regate } : {}),
       },
       next: { ...next, text: `方案档案 v${out.doc.version} 已记。${extra}${next.text}` },
     };

@@ -100,6 +100,19 @@ export interface GlFileMeta {
   content_sha256: string;
 }
 
+/** 提交状态（K3，X8：合入门过渡 = GIX 判完写 MR 头提交的 commit status `gix/gate`，CI job 读它） */
+export type GlCommitState = "pending" | "running" | "success" | "failed" | "canceled";
+export interface GlCommitStatusInput {
+  name: string;
+  state: GlCommitState;
+  /** ≤255 字 */
+  description: string;
+  target_url?: string;
+}
+export interface GlCommitStatus extends GlCommitStatusInput {
+  sha: string;
+}
+
 export interface GitLabPort {
   createIssue(projectPath: string, input: { title: string; description: string; labels?: string[] }): Promise<GlIssue>;
   getIssue(projectPath: string, iid: number): Promise<GlIssue | null>;
@@ -112,6 +125,12 @@ export interface GitLabPort {
   addMrNote(projectPath: string, iid: number, body: string): Promise<GlNote>;
   /** MR 备注（新在前）；合入门写备注前查重用 */
   listMrNotes(projectPath: string, iid: number): Promise<GlNote[]>;
+  /** 改 MR 上那条 GIX 备注（K3：同一条更新）；备注不存在返回 null */
+  updateMrNote(projectPath: string, iid: number, noteId: number, body: string): Promise<GlNote | null>;
+  /** MR 改动规模（K3：图解篇幅下限）：文件数 + 增删行数（取不到行数为 null）；MR 不存在返回 null */
+  getMrDiffStat(projectPath: string, iid: number): Promise<{ files: number; lines: number | null } | null>;
+  /** 写提交状态（K3）：POST /projects/:id/statuses/:sha；同名同状态重复写不算错 */
+  setCommitStatus(projectPath: string, sha: string, status: GlCommitStatusInput): Promise<void>;
   /** MR 改动的文件路径（新旧路径并集，含改名 / 删除）；MR 不存在返回 null（F1-5：合入门按实际改动算规则缺项） */
   getMrChanges(projectPath: string, iid: number): Promise<string[] | null>;
   /** 近期已合入的 MR（绕过核对用），按 merged_at 倒序 */

@@ -8,6 +8,8 @@ import type { WriteScope } from "../../write/run-write.ts";
 import { lockTask, projectById, type TaskRow } from "../task/repo.ts";
 import { ensureRuleChecks } from "./checks.ts";
 import { explainUrl, firstSentence, saveExplain, taskSlug } from "./explain.ts";
+import { lintForTask } from "../explain/service.ts";
+import type { LintResult } from "../explain/lint.ts";
 
 /**
  * 方案档案（K1，X3）：plan_submit = 上报 / 更新方案，可多次调，每次追加一版（只追加、不锁定、不出卡）。
@@ -35,7 +37,9 @@ export function planDocView(cfg: ServiceDeps["config"], projectKey: string, t: P
     created_by: d.created_by,
     created_at: d.created_at,
   };
-  return full ? { ...base, body: d.body, rejected: d.rejected, ask_codes: d.ask_codes, legacy: d.legacy } : base;
+  const lint = (d.explain_lint ?? null) as LintResult | null;
+  const check = lint ? { ok: lint.ok, size: lint.size, words: lint.words, limit: lint.limit, problems: lint.problems.length } : null;
+  return full ? { ...base, explain_lint: lint, body: d.body, rejected: d.rejected, ask_codes: d.ask_codes, legacy: d.legacy } : { ...base, explain_check: check };
 }
 
 export interface PlanSubmitInput {
@@ -46,9 +50,11 @@ export interface PlanSubmitInput {
   asks?: string[];
   explain_html?: string;
   explain_sha256?: string;
+  /** K3：核对篇幅下限用的改动规模（handler 在事务外取开着的合入请求的；没有为 null） */
+  lint_changes?: { files: number; lines: number | null } | null;
 }
 
-export async function submitPlan(w: WriteScope, deps: ServiceDeps, taskId: string, i: PlanSubmitInput): Promise<{ doc: PlanDoc; rule_added: string[] }> {
+export async function submitPlan(w: WriteScope, deps: ServiceDeps, taskId: string, i: PlanSubmitInput): Promise<{ doc: PlanDoc; rule_added: string[]; lint: LintResult | null }> {
   const task = await lockTask(w.tx, taskId);
   if (["done", "dropped", "shelved"].includes(task.status))
     throw new GixError("task_closed", `${task.code} 已是「${task.status}」，不再收方案`, "要接着做先让人把任务改回进行中（task_set_status）");
@@ -78,5 +84,13 @@ export async function submitPlan(w: WriteScope, deps: ServiceDeps, taskId: strin
   });
   await w.tx.query("update task set updated_at = now() where id = $1", [task.id]);
   const rule_added = await ensureRuleChecks(w, task);
-  return { doc, rule_added };
+  // K3（X7）：规则要求项补上后再核图解（引用的检查项要存在），结果回填进这一版（plan_doc 唯一允许的一次更新）
+  let lint: LintResult | null = null;
+  if (i.explain_html) {
+    lint = await lintForTask(w.tx, task, i.explain_html, i.lint_changes ?? null);
+    await w.tx.query("update plan_doc set explain_lint = $2 where id = $1", [doc.id, JSON.stringify(lint)]);
+    doc.explain_lint = lint as unknown as Record<string, unknown>;
+    w.emit({ action: "explain.lint", projectId: task.project_id, subjectType: "plan_doc", subjectId: doc.id, payload: { task: task.code, version: n, ok: lint.ok, size: lint.size, words: lint.words, limit: lint.limit, problems: lint.problems.map((p) => p.kind) } });
+  }
+  return { doc, rule_added, lint };
 }

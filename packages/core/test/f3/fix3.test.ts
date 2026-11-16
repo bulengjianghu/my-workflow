@@ -55,7 +55,7 @@ describe("P4 explain_path", () => {
   const html = "<!doctype html><html><body>方案图解</body></html>";
 
   it("P4a plan_submit 给本机文件路径：服务端读取存档，返回 explain_url 与 sha256", async () => {
-    await seedTask(env, { task: "R-511", checks: [] });
+    await seedTask(env, { task: "R-511", checks: [], explain: false });
     const f = path.join(dir, "R-511-plan.html");
     writeFileSync(f, html);
     const r = await call(env, "plan_submit", { project: "h5player", task: "R-511", body: "方案", impact_paths: ["src/x/**"], explain_path: f });

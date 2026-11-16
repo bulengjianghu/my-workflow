@@ -94,6 +94,8 @@ export const PlanDoc = z.object({
   ask_codes: z.array(z.string()),
   /** 迁移来的旧版本（方案 / 验证设计）原状态 */
   legacy: z.record(z.string(), z.unknown()).nullable(),
+  /** K3：这版图解的核对结果（explain_lint；没交图解为 null） */
+  explain_lint: z.record(z.string(), z.unknown()).nullable().optional(),
   created_by: z.string(),
   created_at: Ts,
 });

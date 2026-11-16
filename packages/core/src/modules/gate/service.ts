@@ -16,12 +16,16 @@ import { listChecks } from "../evidence/repo.ts";
 import { fetchCi, fetchFromRoundReports, noteTestChanged, testFilesOf, testFingerprintAt, type FetchResult } from "../evidence/service.ts";
 import { openFindings } from "../review/service.ts";
 import { criteriaHashOf, judgeCheck, persistVerdict, subjectKindOf, type CheckVerdict } from "../verdict/service.ts";
+import { latestPlanDoc } from "../plan/service.ts";
+import { lintForTask, readExplainFile } from "../explain/service.ts";
+import { lintSummary, type LintResult } from "../explain/lint.ts";
+import { publishGate, reviewPageUrl, writePending, type GitlabSync } from "./gitlab.ts";
 
 /** 合入门（G8）与绕过核对。 */
 
 export interface GateMissing {
   /** K1：门只问证据——检查项、规则下限、审核意见、依赖、环境（阶段 / 卡 / 档位 / 验证设计 / 零检查项这些结构性缺项已删） */
-  kind: "check" | "rule" | "review_finding" | "dependency" | "env";
+  kind: "check" | "rule" | "review_finding" | "dependency" | "env" | "explain";
   ref: string;
   state?: string;
   reason: string;
@@ -88,6 +92,9 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
   if (mr.state !== "opened") throw new GixError("bad_input", `MR !${i.mr_iid} 状态是 ${mr.state}，不是待合入`, "合入门只判开着的 MR");
   const task = await taskForMr(deps, project, i.mr_iid, i.task);
   const head = mr.sha;
+  // K3（X8）：先给头提交写 pending（判定中），CI job 看到会等；写失败不挡
+  const url = reviewPageUrl(deps, project.key, task);
+  const pending = await writePending(deps, project, head, url);
 
   // 先取证：汇报里的证据位置 + 头提交的 CI（取不到不挡，按缺证据判）
   let auto: FetchResult | null = null;
@@ -124,6 +131,15 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
     structural.push({ kind: "env", ref: `!${i.mr_iid} 改动`, state: "env_error", reason: `取不到合入请求的改动文件，规则缺项没法核对：${(e as Error).message}`, hint: "环境恢复（切内网 / GitLab 可达）后重跑 gate_check" });
   }
   // K1（X4）：改动命中的规则下限自动补成「规则要求」检查项，再逐项判
+  // K3（X7）：图解核对按最新一版 + MR 实际改动规模再核一次（篇幅下限要实际改动）
+  let diffStat: { files: number; lines: number | null } | null = null;
+  if (!structural.length)
+    try {
+      diffStat = await deps.ports.gitlab.getMrDiffStat(project.gitlab_path, i.mr_iid);
+    } catch {
+      diffStat = null;
+    }
+  if (!diffStat && !structural.length) diffStat = { files: changedPaths.length, lines: null };
   const ruleAdded = await runWrite(deps.db, { kind: "system", id: "gate" }, { action: "check.rule_added", projectId: project.id, requestId: ctx.requestId }, (w) => ensureRuleChecks(w, task, changedPaths));
 
   const checks = (await listChecks(deps.db, task.id)).filter((c) => c.run_when === "pre_merge");
@@ -158,8 +174,11 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
     [task.id],
   );
 
+  const explain = await explainCheckFor(deps, task, diffStat);
+
   const missing: GateMissing[] = [
     ...structural,
+    ...(explain.missing ? [explain.missing] : []),
     ...verdicts.filter((v) => v.state !== "pass").map((v) => ({ kind: "check" as const, ref: v.code, state: v.state, reason: v.reason, hint: v.hint })),
     ...missingRule.map((m) => ({ kind: "rule" as const, ref: m.scenario ? `${m.category} ↺${m.scenario.replace(/^↺/, "")}` : m.category, state: "missing", reason: `项目规则要求：${m.reason}`, hint: RULE_HINT })),
     ...findings.map((f) => ({ kind: "review_finding" as const, ref: f.id, reason: `审核意见未下结论：${f.text.slice(0, 120)}`, hint: "用 review_finding_conclude 下结论（已改 / 不改 + 理由 / 范围外转线索）" })),
@@ -171,19 +190,6 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
   const usesPackage = checks.some((c) => subjectKindOf(c.category) === "package");
   const version = usesPackage && packageFp ? shortFp(packageFp) : shortFp(head);
 
-  // 过 → MR 备注（先查重；写失败不改判定结果，记在返回与事件里）
-  let noteId: string | null = null;
-  let noteError: string | null = null;
-  if (pass) {
-    const body = `${NOTE_PREFIX}${version}`;
-    try {
-      const existing = (await deps.ports.gitlab.listMrNotes(project.gitlab_path, i.mr_iid)).find((n) => n.body.trim() === body);
-      noteId = String(existing ? existing.id : (await deps.ports.gitlab.addMrNote(project.gitlab_path, i.mr_iid, body)).id);
-    } catch (e) {
-      noteError = (e as Error).message;
-    }
-  }
-
   const decision = await runWrite(deps.db, ctx.actor, { action: "gate.check", projectId: project.id, requestId: ctx.requestId }, async (w) => {
     for (const c of checks) {
       const fp = curFp.get(c.id);
@@ -191,9 +197,9 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
     }
     for (const v of verdicts) await persistVerdict(w, v, deps.now());
     const r = await w.tx.query(
-      `insert into gate_decision(project_id, task_id, mr_iid, head_sha, package_fingerprint, result, missing, mr_note_id, created_by, created_at)
+      `insert into gate_decision(project_id, task_id, mr_iid, head_sha, package_fingerprint, result, missing, explain_check, created_by, created_at)
        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning *`,
-      [project.id, task.id, i.mr_iid, head, usesPackage ? packageFp : null, pass ? "pass" : "fail", JSON.stringify(missing), noteId, actorText(ctx.actor), deps.now().toISOString()],
+      [project.id, task.id, i.mr_iid, head, usesPackage ? packageFp : null, pass ? "pass" : "fail", JSON.stringify(missing), explain.check ? JSON.stringify(explain.check) : null, actorText(ctx.actor), deps.now().toISOString()],
     );
     const d = GateDecision.parse(r.rows[0]);
     w.emit({
@@ -201,14 +207,78 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
       projectId: project.id,
       subjectType: "gate_decision",
       subjectId: d.id,
-      payload: { task: task.code, mr_iid: i.mr_iid, head_sha: head, package_fingerprint: d.package_fingerprint, result: d.result, missing_count: missing.length, missing_kinds: missing.map((m) => m.kind), note_id: noteId, note_error: noteError, changed_paths: changedPaths.length },
+      payload: { task: task.code, mr_iid: i.mr_iid, head_sha: head, package_fingerprint: d.package_fingerprint, result: d.result, missing_count: missing.length, missing_kinds: missing.map((m) => m.kind), explain_ok: explain.check?.ok ?? null, changed_paths: changedPaths.length },
     });
     // F1-6：门判通过只记 gate_decision，不改任务事实；MR 真合入后由对账记 merged（F1-8）
     await syncIssueNote(w, deps, project, await lockTask(w.tx, task.id), pass ? `门：通过（!${i.mr_iid} @ ${head.slice(0, 8)}），等人看审阅页后在 GitLab 合入` : `门：还不能合（!${i.mr_iid} 缺 ${missing.length} 项），智能体在补`);
     return d;
   });
 
-  return { decision, task: task.code, rule_added: ruleAdded, head_sha: head, package_fingerprint: packageFp, version, verdicts, missing, note: { id: noteId, error: noteError }, auto_fetch: auto, auto_fetch_errors: autoErrors };
+  // K3（X8）：判完回写 GitLab（commit status gix/gate + MR 上同一条 GIX 备注）；写失败不改判定，记事件
+  const gitlab = await publishGate(deps, project, { taskId: task.id, decisionId: decision.id, mrIid: i.mr_iid, head, pass, version, missing, url, pending });
+
+  return {
+    decision,
+    task: task.code,
+    rule_added: ruleAdded,
+    head_sha: head,
+    package_fingerprint: packageFp,
+    version,
+    verdicts,
+    missing,
+    explain_check: explain.check,
+    gitlab,
+    note: { id: gitlab.note.id, error: gitlab.note.error ?? null },
+    review_url: url,
+    auto_fetch: auto,
+    auto_fetch_errors: autoErrors,
+  };
+}
+
+/** 门里的图解核对结果（K3）：最新方案档案那一版图解按当前检查项 + 实际改动规模重核 */
+export interface ExplainCheck extends LintResult {
+  plan_version: number;
+  /** plan_submit 时的核对是否通过（门判前智能体看到的结果） */
+  submitted_ok: boolean | null;
+}
+
+async function explainCheckFor(deps: ServiceDeps, task: Task, changes: { files: number; lines: number | null } | null): Promise<{ check: ExplainCheck | null; missing: GateMissing | null }> {
+  const plan = await latestPlanDoc(deps.db, task.id);
+  const hint = "写图解（照图解模板选一屏版 / 标准版 / 大版），用 explain_lint 试跑通过后 plan_submit 带 explain_path";
+  if (!plan) return { check: null, missing: { kind: "explain", ref: "图解", state: "missing", reason: "还没交方案档案和图解", hint } };
+  if (!plan.explain_path) return { check: null, missing: { kind: "explain", ref: `图解 v${plan.version}`, state: "missing", reason: `最新方案档案 v${plan.version} 没带图解`, hint } };
+  const html = await readExplainFile(plan.explain_path);
+  if (html === null) return { check: null, missing: { kind: "explain", ref: `图解 v${plan.version}`, state: "env_error", reason: `图解文件读不到：${plan.explain_path}`, hint: "重新 plan_submit 带图解" } };
+  const r = await lintForTask(deps.db, task, html, changes);
+  const submitted = (plan.explain_lint ?? null) as LintResult | null;
+  const check: ExplainCheck = { ...r, plan_version: plan.version, submitted_ok: submitted ? submitted.ok : null };
+  if (r.ok) return { check, missing: null };
+  const head = r.problems.slice(0, 3).map((p) => p.detail).join("；");
+  return {
+    check,
+    missing: { kind: "explain", ref: `图解 v${plan.version}`, state: "lint_failed", reason: `图解核对没过（${lintSummary(r)}）：${head}${r.problems.length > 3 ? ` 等 ${r.problems.length} 处` : ""}`, hint: "按 explain_lint 的 problems 改图解，再 plan_submit 交新一版" },
+  };
+}
+
+/**
+ * 证据 / 图解变化后的重判（K3，X8）：任务有开着的合入请求、且这个合入请求门判过，就按现在的头提交再判一次（不再自动取证），
+ * commit status 与 MR 备注跟着更新。没判过不重判（等智能体自己 gate_check）。出错只返回 error，不抛。
+ */
+export async function rejudgeIfJudged(ctx: ToolCtx, taskId: string): Promise<{ result?: string; mr_iid: number; missing?: number; error?: string } | null> {
+  const r = await ctx.deps.db.query<{ mr_iid: number; key: string }>(
+    `select m.mr_iid, p.key from task_mr m join project p on p.id = m.project_id
+      where m.task_id = $1 and m.state = 'opened' and exists (select 1 from gate_decision g where g.task_id = m.task_id and g.mr_iid = m.mr_iid)
+      order by m.mr_iid desc limit 1`,
+    [taskId],
+  );
+  const m = r.rows[0];
+  if (!m) return null;
+  try {
+    const g = await gateCheck({ ...ctx, actor: { kind: "system", id: "gate-rejudge" } }, { project: m.key, mr_iid: m.mr_iid, auto_fetch: false });
+    return { result: g.decision.result, mr_iid: m.mr_iid, missing: g.missing.length };
+  } catch (e) {
+    return { mr_iid: m.mr_iid, error: (e as Error).message };
+  }
 }
 
 /* ───────── 绕过核对 ───────── */

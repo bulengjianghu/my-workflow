@@ -16,6 +16,8 @@ export const ConfigFile = z.object({
   /** 业务 schema，默认 public */
   schema: z.string().regex(/^[a-z_][a-z0-9_]*$/).default("public"),
   publicUrl: z.string().optional(),
+  /** K3：合入门写到 GitLab 的审阅页链接前缀（commit status target_url / MR 备注）；不写用 publicUrl */
+  reviewBaseUrl: z.string().optional(),
   /** 个人令牌；不写则用 <home>/token（首次启动生成，0600） */
   token: z.string().optional(),
   claimMinutes: z.number().int().positive().default(120),

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { PortError, type GitLabPort, type GlBlameRange, type GlCommit, type GlFileMeta, type GlIssue, type GlJob, type GlMr, type GlNote, type GlPipeline, type GlTestReport } from "@gix3/core";
+import { PortError, type GitLabPort, type GlBlameRange, type GlCommit, type GlCommitStatusInput, type GlFileMeta, type GlIssue, type GlJob, type GlMr, type GlNote, type GlPipeline, type GlTestReport } from "@gix3/core";
 
 /**
  * GitLab 真实现（REST v4，fetch）。决策 M-5：gitlab.iptco.me 外网被 Cloudflare 403，
@@ -174,6 +174,44 @@ export class GitLabHttp implements GitLabPort {
    * 新旧路径都计入（改名 / 删除的旧路径也可能命中规则）。
    */
   async getMrChanges(projectPath: string, iid: number): Promise<string[] | null> {
+    const diffs = await this.mrDiffs(projectPath, iid);
+    if (!diffs) return null;
+    return [...new Set(diffs.flatMap((d) => [d.new_path, d.old_path]).filter((x): x is string => typeof x === "string" && x.length > 0))];
+  }
+  /** K3：改动规模。行数 = 各文件 diff 里以 + / - 开头的行（不含 +++ / ---）；有文件 diff 被截断（too_large / collapsed 且没 diff）时行数给 null */
+  async getMrDiffStat(projectPath: string, iid: number): Promise<{ files: number; lines: number | null } | null> {
+    const diffs = await this.mrDiffs(projectPath, iid);
+    if (!diffs) return null;
+    let lines = 0;
+    let unknown = false;
+    for (const d of diffs) {
+      if (typeof d.diff !== "string" || (!d.diff && (d.too_large || d.collapsed))) {
+        unknown = true;
+        continue;
+      }
+      for (const l of d.diff.split("\n")) if ((l.startsWith("+") && !l.startsWith("+++")) || (l.startsWith("-") && !l.startsWith("---"))) lines++;
+    }
+    return { files: diffs.length, lines: unknown ? null : lines };
+  }
+  async updateMrNote(projectPath: string, iid: number, noteId: number, body: string): Promise<GlNote | null> {
+    const r = await this.req("PUT", `/projects/${this.pid(projectPath)}/merge_requests/${iid}/notes/${noteId}`, { body: { body } });
+    if (!r) return null;
+    const n = r.data as J;
+    return { id: n.id, body: n.body };
+  }
+  /** POST statuses/:sha；GitLab 对「同状态再写一次」回 400 Cannot transition status，按已写成功处理 */
+  async setCommitStatus(projectPath: string, sha: string, st: GlCommitStatusInput): Promise<void> {
+    try {
+      await this.req("POST", `/projects/${this.pid(projectPath)}/statuses/${encodeURIComponent(sha)}`, {
+        body: { state: st.state, name: st.name, description: st.description.slice(0, 255), ...(st.target_url ? { target_url: st.target_url } : {}) },
+      });
+    } catch (e) {
+      if (e instanceof PortError && /→ 400/.test(e.message) && /Cannot transition status/i.test(e.message)) return;
+      throw e;
+    }
+  }
+  /** MR 改动：先 diffs（分页），取不到退回 changes */
+  private async mrDiffs(projectPath: string, iid: number): Promise<J[] | null> {
     const base = `/projects/${this.pid(projectPath)}/merge_requests/${iid}`;
     let diffs: J[] | null = null;
     const first = await this.req("GET", `${base}/diffs`, { query: { per_page: 100, page: 1 } });
@@ -191,7 +229,7 @@ export class GitLabHttp implements GitLabPort {
       if (!c) return null;
       diffs = Array.isArray(c.changes) ? c.changes : [];
     }
-    return [...new Set(diffs.flatMap((d) => [d.new_path, d.old_path]).filter((x): x is string => typeof x === "string" && x.length > 0))];
+    return diffs;
   }
   async addMrNote(projectPath: string, iid: number, body: string): Promise<GlNote> {
     const r = await this.req("POST", `/projects/${this.pid(projectPath)}/merge_requests/${iid}/notes`, { body: { body } });

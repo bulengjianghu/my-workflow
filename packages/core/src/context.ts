@@ -6,6 +6,8 @@ import type { Ports } from "./ports/index.ts";
 export interface CoreConfig {
   /** 服务对外地址，如 http://127.0.0.1:7331（拼图解链接用） */
   publicUrl: string;
+  /** K3：合入门写到 GitLab 的审阅页链接前缀（默认 = publicUrl），如 http://127.0.0.1:7331 */
+  reviewBaseUrl?: string;
   /** 数据目录（evidence/、explain/ 等），测试给临时目录 */
   dataDir: string;
   /** 领取默认时长（分钟），G4 = 120 */

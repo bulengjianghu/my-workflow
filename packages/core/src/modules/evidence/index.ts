@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { defineModule, defineTool } from "../../tools/define.ts";
+import { rejudgeIfJudged } from "../gate/service.ts";
 import { GixError } from "../../tools/result.ts";
 import type { Next } from "../../tools/result.ts";
 import { loadTask } from "./repo.ts";
@@ -81,7 +82,10 @@ export const evidenceFetch = defineTool({
     }
     // F1-8：取到证据后看一次合入后验收能否推进（MR 已合入 → merge → accept → done）
     const advanced = await advanceAfterMerge(ctx.deps, task.id);
-    return { data: advanced.length ? { ...r, advanced } : r, next: nextOf(r) };
+    // K3（X8）：证据变了，门判过的开着的合入请求自动重判（提交状态 gix/gate 跟着变）
+    const regate = r.fetched.length ? await rejudgeIfJudged(ctx, task.id) : null;
+    const data = { ...r, ...(advanced.length ? { advanced } : {}), ...(regate ? { regate } : {}) };
+    return { data, next: nextOf(r) };
   },
 });
 

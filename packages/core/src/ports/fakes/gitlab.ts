@@ -1,5 +1,5 @@
 import { PortError } from "../index.ts";
-import type { GitLabPort, GlBlameRange, GlCommit, GlFileMeta, GlIssue, GlJob, GlMr, GlNote, GlPipeline, GlTestReport } from "../gitlab.ts";
+import type { GitLabPort, GlBlameRange, GlCommit, GlCommitStatus, GlCommitStatusInput, GlFileMeta, GlIssue, GlJob, GlMr, GlNote, GlPipeline, GlTestReport } from "../gitlab.ts";
 
 interface ProjectState {
   issues: Map<number, GlIssue>;
@@ -20,6 +20,10 @@ interface ProjectState {
   files: Map<string, GlFileMeta>;
   /** MR iid → 改动路径；或要抛的错误信息 */
   mrChanges: Map<number, string[] | { error: string }>;
+  /** MR iid → 改动行数（K3） */
+  mrLines: Map<number, number>;
+  /** sha → 提交状态（同名后写覆盖前写；K3） */
+  statuses: Map<string, GlCommitStatus[]>;
 }
 
 const empty = (): ProjectState => ({
@@ -36,6 +40,8 @@ const empty = (): ProjectState => ({
   commitMrs: new Map(),
   files: new Map(),
   mrChanges: new Map(),
+  mrLines: new Map(),
+  statuses: new Map(),
 });
 
 /** 内存假 GitLab：测试用 seed* 灌数据，服务层按 GitLabPort 读写；calls 记录每次调用供断言。 */
@@ -43,6 +49,8 @@ export class FakeGitLab implements GitLabPort {
   private readonly projects = new Map<string, ProjectState>();
   private seq = 100;
   readonly calls: Array<{ method: string; args: unknown[] }> = [];
+  /** 让某个方法抛错（方法名 → 错误信息；K3 测「GitLab 写失败不影响判定」） */
+  readonly failures = new Map<string, string>();
 
   p(path: string): ProjectState {
     let s = this.projects.get(path);
@@ -51,6 +59,8 @@ export class FakeGitLab implements GitLabPort {
   }
   private log(method: string, ...args: unknown[]) {
     this.calls.push({ method, args });
+    const f = this.failures.get(method);
+    if (f) throw new PortError("gitlab", f);
   }
 
   /* ── seed ── */
@@ -158,6 +168,38 @@ export class FakeGitLab implements GitLabPort {
     const note = { id: ++this.seq, body };
     s.notes.set(iid, [...(s.notes.get(iid) ?? []), note]);
     return note;
+  }
+  async updateMrNote(path: string, iid: number, noteId: number, body: string): Promise<GlNote | null> {
+    this.log("updateMrNote", path, iid, noteId, body);
+    const n = (this.p(path).notes.get(iid) ?? []).find((x) => x.id === noteId);
+    if (!n) return null;
+    n.body = body;
+    return { ...n };
+  }
+  /** 测试用：删一条 MR 备注（模拟人在 GitLab 上删了它） */
+  deleteMrNote(path: string, iid: number, noteId: number): void {
+    const s = this.p(path);
+    s.notes.set(iid, (s.notes.get(iid) ?? []).filter((x) => x.id !== noteId));
+  }
+  seedMrLines(path: string, iid: number, lines: number): void {
+    this.p(path).mrLines.set(iid, lines);
+  }
+  async getMrDiffStat(path: string, iid: number) {
+    this.log("getMrDiffStat", path, iid);
+    const s = this.p(path);
+    if (!s.mrs.has(iid)) return null;
+    const c = s.mrChanges.get(iid);
+    if (c && !Array.isArray(c)) throw new PortError("gitlab", c.error);
+    return { files: c ? c.length : 0, lines: s.mrLines.get(iid) ?? null };
+  }
+  async setCommitStatus(path: string, sha: string, st: GlCommitStatusInput): Promise<void> {
+    this.log("setCommitStatus", path, sha, st);
+    const s = this.p(path);
+    const list = (s.statuses.get(sha) ?? []).filter((x) => x.name !== st.name);
+    s.statuses.set(sha, [...list, { ...st, sha }]);
+  }
+  statusesOf(path: string, sha: string): GlCommitStatus[] {
+    return this.p(path).statuses.get(sha) ?? [];
   }
   async listMrNotes(path: string, iid: number) {
     this.log("listMrNotes", path, iid);

@@ -14,6 +14,8 @@ import { module as evidence } from "./evidence/index.ts";
 import { module as verdict } from "./verdict/index.ts";
 import { module as review } from "./review/index.ts";
 import { module as gate } from "./gate/index.ts";
+// K3
+import { module as explain } from "./explain/index.ts";
 // W3
 import { module as trace } from "./trace/index.ts";
 import { module as reconcile } from "./reconcile/index.ts";
@@ -32,6 +34,7 @@ export const MODULES: readonly GixModule[] = [
   evidence, verdict, review, gate,
   trace, reconcile, release, stats,
   view,
+  explain,
 ];
 
 /** 全部工具（查重：工具名、HTTP 别名都必须唯一）。 */

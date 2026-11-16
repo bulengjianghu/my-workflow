@@ -7,11 +7,11 @@ import { gateCheck, scanBypass } from "./service.ts";
 export const gateCheckTool = defineTool({
   name: "gate_check",
   description: [
-    "合入门（合入只经 gix-merge 技能：先 gate_check，过了才 `glab mr merge --sha <head_sha>`）。",
+    "合入门：判定并回写 GitLab。智能体只负责让门变绿（补证据、修问题、交图解），不合入；合入由人在 GitLab 点（CI job gix-gate 读 GIX 写的提交状态）。",
     "MR 必须先经 round_report（带 mr_iid）登记到任务，否则返回 mr_not_reported。",
-    "GIX 取 MR 最新头提交，先按轮次汇报里的证据位置去取证、取头提交的 CI（判据改过的重取），改动命中的项目规则下限自动补成「规则要求」检查项，再判（只问证据，不看走了哪条路）：本任务全部「合入前」检查项（单测按头提交、真机 / 冒烟按绑在头提交上的包）+ 项目规则缺项（按 MR 实际改动 ∪ 影响范围；取不到改动 = 环境异常不放行）+ 未结论的审核意见 + 测试指纹冲突 + 依赖是否已合入（只认合入请求真合入）。",
-    "门判通过不改任务事实；MR 真合入后在途对账记「已合入」。合入由人在 GitLab 点。",
-    "过：在 MR 写备注「GIX 通过 · 版本 <短指纹>」，返回 pass 与 head_sha（合入时用它，门判后再推提交要重判）。不过：返回缺项清单，每项带补证据指引。",
+    "GIX 取 MR 最新头提交，先写提交状态 gix/gate=pending，按执行段汇报里的证据位置去取证、取头提交的 CI（判据改过的重取），改动命中的项目规则下限自动补成「规则要求」检查项，再判（只问证据，不看走了哪条路）：本任务全部「合入前」检查项（单测按头提交、真机 / 冒烟按绑在头提交上的包）+ 项目规则缺项（按 MR 实际改动 ∪ 影响范围；取不到改动 = 环境异常不放行）+ 图解（最新方案档案要有图解，且按实际改动规模核对通过）+ 未结论的审核意见 + 依赖是否已合入（只认合入请求真合入）。",
+    "判完给头提交写提交状态 gix/gate（success / failed，描述一句话，链接到合入审阅页），并在 MR 上写 / 改同一条 GIX 备注（结果 + 缺项清单 + 审阅页链接）；GitLab 写失败不改判定，返回 gitlab 里带错误。",
+    "之后取证（evidence_fetch）或交新方案（plan_submit）时 GIX 会自动重判这个 MR。门判后再推提交要重判。",
   ].join("\n"),
   input: z.object({
     project: z.string(),
@@ -25,10 +25,14 @@ export const gateCheckTool = defineTool({
     const r = await gateCheck(ctx, i);
     const pass = r.decision.result === "pass";
     return {
-      data: { result: r.decision.result, task: r.task, mr_iid: i.mr_iid, head_sha: r.head_sha, version: r.version, package_fingerprint: r.package_fingerprint, missing: r.missing, rule_added: r.rule_added, checks: r.verdicts, note: r.note, gate_decision_id: r.decision.id, auto_fetch: r.auto_fetch, auto_fetch_errors: r.auto_fetch_errors },
+      data: {
+        result: r.decision.result, task: r.task, mr_iid: i.mr_iid, head_sha: r.head_sha, version: r.version, package_fingerprint: r.package_fingerprint,
+        missing: r.missing, rule_added: r.rule_added, checks: r.verdicts, explain_check: r.explain_check, gitlab: r.gitlab, note: r.note, review_url: r.review_url,
+        gate_decision_id: r.decision.id, auto_fetch: r.auto_fetch, auto_fetch_errors: r.auto_fetch_errors,
+      },
       next: pass
-        ? { text: `合入门通过（版本 ${r.version}）：可以合入，合入时带上头提交`, waiting_on: "agent", command: `glab mr merge ${i.mr_iid} --sha ${r.head_sha}` }
-        : { text: `合入门不过，缺 ${r.missing.length} 项：${r.missing.map((m) => `${m.ref}${m.state ? ` ${m.state}` : ""}`).join("、")}；补齐后再 gate_check`, waiting_on: r.missing.some((m) => m.state === "conflict") ? "human" : "agent" },
+        ? { text: `门绿（版本 ${r.version}）：${r.gitlab.status.ok ? "已给头提交写提交状态 gix/gate=success" : `提交状态没写上（${r.gitlab.status.error}），重跑 gate_check 再写`}。等人看审阅页 ${r.review_url} 后在 GitLab 点合入；你不要合入`, waiting_on: "human" }
+        : { text: `门还不能合，缺 ${r.missing.length} 项：${r.missing.map((m) => `${m.ref}${m.state ? ` ${m.state}` : ""}`).join("、")}；补齐后再 gate_check`, waiting_on: r.missing.some((m) => m.state === "conflict") ? "human" : "agent" },
     };
   },
 });
