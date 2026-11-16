@@ -24,13 +24,15 @@ export const CheckInput = z.object({
   category: CheckCategory.describe("六类：unit 单测 / local_smoke 本机冒烟 / iphone / android / manual 人工看 / regression 回归场景"),
   scenario_ref: z.string().optional().describe("回归场景编号（如 B-07）；category=regression 时必填"),
   when: RunWhen.default("pre_merge"),
-  required_level: RequiredLevel.default("independent").describe("要求的证据级别：independent 独立 / sealed 工具封存（自述永不够）"),
+  required_level: RequiredLevel.optional().describe("要求的证据级别：independent 独立 / sealed 工具封存（自述永不够）。不填按类别：真机 / 本机冒烟 / 回归场景 = sealed，单测 / 人工看 = independent"),
   criteria: Criteria.describe("判据：text 文字 + expect 机器可读期望（如 Remote expect）+ tests 单测名"),
   needs_red_first: z.boolean().default(false).describe("是否要求改前红"),
   test_draft: z.string().optional().describe("测试草稿 10–20 行（准备 / 操作 / 判断条件）；人工看可不填"),
 });
 export type CheckInput = z.infer<typeof CheckInput>;
-export type CheckSnapshot = CheckInput & { code: string; from_rule_id: string | null };
+export type CheckSnapshot = CheckInput & { code: string; required_level: "independent" | "sealed"; from_rule_id: string | null };
+/** 不填 required_level 时按类别默认：工具出的证据（真机 / 本机冒烟 / 回归场景）要工具封存 */
+const SEALED_BY_DEFAULT = new Set(["iphone", "android", "local_smoke", "regression"]);
 
 const LOCKED_STAGES: Stage[] = ["verify_design", "implement", "review_verify"];
 const STAGE_ORDER: Stage[] = ["lead", "intake", "plan", "verify_design", "implement", "review_verify", "merge", "accept", "done"];
@@ -188,7 +190,8 @@ export async function submitVerify(w: WriteScope, deps: ServiceDeps, taskId: str
     const code = c.code ?? (await allocNo(w.tx, task.project_id, "C", task.id)).code;
     if (seen.has(code)) throw new GixError("bad_input", `检查项编号 ${code} 重复`, "每个检查项一个编号");
     seen.add(code);
-    const snap = { ...c, code, scenario_ref: c.scenario_ref ? normScenario(c.scenario_ref) : undefined };
+    const required_level = c.required_level ?? (SEALED_BY_DEFAULT.has(c.category) ? "sealed" : "independent");
+    const snap = { ...c, code, required_level, scenario_ref: c.scenario_ref ? normScenario(c.scenario_ref) : undefined };
     snaps.push({ ...snap, from_rule_id: fromRuleOf(hits, snap) });
   }
   const { missing, covered } = compareMustHave(hits, snaps);

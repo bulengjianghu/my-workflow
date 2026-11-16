@@ -115,5 +115,5 @@ export const cardDecideTool = defineTool({
 });
 
 export const module = defineModule({ name: "card", owner: "W1", tools: [cardList, cardGet, cardDecideTool] });
-export { createCard, createVerifyChangedCard, voidPendingCards } from "./create.ts";
+export { createCard, createVerifyChangedCard, makeTestChangedHook, voidPendingCards, type FingerprintChange, type TestChangedInfoLike } from "./create.ts";
 export { registerCardHandler, decideCard } from "./decide.ts";

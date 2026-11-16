@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestEnv, type TestEnv } from "../../src/testing/index.ts";
 import { runWrite } from "../../src/write/run-write.ts";
-import { createCard, createVerifyChangedCard } from "../../src/modules/card/create.ts";
+import { createCard, createVerifyChangedCard, makeTestChangedHook } from "../../src/modules/card/create.ts";
 import { compareMustHave, hitRules, pathHits, ruleTierOf } from "../../src/modules/rule/match.ts";
 import { missingByRule } from "../../src/modules/rule/service.ts";
 import { agent, call, HUMAN, intakeBase, raw, rule, seedProject } from "./helpers.ts";
@@ -122,6 +122,35 @@ describe("测试有改动卡（给 W2）与 missingByRule（给 W2 合入门）"
     expect(d.data.stage).toBe("implement");
     const ev = await env.db.query("select payload from event where action = 'verify.test_change_confirmed'");
     expect(ev.rows[0].payload).toMatchObject({ card: card.code, check_ids: ["c1"] });
+  });
+
+  it("W2 钩子 onTestChanged → 出卡（同任务并入）→ 确认后 check.test_fingerprint 改写成新指纹", async () => {
+    const task = await implementTask("指纹改写样例");
+    const t = (await env.db.query("select id, project_id from task where code = $1", [task])).rows[0];
+    const ck = (await env.db.query(`update "check" set test_fingerprint = 'old111', fingerprint_locked_at = now() where task_id = $1 returning id, code`, [t.id])).rows[0];
+    const hook = makeTestChangedHook(env.deps.config);
+    const info = { projectId: t.project_id, taskId: t.id, checkId: ck.id, checkCode: ck.code, oldFingerprint: "old111", newFingerprint: "new222", commit: "c3d4e5f6a7", files: [] };
+    await runWrite(env.db, { kind: "system", id: "w2" }, { action: "evidence.test_changed" }, (w) => hook(w, info));
+    await runWrite(env.db, { kind: "system", id: "w2" }, { action: "evidence.test_changed" }, (w) => hook(w, { ...info, newFingerprint: "new333" }));
+    const cards = (await call(env, "card_list", { task })).data.cards;
+    expect(cards).toHaveLength(1);
+    const k = (await call(env, "card_get", { card: cards[0].code })).data;
+    expect(k.payload.fingerprints).toEqual([expect.objectContaining({ checkId: ck.id, newFingerprint: "new333" })]);
+    await call(env, "card_decide", { card: k.code, decision: "confirm", via: "cli" }, HUMAN);
+    const after = (await env.db.query(`select test_fingerprint from "check" where id = $1`, [ck.id])).rows[0];
+    expect(after.test_fingerprint).toBe("new333");
+    expect((await call(env, "task_get", { task })).data).toMatchObject({ stage: "implement", lock: { test: expect.stringMatching(/^测试 new333 · /) } });
+  });
+
+  it("required_level 不填按类别默认：真机 / 冒烟 / 回归 = sealed，单测 / 人工看 = independent", async () => {
+    const l = (await call(env, "lead_record", { kind: "requirement", text: "lv", source_type: "conversation", decided: true })).data.code;
+    const d = (await call(env, "intake_draft", { ...intakeBase, kind: "requirement", title: "lv", leads: [l], paths: ["src/abr/x.ts"] })).data;
+    await call(env, "plan_submit", { task: d.task, body: "方案", impact_paths: ["src/abr/**"] });
+    const cats = ["unit", "manual", "iphone", "android", "local_smoke", "regression"];
+    const v = (await call(env, "verify_submit", { task: d.task, checks: cats.map((c) => ({ name: c, category: c, criteria: { text: "x" }, ...(c === "regression" ? { scenario_ref: "B-07" } : {}) })).concat([{ name: "显式", category: "iphone", criteria: { text: "x" }, required_level: "independent" } as never]) })).data;
+    await call(env, "card_decide", { card: v.card, decision: "confirm", via: "cli" }, HUMAN);
+    const rows = (await env.db.query(`select name, required_level from "check" c join task t on t.id = c.task_id where t.code = $1 order by c.code`, [d.task])).rows;
+    expect(Object.fromEntries(rows.map((r) => [r.name, r.required_level]))).toEqual({ unit: "independent", manual: "independent", iphone: "sealed", android: "sealed", local_smoke: "sealed", regression: "sealed", 显式: "independent" });
   });
 
   it("missingByRule 按改动路径 ∪ 影响范围对照有效检查项", async () => {

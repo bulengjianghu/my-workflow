@@ -70,6 +70,8 @@ export interface MissingItem {
   scenario: string | null;
   run_when: string;
   text: string;
+  /** = text（与 W2 MissingRuleItem.reason 对齐） */
+  reason: string;
 }
 
 export interface CoveredItem {
@@ -105,6 +107,7 @@ export function compareMustHave(hits: readonly RuleHit[], checks: readonly Check
         scenario: m.scenario ? normScenario(m.scenario) : null,
         run_when: h.rule.run_when,
         text: `规则要求 · 清单里没有：${what}（规则 ${h.rule.paths.join(" ")}）`,
+        reason: `规则要求 · 清单里没有：${what}（规则 ${h.rule.paths.join(" ")}）`,
       });
     }
   return { missing, covered };
