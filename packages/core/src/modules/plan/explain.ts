@@ -4,18 +4,22 @@ import path from "node:path";
 import type { CoreConfig } from "../../context.ts";
 import { GixError } from "../../tools/result.ts";
 
-/** 图解 HTML 托管：存 <数据目录>/explain/<project>/<task>/<plan|verify>-v<n>.html，由 GET /explain/<task>/<plan|verify>/v<n> 提供。 */
+/**
+ * 图解 HTML 托管（K1：一个任务一份图解，随方案档案每版存一份）：
+ * 存 <数据目录>/explain/<project>/<任务>/plan-v<n>.html，由 GET /explain/<project>/<任务>/v<n> 提供。
+ * <任务> = issue 号（没有 issue 的旧任务用原编号）。
+ */
 
-export type ExplainKind = "plan" | "verify";
+export const taskSlug = (t: { issue_iid: number | null; code: string }): string => (t.issue_iid ? String(t.issue_iid) : t.code);
 
-export const explainUrl = (cfg: Pick<CoreConfig, "publicUrl">, taskCode: string, kind: ExplainKind, version: number): string =>
-  `${cfg.publicUrl.replace(/\/$/, "")}/explain/${taskCode}/${kind}/v${version}`;
+export const explainUrl = (cfg: Pick<CoreConfig, "publicUrl">, projectKey: string, slug: string, version: number): string =>
+  `${cfg.publicUrl.replace(/\/$/, "")}/explain/${projectKey}/${encodeURIComponent(slug)}/v${version}`;
 
-export const explainFile = (cfg: Pick<CoreConfig, "dataDir">, projectKey: string, taskCode: string, kind: ExplainKind, version: number): string =>
-  path.join(cfg.dataDir, "explain", projectKey, taskCode, `${kind}-v${version}.html`);
+export const explainFile = (cfg: Pick<CoreConfig, "dataDir">, projectKey: string, slug: string, version: number): string =>
+  path.join(cfg.dataDir, "explain", projectKey, slug.replace(/[^A-Za-z0-9_-]/g, "_"), `plan-v${version}.html`);
 
-export async function saveExplain(cfg: Pick<CoreConfig, "dataDir">, projectKey: string, taskCode: string, kind: ExplainKind, version: number, html: string): Promise<string> {
-  const file = explainFile(cfg, projectKey, taskCode, kind, version);
+export async function saveExplain(cfg: Pick<CoreConfig, "dataDir">, projectKey: string, slug: string, version: number, html: string): Promise<string> {
+  const file = explainFile(cfg, projectKey, slug, version);
   await mkdir(path.dirname(file), { recursive: true });
   await writeFile(file, html, "utf8");
   return file;
@@ -46,4 +50,18 @@ export async function resolveExplain(i: { explain_html?: string; explain_path?: 
   else return null;
   if (!html) return null;
   return { html, sha256: createHash("sha256").update(html).digest("hex") };
+}
+
+/** 图解第一句（审阅页「一句话结论」）：去掉 style / script / 标签后取第一个句号（。！？.!?）前的文字，最多 120 字 */
+export function firstSentence(html: string): string | null {
+  const text = html
+    .replace(/<(style|script|head|title)[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&[a-z]+;/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!text) return null;
+  const m = /^(.+?[。！？!?]|.+?\.(?=\s|$))/.exec(text);
+  return (m ? m[1]! : text).slice(0, 120).trim() || null;
 }

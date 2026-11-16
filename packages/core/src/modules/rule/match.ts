@@ -1,9 +1,8 @@
 import picomatch from "picomatch";
-import type { CheckCategory, Tier } from "../../domain/enums.ts";
+import type { CheckCategory } from "../../domain/enums.ts";
 import type { MustHave, Rule } from "../../domain/entities.ts";
-import { maxTier, TIER_LABEL } from "../task/repo.ts";
 
-/** 命中计算（纯函数）：改动路径 ∪ 方案影响范围 对规则 paths 的 glob 匹配；命中多条取并集、档位取最高。 */
+/** 命中计算（纯函数）：改动路径 ∪ 方案影响范围 对规则 paths 的 glob 匹配；命中多条取并集。 */
 
 export const CATEGORY_LABEL: Record<CheckCategory, string> = {
   unit: "单测",
@@ -46,16 +45,6 @@ export function hitRules(rules: readonly Rule[], paths: readonly string[]): Rule
   return out;
 }
 
-/** 规则档：命中规则里最高的档；一条没命中（或命中的都没写档）= 中档（默认） */
-export function ruleTierOf(hits: readonly RuleHit[]): { tier: Tier; reason: string } {
-  const withTier = hits.filter((h) => h.rule.tier);
-  if (!withTier.length) return { tier: "medium", reason: hits.length ? "命中的规则没定档位，默认中档" : "没有规则命中，默认中档" };
-  let tier: Tier = withTier[0]!.rule.tier!;
-  for (const h of withTier) tier = maxTier(tier, h.rule.tier!);
-  const top = withTier.filter((h) => h.rule.tier === tier).map((h) => h.rule.paths.join(" "));
-  return { tier, reason: `规则 ${top.join("、")} 定${TIER_LABEL[tier]}档` };
-}
-
 /** 检查项里与「必须有」对照用的字段 */
 export interface CheckLike {
   code?: string | null;
@@ -84,7 +73,7 @@ export interface CoveredItem {
 const covers = (c: CheckLike, m: MustHave): boolean =>
   c.category === m.category && (!m.scenario || (!!c.scenario_ref && normScenario(c.scenario_ref) === normScenario(m.scenario)));
 
-/** G3 守下限：命中规则的每个「必须有」对照检查项清单；缺的不拦，只标红。 */
+/** G3 守下限：命中规则的每个「必须有」对照检查项清单（K1：缺的由 GIX 自动补成「规则要求」检查项，见 plan/checks.ts）。 */
 export function compareMustHave(hits: readonly RuleHit[], checks: readonly CheckLike[]): { missing: MissingItem[]; covered: CoveredItem[] } {
   const missing: MissingItem[] = [];
   const covered: CoveredItem[] = [];

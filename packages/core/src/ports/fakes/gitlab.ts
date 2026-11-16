@@ -5,6 +5,8 @@ interface ProjectState {
   issues: Map<number, GlIssue>;
   mrs: Map<number, GlMr>;
   notes: Map<number, GlNote[]>;
+  /** issue iid → 评论 */
+  issueNotes: Map<number, GlNote[]>;
   pipelines: GlPipeline[];
   jobs: Map<number, GlJob>;
   testReports: Map<number, GlTestReport>;
@@ -24,6 +26,7 @@ const empty = (): ProjectState => ({
   issues: new Map(),
   mrs: new Map(),
   notes: new Map(),
+  issueNotes: new Map(),
   pipelines: [],
   jobs: new Map(),
   testReports: new Map(),
@@ -116,6 +119,25 @@ export class FakeGitLab implements GitLabPort {
   async getIssue(path: string, iid: number) {
     this.log("getIssue", path, iid);
     return this.p(path).issues.get(iid) ?? null;
+  }
+  async addIssueNote(path: string, iid: number, body: string): Promise<GlNote> {
+    this.log("addIssueNote", path, iid, body);
+    const s = this.p(path);
+    if (!s.issues.has(iid)) throw new PortError("gitlab", `issue #${iid} 不存在`);
+    const note = { id: ++this.seq, body };
+    s.issueNotes.set(iid, [...(s.issueNotes.get(iid) ?? []), note]);
+    return note;
+  }
+  async updateIssueNote(path: string, iid: number, noteId: number, body: string): Promise<GlNote | null> {
+    this.log("updateIssueNote", path, iid, noteId, body);
+    const list = this.p(path).issueNotes.get(iid) ?? [];
+    const n = list.find((x) => x.id === noteId);
+    if (!n) return null;
+    n.body = body;
+    return { ...n };
+  }
+  issueNotesOf(path: string, iid: number): GlNote[] {
+    return this.p(path).issueNotes.get(iid) ?? [];
   }
   async getMr(path: string, iid: number) {
     this.log("getMr", path, iid);

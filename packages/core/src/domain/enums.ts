@@ -11,21 +11,22 @@ export const TaskKind = z.enum(["requirement", "defect"]);
 export const LeadSourceType = z.enum(["conversation", "meeting", "document", "gitlab_issue", "customer_feedback", "mr_review", "during_work"]);
 /** 线索状态：待立项 / 已并入 / 先放着 / 已撤回 / 不做 */
 export const LeadStatus = z.enum(["pending", "merged", "parked", "withdrawn", "rejected"]);
-/** 档位：大 / 中 / 小 / 极小 */
-export const Tier = z.enum(["large", "medium", "small", "tiny"]);
-/** 档位来源：规则默认 / 上调 */
-export const TierSource = z.enum(["rule_default", "raised"]);
-/** 八格 + 终态：线索 / 立项 / 方案 / 验证设计 / 实现 / 审核与验证 / 合入 / 验收，完成 / 不做 / 先放着 */
-export const Stage = z.enum(["lead", "intake", "plan", "verify_design", "implement", "review_verify", "merge", "accept", "done", "dropped", "shelved"]);
-/** 缺陷方案格子步骤：复现 / 根因 / 查来源 / 观测中 */
-export const DefectStep = z.enum(["reproduce", "root_cause", "trace_source", "observing"]);
-/** 缺陷严重度：一般 / 严重 / 线上回归（后两者跳过立项卡，G1） */
+/** 任务存的事实（K1，X1）：进行中 / 已合入 / 完成 / 不做 / 先放着 */
+export const TaskStatus = z.enum(["open", "merged", "done", "dropped", "shelved"]);
+/**
+ * 任务事实态（对外，K1）：进行中 / 等你（有未答的发问卡）/ 审阅中（有开着的合入请求）/ 已合入 / 完成 / 不做 / 先放着。
+ * waiting_human、in_review 不落库，由卡与合入请求推导（task/state.ts）。
+ */
+export const TaskState = z.enum(["open", "waiting_human", "in_review", "merged", "done", "dropped", "shelved"]);
+/** 发问卡的阻塞标记：答之前我先停下 / 我先按建议做、你可以改 */
+export const AskMode = z.enum(["blocking", "proceeding"]);
+/** 检查项来源：规则要求（GIX 自动补，智能体删不掉）/ 智能体加 */
+export const CheckSource = z.enum(["rule", "agent"]);
+/** 缺陷严重度：一般 / 严重 / 线上回归（后两者立项时不出立项卡） */
 export const Severity = z.enum(["normal", "severe", "online_regression"]);
 /** 任务关联 issue 的角色 */
 export const IssueRole = z.enum(["main", "related", "parent"]);
 export const MrState = z.enum(["opened", "merged", "closed"]);
-/** 方案 / 验证设计版本状态：草稿 / 待确认 / 已锁定 / 已作废 */
-export const VersionStatus = z.enum(["draft", "pending", "locked", "void"]);
 /** 检查项六类：单测 / 本机冒烟 / iPhone 真机 / Android 真机 / 人工看 / 回归场景 */
 export const CheckCategory = z.enum(["unit", "local_smoke", "iphone", "android", "manual", "regression"]);
 /** 何时：合入前 / 合入后验收 */
@@ -34,21 +35,19 @@ export const RunWhen = z.enum(["pre_merge", "post_merge"]);
 export const RequiredLevel = z.enum(["independent", "sealed"]);
 export const ActiveStatus = z.enum(["active", "void"]);
 export const RuleStatus = z.enum(["active", "retired"]);
-/** 卡七种：立项 / 方案 / 验证 / 方案与验证 / 归因 / 审批 / 绕过 */
-export const CardType = z.enum(["intake", "plan", "verify", "plan_verify", "attribution", "approval", "bypass"]);
-/** 卡锁定的对象 */
-export const CardSubjectType = z.enum(["intake", "plan_version", "verify_design", "plan_and_verify", "rule_change", "waiver", "attribution", "merge_request"]);
-/** 出卡原因：首次 / 方案有改动 / 测试有改动 / 其他 */
-export const CardReason = z.enum(["first", "plan_changed", "test_changed", "other"]);
+/** 卡四种（K1，X2）：立项（只用于没 issue 的线索）/ 发问（智能体发起）/ 审批（改规则、发版豁免、归因后的规则变更）/ 绕过 */
+export const CardType = z.enum(["intake", "ask", "approval", "bypass"]);
+/** 卡的对象 */
+export const CardSubjectType = z.enum(["intake", "ask", "rule_change", "waiver", "merge_request"]);
+/** 出卡原因：首次 / 其他 */
+export const CardReason = z.enum(["first", "other"]);
 /** 卡状态：待确认 / 已确认 / 要改 / 先放着 / 不做 / 已作废 */
 export const CardStatus = z.enum(["pending", "confirmed", "revise", "parked", "rejected", "void"]);
 /** 人拍板入口：客户端 / 对话内确认 / 命令行 */
 export const DecideVia = z.enum(["ui", "chat", "cli"]);
-/** 轮次种类：实现 / 修复 / 返工 / 方案 / 立项 / 版本级检查 */
-export const RoundKind = z.enum(["implement", "fix", "rework", "plan", "intake", "release_check"]);
-/** 轮次结束方式：汇报 / 释放 / 到期 */
+/** 执行段（领取周期）结束方式：汇报 / 释放 / 到期 */
 export const RoundEndKind = z.enum(["report", "release", "expired"]);
-/** 规则来源：人 / 归因卡 */
+/** 规则来源：人 / 归因（审批卡 · 规则变更） */
 export const RuleSourceKind = z.enum(["human", "attribution"]);
 /** 证据来源 */
 export const EvidenceSource = z.enum(["ci", "remote", "local_smoke", "manual", "review", "self_report"]);
@@ -78,14 +77,13 @@ export const Seq = z.enum(["R", "B", "L", "K", "C"]);
 export type TaskKind = z.infer<typeof TaskKind>;
 export type LeadSourceType = z.infer<typeof LeadSourceType>;
 export type LeadStatus = z.infer<typeof LeadStatus>;
-export type Tier = z.infer<typeof Tier>;
-export type TierSource = z.infer<typeof TierSource>;
-export type Stage = z.infer<typeof Stage>;
-export type DefectStep = z.infer<typeof DefectStep>;
+export type TaskStatus = z.infer<typeof TaskStatus>;
+export type TaskState = z.infer<typeof TaskState>;
+export type AskMode = z.infer<typeof AskMode>;
+export type CheckSource = z.infer<typeof CheckSource>;
 export type Severity = z.infer<typeof Severity>;
 export type IssueRole = z.infer<typeof IssueRole>;
 export type MrState = z.infer<typeof MrState>;
-export type VersionStatus = z.infer<typeof VersionStatus>;
 export type CheckCategory = z.infer<typeof CheckCategory>;
 export type RunWhen = z.infer<typeof RunWhen>;
 export type RequiredLevel = z.infer<typeof RequiredLevel>;
@@ -94,7 +92,6 @@ export type CardSubjectType = z.infer<typeof CardSubjectType>;
 export type CardReason = z.infer<typeof CardReason>;
 export type CardStatus = z.infer<typeof CardStatus>;
 export type DecideVia = z.infer<typeof DecideVia>;
-export type RoundKind = z.infer<typeof RoundKind>;
 export type RoundEndKind = z.infer<typeof RoundEndKind>;
 export type RuleSourceKind = z.infer<typeof RuleSourceKind>;
 export type EvidenceSource = z.infer<typeof EvidenceSource>;
@@ -118,19 +115,12 @@ export const ENUM_COLUMNS: Record<string, z.ZodEnum> = {
   "lead.source_type": LeadSourceType,
   "lead.status": LeadStatus,
   "task.kind": TaskKind,
-  "task.tier": Tier,
-  "task.tier_source": TierSource,
-  "task.stage": Stage,
-  "task.sub_status": DefectStep,
+  "task.status": TaskStatus,
   "task.severity": Severity,
   "task_issue.role": IssueRole,
   "task_mr.state": MrState,
-  "defect_step.step": DefectStep,
-  "plan_version.status": VersionStatus,
-  "verify_design.status": VersionStatus,
   "regression_scenario.status": RuleStatus,
   "rule.run_when": RunWhen,
-  "rule.tier": Tier,
   "rule.source_kind": RuleSourceKind,
   "rule.status": RuleStatus,
   "release.status": ReleaseStatus,
@@ -138,12 +128,12 @@ export const ENUM_COLUMNS: Record<string, z.ZodEnum> = {
   "check.run_when": RunWhen,
   "check.required_level": RequiredLevel,
   "check.status": ActiveStatus,
+  "check.source": CheckSource,
   "card.type": CardType,
   "card.subject_type": CardSubjectType,
   "card.reason": CardReason,
   "card.status": CardStatus,
   "card.via": DecideVia,
-  "round.kind": RoundKind,
   "round.end_kind": RoundEndKind,
   "evidence.source": EvidenceSource,
   "evidence.level": EvidenceLevel,

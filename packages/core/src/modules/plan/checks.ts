@@ -1,0 +1,143 @@
+import { z } from "zod";
+import { allocNo } from "../../db/numbering.ts";
+import { Criteria } from "../../domain/entities.ts";
+import { CheckCategory, RequiredLevel, RunWhen } from "../../domain/enums.ts";
+import { GixError } from "../../tools/result.ts";
+import type { WriteScope } from "../../write/run-write.ts";
+import { CATEGORY_LABEL, compareMustHave, fromRuleOf, normScenario, type CheckLike } from "../rule/match.ts";
+import { ruleHitsFor, taskPaths } from "../rule/service.ts";
+import type { TaskRow } from "../task/repo.ts";
+
+/**
+ * 检查项（K1，X4）：智能体随时 checks_upsert 增改；项目规则命中的「必须有」由 GIX 自动补成「规则要求」检查项，智能体删不掉。
+ * 来源 source：rule = 满足规则要求的（GIX 补的，或智能体写的恰好覆盖规则要求）；agent = 智能体自己加的。
+ */
+
+export const CheckInput = z.object({
+  code: z.string().regex(/^C\d+$/).optional().describe("改已有检查项时填它的编号（C1..）；新检查项不填，GIX 分配"),
+  name: z.string().min(1),
+  category: CheckCategory.describe("六类：unit 单测 / local_smoke 本机冒烟 / iphone / android / manual 人工看 / regression 回归场景"),
+  scenario_ref: z.string().optional().describe("回归场景编号；category=regression 时必填"),
+  when: RunWhen.default("pre_merge"),
+  required_level: RequiredLevel.optional().describe("要求的证据级别：independent 独立 / sealed 工具封存（自述永不够）。不填按类别：真机 / 本机冒烟 / 回归场景 = sealed，单测 / 人工看 = independent"),
+  criteria: Criteria.describe("判据：text 文字 + expect 机器可读期望（如 Remote expect）+ tests 单测名"),
+  needs_red_first: z.boolean().default(false).describe("是否要求改前红"),
+  test_draft: z.string().optional().describe("测试草稿（准备 / 操作 / 判断条件），可选"),
+});
+export type CheckInput = z.infer<typeof CheckInput>;
+
+/** 不填 required_level 时按类别默认：工具出的证据（真机 / 本机冒烟 / 回归场景）要工具封存 */
+const SEALED_BY_DEFAULT = new Set(["iphone", "android", "local_smoke", "regression"]);
+export const defaultLevel = (category: string) => (SEALED_BY_DEFAULT.has(category) ? "sealed" : "independent");
+
+interface ActiveCheck {
+  id: string;
+  code: string;
+  category: CheckLike["category"];
+  scenario_ref: string | null;
+  from_rule_id: string | null;
+  source: "rule" | "agent";
+}
+
+async function activeChecks(w: WriteScope, taskId: string): Promise<ActiveCheck[]> {
+  const r = await w.tx.query(
+    `select c.id, c.code, c.category, s.code as scenario_ref, c.from_rule_id, c.source from "check" c left join regression_scenario s on s.id = c.scenario_id
+      where c.task_id = $1 and c.status = 'active' order by c.code`,
+    [taskId],
+  );
+  return r.rows as ActiveCheck[];
+}
+
+async function scenarioId(w: WriteScope, projectId: string, ref: string | undefined | null): Promise<string | null> {
+  if (!ref) return null;
+  const r = await w.tx.query<{ id: string }>("select id from regression_scenario where project_id = $1 and code = $2 and status = 'active'", [projectId, normScenario(ref)]);
+  if (!r.rows[0]) throw new GixError("bad_input", `回归场景 ↺${normScenario(ref)} 不存在`, "先 scenario_upsert 建回归场景，或改 scenario_ref");
+  return r.rows[0].id;
+}
+
+/**
+ * 规则下限：按任务路径（∪ 合入请求实际改动）命中的规则，缺的「必须有」自动补成检查项（source = rule）。
+ * 返回补上的编号。必须在写事务里调。
+ */
+export async function ensureRuleChecks(w: WriteScope, task: Pick<TaskRow, "id" | "project_id" | "code">, changedPaths: readonly string[] = []): Promise<string[]> {
+  const hits = await ruleHitsFor(w.tx, task.project_id, await taskPaths(w.tx, task.id, changedPaths));
+  if (!hits.length) return [];
+  const { missing } = compareMustHave(hits, await activeChecks(w, task.id));
+  const added: string[] = [];
+  for (const m of missing) {
+    const rule = hits.find((h) => h.rule.id === m.rule_id)!.rule;
+    const label = m.scenario ? `回归场景 ↺${m.scenario}` : CATEGORY_LABEL[m.category];
+    const { code } = await allocNo(w.tx, task.project_id, "C", task.id);
+    await w.tx.query(
+      `insert into "check"(task_id, code, name, category, scenario_id, run_when, required_level, criteria, from_rule_id, source)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,'rule')`,
+      [task.id, code, `规则要求：${label}`, m.category, await scenarioId(w, task.project_id, m.scenario), m.run_when, defaultLevel(m.category),
+        JSON.stringify({ text: `项目规则要求（改到 ${rule.paths.join(" ")}）：${rule.reason}` }), rule.id],
+    );
+    added.push(code);
+    w.emit({ action: "check.rule_added", projectId: task.project_id, subjectType: "task", subjectId: task.id, payload: { task_id: task.id, task: task.code, check: code, category: m.category, scenario: m.scenario, rule_id: rule.id } });
+  }
+  return added;
+}
+
+export interface UpsertResult {
+  added: string[];
+  updated: string[];
+  removed: string[];
+  rule_added: string[];
+}
+
+/** checks_upsert：增 / 改 / 删（作废）检查项，之后补规则下限。 */
+export async function upsertChecks(w: WriteScope, task: TaskRow, list: CheckInput[], remove: string[]): Promise<UpsertResult> {
+  const out: UpsertResult = { added: [], updated: [], removed: [], rule_added: [] };
+  const hits = await ruleHitsFor(w.tx, task.project_id, await taskPaths(w.tx, task.id));
+  const cur = new Map((await activeChecks(w, task.id)).map((c) => [c.code, c]));
+  for (const code0 of remove) {
+    const code = code0.trim().toUpperCase();
+    const c = cur.get(code);
+    if (!c) throw new GixError("bad_input", `${task.code} 没有检查项 ${code}`, "用 task_get 看检查项编号");
+    if (c.from_rule_id)
+      throw new GixError("rule_required", `${code} 是项目规则要求的检查项，删不掉`, "规则要求是下限：可以改它的判据（checks_upsert 带 code），不能删；规则本身不对就提规则改动（rule_upsert，出审批卡）");
+    await w.tx.query(`update "check" set status = 'void', updated_at = now() where id = $1`, [c.id]);
+    cur.delete(code);
+    out.removed.push(code);
+  }
+  const seen = new Set<string>();
+  for (const c of list) {
+    if (c.category === "regression" && !c.scenario_ref) throw new GixError("bad_input", `检查项「${c.name}」是回归场景，没给 scenario_ref`, "填回归场景编号");
+    const sid = await scenarioId(w, task.project_id, c.scenario_ref);
+    const scenarioRef = c.scenario_ref ? normScenario(c.scenario_ref) : null;
+    const level = c.required_level ?? defaultLevel(c.category);
+    if (c.code) {
+      const ex = cur.get(c.code);
+      if (!ex) throw new GixError("bad_input", `${task.code} 没有检查项 ${c.code}（或已删）`, "新检查项不要填 code，GIX 会分配");
+      if (seen.has(c.code)) throw new GixError("bad_input", `检查项编号 ${c.code} 重复`, "每个检查项一次");
+      seen.add(c.code);
+      if (ex.from_rule_id && (ex.category !== c.category || (ex.scenario_ref ?? null) !== scenarioRef))
+        throw new GixError("rule_required", `${c.code} 是项目规则要求的检查项，不能改类别 / 回归场景`, "只能改名字、判据、证据级别、测试草稿；要另加别的检查项就新增一条");
+      const fromRule = ex.from_rule_id ?? fromRuleOf(hits, { category: c.category, scenario_ref: scenarioRef });
+      await w.tx.query(
+        `update "check" set name=$2, category=$3, scenario_id=$4, run_when=$5, required_level=$6, criteria=$7, needs_red_first=$8, test_draft=$9,
+           from_rule_id=$10, source=$11, updated_at=now() where id = $1`,
+        [ex.id, c.name, c.category, sid, c.when, level, JSON.stringify(c.criteria), c.needs_red_first, c.test_draft ?? null, fromRule, fromRule ? "rule" : "agent"],
+      );
+      out.updated.push(c.code);
+    } else {
+      const fromRule = fromRuleOf(
+        hits.filter((h) => !h.rule.must_have.every((m) => [...cur.values()].some((x) => x.category === m.category && (!m.scenario || x.scenario_ref === normScenario(m.scenario))))),
+        { category: c.category, scenario_ref: scenarioRef },
+      );
+      const { code } = await allocNo(w.tx, task.project_id, "C", task.id);
+      const r = await w.tx.query(
+        `insert into "check"(task_id, code, name, category, scenario_id, run_when, required_level, criteria, needs_red_first, test_draft, from_rule_id, source)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning id`,
+        [task.id, code, c.name, c.category, sid, c.when, level, JSON.stringify(c.criteria), c.needs_red_first, c.test_draft ?? null, fromRule, fromRule ? "rule" : "agent"],
+      );
+      cur.set(code, { id: r.rows[0].id, code, category: c.category, scenario_ref: scenarioRef, from_rule_id: fromRule, source: fromRule ? "rule" : "agent" });
+      out.added.push(code);
+    }
+  }
+  out.rule_added = await ensureRuleChecks(w, task);
+  w.emit({ action: "checks.upsert", projectId: task.project_id, subjectType: "task", subjectId: task.id, payload: { task_id: task.id, task: task.code, ...out } });
+  return out;
+}

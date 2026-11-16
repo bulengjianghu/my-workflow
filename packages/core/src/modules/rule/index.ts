@@ -1,13 +1,13 @@
 import { z } from "zod";
 import { MustHave, RegressionScenario, Rule } from "../../domain/entities.ts";
-import { RunWhen, Tier } from "../../domain/enums.ts";
+import { RunWhen } from "../../domain/enums.ts";
 import { defineModule, defineTool } from "../../tools/define.ts";
 import { notFound, type Next } from "../../tools/result.ts";
 import type { ToolCtx } from "../../context.ts";
 import { runWrite } from "../../write/run-write.ts";
 import { resolveProject, resolveTask } from "../task/repo.ts";
 import { CATEGORY_LABEL, compareMustHave, type CheckLike } from "./match.ts";
-import { activeRules, applyRuleChange, taskPaths, proposeRuleChange, proposeScenarioChange, retireScenario, ruleHitsFor, ruleTierOf, upsertScenario, type RuleChange } from "./service.ts";
+import { activeRules, applyRuleChange, taskPaths, proposeRuleChange, proposeScenarioChange, retireScenario, ruleHitsFor, upsertScenario, type RuleChange } from "./service.ts";
 
 /** 项目规则与回归场景：人改直接生效留历史；智能体提的改动出审批卡。命中计算与守下限（G1 / G3）。 */
 
@@ -18,7 +18,6 @@ const ruleView = (r: Rule) => ({
   paths: r.paths,
   must_have: r.must_have.map((m) => ({ ...m, label: m.scenario ? `↺${m.scenario}` : CATEGORY_LABEL[m.category] })),
   run_when: r.run_when,
-  tier: r.tier,
   reason: r.reason,
   source_kind: r.source_kind,
   status: r.status,
@@ -28,7 +27,7 @@ const ruleView = (r: Rule) => ({
 
 export const ruleList = defineTool({
   name: "rule_list",
-  description: "列出项目规则（改到哪里 / 必须有 / 什么时候验 / 档位 / 来源 / 历史）与回归场景。",
+  description: "列出项目规则（改到哪里 / 必须有 / 什么时候验 / 来源 / 历史）与回归场景。",
   input: z.object({ project: Proj, include_retired: z.boolean().optional() }),
   readOnly: true,
   http: { method: "GET", path: "/api/rules" },
@@ -44,7 +43,6 @@ const RuleBody = {
   paths: z.array(z.string().min(1)).min(1).optional().describe("改到哪里：glob，如 src/fhls/background*"),
   must_have: z.array(MustHave).optional().describe("必须有：[{category, scenario?}]，category 六类之一，回归场景填 scenario 编号如 B-07"),
   run_when: RunWhen.optional().describe("什么时候验：pre_merge 合入前 / post_merge 合入后验收"),
-  tier: Tier.nullable().optional().describe("档位：large / medium / small / tiny"),
   reason: z.string().min(1).describe("为什么这么定 / 为什么改"),
 };
 
@@ -53,7 +51,7 @@ async function changeRule(ctx: ToolCtx, project: string | undefined, ch: RuleCha
   return runWrite(ctx.deps.db, ctx.actor, { action: `rule.${ch.op}`, projectId: p.id, requestId: ctx.requestId }, async (w) => {
     if (ctx.actor.kind === "human") {
       const rule = await applyRuleChange(w, p.id, ch);
-      return { data: { applied: true, rule: ruleView(rule) }, next: { text: "规则已生效，之后的方案 / 验证设计与合入门都按新规则对照", waiting_on: "none" as const } };
+      return { data: { applied: true, rule: ruleView(rule) }, next: { text: "规则已生效，之后的检查项下限与合入门都按新规则对照", waiting_on: "none" as const } };
     }
     const taskId = task ? (await resolveTask(w.tx, task, project)).id : null;
     const card = await proposeRuleChange(w, p.id, ch, { taskId });
@@ -71,8 +69,8 @@ export const ruleUpsert = defineTool({
   http: { method: "POST", path: "/api/rules" },
   async handler(ctx, i) {
     const ch: RuleChange = i.id
-      ? { op: "update", rule_id: i.id, paths: i.paths, must_have: i.must_have, run_when: i.run_when, tier: i.tier, reason: i.reason }
-      : { op: "create", paths: i.paths, must_have: i.must_have ?? [], run_when: i.run_when, tier: i.tier ?? null, reason: i.reason };
+      ? { op: "update", rule_id: i.id, paths: i.paths, must_have: i.must_have, run_when: i.run_when, reason: i.reason }
+      : { op: "create", paths: i.paths, must_have: i.must_have ?? [], run_when: i.run_when, reason: i.reason };
     return changeRule(ctx, i.project, ch, i.task);
   },
 });
@@ -88,7 +86,7 @@ export const ruleRetire = defineTool({
 
 export const ruleMatch = defineTool({
   name: "rule_match",
-  description: "按路径（改动路径或影响范围 glob）算命中的规则、规则档与「必须有」清单；给 task 时再并上该任务的影响范围并对照它的检查项算缺项。",
+  description: "按路径（改动路径或影响范围 glob）算命中的规则与「必须有」清单；给 task 时再并上该任务的影响范围并对照它的检查项算缺项。",
   input: z.object({ project: Proj, paths: z.array(z.string()).default([]), task: z.string().optional() }),
   readOnly: true,
   async handler(ctx, i) {
@@ -106,9 +104,8 @@ export const ruleMatch = defineTool({
       ).rows;
     }
     const hits = await ruleHitsFor(ctx.deps.db, p.id, paths);
-    const tier = ruleTierOf(hits);
     const cmp = compareMustHave(hits, checks);
-    return { data: { paths, rule_tier: tier.tier, rule_tier_reason: tier.reason, hits: hits.map((h) => ({ ...ruleView(h.rule), matched: h.matched })), ...(i.task ? cmp : { must_have: cmp.missing }) } };
+    return { data: { paths, hits: hits.map((h) => ({ ...ruleView(h.rule), matched: h.matched })), ...(i.task ? cmp : { must_have: cmp.missing }) } };
   },
 });
 

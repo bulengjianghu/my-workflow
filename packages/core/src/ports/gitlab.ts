@@ -12,6 +12,8 @@ export interface GlIssue {
   labels: string[];
   web_url: string;
   milestone: string | null;
+  /** 指派人用户名（K1 任务包 / 审阅页显示；可缺） */
+  assignees?: string[];
 }
 
 export interface GlMr {
@@ -101,6 +103,10 @@ export interface GlFileMeta {
 export interface GitLabPort {
   createIssue(projectPath: string, input: { title: string; description: string; labels?: string[] }): Promise<GlIssue>;
   getIssue(projectPath: string, iid: number): Promise<GlIssue | null>;
+  /** issue 评论（K1，X9：只放 GIX 任务页链接 + 一行状态）；issue 不存在抛 PortError */
+  addIssueNote(projectPath: string, iid: number, body: string): Promise<GlNote>;
+  /** 改那条评论（状态变了时更新）；评论不存在返回 null */
+  updateIssueNote(projectPath: string, iid: number, noteId: number, body: string): Promise<GlNote | null>;
 
   getMr(projectPath: string, iid: number): Promise<GlMr | null>;
   addMrNote(projectPath: string, iid: number, body: string): Promise<GlNote>;

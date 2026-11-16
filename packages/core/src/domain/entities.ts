@@ -49,13 +49,14 @@ export const Task = z.object({
   code: z.string(),
   kind: E.TaskKind,
   title: z.string(),
-  tier: E.Tier,
-  tier_source: E.TierSource,
-  tier_reason: Nullable(z.string()),
-  stage: E.Stage,
-  sub_status: Nullable(E.DefectStep),
+  /** 存的事实（open / merged / done / dropped / shelved）；对外的事实态见 task/state.ts */
+  status: E.TaskStatus,
+  /** 对应的 GitLab issue（任务号 code = `#<iid>`）；迁移前的旧任务没有 issue 时为空 */
+  issue_iid: Nullable(z.number().int()),
+  issue_url: Nullable(z.string()),
+  /** GIX 在 issue 上写的那条评论（任务页链接 + 一行状态） */
+  issue_note_id: Nullable(z.string()),
   parent_task_id: Nullable(Id),
-  intake_skipped_reason: Nullable(z.string()),
   impact_paths: z.array(z.string()),
   severity: Nullable(E.Severity),
   created_by: z.string(),
@@ -76,35 +77,29 @@ export const TaskMr = z.object({
   updated_at: Ts,
 });
 
-export const DefectStepRow = z.object({ id: Id, task_id: Id, step: E.DefectStep, body: z.record(z.string(), z.unknown()), created_by: z.string(), created_at: Ts });
-
-export const PlanVersion = z.object({
+/** 方案档案（K1，X3）：只追加，不锁定；最新一版就是现在的方案 */
+export const PlanDoc = z.object({
   id: Id,
   task_id: Id,
   version: z.number().int(),
   body: z.string(),
+  /** 一句话结论（没给时取图解第一句） */
+  summary: Nullable(z.string()),
   explain_path: Nullable(z.string()),
+  explain_sha256: Nullable(z.string()),
   impact_paths: z.array(z.string()),
-  status: E.VersionStatus,
-  locked_at: Nullable(Ts),
-  locked_by: Nullable(z.string()),
+  /** 放弃的方案：[{ option, why }] */
+  rejected: z.array(z.object({ option: z.string(), why: z.string() })),
+  /** 关联的发问卡 K-n */
+  ask_codes: z.array(z.string()),
+  /** 迁移来的旧版本（方案 / 验证设计）原状态 */
+  legacy: z.record(z.string(), z.unknown()).nullable(),
   created_by: z.string(),
   created_at: Ts,
 });
 
-export const VerifyDesign = z.object({
-  id: Id,
-  task_id: Id,
-  version: z.number().int(),
-  explain_path: Nullable(z.string()),
-  checks: z.array(z.unknown()),
-  missing_by_rule: z.array(z.unknown()),
-  status: E.VersionStatus,
-  locked_at: Nullable(Ts),
-  locked_by: Nullable(z.string()),
-  created_by: z.string(),
-  created_at: Ts,
-});
+/** 执行节点（K1，X5）：智能体自报，名字自定 */
+export const Milestone = z.object({ id: Id, task_id: Id, round_id: Nullable(Id), name: z.string(), note: Nullable(z.string()), actor: z.string(), created_at: Ts });
 
 /** 规则的「必须有」项：类别 + 可选回归场景编号 */
 export const MustHave = z.object({ category: E.CheckCategory, scenario: z.string().optional() });
@@ -115,7 +110,6 @@ export const Rule = z.object({
   paths: z.array(z.string()),
   must_have: z.array(MustHave),
   run_when: E.RunWhen,
-  tier: Nullable(E.Tier),
   reason: z.string(),
   source_kind: E.RuleSourceKind,
   source_card_id: Nullable(Id),
@@ -151,7 +145,6 @@ export const Check = z.object({
   id: Id,
   task_id: Nullable(Id),
   release_id: Nullable(Id),
-  verify_design_id: Nullable(Id),
   code: z.string(),
   name: z.string(),
   category: E.CheckCategory,
@@ -162,6 +155,8 @@ export const Check = z.object({
   needs_red_first: z.boolean(),
   test_draft: Nullable(z.string()),
   from_rule_id: Nullable(Id),
+  /** 规则要求（GIX 自动补，智能体删不掉）/ 智能体加 */
+  source: E.CheckSource,
   test_fingerprint: Nullable(z.string()),
   fingerprint_locked_at: Nullable(Ts),
   status: E.ActiveStatus,
@@ -169,13 +164,12 @@ export const Check = z.object({
   updated_at: Ts,
 });
 
-/** 卡上的拍板问题：建议不预选；唯一可预选的是立项卡档位题（preselected = 规则档） */
+/** 卡上的拍板问题：建议不预选 */
 export const CardQuestion = z.object({
   id: z.string(),
   text: z.string(),
   options: z.array(z.object({ id: z.string(), label: z.string() })),
   suggestion: z.object({ option: z.string(), reason: z.string() }).optional(),
-  preselected: z.string().optional(),
 });
 
 export const Card = z.object({
@@ -204,7 +198,7 @@ export const Card = z.object({
   created_at: Ts,
 });
 
-/** 轮次汇报 */
+/** 执行段收尾汇报 */
 export const RoundReport = z.object({
   mr_url: z.string().optional(),
   done: z.string().optional(),
@@ -219,7 +213,6 @@ export const Round = z.object({
   task_id: Nullable(Id),
   release_id: Nullable(Id),
   n: z.number().int(),
-  kind: E.RoundKind,
   actor: z.string(),
   claimed_at: Ts,
   expires_at: Ts,
@@ -275,6 +268,8 @@ export const ReviewFinding = z.object({
   id: Id,
   task_id: Id,
   round_id: Nullable(Id),
+  /** 同一批提的意见算一轮审核（K1：审核轮次从批次推导） */
+  batch: Id,
   text: z.string(),
   by_kind: E.FindingBy,
   by: z.string(),
@@ -372,9 +367,8 @@ export type Lead = z.infer<typeof Lead>;
 export type Task = z.infer<typeof Task>;
 export type TaskIssue = z.infer<typeof TaskIssue>;
 export type TaskMr = z.infer<typeof TaskMr>;
-export type DefectStepRow = z.infer<typeof DefectStepRow>;
-export type PlanVersion = z.infer<typeof PlanVersion>;
-export type VerifyDesign = z.infer<typeof VerifyDesign>;
+export type PlanDoc = z.infer<typeof PlanDoc>;
+export type Milestone = z.infer<typeof Milestone>;
 export type MustHave = z.infer<typeof MustHave>;
 export type Rule = z.infer<typeof Rule>;
 export type RegressionScenario = z.infer<typeof RegressionScenario>;

@@ -127,6 +127,7 @@ export class GitLabHttp implements GitLabPort {
     labels: i.labels ?? [],
     web_url: i.web_url ?? "",
     milestone: i.milestone?.title ?? null,
+    assignees: Array.isArray(i.assignees) ? i.assignees.map((a: J) => a.username).filter(Boolean) : [],
   });
   private pipeline = (p: J): GlPipeline => ({ id: p.id, sha: p.sha, ref: p.ref ?? "", status: p.status, web_url: p.web_url ?? "", created_at: p.created_at ?? "", yaml_errors: p.yaml_errors ?? null });
   private job = (j: J): GlJob => ({
@@ -151,6 +152,18 @@ export class GitLabHttp implements GitLabPort {
   async getIssue(projectPath: string, iid: number) {
     const i = await this.get<J>(`/projects/${this.pid(projectPath)}/issues/${iid}`);
     return i ? this.issue(i) : null;
+  }
+  async addIssueNote(projectPath: string, iid: number, body: string): Promise<GlNote> {
+    const r = await this.req("POST", `/projects/${this.pid(projectPath)}/issues/${iid}/notes`, { body: { body } });
+    if (!r) throw new PortError("gitlab", `issue #${iid} 不存在`);
+    const n = r.data as J;
+    return { id: n.id, body: n.body };
+  }
+  async updateIssueNote(projectPath: string, iid: number, noteId: number, body: string): Promise<GlNote | null> {
+    const r = await this.req("PUT", `/projects/${this.pid(projectPath)}/issues/${iid}/notes/${noteId}`, { body: { body } });
+    if (!r) return null;
+    const n = r.data as J;
+    return { id: n.id, body: n.body };
   }
   async getMr(projectPath: string, iid: number) {
     const m = await this.get<J>(`/projects/${this.pid(projectPath)}/merge_requests/${iid}`);

@@ -2,13 +2,15 @@ import { z } from "zod";
 import { defineModule, defineTool } from "../../tools/define.ts";
 import { runWrite } from "../../write/run-write.ts";
 import { computeNext } from "../task/next.ts";
-import { resolveTask, taskById } from "../task/repo.ts";
-import { explainUrl, resolveExplain } from "./explain.ts";
-import { CheckInput, Question, submitPlan, submitVerify } from "./service.ts";
+import { lockTask, projectById, resolveTask, taskById, taskRef } from "../task/repo.ts";
+import { CheckInput, upsertChecks } from "./checks.ts";
+import { explainUrl, resolveExplain, taskSlug } from "./explain.ts";
+import { Rejected, submitPlan } from "./service.ts";
 
-/** 方案 / 验证设计：plan_submit、verify_submit（G1 卡序、G2 锁定、G3 守下限）。 */
+/** 方案档案与检查项（K1，X3 / X4）：plan_submit、checks_upsert。都不出卡、不拦执行。 */
 
-const Proj = z.string().optional().describe("项目 key；只登记一个项目时可省");
+const Proj = z.string().optional().describe("项目 key；task 写成 项目#号 时可省");
+const TaskArg = z.string().describe("任务：项目#issue号（如 media-platform#104）、#号 + project、或 issue 链接");
 const ExplainPath = z
   .string()
   .optional()
@@ -17,71 +19,73 @@ const ExplainPath = z
 export const planSubmit = defineTool({
   name: "plan_submit",
   description:
-    "提交方案 vN（正文 markdown、影响范围 glob、图解 HTML、拍板问题）。版本自动递增，旧的未锁版本作废。按档位：大档出方案卡；中档等验证设计也提交后出方案与验证卡；小 / 极小档不出方案卡（自动锁定）。" +
-    "已锁定后再提交 = 方案有改动：出「方案有改动」卡、任务回方案格。影响范围命中更高档规则时档位自动上调。缺陷要先 defect_update 记复现与根因。",
+    "上报 / 更新方案档案（可多次调，每次追加一版，不锁定、不出卡）：正文 markdown（缺陷建议写复现与根因）、影响范围 glob、图解 HTML、放弃的方案、关联的发问卡、一句话结论（不给取图解第一句）。" +
+    "影响范围命中项目规则时，GIX 自动补「规则要求」检查项（返回 rule_added）。合入审阅取最新一版。",
   input: z.object({
     project: Proj,
-    task: z.string().describe("任务编号 R-n / B-n"),
-    body: z.string().min(1).describe("方案正文（markdown）：根因 / 改哪里不改哪里 / 放弃的方案"),
-    impact_paths: z.array(z.string()).min(1).describe("影响范围 glob，如 src/fhls/foreground*"),
-    explain_html: z.string().optional().describe("方案图解 HTML（先列拍板问题和建议；正文不用技术名词）；与 explain_path 二选一"),
+    task: TaskArg,
+    body: z.string().min(1).describe("方案正文（markdown）：问题 / 根因或目标 / 改哪里不改哪里"),
+    impact_paths: z.array(z.string()).min(1).describe("影响范围 glob，如 src/fhls/foreground*；合入审阅会把改到范围外的文件标出来"),
+    summary: z.string().optional().describe("一句话结论：改了什么、效果；不给取图解第一句"),
+    rejected: z.array(Rejected).optional().describe("放弃的方案与原因"),
+    asks: z.array(z.string()).optional().describe("这版方案关联的发问卡 K-n（问过人什么）"),
+    explain_html: z.string().optional().describe("图解 HTML（一个任务一份图解：方案 + 怎么证明）；与 explain_path 二选一"),
     explain_path: ExplainPath,
-    questions: z.array(Question).max(5).optional().describe("拍板问题：选项 + 建议与理由（不预选）"),
   }),
   async handler(ctx, i) {
     const t0 = await resolveTask(ctx.deps.db, i.task, i.project);
     const ex = await resolveExplain(i);
-    const input = { ...i, explain_html: ex?.html, explain_sha256: ex?.sha256 };
-    const out = await runWrite(ctx.deps.db, ctx.actor, { action: "plan.submit", projectId: t0.project_id, requestId: ctx.requestId }, (w) => submitPlan(w, ctx.deps, t0.id, input));
+    const out = await runWrite(ctx.deps.db, ctx.actor, { action: "plan.submit", projectId: t0.project_id, requestId: ctx.requestId }, (w) =>
+      submitPlan(w, ctx.deps, t0.id, { ...i, explain_html: ex?.html, explain_sha256: ex?.sha256 }),
+    );
     const task = await taskById(ctx.deps.db, t0.id);
+    const p = await projectById(ctx.deps.db, task.project_id);
     const next = await computeNext(ctx.deps.db, task);
-    if (!out.card && task.tier === "medium") Object.assign(next, { text: `方案 v${out.plan.version} 已收；接着提交验证设计（verify_submit），之后出方案与验证卡`, waiting_on: "agent" });
+    const extra = out.rule_added.length ? `规则要求的检查项已自动补上：${out.rule_added.join("、")}。` : "";
     return {
       data: {
-        task: task.code, tier: task.tier, tier_reason: task.tier_reason, stage: task.stage, plan_version: out.plan.version, plan_status: out.plan.status,
-        explain_url: out.plan.explain_path ? explainUrl(ctx.deps.config, task.code, "plan", out.plan.version) : null,
+        task: taskRef(p.key, task),
+        version: out.doc.version,
+        summary: out.doc.summary,
+        impact_paths: out.doc.impact_paths,
+        explain_url: out.doc.explain_path ? explainUrl(ctx.deps.config, p.key, taskSlug(task), out.doc.version) : null,
         explain_sha256: ex?.sha256 ?? null,
-        card: out.card?.code ?? null, card_type: out.card?.type ?? null,
+        rule_added: out.rule_added,
       },
-      next,
+      next: { ...next, text: `方案档案 v${out.doc.version} 已记。${extra}${next.text}` },
     };
   },
 });
 
-export const verifySubmit = defineTool({
-  name: "verify_submit",
+export const checksUpsert = defineTool({
+  name: "checks_upsert",
   description:
-    "提交验证设计 vN：检查项清单（六类、何时验、要求级别、判据、是否要改前红、测试草稿 10–20 行、回归场景编号）+ 验证图解 HTML + 拍板问题。" +
-    "GIX 自动按命中规则守下限：缺的规则项返回 missing_by_rule 并在卡上标红（不拦确认，建议补上后重新提交）。按档位：大档（方案已锁）/ 小档出验证卡；中档出方案与验证卡；极小档自动锁定进实现。",
+    "随时增改检查项（不出卡）：checks 里带 code = 改那一条，不带 = 新增（GIX 分配 C1..）；remove = 删掉（作废）智能体自己加的检查项。" +
+    "项目规则要求的检查项（source=rule）GIX 自动补、删不掉、不能改类别，只能改判据。返回全部检查项与本次变化。",
   input: z.object({
     project: Proj,
-    task: z.string(),
-    checks: z.array(CheckInput).min(1),
-    explain_html: z.string().optional().describe("验证图解 HTML；与 explain_path 二选一"),
-    explain_path: ExplainPath,
-    questions: z.array(Question).max(5).optional(),
+    task: TaskArg,
+    checks: z.array(CheckInput).default([]),
+    remove: z.array(z.string()).default([]).describe("要删的检查项编号（只能删智能体加的）"),
   }),
   async handler(ctx, i) {
     const t0 = await resolveTask(ctx.deps.db, i.task, i.project);
-    const ex = await resolveExplain(i);
-    const input = { ...i, explain_html: ex?.html, explain_sha256: ex?.sha256 };
-    const out = await runWrite(ctx.deps.db, ctx.actor, { action: "verify.submit", projectId: t0.project_id, requestId: ctx.requestId }, (w) => submitVerify(w, ctx.deps, t0.id, input));
+    const out = await runWrite(ctx.deps.db, ctx.actor, { action: "checks.upsert", projectId: t0.project_id, requestId: ctx.requestId }, async (w) =>
+      upsertChecks(w, await lockTask(w.tx, t0.id), i.checks, i.remove),
+    );
     const task = await taskById(ctx.deps.db, t0.id);
+    const p = await projectById(ctx.deps.db, task.project_id);
+    const all = await ctx.deps.db.query(
+      `select c.code, c.name, c.category, s.code as scenario_ref, c.run_when as "when", c.required_level, c.source, c.criteria, c.needs_red_first
+         from "check" c left join regression_scenario s on s.id = c.scenario_id where c.task_id = $1 and c.status = 'active' order by c.code`,
+      [task.id],
+    );
     const next = await computeNext(ctx.deps.db, task);
-    if (out.missing.length)
-      Object.assign(next, { text: `规则要求缺 ${out.missing.length} 项（${out.missing.map((m) => m.text).join("；")}）。建议补上后重新 verify_submit；不补，卡上会标红、合入门计为缺证据。${next.text}` });
     return {
-      data: {
-        task: task.code, tier: task.tier, stage: task.stage, verify_version: out.verify.version, verify_status: out.verify.status,
-        checks: (out.verify.checks as Array<{ code: string; name: string; category: string }>).map((c) => ({ code: c.code, name: c.name, category: c.category })),
-        missing_by_rule: out.missing, covered_by_rule: out.covered,
-        explain_url: out.verify.explain_path ? explainUrl(ctx.deps.config, task.code, "verify", out.verify.version) : null,
-        explain_sha256: ex?.sha256 ?? null,
-        card: out.card?.code ?? null, card_type: out.card?.type ?? null,
-      },
-      next,
+      data: { task: taskRef(p.key, task), ...out, checks: all.rows },
+      next: { ...next, text: `检查项已更新（新增 ${out.added.length}、改 ${out.updated.length}、删 ${out.removed.length}${out.rule_added.length ? `、规则要求自动补 ${out.rule_added.join("、")}` : ""}）。${next.text}` },
     };
   },
 });
 
-export const module = defineModule({ name: "plan", owner: "W1", tools: [planSubmit, verifySubmit] });
+export const module = defineModule({ name: "plan", owner: "W1", tools: [planSubmit, checksUpsert] });

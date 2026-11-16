@@ -1,12 +1,12 @@
 import { RegressionScenario, Rule, type MustHave } from "../../domain/entities.ts";
 import type { Queryable } from "../../db/pool.ts";
-import type { CheckCategory, RunWhen, Tier } from "../../domain/enums.ts";
+import type { CheckCategory, RunWhen } from "../../domain/enums.ts";
 import { actorText } from "../../domain/actor.ts";
 import { GixError, notFound } from "../../tools/result.ts";
 import type { WriteScope } from "../../write/run-write.ts";
 import { createCard } from "../card/create.ts";
 import { taskById, type CardRow } from "../task/repo.ts";
-import { compareMustHave, hitRules, normScenario, ruleTierOf, type CheckLike, type MissingItem, type RuleHit } from "./match.ts";
+import { compareMustHave, hitRules, normScenario, type CheckLike, type MissingItem, type RuleHit } from "./match.ts";
 
 /** 规则、回归场景的存取与守下限。 */
 
@@ -19,11 +19,11 @@ export async function ruleHitsFor(q: Queryable, projectId: string, paths: readon
   return hitRules(await activeRules(q, projectId), paths);
 }
 
-/** 任务要对照的路径：任务影响范围 ∪ 最新未作废方案的影响范围 ∪ 调用方给的改动路径 */
+/** 任务要对照的路径：任务影响范围（立项时写的）∪ 最新方案档案的影响范围 ∪ 调用方给的改动路径 */
 export async function taskPaths(q: Queryable, taskId: string, changedPaths: readonly string[] = []): Promise<string[]> {
   const t = await taskById(q, taskId);
   const pv = await q.query<{ impact_paths: string[] }>(
-    "select impact_paths from plan_version where task_id = $1 and status <> 'void' order by version desc limit 1",
+    "select impact_paths from plan_doc where task_id = $1 order by version desc limit 1",
     [taskId],
   );
   return [...new Set([...t.impact_paths, ...(pv.rows[0]?.impact_paths ?? []), ...changedPaths])];
@@ -52,11 +52,10 @@ export interface RuleChange {
   paths?: string[];
   must_have?: MustHave[];
   run_when?: RunWhen;
-  tier?: Tier | null;
   reason: string;
 }
 
-const snapshot = (r: Rule) => ({ paths: r.paths, must_have: r.must_have, run_when: r.run_when, tier: r.tier, status: r.status });
+const snapshot = (r: Rule) => ({ paths: r.paths, must_have: r.must_have, run_when: r.run_when, status: r.status });
 
 async function checkScenarios(q: Queryable, projectId: string, must: MustHave[]): Promise<MustHave[]> {
   const out: MustHave[] = [];
@@ -78,11 +77,11 @@ export async function applyRuleChange(w: WriteScope, projectId: string, ch: Rule
   if (ch.op === "create") {
     if (!ch.paths?.length) throw new GixError("bad_input", "新规则至少要一条路径", "paths 填 glob，如 src/fhls/**");
     const must = await checkScenarios(w.tx, projectId, ch.must_have ?? []);
-    const hist = [{ at, by, op: "create", after: { paths: ch.paths, must_have: must, run_when: ch.run_when ?? "pre_merge", tier: ch.tier ?? null }, reason: ch.reason, card_id: opts.cardId ?? null }];
+    const hist = [{ at, by, op: "create", after: { paths: ch.paths, must_have: must, run_when: ch.run_when ?? "pre_merge" }, reason: ch.reason, card_id: opts.cardId ?? null }];
     const r = await w.tx.query(
-      `insert into rule(project_id, paths, must_have, run_when, tier, reason, source_kind, source_card_id, history, created_by)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning *`,
-      [projectId, ch.paths, JSON.stringify(must), ch.run_when ?? "pre_merge", ch.tier ?? null, ch.reason, opts.sourceKind ?? "human", opts.cardId ?? null, JSON.stringify(hist), by],
+      `insert into rule(project_id, paths, must_have, run_when, reason, source_kind, source_card_id, history, created_by)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning *`,
+      [projectId, ch.paths, JSON.stringify(must), ch.run_when ?? "pre_merge", ch.reason, opts.sourceKind ?? "human", opts.cardId ?? null, JSON.stringify(hist), by],
     );
     const rule = Rule.parse(r.rows[0]);
     w.emit({ action: "rule.create", projectId, subjectType: "rule", subjectId: rule.id, payload: { ...hist[0], card_id: opts.cardId ?? null } });
@@ -99,14 +98,13 @@ export async function applyRuleChange(w: WriteScope, projectId: string, ch: Rule
           paths: ch.paths ?? before.paths,
           must_have: ch.must_have ? await checkScenarios(w.tx, projectId, ch.must_have) : before.must_have,
           run_when: ch.run_when ?? before.run_when,
-          tier: ch.tier === undefined ? before.tier : ch.tier,
           status: before.status,
         };
   const entry = { at, by, op: ch.op, before: snapshot(before), after, reason: ch.reason, card_id: opts.cardId ?? null };
   const r = await w.tx.query(
-    `update rule set paths = $2, must_have = $3, run_when = $4, tier = $5, status = $6, history = history || $7::jsonb, updated_at = now()
+    `update rule set paths = $2, must_have = $3, run_when = $4, status = $5, history = history || $6::jsonb, updated_at = now()
      where id = $1 returning *`,
-    [before.id, after.paths, JSON.stringify(after.must_have), after.run_when, after.tier, after.status, JSON.stringify([entry])],
+    [before.id, after.paths, JSON.stringify(after.must_have), after.run_when, after.status, JSON.stringify([entry])],
   );
   w.emit({ action: `rule.${ch.op}`, projectId, subjectType: "rule", subjectId: before.id, payload: entry });
   return Rule.parse(r.rows[0]);
@@ -218,4 +216,4 @@ export async function scenarioByCode(q: Queryable, projectId: string, code: stri
   return r.rows[0] ? RegressionScenario.parse(r.rows[0]) : null;
 }
 
-export { ruleTierOf, hitRules, compareMustHave, type MissingItem, type RuleHit };
+export { hitRules, compareMustHave, type MissingItem, type RuleHit };

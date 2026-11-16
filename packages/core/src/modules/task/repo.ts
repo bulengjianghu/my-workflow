@@ -1,30 +1,27 @@
 import { Card, Lead, Project, Task } from "../../domain/entities.ts";
 import type { Queryable } from "../../db/pool.ts";
-import type { Tier } from "../../domain/enums.ts";
 import { GixError, notFound } from "../../tools/result.ts";
 import { z } from "zod";
 
 /**
- * W1 各模块共用的查找：项目可省略（编号在全部项目里唯一时直接用），任务 / 线索 / 卡按编号查。
+ * W1 各模块共用的查找：项目可省略（编号在全部项目里唯一时直接用），任务按 issue 号、线索 / 卡按编号查。
  * 只放读；写在各模块 service。
+ *
+ * K1（X9）：任务 = GitLab issue。对外写 `项目#iid`（同项目内可只写 `#iid`），task.code 存 `#iid`。
+ * 任务参数接受：`media-platform#104`、`#104`（+ project）、`104`（+ project）、issue 链接；迁移前没有 issue 的旧任务按原编号找。
  */
 
-/** 任务行（0001 + 0101 加的列） */
+/** 任务行（0001 + 0101 + 0401 的列） */
 export const TaskRow = Task.extend({
   summary: z.string().nullable(),
   scope: z.object({ do: z.array(z.string()).optional(), not: z.array(z.string()).optional() }).passthrough(),
   priority: z.enum(["high", "medium", "low"]).nullable(),
   priority_reason: z.string().nullable(),
-  rule_tier: z.enum(["large", "medium", "small", "tiny"]).nullable(),
 });
 export type TaskRow = z.infer<typeof TaskRow>;
 
 export const CardRow = Card.extend({ payload: z.record(z.string(), z.unknown()) });
 export type CardRow = z.infer<typeof CardRow>;
-
-export const TIER_RANK: Record<Tier, number> = { tiny: 0, small: 1, medium: 2, large: 3 };
-export const TIER_LABEL: Record<Tier, string> = { large: "大", medium: "中", small: "小", tiny: "极小" };
-export const maxTier = (a: Tier, b: Tier): Tier => (TIER_RANK[a] >= TIER_RANK[b] ? a : b);
 
 export async function projectById(q: Queryable, id: string): Promise<Project> {
   const r = await q.query("select * from project where id = $1", [id]);
@@ -41,7 +38,43 @@ export async function resolveProject(q: Queryable, key?: string | null): Promise
   const r = await q.query("select * from project order by created_at limit 2");
   if (r.rows.length === 1) return Project.parse(r.rows[0]);
   if (r.rows.length === 0) throw new GixError("no_project", "还没有登记项目", "先登记项目：gix3 project add <key> <gitlab_path> [--repo <本机仓库路径>]（或 deploy/gix3.sh project …）");
-  throw new GixError("bad_input", "没给项目，且登记了不止一个项目", "入参加 project（如 h5player）；gix3 project list 看已登记的");
+  throw new GixError("bad_input", "没给项目，且登记了不止一个项目", "入参加 project（如 h5player），或写成 项目#号（如 media-platform#104）");
+}
+
+/** 对外的任务引用：`项目#iid`；没有 issue 的旧任务用原编号 */
+export const taskRef = (projectKey: string, t: Pick<Task, "code">): string => (t.code.startsWith("#") ? `${projectKey}${t.code}` : t.code);
+
+/** 解析出的 issue 引用：项目（key 或 GitLab 路径）+ iid；认不出返回 null */
+export interface IssueRefParsed {
+  projectKey?: string;
+  gitlabPath?: string;
+  iid: number;
+}
+
+export function parseIssueRef(ref: string): IssueRefParsed | null {
+  const s = ref.trim();
+  let m = /^https?:\/\/[^/]+\/(.+?)\/-\/(?:issues|work_items)\/(\d+)(?:[/?#].*)?$/i.exec(s);
+  if (m) return { gitlabPath: m[1]!, iid: Number(m[2]) };
+  m = /^([a-z0-9][a-z0-9_-]*)#(\d+)$/i.exec(s);
+  if (m) return { projectKey: m[1]!.toLowerCase(), iid: Number(m[2]) };
+  m = /^#?(\d+)$/.exec(s);
+  if (m) return { iid: Number(m[1]) };
+  return null;
+}
+
+/** 任务参数 → 项目 + iid（不要求任务已存在）；认不出返回 null */
+export async function resolveIssueRef(q: Queryable, ref: string, projectKey?: string | null): Promise<{ project: Project; iid: number } | null> {
+  const p = parseIssueRef(ref);
+  if (!p) return null;
+  let project: Project;
+  if (p.gitlabPath) {
+    const r = await q.query("select * from project where gitlab_path = $1", [p.gitlabPath]);
+    if (!r.rows[0]) throw notFound(`GitLab 项目 ${p.gitlabPath} 对应的 GIX 项目`, "先登记项目：gix3 project add <key> <gitlab_path>");
+    project = Project.parse(r.rows[0]);
+  } else project = await resolveProject(q, p.projectKey ?? projectKey);
+  if (projectKey && p.projectKey && projectKey !== p.projectKey)
+    throw new GixError("bad_input", `任务 ${ref} 和 project=${projectKey} 对不上`, "只给一处项目：写 项目#号，或 #号 + project");
+  return { project, iid: p.iid };
 }
 
 /** 按编号在项目内（或全部项目里唯一地）找一行；table 只取本文件内的常量。 */
@@ -55,8 +88,27 @@ async function byCode<T>(q: Queryable, table: "task" | "lead" | "card", code: st
   return parse(r.rows[0]);
 }
 
-export const resolveTask = (q: Queryable, code: string, projectKey?: string | null) =>
-  byCode(q, "task", code, projectKey, "任务", "用 task_list 查任务编号（R-n / B-n）", (x) => TaskRow.parse(x));
+const TASK_HINT = "任务号就是 GitLab issue 号：写 项目#号（如 media-platform#104）、#号 + project、或 issue 链接；已有 issue 还没成任务时用 task_open 或直接 task_claim";
+
+/** 找已有任务（不存在就 not_found；要按 issue 自动建任务用 task/create.ts 的 ensureTaskForIssue） */
+export async function resolveTask(q: Queryable, ref: string, projectKey?: string | null): Promise<TaskRow> {
+  const parsed = parseIssueRef(ref);
+  if (parsed) {
+    if (!parsed.projectKey && !parsed.gitlabPath && !projectKey) {
+      // 只给 #号：项目只登记一个时用它，否则在全部项目里找唯一
+      const all = await q.query("select t.* from task t where t.issue_iid = $1 limit 2", [parsed.iid]);
+      if (all.rows.length === 1) return TaskRow.parse(all.rows[0]);
+      if (all.rows.length > 1) throw new GixError("bad_input", `任务 #${parsed.iid} 在多个项目里都有`, "写成 项目#号，如 media-platform#104");
+      throw notFound(`任务 #${parsed.iid}`, TASK_HINT);
+    }
+    const ir = (await resolveIssueRef(q, ref, projectKey))!;
+    const r = await q.query("select * from task where project_id = $1 and issue_iid = $2", [ir.project.id, ir.iid]);
+    if (!r.rows[0]) throw notFound(`任务 ${ir.project.key}#${ir.iid}`, TASK_HINT);
+    return TaskRow.parse(r.rows[0]);
+  }
+  return byCode(q, "task", ref, projectKey, "任务", TASK_HINT, (x) => TaskRow.parse(x));
+}
+
 export const resolveLead = (q: Queryable, code: string, projectKey?: string | null) =>
   byCode(q, "lead", code, projectKey, "线索", "用 lead_list 查线索编号（L-n）", (x) => Lead.parse(x));
 export const resolveCard = (q: Queryable, code: string, projectKey?: string | null) =>
@@ -68,7 +120,7 @@ export async function taskById(q: Queryable, id: string): Promise<TaskRow> {
   return TaskRow.parse(r.rows[0]);
 }
 
-/** 加行锁读任务（写事务里推进阶段前用，防并发确认两张卡） */
+/** 加行锁读任务（写事务里改任务前用） */
 export async function lockTask(q: Queryable, id: string): Promise<TaskRow> {
   const r = await q.query("select * from task where id = $1 for update", [id]);
   if (!r.rows[0]) throw notFound(`任务 ${id}`);
@@ -80,13 +132,14 @@ export async function pendingCards(q: Queryable, taskId: string): Promise<CardRo
   return r.rows.map((x) => CardRow.parse(x));
 }
 
-/** 依赖状态：被依赖任务的编号、阶段、是否已合入（阶段到 merge 及以后算合入） */
+/** 依赖状态：被依赖任务的编号、事实、是否已合入（只认 task_mr.state = 'merged'，F1-D10） */
 export async function dependencies(q: Queryable, taskId: string) {
-  const r = await q.query<{ code: string; title: string; stage: string }>(
-    `select t.code, t.title, t.stage from task_dependency d join task t on t.id = d.depends_on where d.task_id = $1 order by t.code`,
+  const r = await q.query<{ code: string; title: string; status: string; project: string; merged: boolean }>(
+    `select t.code, t.title, t.status, p.key as project, exists(select 1 from task_mr m where m.task_id = t.id and m.state = 'merged') as merged
+       from task_dependency d join task t on t.id = d.depends_on join project p on p.id = t.project_id where d.task_id = $1 order by t.code`,
     [taskId],
   );
-  return r.rows.map((d) => ({ ...d, merged: ["merge", "accept", "done"].includes(d.stage) }));
+  return r.rows.map((d) => ({ ...d, ref: taskRef(d.project, d) }));
 }
 
 export async function issuesOf(q: Queryable, taskId: string) {
