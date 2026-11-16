@@ -1,7 +1,9 @@
 import type { Queryable } from "../../db/pool.ts";
 
 /**
- * 统计（G14；K1 去掉按阶段 / 关口算的口径，X15 其余改动在 K2）。只从 event / round / card / evidence / verdict / gate_decision 算，不要人填字段（决策 W3-D9 口径）。
+ * 统计（G14 → K2 X15 / V4-SPEC Z12）：首轮过门率 · 有证据的合入比例 · 验证复用省下的花费 · 漏网缺陷 · 绕过次数 · 问人与打回，
+ * 加每任务耗时 / 花费分布。依赖固定关口的指标（各关拦下率、否决率、平均等人）已删。
+ * 只从 event / round / card / evidence / verdict / gate_decision / review_finding / exec_trail 算，不要人填字段（决策 W3-D9 口径）。
  * 窗口 [since, until)：轮次按领取时间、卡按拍板时间、门判按判定时间、证据按取到时间、事件按发生时间。
  */
 
@@ -32,70 +34,120 @@ async function firstRound(q: Queryable, w: StatsWindow) {
   return { rate: pct(passed, rows.length), passed, total: rows.length, failed_tasks: rows.filter((x) => !x.passed).map((x) => x.task), note: "首轮 = 任务第一次门判；分母 = 窗口内第一次门判的任务" };
 }
 
-/** ② 问人与合入门（K1）：发问（等人多久）、立项卡、合入前门判；固定关口（方案 / 验证卡）已删 */
-async function gates(q: Queryable, w: StatsWindow) {
-  const cardGate = async (types: string[]) => {
-    const r = await q.query<{ decided: number; vetoed: number; caught: number; wait_ms: number | null }>(
-      `select count(*)::int as decided,
-              count(*) filter (where status in ('revise','rejected'))::int as vetoed,
-              count(*) filter (where status = 'revise')::int as caught,
-              avg((select (e.payload->>'wait_ms')::numeric from event e where e.action = 'card.decide' and e.subject_id = c.id::text order by e.id desc limit 1))::float8 as wait_ms
-         from card c where c.project_id = $1 and c.type = any($2) and c.status not in ('pending','void') and c.decided_at >= $3 and c.decided_at < $4`,
-      [w.projectId, types, w.since, w.until],
-    );
-    const x = r.rows[0]!;
-    return { decided: x.decided, vetoed: x.vetoed, veto_rate: pct(x.vetoed, x.decided), caught_real: x.caught, avg_wait_hours: hours(x.wait_ms === null ? null : Number(x.wait_ms)) };
-  };
-  const g = await q.query<{ total: number; failed: number; caught: number }>(
-    `select count(*)::int as total, count(*) filter (where result = 'fail')::int as failed,
-            count(*) filter (where result = 'fail' and exists (select 1 from jsonb_array_elements(missing) m where m->>'state' in ('fail','conflict') or m->>'kind' = 'review_finding'))::int as caught
-       from gate_decision where project_id = $1 and created_at >= $2 and created_at < $3`,
+/**
+ * ② 问人与打回（K2，X15 / Z12，给 D4「要不要加强制确认」做依据）：
+ * 分母 = 窗口内有门判的任务；方案期问过人 = 有 before_mr 的发问卡（迁移来的旧方案 / 验证卡也算）；
+ * 合入时被要改 = 有人的审核意见（审阅页「要改」记成 by_kind = human 的审核意见）。另给 2×2 交叉。
+ */
+async function askVsRework(q: Queryable, w: StatsWindow) {
+  const r = await q.query<{ code: string; asked: boolean; reworked: boolean }>(
+    `select t.code,
+            exists (select 1 from card c where c.task_id = t.id and c.type = 'ask' and (c.payload->>'before_mr' = 'true' or c.payload ? 'legacy_type')) as asked,
+            exists (select 1 from review_finding f where f.task_id = t.id and f.by_kind = 'human') as reworked
+       from task t where t.project_id = $1 and exists (select 1 from gate_decision g where g.task_id = t.id and g.created_at >= $2 and g.created_at < $3)
+      order by t.code`,
     [w.projectId, w.since, w.until],
   );
-  const pm = g.rows[0]!;
-  const intake = await cardGate(["intake"]);
-  const asks = await cardGate(["ask"]);
-  const plan = await q.query<{ tasks: number; asked: number }>(
-    `select count(distinct t.id)::int as tasks,
-            count(distinct t.id) filter (where exists (select 1 from card c where c.task_id = t.id and c.type = 'ask' and (c.payload->>'before_mr' = 'true' or c.payload ? 'legacy_type')))::int as asked
-       from task t where t.project_id = $1 and exists (select 1 from gate_decision g where g.task_id = t.id and g.created_at >= $2 and g.created_at < $3)`,
+  const rows = r.rows;
+  const n = (f: (x: (typeof rows)[number]) => boolean) => rows.filter(f).length;
+  const asked = n((x) => x.asked);
+  const reworked = n((x) => x.reworked);
+  const answers = await q.query<{ answered: number; wait_ms: number | null }>(
+    `select count(*)::int as answered,
+            avg((select (e.payload->>'wait_ms')::numeric from event e where e.action = 'card.decide' and e.subject_id = c.id::text order by e.id desc limit 1))::float8 as wait_ms
+       from card c where c.project_id = $1 and c.type = 'ask' and c.status not in ('pending','void') and c.decided_at >= $2 and c.decided_at < $3`,
     [w.projectId, w.since, w.until],
   );
-  const preMerge = { decided: pm.total, vetoed: pm.failed, veto_rate: pct(pm.failed, pm.total), caught_real: pm.caught, avg_wait_hours: null, note: "不等人（GIX 判）" };
+  const a = answers.rows[0]!;
   return {
-    caught_real: intake.caught_real + preMerge.caught_real,
-    vetoed: intake.vetoed + preMerge.vetoed,
-    intake,
-    asks: { answered: asks.decided, avg_wait_hours: asks.avg_wait_hours },
-    asked_in_plan: { tasks: plan.rows[0]!.tasks, asked: plan.rows[0]!.asked, rate: pct(plan.rows[0]!.asked, plan.rows[0]!.tasks), note: "方案期（还没登记合入请求时）问过人的任务占比；分母 = 窗口内有门判的任务" },
-    pre_merge: preMerge,
-    note: "立项卡：否决 = 要改 + 不做；合入前：否决 = 不通过，拦下真问题 = 缺项里有未通过 / 冲突 / 未结论审核意见",
+    tasks: rows.length,
+    asked_in_plan: { tasks: asked, rate: pct(asked, rows.length) },
+    reworked_at_merge: { tasks: reworked, rate: pct(reworked, rows.length), items: rows.filter((x) => x.reworked).map((x) => x.code) },
+    cross: {
+      asked_reworked: n((x) => x.asked && x.reworked),
+      asked_clean: n((x) => x.asked && !x.reworked),
+      silent_reworked: n((x) => !x.asked && x.reworked),
+      silent_clean: n((x) => !x.asked && !x.reworked),
+    },
+    asks: { answered: a.answered, avg_wait_hours: hours(a.wait_ms === null ? null : Number(a.wait_ms)) },
+    note: "分母 = 窗口内有门判的任务；方案期 = 发问时还没登记合入请求；被要改 = 有人的审核意见",
   };
 }
 
-/** ③ 验证花费与复用省下：真机运行次数、涉及任务、重跑、复用省下、汇报里记的花费 */
-async function verifyCost(q: Queryable, w: StatsWindow) {
-  const r = await q.query<{ runs: number; evidences: number; checks: number; tasks: number }>(
+/** ③ 验证复用省下的花费：复用的判定数、其中省下的真机运行数、按配置的单次真机价估省下多少钱；附真机运行与重跑 */
+async function verifyReuse(q: Queryable, w: StatsWindow, remoteRunCny: number | null) {
+  const r = await q.query<{ runs: number; evidences: number; checks: number }>(
     `select coalesce(sum(case when jsonb_typeof(e.facts->'runs') = 'array' then jsonb_array_length(e.facts->'runs') else 1 end), 0)::int as runs,
-            count(*)::int as evidences, count(distinct e.check_id)::int as checks, count(distinct coalesce(c.task_id, c.release_id))::int as tasks
+            count(*)::int as evidences, count(distinct e.check_id)::int as checks
        from evidence e join "check" c on c.id = e.check_id left join task t on t.id = c.task_id left join release rl on rl.id = c.release_id
       where e.source = 'remote' and coalesce(t.project_id, rl.project_id) = $1 and e.fetched_at >= $2 and e.fetched_at < $3`,
     [w.projectId, w.since, w.until],
   );
-  const reuse = await q.query<{ n: number }>(
-    `select count(distinct (v.check_id, v.subject_ref))::int as n from verdict v join "check" c on c.id = v.check_id
-       left join task t on t.id = c.task_id left join release rl on rl.id = c.release_id
-      where coalesce(t.project_id, rl.project_id) = $1 and v.decided_at >= $2 and v.decided_at < $3 and v.state in ('pass','fail')
-        and exists (select 1 from evidence e where e.id = any(v.evidence_ids) and e.check_id <> v.check_id)`,
-    [w.projectId, w.since, w.until],
-  );
-  const cost = await q.query<{ cny: number | null }>(
-    `select sum((r.report->'cost'->>'cny')::numeric)::float8 as cny from round r left join task t on t.id = r.task_id left join release rl on rl.id = r.release_id
-      where coalesce(t.project_id, rl.project_id) = $1 and r.claimed_at >= $2 and r.claimed_at < $3 and (r.report->'cost'->>'cny') ~ '^[0-9]+(\\.[0-9]+)?$'`,
+  const reuse = await q.query<{ n: number; remote_runs: number }>(
+    `select count(*)::int as n, coalesce(sum(x.remote_runs), 0)::int as remote_runs from (
+       select distinct on (v.check_id, v.subject_ref) v.check_id,
+              (select coalesce(sum(case when jsonb_typeof(e.facts->'runs') = 'array' then jsonb_array_length(e.facts->'runs') else 1 end), 0)
+                 from evidence e where e.id = any(v.evidence_ids) and e.check_id <> v.check_id and e.source = 'remote') as remote_runs
+         from verdict v join "check" c on c.id = v.check_id
+         left join task t on t.id = c.task_id left join release rl on rl.id = c.release_id
+        where coalesce(t.project_id, rl.project_id) = $1 and v.decided_at >= $2 and v.decided_at < $3 and v.state in ('pass','fail')
+          and exists (select 1 from evidence e where e.id = any(v.evidence_ids) and e.check_id <> v.check_id)
+        order by v.check_id, v.subject_ref, v.decided_at desc) x`,
     [w.projectId, w.since, w.until],
   );
   const x = r.rows[0]!;
-  return { device_runs: x.runs, tasks: x.tasks, reruns: x.evidences - x.checks, reuse_saved: reuse.rows[0]!.n, cost_cny: cost.rows[0]!.cny, note: "真机 = Remote 证据里的运行次数；重跑 = 同一检查项第 2 次起的取证；复用省下 = 判定依据来自别的检查项的证据" };
+  const saved = reuse.rows[0]!;
+  return {
+    reused: saved.n,
+    saved_device_runs: saved.remote_runs,
+    saved_cny: remoteRunCny === null ? null : Math.round(saved.remote_runs * remoteRunCny * 100) / 100,
+    device_runs: x.runs,
+    reruns: x.evidences - x.checks,
+    note: "复用 = 判定依据来自别的检查项的证据；省下的真机运行 = 被复用证据里的 Remote 运行次数；省下的钱 = 次数 × config pricing.remoteRunCny（没配为 null）",
+  };
+}
+
+/** ⑦ 每任务耗时 / 花费分布（K2，X15）：窗口内有执行记录的任务；耗时口径同审阅页（第一次领取 → 合入或最后一段结束） */
+async function costDistribution(q: Queryable, w: StatsWindow) {
+  const r = await q.query<{ code: string; cny: number | null; output: number; input: number; sessions: number; partial: boolean; first: string | null; end_at: string | null }>(
+    `select t.code, sum(x.cost_cny)::float8 as cny, sum(x.output_tokens)::float8 as output,
+            sum(x.input_tokens + x.cache_read_tokens + x.cache_write_tokens)::float8 as input, count(*)::int as sessions,
+            bool_or(x.cost_cny is null) as partial,
+            (select min(claimed_at) from round r where r.task_id = t.id) as first,
+            coalesce((select min(merged_at) from task_mr m where m.task_id = t.id and m.merged_at is not null),
+                     (select max(coalesce(ended_at, $4::timestamptz)) from round r where r.task_id = t.id)) as end_at
+       from exec_trail x join task t on t.id = x.task_id
+      where x.project_id = $1 and coalesce(x.started_at, x.created_at) >= $2 and coalesce(x.started_at, x.created_at) < $3
+      group by t.id, t.code order by t.code`,
+    [w.projectId, w.since, w.until, w.until],
+  );
+  const items = r.rows.map((x) => ({
+    task: x.code,
+    duration_ms: x.first && x.end_at ? Date.parse(x.end_at) - Date.parse(x.first) : null,
+    cost_cny: x.cny === null ? null : Math.round(x.cny * 100) / 100,
+    partial: x.partial,
+    tokens: { input: x.input, output: x.output },
+    sessions: x.sessions,
+  }));
+  const dist = (vals: number[]) => {
+    if (!vals.length) return null;
+    const v = [...vals].sort((a, b) => a - b);
+    const at = (p: number) => v[Math.min(v.length - 1, Math.ceil(p * v.length) - 1)]!;
+    return { p50: at(0.5), p90: at(0.9), max: v[v.length - 1]!, sum: Math.round(v.reduce((a, b) => a + b, 0) * 100) / 100 };
+  };
+  const byModel = await q.query<{ model: string | null; cny: number | null; output: number; sessions: number }>(
+    `select model, sum(cost_cny)::float8 as cny, sum(output_tokens)::float8 as output, count(*)::int as sessions from exec_trail
+      where project_id = $1 and coalesce(started_at, created_at) >= $2 and coalesce(started_at, created_at) < $3 group by model order by 2 desc nulls last`,
+    [w.projectId, w.since, w.until],
+  );
+  return {
+    tasks: items.length,
+    duration_ms: dist(items.map((x) => x.duration_ms).filter((x): x is number => x !== null)),
+    cost_cny: dist(items.map((x) => x.cost_cny).filter((x): x is number => x !== null)),
+    by_model: byModel.rows.map((m) => ({ model: m.model, cost_cny: m.cny === null ? null : Math.round(m.cny * 100) / 100, output_tokens: m.output, sessions: m.sessions })),
+    items,
+    note: "只算有执行记录（hook / trail_report）的任务；费用为按价目表的估算",
+  };
 }
 
 /** 窗口内的合入：GIX 看到的合入（mr.merged）∪ 绕过核对看到的合入（gate.bypass），按 MR 去重 */
@@ -155,15 +207,16 @@ async function bypass(q: Queryable, w: StatsWindow, mergedCount: number) {
   return { count: r.rows.length, merged: mergedCount, rate: pct(r.rows.length, mergedCount), mrs: r.rows.map((x) => x.mr_iid) };
 }
 
-export async function computeStats(q: Queryable, w: StatsWindow) {
+export async function computeStats(q: Queryable, w: StatsWindow, o: { remoteRunCny?: number | null } = {}) {
   const merged = await mergedMrs(q, w);
   return {
     window: { since: w.since, until: w.until },
     first_round_pass: await firstRound(q, w),
-    gates: await gates(q, w),
-    verify_cost: await verifyCost(q, w),
     merged_with_final_evidence: await mergedWithEvidence(q, w, merged),
+    verify_reuse: await verifyReuse(q, w, o.remoteRunCny ?? null),
     escapes: await escapes(q, w),
     bypass: await bypass(q, w, merged.length),
+    ask_vs_rework: await askVsRework(q, w),
+    cost_distribution: await costDistribution(q, w),
   };
 }
