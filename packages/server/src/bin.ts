@@ -2,7 +2,7 @@
 import { createPool, defaultCoreConfig, migrate } from "@gix3/core";
 import { createPorts } from "./adapters/index.ts";
 import { createApp } from "./app.ts";
-import { loadConfig } from "./config.ts";
+import { cliEnvOf, loadConfig } from "./config.ts";
 
 /** 常驻服务入口：读配置 → 迁移 → 起 HTTP + /mcp。 */
 const config = loadConfig(process.env, { ensureToken: true });
@@ -17,6 +17,7 @@ const app = await createApp({
       publicUrl: config.publicUrl,
       claimMinutes: config.claimMinutes,
       renewMinutes: config.renewMinutes,
+      cliEnv: cliEnvOf(config),
       reconcile: { unpushedHours: config.reconcile.unpushedHours, stuckHours: config.reconcile.stuckHours, bypassEveryHours: config.reconcile.bypassEveryHours },
     }),
     now: () => new Date(),

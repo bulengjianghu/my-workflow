@@ -80,7 +80,7 @@ describe("中档（默认）：立项卡 → 方案与验证卡", () => {
     const l1 = await lead("A");
     const d1 = await call(env, "intake_draft", { ...intakeBase, kind: "requirement", title: "A", leads: [l1], paths: ["src/abr/a.ts"] });
     expect(await raw(env, "card_decide", { card: d1.data.card, decision: "confirm", answers: { tier: "large" }, via: "cli" }, HUMAN)).toMatchObject({ ok: false, code: "bad_input" });
-    expect(await raw(env, "card_decide", { card: d1.data.card, decision: "confirm", answers: { tier: "small" }, via: "cli" }, HUMAN)).toMatchObject({ ok: false, code: "tier_below_rule" });
+    expect(await raw(env, "card_decide", { card: d1.data.card, decision: "confirm", answers: { tier: "small" }, via: "cli" }, HUMAN)).toMatchObject({ ok: false, code: "bad_input" }); // F3-D3：档位题不再列低于规则档的选项
     expect(await raw(env, "card_decide", { card: d1.data.card, decision: "reject", via: "cli" }, HUMAN)).toMatchObject({ ok: false, code: "need_reason" });
     const r = await call(env, "card_decide", { card: d1.data.card, decision: "confirm", answers: { tier: "large" }, reason: "涉及后台恢复", via: "cli" }, HUMAN);
     expect(r.data.stage).toBe("plan");

@@ -1,18 +1,20 @@
 ---
 name: gix-verify
 description: 在 Remote 上做真机验证（iPhone / Android 真机、回归场景），让 GIX 按 Remote 的原始记录判定。检查项是真机或回归场景类、缺陷要真机复现、或合入门报某真机项缺证据时使用。先登记，再自己驱动 Remote，跑完只把登记号、debugId、runId 交给 GIX，不要转述结果。
-version: 3.0.3
+version: 3.0.4
 ---
 
 # gix-verify：先登记 → 驱动 Remote → 把作业号交给 GIX
 
 你自己驱动 Remote（选设备、装包、跑、看日志）；GIX 只做两件事：**事先登记要验什么**，**事后自己去取 Remote 封存的原始记录判定**。你说「验过了」不算数。
 工具在 MCP 服务 `gix3`；返回 `{ ok, data, next }`，失败按 `hint` 办；**`next.text` 原样告诉人，`next.command` 单独一行贴出来。**
+**每个调用都带 `project`**（项目 key，如 `h5player`）。
+本技能讲 Remote 真机。**本机冒烟（L3，`local_smoke`）不走 Remote**：用 MR 头提交构建的包跑 `l3-collect.mjs` 出 `l3-report/v1` 报告，汇报写 `"smoke:<检查项>:<报告绝对路径>"`，不用登记——细节见 `gix-claim`「本机冒烟（L3）」。
 Remote 命令行：`/Applications/Remote.app/Contents/Resources/mediactl`（下称 `mediactl`；每条命令带 `--app remote-client --json`，长操作加 `--timeout 400s`）。具体有哪些动作、参数先看 `mediactl --app remote-client describe`，或 Remote 里「复制给 AI」的说明。
 
 ## 1. 准备被测包，算包指纹
 
-- **H5**：包指纹 = 交付 manifest 的 `buildHash`（64 位十六进制）。测试页会打出 `gix-build <包指纹前 16 位> <目录>`。
+- **H5**：包指纹 = 交付 manifest 的 `buildHash`（64 位十六进制）= 交付产物按 path 排序、每行 `path:sha256`、换行连接后的 sha256（与 L3 报告 `sdk.artifacts[]` 算法相同）。测试页会打出 `gix-build <包指纹前 16 位> <目录>`。
 - **原生 App**：包指纹 = 安装包文件的 sha256。
 - 包必须由 MR 当前头提交构建（`commit` **必填**，写这个提交）。之后再推提交，要重新构建、重新登记、重新跑——GIX 合入门只认「登记里 commit = MR 头提交」的包，旧包上的证据判「证据不完整」。
 - **一个包只由一个提交构建**：同一包指纹已经以别的提交登记过，再登记成另一个提交 → `bad_input`。新提交要构建出新包（新指纹）。

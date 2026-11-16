@@ -12,6 +12,11 @@ export interface CoreConfig {
   claimMinutes: number;
   /** 续期间隔（分钟），G4 = 30 */
   renewMinutes: number;
+  /**
+   * F3-D4：服务不是默认实例（数据目录不是 ~/.gix3 或端口不是 7331）时，next.command 里 `gix3 …` 命令前加的环境，
+   * 如 `GIX3_HOME=/tmp/walk GIX3_URL=http://127.0.0.1:7339`；默认实例不给。
+   */
+  cliEnv?: string;
   /** 在途对账阈值（W3，G10）；不给用默认：未推送 4 小时、卡住 4 小时、绕过核对每 24 小时 */
   reconcile?: { unpushedHours?: number; stuckHours?: number; bypassEveryHours?: number };
 }

@@ -1,0 +1,136 @@
+<!doctype html>
+<!--
+GIX 图解 · 精简模板 v1（方案图解 / 验证图解共用）。<style> 与 <script> 是模板，智能体不改；只改 <body> 里标「改」的地方。
+用法：复制本文件到本机（如 /tmp/B-1-plan.html），按注释填空、删掉用不上的节，然后 plan_submit / verify_submit 传 explain_path（文件绝对路径）。
+- 方案图解：保留 #questions、1 问题、2 根因/目标、3 方案（含放弃的方案）、4 影响范围；大档加「关键流程」一节（时序图）。
+- 验证图解：保留 #questions（没有就删）、V1 覆盖图、V2 验证清单、V3 没覆盖什么。
+- 规则同 TEMPLATE.md 0.1：不放 button/input/form、不引外部资源、颜色只用 var(--…)、正文不用技术名词（路径 / 函数 / 日志只放 details.ev）、SVG viewBox 宽 720、文字只用 .t/.ts/.tl。
+- 不必截图自查；要自查时用浏览器打开本机文件看一眼即可。
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>任务号 图解</title>
+<style>
+:root{--bg:#f4f5f8;--surface:#fff;--surface-2:#f0f2f6;--line:#e1e5ec;--fg:#141821;--fg-2:#545c6b;--accent:#2f5bea;--accent-soft:#eaf0ff;--human:#7440e0;--human-soft:#f2ecff;--ok:#14804a;--ok-soft:#e6f5ec;--danger:#c42b2b;--danger-soft:#fdeceb;color-scheme:light}
+@media (prefers-color-scheme: dark){:root:not([data-theme=light]){--bg:#0b0e16;--surface:#11151f;--surface-2:#171c29;--line:#222939;--fg:#e5e9f2;--fg-2:#a0a8ba;--accent:#6a92ff;--accent-soft:#18213d;--human:#ad8cff;--human-soft:#241a3d;--ok:#43cf86;--ok-soft:#10291d;--danger:#ff7070;--danger-soft:#331718;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0b0e16;--surface:#11151f;--surface-2:#171c29;--line:#222939;--fg:#e5e9f2;--fg-2:#a0a8ba;--accent:#6a92ff;--accent-soft:#18213d;--human:#ad8cff;--human-soft:#241a3d;--ok:#43cf86;--ok-soft:#10291d;--danger:#ff7070;--danger-soft:#331718;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;overflow-x:hidden}
+.wrap{max-width:1040px;margin:0 auto;padding:24px 24px 48px}
+a{color:var(--accent);text-decoration:none}
+code{font:12px "SF Mono",Menlo,Consolas,monospace;background:var(--surface-2);border-radius:4px;padding:1px 4px}
+.tag{display:inline-block;font-size:12px;line-height:20px;padding:0 8px;border-radius:999px;font-weight:600}
+.tag.red{background:var(--danger-soft);color:var(--danger)}.tag.blue{background:var(--accent-soft);color:var(--accent)}
+.tag.green{background:var(--ok-soft);color:var(--ok)}.tag.purple{background:var(--human-soft);color:var(--human)}.tag.gray{background:var(--surface-2);color:var(--fg-2)}
+.hero,section.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:20px 24px;margin:0 0 16px}
+.meta{color:var(--fg-2);font-size:13px;display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center}
+h1{font-size:20px;margin:8px 0 12px}h2{font-size:16px;margin:0 0 8px}
+.verdict{border-left:4px solid var(--accent);background:var(--accent-soft);border-radius:8px;padding:12px 16px;font-size:16px}
+#questions{border-color:var(--human)}#questions h2,.sug b{color:var(--human)}
+.q{padding:8px 0;border-top:1px solid var(--line)}.q:first-of-type{border-top:0}
+.sug{background:var(--human-soft);border-radius:6px;padding:4px 10px;margin-top:4px;font-size:13px}
+.lead{color:var(--fg-2);margin:0 0 12px}
+.fig{border:1px solid var(--line);border-radius:8px;padding:12px}.fig svg{width:100%;height:auto;display:block}
+.cap{font-size:13px;color:var(--fg-2);margin-top:8px}
+.t{font-size:14px;fill:var(--fg)}.ts{font-size:13px;fill:var(--fg-2)}.tl{font-size:16px;font-weight:600;fill:var(--fg)}
+.box{fill:var(--surface-2);stroke:var(--line)}.bad{fill:var(--danger-soft);stroke:var(--danger)}.good{fill:var(--ok-soft);stroke:var(--ok)}.arrow{stroke:var(--fg-2);stroke-width:1.5;fill:none}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media (max-width:760px){.two{grid-template-columns:1fr}}
+.note{border:1px solid var(--line);border-radius:8px;padding:10px 14px;margin:8px 0}.note.drop{border-style:dashed}
+.why{color:var(--fg-2);font-size:13px}
+table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:6px 8px;border-top:1px solid var(--line);vertical-align:top}th{color:var(--fg-2);font-weight:600}
+details.ev{margin-top:10px;font-size:13px}details.ev>summary{cursor:pointer;color:var(--accent)}
+.proof-line{color:var(--fg-2);font-size:13px;margin-top:8px}
+</style>
+<script>/* 模板头脚本（智能体不改）：?theme=light|dark 强制主题；[data-gix-open] 在 GIX 客户端里通知外层切页签 */
+(function(){var m=/[?&]theme=(light|dark)/.exec(location.search);if(m)document.documentElement.setAttribute('data-theme',m[1]);
+document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('[data-gix-open]');if(a&&window.parent!==window){e.preventDefault();window.parent.postMessage({type:'gix-open',kind:a.getAttribute('data-gix-open')},'*');}});})();</script>
+</head>
+<body><div class="wrap">
+
+<!-- 改：头部。类型标签 · 任务号 · 方案图解 / 验证图解 · 版本 · 档位 -->
+<header class="hero">
+  <div class="meta"><span class="tag red">缺陷</span><b>B-1</b><span>方案图解 · 方案 v1</span><span class="tag gray">中档</span></div>
+  <h1>一句话标题：用户看到了什么</h1>
+  <div class="verdict">一句话结论：<b>改哪里</b>，改完会怎样。（验证图解写：几个检查项、各证明什么；命中规则：… → …）</div>
+</header>
+
+<!-- 改：要你拍板的问题（没有就删整节）。只列问题和建议，不替人选 -->
+<section class="card" id="questions">
+  <h2>要你拍板的问题</h2>
+  <div class="q"><b>q1</b> 题干？　选项：a = …；b = …
+    <div class="sug">建议：<b>a</b>，理由：…</div></div>
+  <p class="cap">在卡片里回答 →</p>
+</section>
+
+<!-- 方案图解 1：问题（用图说，文字只做图的说明） -->
+<section class="card">
+  <h2>1 问题</h2>
+  <p class="lead">用户看到了什么、多常见。</p>
+  <div class="fig">
+    <svg viewBox="0 0 720 120" role="img" aria-label="问题时间线">
+      <rect class="box" x="10" y="30" width="200" height="56" rx="8"/><text class="t" x="110" y="63" text-anchor="middle">正常播放</text>
+      <path class="arrow" d="M210 58 H 260"/>
+      <rect class="box" x="260" y="30" width="200" height="56" rx="8"/><text class="t" x="360" y="63" text-anchor="middle">切后台 20 秒</text>
+      <path class="arrow" d="M460 58 H 510"/>
+      <rect class="bad" x="510" y="30" width="200" height="56" rx="8"/><text class="t" x="610" y="63" text-anchor="middle">回来画面不动</text>
+    </svg>
+    <p class="cap">怎么看这张图。</p>
+  </div>
+</section>
+
+<!-- 方案图解 2：根因（缺陷，后附溯源）/ 目标（需求）。代码位置放 details.ev -->
+<section class="card">
+  <h2>2 根因</h2>
+  <p class="lead">一句话根因。复现不了按代码推断时写明「代码推断，未经真机证实」。</p>
+  <details class="ev"><summary>看证据</summary><p><code>src/…:41</code> 代码位置、日志、溯源（提交 → 合入请求 → 当时的任务）。</p></details>
+</section>
+
+<!-- 方案图解 3：方案（改前改后对比 + 放弃的方案） -->
+<section class="card">
+  <h2>3 方案</h2>
+  <div class="two">
+    <div class="note"><span class="tag red">改前</span> …</div>
+    <div class="note"><span class="tag green">改后</span> …</div>
+  </div>
+  <p><b>不改什么：</b>…</p>
+  <div class="note drop"><b>放弃：</b>方案名　收益：…；代价：…<div class="why">为什么放弃：代价大于收益 / 达不到目标。</div></div>
+</section>
+
+<!-- 方案图解 4：影响范围 + 结尾一行 -->
+<section class="card">
+  <h2>4 影响范围</h2>
+  <p>会改到哪些功能、哪些不受影响。</p>
+  <p class="proof-line">N 个检查项：……逐条见 <a href="B-1-verify.html" data-gix-open="verify">验证图解</a>。中档：方案和验证在同一张卡里一起确认。</p>
+</section>
+
+<!-- ===== 以下是验证图解用的三节；写方案图解时删掉，写验证图解时删掉上面 1–4 节 ===== -->
+<section class="card">
+  <h2>V1 覆盖图</h2>
+  <p class="lead">哪几段被哪个检查项验到；没检查项的段 = 没覆盖。</p>
+  <div class="fig">
+    <svg viewBox="0 0 720 100" role="img" aria-label="覆盖图">
+      <rect class="good" x="10" y="25" width="220" height="50" rx="8"/><text class="t" x="120" y="55" text-anchor="middle">切后台 → C1、C3</text>
+      <rect class="good" x="250" y="25" width="220" height="50" rx="8"/><text class="t" x="360" y="55" text-anchor="middle">回前台 → C2</text>
+      <rect class="box" x="490" y="25" width="220" height="50" rx="8"/><text class="ts" x="600" y="55" text-anchor="middle">锁屏（没覆盖）</text>
+    </svg>
+  </div>
+</section>
+
+<section class="card">
+  <h2>V2 验证清单</h2>
+  <table>
+    <tr><th>检查项</th><th>类别</th><th>改前</th><th>改后要求</th><th>证据级别 · 何时验</th></tr>
+    <tr><td><b>C1</b> 名称</td><td>单测</td><td><span class="tag red">预计红</span></td><td>前提 / 操作 / 期望</td><td>独立 · 合入前</td></tr>
+    <tr><td><b>C2</b> 名称</td><td><span class="tag blue">iPhone 真机</span></td><td><span class="tag red">实测红</span></td><td>5/5 回前台 3 秒内画面在走</td><td>工具封存 · 合入前</td></tr>
+  </table>
+</section>
+
+<section class="card">
+  <h2>V3 没覆盖什么</h2>
+  <p>做不到的规则要求、没覆盖的情形，各写一句理由。</p>
+</section>
+
+</div></body>
+</html>

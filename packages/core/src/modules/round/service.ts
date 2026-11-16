@@ -76,15 +76,17 @@ export async function claimRound(w: WriteScope, deps: ServiceDeps, taskId: strin
     w.emit({ action: "round.expire", projectId: task.project_id, subjectType: "round", subjectId: cur.id, payload: { task_id: task.id, task: task.code, n: cur.n, actor: cur.actor } });
     expiredPrev = cur.n;
   }
-  const prev = await w.tx.query<{ n: number; implemented: boolean }>(
-    "select coalesce(max(n), 0)::int as n, coalesce(bool_or(kind in ('implement','fix','rework')), false) as implemented from round where task_id = $1",
+  const prev = await w.tx.query<{ n: number; implemented: boolean; has_mr: boolean }>(
+    `select coalesce(max(n), 0)::int as n, coalesce(bool_or(kind in ('implement','fix','rework')), false) as implemented,
+            exists(select 1 from task_mr where task_id = $1) as has_mr from round where task_id = $1`,
     [task.id],
   );
-  const { n: lastN, implemented } = prev.rows[0]!;
+  const { n: lastN, implemented, has_mr } = prev.rows[0]!;
+  // F3-D1：做过实现 / 修复轮但还没登记合入请求（外网建不了 MR 等）→ 仍是实现 / 修复的继续，不算返工
   const kind: RoundKind =
     task.stage === "intake" ? "intake"
     : task.stage === "plan" || task.stage === "verify_design" ? "plan"
-    : task.stage === "review_verify" || mergeRework || implemented ? "rework"
+    : task.stage === "review_verify" || mergeRework || (implemented && has_mr) ? "rework"
     : task.kind === "defect" ? "fix" : "implement";
   if (task.stage === "review_verify" || mergeRework) await setStage(w, task, "implement", mergeRework ? "领取返工轮（合入请求还没合入）" : "领取返工轮");
   const expires = new Date(now.getTime() + deps.config.claimMinutes * 60000);

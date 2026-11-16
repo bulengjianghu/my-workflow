@@ -94,6 +94,9 @@ const FindingRef = z
   })
   .strict();
 
+const IMPLEMENT_KINDS: string[] = ["implement", "fix", "rework"];
+const MISSING_LABEL: Record<string, string> = { mr_iid: "合入请求", evidence: "证据位置" };
+
 export const roundReport = defineTool({
   name: "round_report",
   description:
@@ -138,7 +141,15 @@ export const roundReport = defineTool({
     }
     await advanceAfterMerge(ctx.deps, t.id); // F1-8
     const task = await taskById(ctx.deps.db, t.id);
-    return { data: { task: task.code, n: out.round.n, stage: task.stage, report: out.round.report, review_findings: out.findings, auto_fetch: autoFetch }, next: await computeNext(ctx.deps.db, task) };
+    const next = await computeNext(ctx.deps.db, task);
+    // F3-D1：实现 / 修复 / 返工轮没带合入请求汇报 → 写清本轮还缺什么（不叫返工）
+    const hasMr = !!report.mr_iid || !!(await ctx.deps.db.query("select 1 from task_mr where task_id = $1 limit 1", [t.id])).rows.length;
+    const missing = IMPLEMENT_KINDS.includes(out.round.kind) && !hasMr ? ["mr_iid", ...((report.evidence ?? []).length ? [] : ["evidence"])] : null;
+    if (missing) next.text = `本轮还缺：${missing.map((m) => MISSING_LABEL[m]).join("、")}（push 并建合入请求后，重新领取再汇报，带上 mr_iid、head_sha 与 evidence）。${next.text}`;
+    return {
+      data: { task: task.code, n: out.round.n, stage: task.stage, report: out.round.report, review_findings: out.findings, auto_fetch: autoFetch, ...(missing ? { missing } : {}) },
+      next,
+    };
   },
 });
 

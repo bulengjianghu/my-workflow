@@ -1,13 +1,23 @@
 ---
 name: gix-merge
 description: 合入 GIX 任务的合入请求——只能走这里：先过 GIX 合入门（gate_check），过了才用 glab 按门判时的头提交合入。用户说「合入 / 合并 !n / merge 这个 MR / 把 B-n 合进去」时使用；不经这个技能不要合入任何 GIX 任务的合入请求。
-version: 3.0.3
+version: 3.0.4
 ---
 
 # gix-merge：先过合入门，再按头提交合入
 
 不经合入门直接合，GIX 每天的绕过核对会出「绕过卡」给人处理。
 工具在 MCP 服务 `gix3`；返回 `{ ok, data, next }`，失败按 `hint` 办；**`next.text` 原样告诉人，`next.command` 单独一行贴出来。**
+**每个调用都带 `project`**（项目 key，如 `h5player`）。
+
+## 0. 先看任务：`task_get { project, task }`
+
+看 `mrs`（登记过的合入请求）和 `gates.pre_merge`（合入前关口：`summary` 汇总、`checks` 各检查项六状态与缺什么）。
+**还没有登记的 MR（`mrs` 为空），或在外网 / GitLab 不通（`gate_check` 报 `port_error`）时，合入门判不了**——`gate_check` 必须带已登记的 MR 号，还要去 GitLab 取头提交和改动。这时：
+1. 把 `gates.pre_merge.checks` 逐条列给人：检查项 · 状态 · 缺什么（如「不知道 MR 头提交：先汇报 MR」「没有被测包指纹：先 verify_register」）。
+2. 补一句：这张表只看检查项，**管不到**规则缺项（按 MR 实际改动算）、档位、未结论审核意见、测试指纹冲突、依赖——这些要等合入门判。
+3. 说明下一步：切内网（或等 GitLab 恢复）→ push、建 MR → `gix-report` 汇报带 `mr_iid` → 再回这里 `gate_check`。**不要编 MR 号去试。**
+有登记的 MR 且 GitLab 通 → 第 1 步。
 
 ## 1. 判：`gate_check`
 
