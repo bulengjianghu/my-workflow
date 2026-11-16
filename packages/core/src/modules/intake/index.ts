@@ -17,7 +17,7 @@ export const intakeDraftTool = defineTool({
     const out = await runWrite(ctx.deps.db, ctx.actor, { action: "intake.draft", projectId: p0.id, requestId: ctx.requestId }, (w) => intakeDraft(w, ctx.deps, i));
     if (out.card)
       return {
-        data: { card: out.card.code, task: null, split_leads: out.split_leads, issue: null },
+        data: { card: out.card.code as string | null, task: null as string | null, skipped_reason: null as string | null, split_leads: out.split_leads, issue: null as { iid: number; url: string | null } | null },
         next: { text: `已出立项卡 ${out.card.code}，等人确认；确认后 GIX 建 issue 并建任务`, waiting_on: "human", command: `gix3 card ${out.card.code}` },
       };
     const p = await projectById(ctx.deps.db, out.task!.project_id);

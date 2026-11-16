@@ -1,7 +1,7 @@
 import type { Queryable } from "../../db/pool.ts";
 
 /**
- * 统计六个数（G14）。只从 event / round / card / evidence / verdict / gate_decision 算，不要人填字段（决策 W3-D9 口径）。
+ * 统计（G14；K1 去掉按阶段 / 关口算的口径，X15 其余改动在 K2）。只从 event / round / card / evidence / verdict / gate_decision 算，不要人填字段（决策 W3-D9 口径）。
  * 窗口 [since, until)：轮次按领取时间、卡按拍板时间、门判按判定时间、证据按取到时间、事件按发生时间。
  */
 
@@ -14,24 +14,25 @@ export interface StatsWindow {
 const pct = (n: number, d: number) => (d ? Math.round((n / d) * 1000) / 10 : null);
 const hours = (ms: number | null) => (ms === null ? null : Math.round((ms / 3600000) * 10) / 10);
 
-/** ① 首轮通过率：第 1 个实现轮（实现 / 修复）已结束的任务里，第一次合入门通过之前没再开实现 / 修复 / 返工轮的比例 */
+/** ① 首轮过门率（K1）：窗口内第一次门判的任务里，第一次就通过的比例（不再按「实现轮」算） */
 async function firstRound(q: Queryable, w: StatsWindow) {
   const r = await q.query<{ task: string; passed: boolean }>(
-    `with first as (
-       select distinct on (r.task_id) r.task_id, r.n, r.ended_at from round r join task t on t.id = r.task_id
-        where t.project_id = $1 and r.kind in ('implement','fix') order by r.task_id, r.n)
-     select t.code as task,
-            exists (select 1 from gate_decision g where g.task_id = f.task_id and g.result = 'pass'
-                     and not exists (select 1 from round r2 where r2.task_id = f.task_id and r2.n > f.n and r2.kind in ('implement','fix','rework') and r2.claimed_at < g.created_at)) as passed
-       from first f join task t on t.id = f.task_id
-      where f.ended_at is not null and f.ended_at >= $2 and f.ended_at < $3 order by t.code`,
+    `select distinct on (g.task_id) t.code as task, g.result = 'pass' as passed
+       from gate_decision g join task t on t.id = g.task_id
+      where g.project_id = $1 order by g.task_id, g.created_at, g.id`,
+    [w.projectId],
+  );
+  const firsts = await q.query<{ task_id: string; at: string }>(
+    `select task_id, min(created_at) as at from gate_decision where project_id = $1 and task_id is not null group by task_id having min(created_at) >= $2 and min(created_at) < $3`,
     [w.projectId, w.since, w.until],
   );
-  const passed = r.rows.filter((x) => x.passed).length;
-  return { rate: pct(passed, r.rows.length), passed, total: r.rows.length, failed_tasks: r.rows.filter((x) => !x.passed).map((x) => x.task), note: "首轮 = 第 1 个实现轮；分母 = 已结束第 1 个实现轮的任务" };
+  const inWindow = new Set((await q.query<{ code: string }>("select code from task where id = any($1)", [firsts.rows.map((x) => x.task_id)])).rows.map((x) => x.code));
+  const rows = r.rows.filter((x) => inWindow.has(x.task));
+  const passed = rows.filter((x) => x.passed).length;
+  return { rate: pct(passed, rows.length), passed, total: rows.length, failed_tasks: rows.filter((x) => !x.passed).map((x) => x.task), note: "首轮 = 任务第一次门判；分母 = 窗口内第一次门判的任务" };
 }
 
-/** ② 每道关：拦下真问题 / 否决率 / 平均等人。立项、方案与验证（人关，按卡）；合入前（GIX 判，按门判） */
+/** ② 问人与合入门（K1）：发问（等人多久）、立项卡、合入前门判；固定关口（方案 / 验证卡）已删 */
 async function gates(q: Queryable, w: StatsWindow) {
   const cardGate = async (types: string[]) => {
     const r = await q.query<{ decided: number; vetoed: number; caught: number; wait_ms: number | null }>(
@@ -53,15 +54,22 @@ async function gates(q: Queryable, w: StatsWindow) {
   );
   const pm = g.rows[0]!;
   const intake = await cardGate(["intake"]);
-  const planVerify = await cardGate(["plan", "verify", "plan_verify"]);
+  const asks = await cardGate(["ask"]);
+  const plan = await q.query<{ tasks: number; asked: number }>(
+    `select count(distinct t.id)::int as tasks,
+            count(distinct t.id) filter (where exists (select 1 from card c where c.task_id = t.id and c.type = 'ask' and (c.payload->>'before_mr' = 'true' or c.payload ? 'legacy_type')))::int as asked
+       from task t where t.project_id = $1 and exists (select 1 from gate_decision g where g.task_id = t.id and g.created_at >= $2 and g.created_at < $3)`,
+    [w.projectId, w.since, w.until],
+  );
   const preMerge = { decided: pm.total, vetoed: pm.failed, veto_rate: pct(pm.failed, pm.total), caught_real: pm.caught, avg_wait_hours: null, note: "不等人（GIX 判）" };
   return {
-    caught_real: intake.caught_real + planVerify.caught_real + preMerge.caught_real,
-    vetoed: intake.vetoed + planVerify.vetoed + preMerge.vetoed,
+    caught_real: intake.caught_real + preMerge.caught_real,
+    vetoed: intake.vetoed + preMerge.vetoed,
     intake,
-    plan_verify: planVerify,
+    asks: { answered: asks.decided, avg_wait_hours: asks.avg_wait_hours },
+    asked_in_plan: { tasks: plan.rows[0]!.tasks, asked: plan.rows[0]!.asked, rate: pct(plan.rows[0]!.asked, plan.rows[0]!.tasks), note: "方案期（还没登记合入请求时）问过人的任务占比；分母 = 窗口内有门判的任务" },
     pre_merge: preMerge,
-    note: "人关：否决 = 要改 + 不做，拦下真问题 = 要改；合入前：否决 = 不通过，拦下真问题 = 缺项里有未通过 / 冲突 / 未结论审核意见",
+    note: "立项卡：否决 = 要改 + 不做；合入前：否决 = 不通过，拦下真问题 = 缺项里有未通过 / 冲突 / 未结论审核意见",
   };
 }
 

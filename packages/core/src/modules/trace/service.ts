@@ -2,7 +2,7 @@ import type { ServiceDeps } from "../../context.ts";
 import type { Queryable } from "../../db/pool.ts";
 import { actorText } from "../../domain/actor.ts";
 import { Trace, type MustHave, type Project } from "../../domain/entities.ts";
-import type { CheckCategory, Tier, TraceCategory } from "../../domain/enums.ts";
+import type { CheckCategory, TraceCategory } from "../../domain/enums.ts";
 import type { LocalCommit } from "../../ports/git-local.ts";
 import type { GlMr } from "../../ports/gitlab.ts";
 import { GixError, notFound } from "../../tools/result.ts";
@@ -10,7 +10,7 @@ import type { WriteScope } from "../../write/run-write.ts";
 import { createCard } from "../card/create.ts";
 import type { CardHandler } from "../card/decide.ts";
 import { pathHits } from "../rule/match.ts";
-import { proposeRuleChange, upsertScenario, type RuleChange } from "../rule/service.ts";
+import { applyRuleChange, upsertScenario, type RuleChange } from "../rule/service.ts";
 import { lockTask, taskById, type CardRow, type TaskRow } from "../task/repo.ts";
 
 /** 溯源与漏网回流（G11）：trace(file, line) → blame → 提交 → MR → 当时的任务 → 当时的检查项；归因四类。 */
@@ -21,7 +21,7 @@ export const CATEGORY_TEXT: Record<TraceCategory, string> = {
   preexisting: "原本就有",
   external: "外部变化",
 };
-/** 出归因卡的两类（其余两类直接入档） */
+/** 出审批卡 · 规则变更的两类（其余两类直接入档） */
 export const CARDED = new Set<TraceCategory>(["missed_with_check", "missing_check"]);
 
 export interface ChainStep {
@@ -63,7 +63,7 @@ export async function walkTrace(q: Queryable, deps: ServiceDeps, project: Projec
   }
   const origin = await taskById(q, tm.rows[0].task_id);
   const coversFile = origin.impact_paths.some((g) => pathHits(g, file));
-  chain.push({ kind: "task", text: `${origin.code} ${origin.title}`, task: origin.code, stage: origin.stage, impact_paths: origin.impact_paths, impact_covers_file: coversFile });
+  chain.push({ kind: "task", text: `${origin.code} ${origin.title}`, task: origin.code, status: origin.status, impact_paths: origin.impact_paths, impact_covers_file: coversFile });
   const checks = await originChecks(q, origin.id);
   chain.push({
     kind: "checks",
@@ -95,7 +95,7 @@ async function originChecks(q: Queryable, taskId: string): Promise<OriginCheck[]
   return r.rows as OriginCheck[];
 }
 
-/** 一条溯源落库：trace 行 + 缺陷子步骤「查来源」 */
+/** 一条溯源落库：trace 行 + 执行节点「查来源」（K1：缺陷子步骤删了，trace 只是工具） */
 export async function recordTrace(
   w: WriteScope,
   task: TaskRow,
@@ -110,9 +110,7 @@ export async function recordTrace(
   );
   const tr = Trace.parse(r.rows[0]);
   const summary = walked.chain.map((s) => s.text).join(" → ");
-  await w.tx.query("insert into defect_step(task_id, step, body, created_by) values ($1,'trace_source',$2,$3)", [task.id, JSON.stringify({ summary, trace_id: tr.id, chain: walked.chain }), actorText(w.actor)]);
-  if (task.kind === "defect" && ["plan", "verify_design", "implement"].includes(task.stage))
-    await w.tx.query("update task set sub_status = 'trace_source', updated_at = now() where id = $1", [task.id]);
+  await w.tx.query("insert into milestone(task_id, name, note, actor) values ($1, '查来源', $2, $3)", [task.id, summary, actorText(w.actor)]);
   w.emit({
     action: "trace.record",
     projectId: task.project_id,
@@ -141,18 +139,19 @@ export interface Proposal {
   /** 回归场景（默认把复现场景挂成回归场景，编号 = 缺陷号） */
   scenario?: { name?: string; remote_scenario?: unknown; smoke_case?: unknown };
   /** 规则改动建议：给 rule_id = 在已有规则上加「必须有」；不给 = 新建规则（paths 默认取溯源的文件） */
-  rule?: { rule_id?: string; paths?: string[]; must_have?: MustHave[]; tier?: Tier | null; run_when?: "pre_merge" | "post_merge" };
+  rule?: { rule_id?: string; paths?: string[]; must_have?: MustHave[]; run_when?: "pre_merge" | "post_merge" };
 }
 
-/** 复现场景 → 回归场景（编号取缺陷号）；名字默认取缺陷标题 */
+/** 回归场景编号 = 缺陷的 issue 号（如 #501，显示 ↺#501） */
+const scenarioCode = (task: TaskRow) => task.code;
+
+/** 复现场景 → 回归场景；名字默认取缺陷标题 */
 async function ensureScenario(w: WriteScope, task: TaskRow, p: Proposal) {
-  const steps = await w.tx.query<{ body: Record<string, unknown> }>("select body from defect_step where task_id = $1 and step = 'reproduce' order by created_at desc limit 1", [task.id]);
-  const repro = steps.rows[0]?.body ?? null;
   return upsertScenario(w, task.project_id, {
-    code: task.code,
+    code: scenarioCode(task),
     name: p.scenario?.name ?? task.title,
     source_task_id: task.id,
-    remote_scenario: p.scenario?.remote_scenario ?? (repro ? { from_reproduce: repro } : undefined),
+    remote_scenario: p.scenario?.remote_scenario,
     smoke_case: p.scenario?.smoke_case,
   });
 }
@@ -175,26 +174,37 @@ export async function archiveAttribution(w: WriteScope, task: TaskRow, tr: Trace
   return { category, scenario: scenario?.code ?? null };
 }
 
-/** 有检查项仍漏 / 漏写检查项 → 归因卡（不挂任务，不挡领取；决策 W3-D6） */
-export async function proposeAttributionCard(w: WriteScope, deps: ServiceDeps, task: TaskRow, tr: Trace, category: TraceCategory, note: string, p: Proposal): Promise<CardRow> {
+/**
+ * 有检查项仍漏 / 漏写检查项 → 审批卡 · 规则变更（K1：归因卡并入审批卡；归因结论 + 溯源链就是这条规则变更的「为什么」）。
+ * 默认把复现场景挂成回归场景（编号 = 缺陷 issue 号）；人确认后先补回归场景再改规则。
+ */
+export async function proposeAttributionApproval(w: WriteScope, deps: ServiceDeps, task: TaskRow, tr: Trace, category: TraceCategory, note: string, p: Proposal): Promise<CardRow> {
   const origin = tr.origin_task_id ? await taskById(w.tx, tr.origin_task_id) : null;
+  const code = scenarioCode(task);
+  const must: MustHave[] = [...(p.rule?.must_have ?? []), { category: "regression", scenario: code }];
+  const reason = `归因：${task.code} ${CATEGORY_TEXT[category]}${tr.mr_iid ? `（引入于 !${tr.mr_iid}）` : ""}——${note}`;
+  let change: RuleChange;
+  let before: unknown = null;
+  if (p.rule?.rule_id) {
+    const cur = await w.tx.query<{ must_have: MustHave[]; paths: string[]; run_when: string; status: string }>("select must_have, paths, run_when, status from rule where id = $1 and project_id = $2", [p.rule.rule_id, task.project_id]);
+    if (!cur.rows[0]) throw new GixError("not_found", `规则 ${p.rule.rule_id} 不存在`, "归因建议里的 rule_id 用 rule_list 查");
+    before = cur.rows[0];
+    const merged = [...cur.rows[0].must_have];
+    for (const m of must) if (!merged.some((x) => x.category === m.category && (x.scenario ?? null) === (m.scenario ?? null))) merged.push(m);
+    change = { op: "update", rule_id: p.rule.rule_id, must_have: merged, ...(p.rule.paths ? { paths: p.rule.paths } : {}), reason };
+  } else change = { op: "create", paths: p.rule?.paths?.length ? p.rule.paths : [tr.file], must_have: must, run_when: p.rule?.run_when ?? "pre_merge", reason };
   const card = await createCard(w, {
     projectId: task.project_id,
-    type: "attribution",
-    subjectType: "attribution",
-    subjectId: tr.id,
+    type: "approval",
+    subjectType: "rule_change",
+    subjectId: change.rule_id ?? null,
     reason: "other",
-    reasonText: note,
-    title: `${task.code} ${task.title} · 归因${origin ? ` · 引入于 ${origin.code}${tr.mr_iid ? ` !${tr.mr_iid}` : ""}` : ""}`,
-    questions: [
-      {
-        id: "category",
-        text: `${task.code} 为什么漏到了线上？`,
-        options: (Object.keys(CATEGORY_TEXT) as TraceCategory[]).map((k) => ({ id: k, label: CATEGORY_TEXT[k] })),
-        suggestion: { option: category, reason: note },
-      },
-    ],
-    payload: { task: task.code, task_id: task.id, trace_id: tr.id, chain: tr.chain, proposed_category: category, note, proposal: p, origin_task: origin?.code ?? null, file: tr.file, line: tr.line },
+    reasonText: reason,
+    title: `审批 · 归因后的规则变更 · ${task.code} ${task.title}${origin ? ` · 引入于 ${origin.code}${tr.mr_iid ? ` !${tr.mr_iid}` : ""}` : ""}`,
+    payload: {
+      change, before, proposed_by: `${w.actor.kind}:${w.actor.id}`, source_kind: "attribution",
+      attribution: { task: task.code, task_id: task.id, trace_id: tr.id, category, category_label: CATEGORY_TEXT[category], note, chain: tr.chain, origin_task: origin?.code ?? null, file: tr.file, line: tr.line, scenario: { code, ...(p.scenario ?? {}) } },
+    },
   });
   await w.tx.query("update trace set card_id = $2, category_note = $3 where id = $1", [tr.id, card.id, note]);
   w.emit({ action: "trace.propose", projectId: task.project_id, subjectType: "trace", subjectId: tr.id, payload: { task_id: task.id, task: task.code, category, card: card.code } });
@@ -202,43 +212,26 @@ export async function proposeAttributionCard(w: WriteScope, deps: ServiceDeps, t
   return card;
 }
 
-/** 归因卡落实（registerCardHandler("attribution")）：确认 → 按人选的类别入档；前两类出审批卡 · 规则变更（默认挂回归场景） */
-export const onAttributionDecided: CardHandler = async (w, _deps, card, input) => {
-  const tr = await traceById(w.tx, String(card.payload.trace_id));
+/** 归因来的审批卡落实（registerCardHandler("rule_change")，只处理 payload.attribution）：确认 → 归类入档、补回归场景、改规则；驳回 → 溯源记驳回 */
+export const onAttributionApproval: CardHandler = async (w, _deps, card, input) => {
+  const a = card.payload.attribution as { trace_id: string; category: TraceCategory; scenario: Proposal["scenario"] } | undefined;
+  if (!a) return;
+  const tr = await traceById(w.tx, a.trace_id);
   const task = await lockTask(w.tx, tr.task_id);
   if (input.decision === "reject") {
-    await w.tx.query("update trace set category_note = $2 where id = $1", [tr.id, `归因卡 ${card.code} 驳回：${input.reason ?? ""}`]);
+    await w.tx.query("update trace set category_note = $2 where id = $1", [tr.id, `审批卡 ${card.code} 驳回：${input.reason ?? ""}`]);
     w.emit({ action: "trace.reject", projectId: card.project_id, subjectType: "trace", subjectId: tr.id, payload: { task: task.code, card: card.code, reason: input.reason ?? null } });
     return;
   }
   if (input.decision !== "confirm") return;
-  const answers = (card.answers ?? {}) as Record<string, string>;
-  const category = (answers.category ?? card.payload.proposed_category) as TraceCategory;
-  const p = (card.payload.proposal ?? {}) as Proposal;
-  const note = `归因卡 ${card.code} 确认：${CATEGORY_TEXT[category]}`;
-  if (!CARDED.has(category)) {
-    await archiveAttribution(w, task, tr, category, note, p, { card: card.code });
-    return;
-  }
-  await setCategory(w, tr, category, note);
-  const sc = await ensureScenario(w, task, p);
-  const must: MustHave[] = [...(p.rule?.must_have ?? []), { category: "regression", scenario: sc.code }];
-  let change: RuleChange;
-  const reason = `归因 ${card.code}：${task.code} ${CATEGORY_TEXT[category]}${tr.mr_iid ? `（引入于 !${tr.mr_iid}）` : ""}`;
-  if (p.rule?.rule_id) {
-    const cur = await w.tx.query<{ must_have: MustHave[] }>("select must_have from rule where id = $1 and project_id = $2", [p.rule.rule_id, card.project_id]);
-    if (!cur.rows[0]) throw new GixError("not_found", `规则 ${p.rule.rule_id} 不存在`, "归因建议里的 rule_id 用 rule_list 查");
-    const merged = [...cur.rows[0].must_have];
-    for (const m of must) if (!merged.some((x) => x.category === m.category && (x.scenario ?? null) === (m.scenario ?? null))) merged.push(m);
-    change = { op: "update", rule_id: p.rule.rule_id, must_have: merged, ...(p.rule.paths ? { paths: p.rule.paths } : {}), reason };
-  } else change = { op: "create", paths: p.rule?.paths?.length ? p.rule.paths : [tr.file], must_have: must, tier: p.rule?.tier ?? null, run_when: p.rule?.run_when ?? "pre_merge", reason };
-  const approval = await proposeRuleChange(w, card.project_id, change, { taskId: null });
-  await w.tx.query("update card set payload = payload || $2::jsonb where id = $1", [approval.id, JSON.stringify({ source_kind: "attribution", attribution_card: card.code, task: task.code })]);
+  await setCategory(w, tr, a.category, `审批卡 ${card.code} 确认：${CATEGORY_TEXT[a.category]}`);
+  const sc = await ensureScenario(w, task, { scenario: a.scenario });
+  const rule = await applyRuleChange(w, card.project_id, card.payload.change as RuleChange, { cardId: card.id, sourceKind: "attribution" });
   w.emit({
     action: "trace.attribute",
     projectId: card.project_id,
     subjectType: "trace",
     subjectId: tr.id,
-    payload: { task_id: task.id, task: task.code, category, note, direct: false, card: card.code, scenario: sc.code, approval_card: approval.code, origin_task_id: tr.origin_task_id },
+    payload: { task_id: task.id, task: task.code, category: a.category, note: tr.category_note, direct: false, card: card.code, scenario: sc.code, rule_id: rule.id, origin_task_id: tr.origin_task_id },
   });
 };

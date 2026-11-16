@@ -8,7 +8,6 @@ import { module as plan } from "./plan/index.ts";
 import { module as card } from "./card/index.ts";
 import { module as round } from "./round/index.ts";
 import { module as rule } from "./rule/index.ts";
-import { module as defect } from "./defect/index.ts";
 import { module as updates } from "./updates/index.ts";
 // W2
 import { module as evidence } from "./evidence/index.ts";
@@ -29,7 +28,7 @@ import { module as view } from "./view/index.ts";
  */
 export const MODULES: readonly GixModule[] = [
   system,
-  lead, intake, task, plan, card, round, rule, defect, updates,
+  lead, intake, task, plan, card, round, rule, updates,
   evidence, verdict, review, gate,
   trace, reconcile, release, stats,
   view,

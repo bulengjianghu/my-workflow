@@ -7,7 +7,6 @@ import { runWrite, type WriteScope } from "../../write/run-write.ts";
 import { scanBypass } from "../gate/service.ts";
 import { listChecks } from "../evidence/repo.ts";
 import { testFilesOf } from "../evidence/service.ts";
-import { retryPendingIssues } from "../intake/service.ts";
 import { advanceMergedTasks } from "../release/acceptance.ts";
 
 /**
@@ -36,8 +35,8 @@ interface Want {
 }
 
 const SYSTEM: Actor = { kind: "system", id: "reconcile" };
-const ACTIVE_STAGES = ["intake", "plan", "verify_design", "implement", "review_verify"];
-const CODE_RE = /(?:^|[^a-z0-9])([rb])-?(\d+)(?![0-9])/i;
+/** 分支名里的 issue 号（K1：任务号 = issue 号）：如 fix/104-seek、104-xxx、issue-104、feat/#104 */
+const ISSUE_RE = /(?:^|[/_-])(?:issue-?|#)?(\d+)(?=$|[-_/])/i;
 
 const hoursAgo = (now: Date, iso: string) => (now.getTime() - Date.parse(iso)) / 3600000;
 
@@ -72,18 +71,18 @@ async function wantUnpushed(deps: ServiceDeps, p: ProjectT, o: ReconcileOptions)
     const byMr = await deps.db.query<{ task_id: string }>("select task_id from task_mr where project_id = $1 and source_branch = $2 limit 1", [p.id, b.name]);
     let taskId = byMr.rows[0]?.task_id ?? null;
     if (!taskId) {
-      const m = CODE_RE.exec(b.name);
+      const m = ISSUE_RE.exec(b.name);
       if (!m) continue;
-      const t = await deps.db.query<{ id: string }>("select id from task where project_id = $1 and code = $2", [p.id, `${m[1]!.toUpperCase()}-${Number(m[2])}`]);
+      const t = await deps.db.query<{ id: string }>("select id from task where project_id = $1 and issue_iid = $2", [p.id, Number(m[1])]);
       taskId = t.rows[0]?.id ?? null;
     }
     if (!taskId) continue;
-    const t = await deps.db.query<{ code: string; stage: string; has_mr: boolean }>(
-      "select code, stage, exists(select 1 from task_mr m where m.task_id = t.id) as has_mr from task t where id = $1",
+    const t = await deps.db.query<{ code: string; status: string; has_mr: boolean }>(
+      "select code, status, exists(select 1 from task_mr m where m.task_id = t.id) as has_mr from task t where id = $1",
       [taskId],
     );
     const task = t.rows[0]!;
-    if (task.has_mr || ["done", "dropped", "shelved"].includes(task.stage)) continue;
+    if (task.has_mr || ["done", "dropped", "shelved"].includes(task.status)) continue;
     if (hoursAgo(now, b.lastCommitAt) < o.unpushedHours) continue;
     out.push({
       kind: "unpushed",
@@ -98,7 +97,7 @@ async function wantUnpushed(deps: ServiceDeps, p: ProjectT, o: ReconcileOptions)
 async function wantStuck(deps: ServiceDeps, p: ProjectT, o: ReconcileOptions): Promise<Want[]> {
   const now = deps.now();
   const r = await deps.db.query(
-    `select r.id, r.n, r.kind, r.actor, r.claimed_at, r.renewed_at, r.expires_at, r.task_id, coalesce(t.code, rel.version) as code
+    `select r.id, r.n, r.actor, r.claimed_at, r.renewed_at, r.expires_at, r.task_id, coalesce(t.code, rel.version) as code
        from round r left join task t on t.id = r.task_id left join release rel on rel.id = r.release_id
       where r.ended_at is null and coalesce(t.project_id, rel.project_id) = $1`,
     [p.id],
@@ -116,7 +115,7 @@ async function wantStuck(deps: ServiceDeps, p: ProjectT, o: ReconcileOptions): P
       taskId: x.task_id,
       detail: {
         task: x.code, n: x.n, actor: x.actor, claimed_at: claimed, expires_at: expires, why: expired ? "expired" : "no_report",
-        text: expired ? `${x.code} 第 ${x.n} 轮（${x.actor}）${expires} 已到期，没汇报也没释放` : `${x.code} 第 ${x.n} 轮（${x.actor}）领取 ${Math.floor(hoursAgo(now, claimed))} 小时还没汇报`,
+        text: expired ? `${x.code} 第 ${x.n} 段（${x.actor}）${expires} 已到期，没汇报也没释放` : `${x.code} 第 ${x.n} 段（${x.actor}）领取 ${Math.floor(hoursAgo(now, claimed))} 小时还没汇报`,
       },
     });
   }
@@ -128,17 +127,17 @@ async function wantStale(deps: ServiceDeps, p: ProjectT): Promise<Want[]> {
   const ref = (await deps.ports.gitLocal.revParse(repo, `origin/${p.default_branch}`)) ? `origin/${p.default_branch}` : p.default_branch;
   const tasks = await deps.db.query(
     `select t.id, t.code, t.impact_paths,
-            (select row_to_json(pv) from (select impact_paths, locked_at, version from plan_version where task_id = t.id and status = 'locked' limit 1) pv) as plan,
-            (select locked_at from verify_design where task_id = t.id and status = 'locked' limit 1) as verify_locked_at
-       from task t where t.project_id = $1 and t.stage = any($2)`,
-    [p.id, ACTIVE_STAGES],
+            (select row_to_json(pv) from (select impact_paths, created_at, version from plan_doc where task_id = t.id order by version desc limit 1) pv) as plan
+       from task t where t.project_id = $1 and t.status = 'open'`,
+    [p.id],
   );
   const out: Want[] = [];
   for (const t of tasks.rows) {
-    const plan = t.plan as { impact_paths: string[]; locked_at: string; version: number } | null;
+    // X16：看最新方案档案的影响范围（从这版上报起）
+    const plan = t.plan as { impact_paths: string[]; created_at: string; version: number } | null;
     const units = (await listChecks(deps.db, t.id)).filter((c) => c.category === "unit" && c.test_fingerprint && c.fingerprint_locked_at);
     const watch: Array<{ what: "plan" | "test"; globs: string[]; since: string; ref: string }> = [];
-    if (plan) watch.push({ what: "plan", globs: [...new Set([...(plan.impact_paths ?? []), ...(t.impact_paths ?? [])])], since: new Date(plan.locked_at).toISOString(), ref: `方案 v${plan.version}` });
+    if (plan) watch.push({ what: "plan", globs: [...new Set([...(plan.impact_paths ?? []), ...(t.impact_paths ?? [])])], since: new Date(plan.created_at).toISOString(), ref: `方案 v${plan.version}` });
     for (const c of units) {
       const files = testFilesOf(c);
       if (files.length) watch.push({ what: "test", globs: files, since: new Date(c.fingerprint_locked_at!).toISOString(), ref: `${c.code} 的测试` });
@@ -156,7 +155,7 @@ async function wantStale(deps: ServiceDeps, p: ProjectT): Promise<Want[]> {
       kind: "maybe_stale",
       key: `task:${t.id}`,
       taskId: t.id,
-      detail: { task: t.code, branch: ref, hits, text: `${t.code} 锁定后 ${ref} 上有 ${hits.length} 个别人的提交改了相关文件：${[...new Set(hits.flatMap((h) => h.files))].slice(0, 5).join("、")}` },
+      detail: { task: t.code, branch: ref, hits, text: `${t.code} 最新方案 / 测试锁定后 ${ref} 上有 ${hits.length} 个别人的提交改了相关文件：${[...new Set(hits.flatMap((h) => h.files))].slice(0, 5).join("、")}` },
     });
   }
   return out;
@@ -210,20 +209,12 @@ export async function reconcileProject(deps: ServiceDeps, p: ProjectT, o: Partia
   const errors: Array<{ what: string; message: string }> = [];
   const mr = await syncMrs(deps, p);
   errors.push(...mr.errors.map((m) => ({ what: "mr_sync", message: m })));
-  // F1-8：MR 已合入 → merge；合入后验收全过 → accept → done
+  // F1-8：MR 已合入 → merged；合入后验收全过 → done
   let advanced: Array<{ task: string; moved: string[] }> = [];
   try {
     advanced = await advanceMergedTasks(deps, p.id);
   } catch (e) {
     errors.push({ what: "advance", message: (e as Error).message });
-  }
-  // M-6：GitLab 不可达时立项记的「待建」issue，在这里重试
-  let issues: { created: string[]; failed: string[] } = { created: [], failed: [] };
-  const hasPending = await deps.db.query("select 1 from task_issue_pending p join task t on t.id = p.task_id where t.project_id = $1 limit 1", [p.id]);
-  if (hasPending.rows.length) try {
-    issues = await runWrite(deps.db, SYSTEM, { action: "reconcile.issue_retry", projectId: p.id }, (w) => retryPendingIssues(w, deps, p));
-  } catch (e) {
-    errors.push({ what: "issue_retry", message: (e as Error).message });
   }
   const kinds: ReminderKind[] = ["stuck"];
   const wants: Want[] = [...(await wantStuck(deps, p, cfg))];
@@ -254,7 +245,7 @@ export async function reconcileProject(deps: ServiceDeps, p: ProjectT, o: Partia
     w.emit({ action: "reconcile.run", projectId: p.id, subjectType: "project", subjectId: p.id, payload: { kinds, opened: r.opened.length, resolved: r.resolved.length, errors: errors.length } });
     return r;
   });
-  return { project: p.key, kinds, ...res, open: wants.map((x) => ({ kind: x.kind, key: x.key, ...x.detail })), mr_merged: mr.merged, advanced, issues, bypass_scan: scanned, errors };
+  return { project: p.key, kinds, ...res, open: wants.map((x) => ({ kind: x.kind, key: x.key, ...x.detail })), mr_merged: mr.merged, advanced, bypass_scan: scanned, errors };
 }
 
 /** 对账全部项目（定时任务调） */

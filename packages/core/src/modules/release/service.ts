@@ -15,7 +15,7 @@ import { judgeRemote } from "../evidence/judge-remote.ts";
 import { getRegistration, insertEvidence, regCode, toCheck, type CheckRow, type EvidenceInsert } from "../evidence/repo.ts";
 import { assertCoversCriteria, assertRunsNotClaimed, runsBeforeRegistration } from "../evidence/service.ts";
 import { criteriaHashOf, judgeCheck, persistVerdict, regCriteria, type CheckVerdict } from "../verdict/service.ts";
-import { STAGE_LABEL } from "../task/view.ts";
+import { STATE_LABEL } from "../task/state.ts";
 import { resolveTask } from "../task/repo.ts";
 import { taskGateVerdicts } from "./acceptance.ts";
 
@@ -192,8 +192,8 @@ export function rerunCommand(rel: ReleaseRow, v: { name: string; category: strin
 export async function releaseStatus(q: Queryable, deps: ServiceDeps, rel: ReleaseRow) {
   const fp = rel.candidate_fingerprint;
   const taskRows = (
-    await q.query<{ id: string; code: string; title: string; stage: string; kind: string; merged: boolean }>(
-      `select t.id, t.code, t.title, t.stage, t.kind, exists(select 1 from task_mr m where m.task_id = t.id and m.state = 'merged') as merged
+    await q.query<{ id: string; code: string; title: string; status: keyof typeof STATE_LABEL; kind: string; merged: boolean }>(
+      `select t.id, t.code, t.title, t.status, t.kind, exists(select 1 from task_mr m where m.task_id = t.id and m.state = 'merged') as merged
          from release_task rt join task t on t.id = rt.task_id where rt.release_id = $1 order by t.code`,
       [rel.id],
     )
@@ -213,8 +213,8 @@ export async function releaseStatus(q: Queryable, deps: ServiceDeps, rel: Releas
   const tasks = [];
   for (const t of taskRows) {
     const deps0 = (
-      await q.query<{ code: string; stage: string; merged: boolean }>(
-        `select d2.code, d2.stage, exists(select 1 from task_mr m where m.task_id = d2.id and m.state = 'merged') as merged
+      await q.query<{ code: string; status: string; merged: boolean }>(
+        `select d2.code, d2.status, exists(select 1 from task_mr m where m.task_id = d2.id and m.state = 'merged') as merged
            from task_dependency d join task d2 on d2.id = d.depends_on where d.task_id = $1 order by d2.code`,
         [t.id],
       )
@@ -226,7 +226,7 @@ export async function releaseStatus(q: Queryable, deps: ServiceDeps, rel: Releas
     const g = await taskGateVerdicts(q, deps, t.id, { packageFp: fp });
     const taskBlockers: Blocker[] = [];
     if (!merged) {
-      taskBlockers.push({ kind: "task_unmerged", ref: t.code, task: t.code, reason: `${t.code} 未合入（${STAGE_LABEL[t.stage] ?? t.stage}）${depNote}`, evidence_ids: [], hint: `等 ${t.code} 过合入门并合入；本版不等它就用 release_update 移出本版` });
+      taskBlockers.push({ kind: "task_unmerged", ref: t.code, task: t.code, reason: `${t.code} 未合入（${STATE_LABEL[t.status] ?? t.status}）${depNote}`, evidence_ids: [], hint: `等 ${t.code} 过合入门并合入；本版不等它就用 release_update 移出本版` });
     } else {
       if (depsUnmerged.length)
         taskBlockers.push({ kind: "dependency", ref: t.code, task: t.code, reason: `${t.code} 已合入，但依赖 ${listText(depsUnmerged)} 未合入`, evidence_ids: [], hint: `等 ${listText(depsUnmerged)} 合入，或把 ${t.code} 移出本版` });
@@ -246,8 +246,8 @@ export async function releaseStatus(q: Queryable, deps: ServiceDeps, rel: Releas
       code: t.code,
       title: t.title,
       kind: t.kind,
-      stage: t.stage,
-      stage_label: STAGE_LABEL[t.stage] ?? t.stage,
+      status: t.status,
+      status_label: STATE_LABEL[t.status] ?? t.status,
       merged,
       dependencies_unmerged: depsUnmerged,
       accept_state: taskBlockers.length ? "blocked" : "accepted",

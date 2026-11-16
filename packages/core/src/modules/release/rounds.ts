@@ -11,7 +11,7 @@ import { fetchReleaseCheck, getRelease, releaseStatus, syncVersionChecks, type R
 
 /**
  * 版本级检查的领取轮次（G12「版本级检查走 gix-claim 领取」）：task_claim / task_renew / task_release / round_report
- * 的 task 填版本号（如 `5.2.8` 或 `5.2.8 版本级检查`）时转到这里，轮次挂 release_id、kind = release_check（决策 W3-D7）。
+ * 的 task 填版本号（如 `5.2.8` 或 `5.2.8 版本级检查`）时转到这里，执行段挂 release_id（决策 W3-D7；K1 起不分种类）。
  */
 
 /** 不是 R-n / B-n、以数字版本号开头的当发版 */
@@ -53,7 +53,7 @@ export async function claimRelease(ctx: ToolCtx, i: Base): Promise<ToolOk<unknow
     }
     const n = ((await w.tx.query<{ n: number }>("select coalesce(max(n),0)::int as n from round where release_id = $1", [rel.id])).rows[0]!.n ?? 0) + 1;
     const r = await w.tx.query(
-      "insert into round(release_id, n, kind, actor, session_id, claimed_at, expires_at) values ($1,$2,'release_check',$3,$4,$5,$6) returning *",
+      "insert into round(release_id, n, actor, session_id, claimed_at, expires_at) values ($1,$2,$3,$4,$5,$6) returning *",
       [rel.id, n, who, actor.kind === "agent" ? actor.id : null, now.toISOString(), new Date(now.getTime() + ctx.deps.config.claimMinutes * 60000).toISOString()],
     );
     w.emit({ action: "round.claim", projectId: rel.project_id, subjectType: "round", subjectId: r.rows[0].id, payload: { release_id: rel.id, version: rel.version, n, kind: "release_check", actor: who } });

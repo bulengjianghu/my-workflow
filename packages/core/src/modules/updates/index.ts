@@ -2,28 +2,30 @@ import { z } from "zod";
 import { actorText } from "../../domain/actor.ts";
 import { defineModule, defineTool } from "../../tools/define.ts";
 
-/** 我关心的新动静：我领过 / 我建的任务上，别人做的事（卡被确认 / 驳回 / 作废、阶段变化、证据取到、合入门、提醒）。读 event 表。 */
+/** 我关心的新动静：我领过 / 我建的任务上，别人做的事（发问被回答、卡被确认 / 驳回 / 作废、事实变化、证据取到、合入门、提醒）。读 event 表。 */
 
-const WATCH = ["card.create", "card.decide", "card.void", "task.stage", "task.tier", "round.expire", "verify.test_change_confirmed", "verify.test_change_revise"];
+const WATCH = ["card.create", "card.decide", "card.void", "task.status", "task.create", "round.expire", "milestone.add", "plan.submit", "checks.upsert", "check.rule_added"];
 const PREFIX = ["evidence.", "gate.", "reminder.", "verdict.", "review.", "release.", "trace."];
 
 const DECISION_LABEL: Record<string, string> = { confirm: "已确认", revise: "要改", shelve: "先放着", reject: "不做 / 驳回" };
+const STATUS_LABEL: Record<string, string> = { open: "进行中", merged: "已合入", done: "完成", dropped: "不做", shelved: "先放着" };
 
 function textOf(e: { action: string; payload: Record<string, unknown>; actor: string; task: string | null }): string {
   const p = e.payload;
   switch (e.action) {
     case "card.decide":
+      if (p.type === "ask") return `${e.task ?? ""} 发问 ${p.card} 已回答（${e.actor}）：${p.quote ?? p.text ?? JSON.stringify(p.answers)}`;
       return `${p.card} ${DECISION_LABEL[String(p.decision)] ?? p.decision}（${e.actor}${p.decide_reason ? ` · ${p.decide_reason}` : ""}）`;
     case "card.create":
       return `${e.task ?? ""} 出了新卡 ${p.card}`;
     case "card.void":
       return `${p.card} 作废：${p.why}`;
-    case "task.stage":
-      return `${e.task ?? ""} 阶段 ${p.from} → ${p.to}（${p.reason}）`;
-    case "task.tier":
-      return `${e.task ?? ""} 档位上调 ${p.from} → ${p.to}`;
+    case "task.status":
+      return `${e.task ?? ""} ${STATUS_LABEL[String(p.from)] ?? p.from} → ${STATUS_LABEL[String(p.to)] ?? p.to}（${p.reason}）`;
     case "round.expire":
-      return `${e.task ?? ""} 第 ${p.n} 轮到期`;
+      return `${e.task ?? ""} 第 ${p.n} 段到期`;
+    case "milestone.add":
+      return `${e.task ?? ""} 节点「${p.name}」`;
     default:
       return `${e.task ?? ""} ${e.action}`;
   }
@@ -31,7 +33,7 @@ function textOf(e: { action: string; payload: Record<string, unknown>; actor: st
 
 export const updates = defineTool({
   name: "updates",
-  description: "我关心的新动静：我领取过 / 我建的任务（和线索）上别人做的事——卡被确认 / 要改 / 驳回、阶段变化、证据取到、合入门结果、提醒。带 since（上次返回的 cursor）只取更新的。",
+  description: "我关心的新动静：我领取过 / 我建的任务（和线索）上别人做的事——发问被回答（原话）、卡被确认 / 驳回、任务事实变化、节点、证据取到、合入门结果、提醒。带 since（上次返回的 cursor）只取更新的。",
   input: z.object({
     project: z.string().optional(),
     sessionId: z.string().optional().describe("智能体带自己的会话 id"),
