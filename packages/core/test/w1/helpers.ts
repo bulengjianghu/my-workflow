@@ -29,8 +29,12 @@ export async function seedProject(env: TestEnv, key = "h5player") {
   return runWrite(env.db, { kind: "system", id: "test" }, { action: "project.upsert" }, (w) => upsertProject(w, { key, gitlab_path: `web/${key}` }));
 }
 
-export const rule = (env: TestEnv, paths: string[], must: Array<{ category: string; scenario?: string }>, tier: string, project = "h5player") =>
-  call(env, "rule_upsert", { project, paths, must_have: must, tier, reason: "测试规则" }, HUMAN);
+export const rule = (env: TestEnv, paths: string[], must: Array<{ category: string; scenario?: string }>, project = "h5player") =>
+  call(env, "rule_upsert", { project, paths, must_have: must, reason: "测试规则" }, HUMAN);
+
+/** 在假 GitLab 上灌一个 issue（K1：任务 = issue） */
+export const seedIssue = (env: TestEnv, iid: number, o: { title?: string; labels?: string[]; path?: string; state?: "opened" | "closed" } = {}) =>
+  env.deps.ports.gitlab.seedIssue(o.path ?? "web/h5player", { iid, title: o.title ?? `issue ${iid}`, labels: o.labels ?? [], ...(o.state ? { state: o.state } : {}) });
 
 export const intakeBase = {
   summary: "整合结论",

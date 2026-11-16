@@ -148,8 +148,8 @@ export async function taskRow(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   const st = await taskStateOf(q, t);
   const now = (await q.query<{ text: string; at: string }>(
     `select text, at from (
-       select name || coalesce('：' || note, '') as text, created_at as at from milestone where task_id = $1
-       union all select '第 ' || n || ' 段开始（' || actor || '）', claimed_at from round where task_id = $1) x order by at desc limit 1`,
+       select name || coalesce('：' || note, '') as text, created_at as at, 0 as ord from milestone where task_id = $1
+       union all select '第 ' || n || ' 段开始（' || actor || '）', claimed_at, n from round where task_id = $1) x order by at desc, ord desc limit 1`,
     [t.id],
   )).rows[0] ?? null;
   const checks = await q.query<{ total: number; pass: number }>(
