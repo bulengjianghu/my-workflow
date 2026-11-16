@@ -1,23 +1,26 @@
 import { z } from "zod";
 import { actorText } from "../../domain/actor.ts";
-import { Stage, TaskKind } from "../../domain/enums.ts";
+import { TaskKind, TaskState } from "../../domain/enums.ts";
+import { GixError } from "../../tools/result.ts";
 import { defineModule, defineTool } from "../../tools/define.ts";
+import { runWrite } from "../../write/run-write.ts";
+import { setTaskStatus } from "../../repo/task.ts";
+import { ensureTaskForIssue, syncIssueNote } from "./create.ts";
 import { computeNext } from "./next.ts";
-import { resolveProject, resolveTask, TaskRow, TIER_LABEL } from "./repo.ts";
-import { gridOf, STAGE_LABEL, taskView } from "./view.ts";
-import { pendingCards } from "./repo.ts";
-import { CARD_TYPE_LABEL } from "./next.ts";
+import { lockTask, projectById, resolveProject, resolveTask, taskRef, TaskRow } from "./repo.ts";
+import { taskRow, taskView } from "./view.ts";
 
-/** 任务：task_list / task_get。 */
+/** 任务（K1）：task_list / task_get（合入审阅页聚合视图）/ task_open（已有 issue 直接建任务）/ task_set_status（人：不做 / 先放着 / 改回进行中）。 */
 
 const Proj = z.string().optional().describe("项目 key；只登记一个项目时可省");
+const TaskArg = z.string().describe("任务：项目#issue号（如 media-platform#104）、#号 + project、或 issue 链接");
 
 export const taskList = defineTool({
   name: "task_list",
-  description: "任务列表：按阶段 / 类型筛，attention=true 只看需要留意（做完未推送 / 卡住 / 可能过期），mine=true 只看我领取过或我建的。每行带八格、等哪张卡、在途轮次与下一步。",
+  description: "任务列表：按事实态（open 进行中 / waiting_human 等你 / in_review 审阅中 / merged / done / dropped / shelved）、类型筛；attention=true 只看需要留意（做完未推送 / 卡住 / 可能过期），mine=true 只看我做过或我建的。每行带现在在做什么、检查项小结、门、等你回答的发问。",
   input: z.object({
     project: Proj,
-    stage: z.array(Stage).optional(),
+    state: z.array(TaskState).optional(),
     kind: TaskKind.optional(),
     attention: z.boolean().optional(),
     mine: z.boolean().optional(),
@@ -30,40 +33,34 @@ export const taskList = defineTool({
     const q = ctx.deps.db;
     const p = await resolveProject(q, i.project);
     const me = ctx.actor.kind === "agent" && i.sessionId ? `agent:${i.sessionId}` : actorText(ctx.actor);
+    const closed = (i.state ?? []).some((s) => ["done", "dropped", "shelved"].includes(s));
     const r = await q.query(
       `select t.* from task t where t.project_id = $1
-         and ($2::text[] is null or t.stage = any($2))
-         and ($3::text is null or t.kind = $3)
-         and ($4::boolean is not true or exists (select 1 from reminder m where m.task_id = t.id and m.resolved_at is null))
-         and ($5::boolean is not true or t.created_by = $6 or exists (select 1 from round r where r.task_id = t.id and r.actor = $6))
-         and ($7::boolean is true or $2::text[] is not null or t.stage not in ('done','dropped','shelved'))
+         and ($2::text is null or t.kind = $2)
+         and ($3::boolean is not true or exists (select 1 from reminder m where m.task_id = t.id and m.resolved_at is null))
+         and ($4::boolean is not true or t.created_by = $5 or exists (select 1 from round r where r.task_id = t.id and r.actor = $5))
+         and ($6::boolean is true or t.status not in ('done','dropped','shelved'))
        order by t.updated_at desc`,
-      [p.id, i.stage ?? null, i.kind ?? null, i.attention ?? null, i.mine ?? null, me, i.include_closed ?? null],
+      [p.id, i.kind ?? null, i.attention ?? null, i.mine ?? null, me, (i.include_closed ?? false) || closed],
     );
     const rows = [];
     for (const raw of r.rows) {
-      const t = TaskRow.parse(raw);
-      const pend = await pendingCards(q, t.id);
-      const att = (await q.query("select kind from reminder where task_id = $1 and resolved_at is null", [t.id])).rows.map((x) => x.kind as string);
-      const act = (await q.query("select n, kind, actor, expires_at from round where task_id = $1 and ended_at is null", [t.id])).rows[0] ?? null;
-      const next = await computeNext(q, t);
-      rows.push({
-        code: t.code, title: t.title, kind: t.kind, tier: t.tier, tier_label: `${TIER_LABEL[t.tier]}档`, stage: t.stage, stage_label: STAGE_LABEL[t.stage], sub_status: t.sub_status,
-        grid: gridOf(t, pend).map((g) => ({ key: g.key, state: g.state, gate: g.gate })),
-        waiting_cards: pend.map((c) => ({ code: c.code, type_label: CARD_TYPE_LABEL[c.type] })),
-        phase: pend.length ? `等你确认${CARD_TYPE_LABEL[pend[0]!.type]} · ${TIER_LABEL[t.tier]}档` : STAGE_LABEL[t.stage],
-        attention: att, active_round: act, next, updated_at: t.updated_at,
-      });
+      const row = await taskRow(q, ctx.deps, TaskRow.parse(raw));
+      if (i.state && !i.state.includes(row.state)) continue;
+      rows.push(row);
     }
-    rows.sort((a, b) => Number(b.waiting_cards.length > 0) - Number(a.waiting_cards.length > 0) || Number(b.attention.length > 0) - Number(a.attention.length > 0));
+    const rank = (s: string) => (s === "waiting_human" ? 0 : s === "in_review" ? 1 : 2);
+    rows.sort((a, b) => rank(a.state) - rank(b.state) || Number(b.attention.length > 0) - Number(a.attention.length > 0));
     return { data: { tasks: rows, count: rows.length, attention: rows.filter((x) => x.attention.length).length } };
   },
 });
 
 export const taskGet = defineTool({
   name: "task_get",
-  description: "任务详情：八格状态（人关紫点 / 免）、关口四处、下一步（等谁 + 领取指令 + 依赖提示）、锁定三行、图解摘要与拍板记录、命中规则与缺项、检查项、缺陷复现与根因、轮次。",
-  input: z.object({ project: Proj, task: z.string() }),
+  description:
+    "任务详情 = 合入审阅页要的全部数据：门的状态与缺项、一句话结论、要你留意（改到方案范围外 / 测试首次失败后被改 / 不改的审核意见 / 先按建议做的未答发问 / 依赖未合 / 门判后有新提交）、" +
+    "最新方案档案与历史版本、检查项（规则要求 / 智能体加，六状态）、改动文件、过程时间线（节点、发问与回答原话、审核轮次、门的变化、合入）、档案、下一步。",
+  input: z.object({ project: Proj, task: TaskArg }),
   readOnly: true,
   http: { method: "GET", path: "/api/tasks/:task" },
   async handler(ctx, i) {
@@ -73,4 +70,51 @@ export const taskGet = defineTool({
   },
 });
 
-export const module = defineModule({ name: "task", owner: "W1", tools: [taskList, taskGet] });
+export const taskOpen = defineTool({
+  name: "task_open",
+  description: "按已有的 GitLab issue 建任务（不出立项卡）：给 项目#号 / #号 + project / issue 链接。已建过就返回原任务。GitLab 上会留一条评论（GIX 任务页链接 + 状态）。智能体直接 task_claim 也会自动建，不必先调这个。",
+  input: z.object({
+    project: Proj,
+    task: TaskArg,
+    kind: TaskKind.optional().describe("不给按 issue 标签判：有 bug / defect / 缺陷 → 缺陷，否则需求"),
+    depends_on: z.array(z.string()).optional().describe("依赖的任务（项目#号 / #号）"),
+  }),
+  http: { method: "POST", path: "/api/tasks/open" },
+  async handler(ctx, i) {
+    const out = await runWrite(ctx.deps.db, ctx.actor, { action: "task.open", requestId: ctx.requestId }, async (w) => {
+      const dependsOn = [];
+      for (const d of i.depends_on ?? []) dependsOn.push(await resolveTask(w.tx, d, i.project));
+      const r = await ensureTaskForIssue(w, ctx.deps, i.task, i.project, { kind: i.kind, dependsOn, via: "open" });
+      if (!r) throw new GixError("bad_input", `「${i.task}」不是 issue 号`, "写 项目#号（如 media-platform#104）、#号 + project、或 issue 链接");
+      return r;
+    });
+    const ref = taskRef(out.project.key, out.task);
+    return {
+      data: { task: ref, created: out.created, title: out.task.title, kind: out.task.kind },
+      next: { text: `${out.created ? "已建任务" : "任务已在"} ${ref}；让智能体：做 ${ref}`, waiting_on: "agent", command: `做 ${ref}` },
+    };
+  },
+});
+
+export const taskSetStatus = defineTool({
+  name: "task_set_status",
+  description: "人改任务事实：dropped 不做 / shelved 先放着 / open 改回进行中（必填理由）。合入、完成由 GIX 按合入请求与验收证据自动记，不在这里改。只许人调。",
+  input: z.object({ project: Proj, task: TaskArg, status: z.enum(["dropped", "shelved", "open"]), reason: z.string().min(1) }),
+  actors: ["human"],
+  http: { method: "POST", path: "/api/tasks/status" },
+  async handler(ctx, i) {
+    const t0 = await resolveTask(ctx.deps.db, i.task, i.project);
+    await runWrite(ctx.deps.db, ctx.actor, { action: "task.status", projectId: t0.project_id, requestId: ctx.requestId }, async (w) => {
+      const t = await lockTask(w.tx, t0.id);
+      if (["merged", "done"].includes(t.status)) throw new GixError("bad_input", `${t.code} 已${t.status === "done" ? "完成" : "合入"}`, "合入 / 完成的任务不改；新问题另开 issue");
+      await setTaskStatus(w, t, i.status, i.reason);
+      const p = await projectById(w.tx, t.project_id);
+      await syncIssueNote(w, ctx.deps, p, t, i.status === "dropped" ? `不做：${i.reason}` : i.status === "shelved" ? `先放着：${i.reason}` : "进行中");
+    });
+    const t = await resolveTask(ctx.deps.db, i.task, i.project);
+    const p = await projectById(ctx.deps.db, t.project_id);
+    return { data: { task: taskRef(p.key, t), status: t.status }, next: await computeNext(ctx.deps.db, t) };
+  },
+});
+
+export const module = defineModule({ name: "task", owner: "W1", tools: [taskList, taskGet, taskOpen, taskSetStatus] });

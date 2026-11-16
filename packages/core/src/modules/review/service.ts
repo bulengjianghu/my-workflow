@@ -15,18 +15,25 @@ export interface AddInput {
   text: string;
   by_kind: "model" | "human";
   by?: string;
+  /** 同一轮审核的意见带同一个 batch（第一条返回的 batch）；不给 = 新开一轮 */
+  batch?: string;
 }
 
 export async function addFinding(ctx: ToolCtx, i: AddInput) {
   const { project, task } = await loadTask(ctx.deps.db, i.project, i.task);
   return runWrite(ctx.deps.db, ctx.actor, { action: "review.add", projectId: project.id, requestId: ctx.requestId }, async (w) => {
     const round = await w.tx.query(`select id from round where task_id = $1 order by (ended_at is null) desc, n desc limit 1`, [task.id]);
-    const r = await w.tx.query(`insert into review_finding(task_id, round_id, text, by_kind, by) values ($1,$2,$3,$4,$5) returning *`, [
+    if (i.batch) {
+      const b = await w.tx.query("select 1 from review_finding where task_id = $1 and batch = $2 limit 1", [task.id, i.batch]);
+      if (!b.rows[0]) throw new GixError("bad_input", `批次 ${i.batch} 不是这个任务的审核意见批次`, "batch 填同一轮第一条意见返回的 batch；新开一轮不填");
+    }
+    const r = await w.tx.query(`insert into review_finding(task_id, round_id, batch, text, by_kind, by) values ($1,$2,coalesce($6::uuid, gen_random_uuid()),$3,$4,$5) returning *`, [
       task.id,
       round.rows[0]?.id ?? null,
       i.text,
       i.by_kind,
       i.by ?? actorText(ctx.actor),
+      i.batch ?? null,
     ]);
     const f = ReviewFinding.parse(r.rows[0]);
     w.emit({ action: "review.add", projectId: project.id, subjectType: "review_finding", subjectId: f.id, payload: { task: task.code, by_kind: f.by_kind, by: f.by } });
@@ -118,7 +125,7 @@ export async function recordReportFindings(w: WriteScope, task: { id: string; pr
     let row = ex.rows[0] ? ReviewFinding.parse(ex.rows[0]) : null;
     const existed = !!row;
     if (!row) {
-      const r = await w.tx.query(`insert into review_finding(task_id, round_id, text, by_kind, by, created_at) values ($1,$2,$3,$4,$5,$6) returning *`, [task.id, roundId, f.text, f.by_kind, f.by, now.toISOString()]);
+      const r = await w.tx.query(`insert into review_finding(task_id, round_id, batch, text, by_kind, by, created_at) values ($1,$2,$2,$3,$4,$5,$6) returning *`, [task.id, roundId, f.text, f.by_kind, f.by, now.toISOString()]);
       row = ReviewFinding.parse(r.rows[0]);
       w.emit({ action: "review.add", projectId: task.project_id, subjectType: "review_finding", subjectId: row.id, payload: { task: task.code, by_kind: row.by_kind, by: row.by, via: "round_report" } });
     }

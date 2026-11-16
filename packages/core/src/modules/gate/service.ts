@@ -5,8 +5,9 @@ import { allocNo } from "../../db/numbering.ts";
 import { getProject } from "../../repo/project.ts";
 import { getTaskByCode } from "../../repo/task.ts";
 import type { Queryable } from "../../db/pool.ts";
-import { TIER_LABEL, TIER_RANK } from "../task/repo.ts";
-import { ruleHitsFor, ruleTierOf } from "../rule/service.ts";
+import { lockTask, parseIssueRef } from "../task/repo.ts";
+import { syncIssueNote } from "../task/create.ts";
+import { ensureRuleChecks } from "../plan/checks.ts";
 import { GixError, notFound } from "../../tools/result.ts";
 import { runWrite } from "../../write/run-write.ts";
 import { shortFp } from "../evidence/hash.ts";
@@ -19,7 +20,8 @@ import { criteriaHashOf, judgeCheck, persistVerdict, subjectKindOf, type CheckVe
 /** 合入门（G8）与绕过核对。 */
 
 export interface GateMissing {
-  kind: "check" | "rule" | "review_finding" | "dependency" | "stage" | "card" | "verify_design" | "no_checks" | "env" | "tier";
+  /** K1：门只问证据——检查项、规则下限、审核意见、依赖、环境（阶段 / 卡 / 档位 / 验证设计 / 零检查项这些结构性缺项已删） */
+  kind: "check" | "rule" | "review_finding" | "dependency" | "env";
   ref: string;
   state?: string;
   reason: string;
@@ -37,10 +39,7 @@ export interface GateInput {
 
 export const NOTE_PREFIX = "GIX 通过 · 版本 ";
 
-/** 合入门能判的阶段（F1-1）：实现 / 审核与验证；merge 只为兼容旧数据（门判通过曾推进到 merge） */
-const GATE_STAGES = ["implement", "review_verify", "merge"];
-const CLOSED_STAGES = ["done", "dropped", "shelved"];
-const HUMAN_GATE_CARDS = ["intake", "plan", "verify", "plan_verify"];
+const CLOSED = ["done", "dropped", "shelved"];
 
 /**
  * F1-2：MR ↔ 任务只认 task_mr 登记（round_report 带 mr_iid 时写）。给了 task 只做核对：
@@ -55,10 +54,11 @@ async function taskForMr(deps: ServiceDeps, project: Project, mrIid: number, tas
       `先 round_report 汇报这个合入请求（带 mr_iid: ${mrIid}${taskCode ? `，task: ${taskCode}` : ""}），GIX 据此登记 MR ↔ 任务后再 gate_check`,
     );
   const code = r.rows[0].code as string;
-  if (taskCode && taskCode.trim().toUpperCase() !== code)
+  const given = taskCode ? ((p) => (p ? `#${p.iid}` : taskCode.trim().toUpperCase()))(parseIssueRef(taskCode)) : null;
+  if (given && given !== code)
     throw new GixError("bad_input", `MR !${mrIid} 登记在 ${code}，不是 ${taskCode}`, `合入门按登记的任务判；不要给 task，或给 ${code}`);
   const task = await getTaskByCode(deps.db, project.id, code);
-  if (CLOSED_STAGES.includes(task.stage)) throw new GixError("bad_stage", `${task.code} 已是「${task.stage}」，不再判合入门`, "已完成 / 不做 / 先放着的任务不能合入");
+  if (CLOSED.includes(task.status)) throw new GixError("task_closed", `${task.code} 已是「${task.status}」，不再判合入门`, "已完成 / 不做 / 先放着的任务不能合入");
   return task;
 }
 
@@ -78,7 +78,7 @@ export async function headBoundPackageFp(q: Queryable, taskId: string, head: str
   return e.rows[0]?.subject_fingerprint ?? null;
 }
 
-const RULE_HINT = "验证设计缺这类检查项（项目规则要求）：补进验证设计并取到证据；确实不需要走豁免";
+const RULE_HINT = "项目规则要求这类检查项：GIX 会自动补成「规则要求」检查项，取到证据即可；确实不需要走豁免";
 
 export async function gateCheck(ctx: ToolCtx, i: GateInput) {
   const { deps } = ctx;
@@ -113,6 +113,19 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
       }
   }
 
+  // F1-5：规则缺项按 MR 实际改动 ∪ 影响范围算；取不到改动 → 环境异常，不放行
+  const structural: GateMissing[] = [];
+  let changedPaths: string[] = [];
+  try {
+    const ch = await deps.ports.gitlab.getMrChanges(project.gitlab_path, i.mr_iid);
+    if (ch === null) throw new Error(`GitLab 没返回 MR !${i.mr_iid} 的改动`);
+    changedPaths = ch;
+  } catch (e) {
+    structural.push({ kind: "env", ref: `!${i.mr_iid} 改动`, state: "env_error", reason: `取不到合入请求的改动文件，规则缺项没法核对：${(e as Error).message}`, hint: "环境恢复（切内网 / GitLab 可达）后重跑 gate_check" });
+  }
+  // K1（X4）：改动命中的规则下限自动补成「规则要求」检查项，再逐项判
+  const ruleAdded = await runWrite(deps.db, { kind: "system", id: "gate" }, { action: "check.rule_added", projectId: project.id, requestId: ctx.requestId }, (w) => ensureRuleChecks(w, task, changedPaths));
+
   const checks = (await listChecks(deps.db, task.id)).filter((c) => c.run_when === "pre_merge");
   // F1-3：包指纹只认登记 / 证据里绑头提交的；调用方给的只做核对
   const boundFp = await headBoundPackageFp(deps.db, task.id, head);
@@ -135,49 +148,12 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
   const verdicts: CheckVerdict[] = [];
   for (const c of checks) verdicts.push(await judgeCheck(deps.db, c, { headSha: head, packageFp }, curFp.has(c.id) ? { currentTestFp: curFp.get(c.id)?.fingerprint ?? null } : {}));
 
-  // F1-5：规则缺项按 MR 实际改动 ∪ 影响范围算；取不到改动 → 环境异常，不放行
-  const structural: GateMissing[] = [];
-  let changedPaths: string[] = [];
-  try {
-    const ch = await deps.ports.gitlab.getMrChanges(project.gitlab_path, i.mr_iid);
-    if (ch === null) throw new Error(`GitLab 没返回 MR !${i.mr_iid} 的改动`);
-    changedPaths = ch;
-  } catch (e) {
-    structural.push({ kind: "env", ref: `!${i.mr_iid} 改动`, state: "env_error", reason: `取不到合入请求的改动文件，规则缺项没法核对：${(e as Error).message}`, hint: "环境恢复（切内网 / GitLab 可达）后重跑 gate_check" });
-  }
   const missingRule: MissingRuleItem[] = await w2Hooks().missingByRule(deps.db, task.id, { changedPaths });
-
-  // F1-1：阶段、待确认卡、已锁验证设计、零检查项
-  if (!GATE_STAGES.includes(task.stage))
-    structural.push({ kind: "stage", ref: task.code, state: task.stage, reason: `${task.code} 在「${task.stage}」，还没到合入的时候`, hint: "方案 / 验证设计确认、进入实现后再建合入请求过门" });
-  const cards = await deps.db.query(`select code, type from card where task_id = $1 and status = 'pending' and type = any($2) order by no`, [task.id, HUMAN_GATE_CARDS]);
-  for (const c of cards.rows)
-    structural.push({ kind: "card", ref: c.code, state: "pending", reason: `${task.code} 在等人确认 ${c.code}（${c.type}）`, hint: `等人确认 ${c.code} 后再判（gix3 card ${c.code}）` });
-  // F2-4：按 MR 实际改动算规则档位，高于任务档位 → 先上调档位走对应的卡（与 plan_submit 自动升档同一算法）
-  if (changedPaths.length) {
-    const hits = await ruleHitsFor(deps.db, project.id, changedPaths);
-    const rt = hits.length ? ruleTierOf(hits) : null;
-    if (rt && TIER_RANK[rt.tier] > TIER_RANK[task.tier])
-      structural.push({
-        kind: "tier",
-        ref: task.code,
-        state: rt.tier,
-        reason: `合入请求实际改动命中更高档规则：${rt.reason}；任务是${TIER_LABEL[task.tier]}档`,
-        hint: `先上调档位到${TIER_LABEL[rt.tier]}档：plan_submit 把改动路径（${hits.flatMap((h) => h.matched).slice(0, 5).join("、")}）写进 impact_paths，GIX 自动升档并出方案 / 验证卡，人确认后再判`,
-      });
-  }
-  const vd = await deps.db.query(`select version, locked_by from verify_design where task_id = $1 and status = 'locked' limit 1`, [task.id]);
-  if (!vd.rows[0]) structural.push({ kind: "verify_design", ref: task.code, state: "missing", reason: `${task.code} 没有已锁定的验证设计`, hint: "先 verify_submit 并等人确认验证卡（极小档自动锁定）" });
-  // F2-4：极小档时自动锁定的验证设计，升档后要人确认
-  else if (task.tier !== "tiny" && String(vd.rows[0].locked_by).startsWith("system:"))
-    structural.push({ kind: "verify_design", ref: task.code, state: "auto_locked", reason: `${task.code} 已是${TIER_LABEL[task.tier]}档，验证设计 v${vd.rows[0].version} 却是极小档时自动锁定的，没经人确认`, hint: "重交 verify_submit（沿用检查项编号），等人确认验证卡后再判" });
-  if (checks.length === 0 && task.tier !== "tiny")
-    structural.push({ kind: "no_checks", ref: task.code, state: "missing", reason: `${task.code} 是${TIER_LABEL[task.tier]}档，却没有任何「合入前」检查项`, hint: "验证设计补合入前检查项（只有极小档允许零检查项）" });
 
   const findings = await openFindings(deps.db, task.id);
   // F1-6：依赖「已合入」只认 task_mr.state = 'merged'
   const deps0 = await deps.db.query(
-    `select t.code, t.stage, exists(select 1 from task_mr m where m.task_id = t.id and m.state = 'merged') as merged
+    `select t.code, t.status, exists(select 1 from task_mr m where m.task_id = t.id and m.state = 'merged') as merged
        from task_dependency d join task t on t.id = d.depends_on where d.task_id = $1`,
     [task.id],
   );
@@ -189,7 +165,7 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
     ...findings.map((f) => ({ kind: "review_finding" as const, ref: f.id, reason: `审核意见未下结论：${f.text.slice(0, 120)}`, hint: "用 review_finding_conclude 下结论（已改 / 不改 + 理由 / 范围外转线索）" })),
     ...deps0.rows
       .filter((d) => !d.merged)
-      .map((d) => ({ kind: "dependency" as const, ref: d.code, reason: `依赖 ${d.code} 还没合入（${d.stage}，没有已合入的合入请求）`, hint: `先让 ${d.code} 过合入门并合入` })),
+      .map((d) => ({ kind: "dependency" as const, ref: d.code, reason: `依赖 ${d.code} 还没合入（${d.status}，没有已合入的合入请求）`, hint: `先让 ${d.code} 过合入门并合入` })),
   ];
   const pass = missing.length === 0;
   const usesPackage = checks.some((c) => subjectKindOf(c.category) === "package");
@@ -227,11 +203,12 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
       subjectId: d.id,
       payload: { task: task.code, mr_iid: i.mr_iid, head_sha: head, package_fingerprint: d.package_fingerprint, result: d.result, missing_count: missing.length, missing_kinds: missing.map((m) => m.kind), note_id: noteId, note_error: noteError, changed_paths: changedPaths.length },
     });
-    // F1-6：门判通过只记 gate_decision，不推进阶段；MR 真合入后由对账推进到 merge（F1-8）
+    // F1-6：门判通过只记 gate_decision，不改任务事实；MR 真合入后由对账记 merged（F1-8）
+    await syncIssueNote(w, deps, project, await lockTask(w.tx, task.id), pass ? `门：通过（!${i.mr_iid} @ ${head.slice(0, 8)}），等人看审阅页后在 GitLab 合入` : `门：还不能合（!${i.mr_iid} 缺 ${missing.length} 项），智能体在补`);
     return d;
   });
 
-  return { decision, task: task.code, head_sha: head, package_fingerprint: packageFp, version, verdicts, missing, note: { id: noteId, error: noteError }, auto_fetch: auto, auto_fetch_errors: autoErrors };
+  return { decision, task: task.code, rule_added: ruleAdded, head_sha: head, package_fingerprint: packageFp, version, verdicts, missing, note: { id: noteId, error: noteError }, auto_fetch: auto, auto_fetch_errors: autoErrors };
 }
 
 /* ───────── 绕过核对 ───────── */

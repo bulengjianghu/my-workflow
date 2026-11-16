@@ -3,19 +3,21 @@ import type { ToolCtx } from "../../context.ts";
 import { defineModule, defineTool } from "../../tools/define.ts";
 import { runWrite } from "../../write/run-write.ts";
 import { claimCommand, computeNext } from "../task/next.ts";
-import { resolveTask, taskById } from "../task/repo.ts";
+import { projectById, resolveTask, taskById, taskRef } from "../task/repo.ts";
+import { ensureTaskForIssue } from "../task/create.ts";
 import { fetchAfterReport } from "../evidence/service.ts";
 import { advanceAfterMerge } from "../release/acceptance.ts";
 import { checkConclusion, recordReportFindings } from "../review/service.ts";
 import { claimRelease, releaseRefOf, releaseReleaseRound, renewRelease, reportRelease } from "../release/rounds.ts";
-import { buildHandoff, claimRound, reassignMr, releaseRound, renewRound, reportRound, roundActor, roundKindLabel } from "./service.ts";
+import { buildTaskPackage } from "./package.ts";
+import { addMilestone, claimRound, reassignMr, releaseRound, renewRound, reportRound, roundActor } from "./service.ts";
 
-/** 领取轮次（G4）：task_claim / task_renew / task_release / round_report。 */
+/** 执行段（K1，X5）：task_claim（任务包 + 租约）/ task_renew / task_release / milestone / round_report。 */
 
 const Base = {
-  project: z.string().optional().describe("项目 key；只登记一个项目时可省"),
-  task: z.string().describe("任务编号 R-n / B-n；版本级检查填版本号（如 5.2.8）"),
-  sessionId: z.string().optional().describe("智能体会话 id（MCP 拿不到会话头，智能体必须带；轮次记为 agent:<sessionId>）"),
+  project: z.string().optional().describe("项目 key；task 写成 项目#号 时可省"),
+  task: z.string().describe("任务：项目#issue号（如 media-platform#104）、#号 + project、issue 链接；版本级检查填版本号（如 5.2.8）"),
+  sessionId: z.string().optional().describe("智能体会话 id（MCP 拿不到会话头，智能体必须带；记为 agent:<sessionId>）"),
 };
 
 async function prep(ctx: ToolCtx, i: { project?: string; task: string; sessionId?: string }) {
@@ -26,44 +28,64 @@ async function prep(ctx: ToolCtx, i: { project?: string; task: string; sessionId
 export const taskClaim = defineTool({
   name: "task_claim",
   description:
-    "领取任务的一轮（立项草稿返工 / 方案 / 验证设计 / 实现 / 修复 / 返工），返回接手资料 handoff：任务目标、锁定的方案与验证设计、检查项（判据 + 测试草稿）、命中规则要求、缺项、上一轮汇报、未结论审核意见、依赖状态、上一轮是否异常结束、这一轮要做的事。" +
-    "版本级检查：task 填版本号（如 5.2.8），领到发版的版本级检查轮次。等人确认卡时不能领（返回等哪张卡）；同一任务同时只一轮；默认 2 小时，每 30 分钟 task_renew。同一会话重复领取返回同一轮。",
+    "领取任务（做 / 继续做）：返回任务包（issue 原文、来源线索、最新方案档案、检查项及缺什么、规则要求、未结论审核意见、发问与回答、依赖、上一段汇报、必须上报什么）+ 2 小时租约（同一任务同时只一个人做，每 30 分钟 task_renew）。" +
+    "任务还没建但 GitLab 上有这个 issue → 直接建任务（不出立项卡）。不分阶段、不规定做法；同一会话重复领取返回同一段。版本级检查：task 填版本号。",
   input: z.object(Base),
   async handler(ctx, i) {
     if (releaseRefOf(i.task)) return claimRelease(ctx, i);
-    const { t, actor } = await prep(ctx, i);
-    const out = await runWrite(ctx.deps.db, actor, { action: "round.claim", projectId: t.project_id, requestId: ctx.requestId }, (w) => claimRound(w, ctx.deps, t.id));
-    const task = await taskById(ctx.deps.db, t.id);
-    const handoff = await buildHandoff(ctx.deps.db, ctx.deps, task, out.round);
+    const actor = roundActor(ctx.actor, i.sessionId);
+    const out = await runWrite(ctx.deps.db, actor, { action: "round.claim", requestId: ctx.requestId }, async (w) => {
+      const ensured = await ensureTaskForIssue(w, ctx.deps, i.task, i.project, { via: "claim" });
+      const t = ensured?.task ?? (await resolveTask(w.tx, i.task, i.project));
+      const r = await claimRound(w, ctx.deps, t.id);
+      return { ...r, taskId: t.id, created: ensured?.created ?? false };
+    });
+    const task = await taskById(ctx.deps.db, out.taskId);
+    const p = await projectById(ctx.deps.db, task.project_id);
+    const ref = taskRef(p.key, task);
+    const pkg = await buildTaskPackage(ctx.deps.db, ctx.deps, task, out.round);
     return {
-      data: { resumed: out.resumed, expired_previous: out.expired_previous, handoff },
-      next: { text: `已领取 ${task.code} 第 ${out.round.n} 轮（${roundKindLabel(out.round.kind, task.stage)}），${out.round.expires_at} 前汇报或每 ${ctx.deps.config.renewMinutes} 分钟续期`, waiting_on: "agent" },
+      data: { resumed: out.resumed, created: out.created, expired_previous: out.expired_previous, package: pkg },
+      next: { text: `已领取 ${ref}（第 ${out.round.n} 段${out.created ? "，按 issue 新建了任务" : ""}），${new Date(out.round.expires_at).toISOString()} 前汇报或每 ${ctx.deps.config.renewMinutes} 分钟续期`, waiting_on: "agent" },
     };
   },
 });
 
 export const taskRenew = defineTool({
   name: "task_renew",
-  description: "续期自己在途的轮次（从现在起再 2 小时）。已到期要重新领取。",
+  description: "续期自己在做的执行段（从现在起再 2 小时）。已到期要重新领取。",
   input: z.object(Base),
   async handler(ctx, i) {
     if (releaseRefOf(i.task)) return renewRelease(ctx, i);
     const { t, actor } = await prep(ctx, i);
     const r = await runWrite(ctx.deps.db, actor, { action: "round.renew", projectId: t.project_id, requestId: ctx.requestId }, (w) => renewRound(w, ctx.deps, t.id));
-    return { data: { task: t.code, n: r.n, expires_at: r.expires_at }, next: { text: `已续期到 ${r.expires_at}`, waiting_on: "agent" } };
+    return { data: { task: t.code, n: r.n, expires_at: r.expires_at }, next: { text: `已续期到 ${new Date(r.expires_at).toISOString()}`, waiting_on: "agent" } };
   },
 });
 
 export const taskRelease = defineTool({
   name: "task_release",
-  description: "释放自己在途的轮次（干不下去 / 交给别人；必填原因）。正常结束请用 round_report。",
+  description: "释放自己在做的执行段（干不下去 / 交给别人；必填原因）。正常结束请用 round_report。",
   input: z.object({ ...Base, reason: z.string().min(1) }),
   async handler(ctx, i) {
     if (releaseRefOf(i.task)) return releaseReleaseRound(ctx, i);
     const { t, actor } = await prep(ctx, i);
     const r = await runWrite(ctx.deps.db, actor, { action: "round.release", projectId: t.project_id, requestId: ctx.requestId }, (w) => releaseRound(w, ctx.deps, t.id, i.reason));
     const task = await taskById(ctx.deps.db, t.id);
-    return { data: { task: t.code, n: r.n, end_kind: r.end_kind }, next: { ...(await computeNext(ctx.deps.db, task)), command: claimCommand(task.code) } };
+    const p = await projectById(ctx.deps.db, task.project_id);
+    return { data: { task: taskRef(p.key, task), n: r.n, end_kind: r.end_kind }, next: { ...(await computeNext(ctx.deps.db, task)), command: claimCommand(taskRef(p.key, task), true) } };
+  },
+});
+
+export const milestoneTool = defineTool({
+  name: "milestone",
+  description: "报一个执行节点：名字自己起（如「复现完成」「根因找到」「方案 v2」「换模型复审」），附一两句说明。进合入审阅页的过程时间线，任务列表的「现在」也取它。不需要先领取。",
+  input: z.object({ ...Base, name: z.string().min(1).max(40), note: z.string().max(2000).optional() }),
+  async handler(ctx, i) {
+    const { t, actor } = await prep(ctx, i);
+    const m = await runWrite(ctx.deps.db, actor, { action: "milestone.add", projectId: t.project_id, requestId: ctx.requestId }, (w) => addMilestone(w, ctx.deps, t.id, i.name, i.note ?? null));
+    const p = await projectById(ctx.deps.db, t.project_id);
+    return { data: { task: taskRef(p.key, t), name: m.name, note: m.note, at: m.created_at }, next: { text: `已记节点「${m.name}」`, waiting_on: "agent" } };
   },
 });
 
@@ -94,16 +116,14 @@ const FindingRef = z
   })
   .strict();
 
-const IMPLEMENT_KINDS: string[] = ["implement", "fix", "rework"];
-const MISSING_LABEL: Record<string, string> = { mr_iid: "合入请求", evidence: "证据位置" };
 
 export const roundReport = defineTool({
   name: "round_report",
   description:
-    "阶段汇报（每轮结束必须做，结束本轮）：做了什么、新增决策、还剩什么、合入请求（mr_iid / 链接 / 分支 / 头提交）、改动路径、证据位置（CI pipeline / job、Remote runId、冒烟报告路径——汇报后 GIX 自己去取，结果在 auto_fetch，不要转述结果）、审核意见及结论（落审核意见表，未结论的挡合入门）、执行记录。实现轮带合入请求汇报后任务进审核与验证。",
+    "执行段收尾汇报（结束这一段）：做了什么、新增决策、还剩什么、合入请求（mr_iid / 链接 / 分支 / 头提交，登记合入请求 ↔ 任务）、改动路径、证据位置（CI pipeline / job、Remote runId、冒烟报告路径——汇报后 GIX 自己去取，结果在 auto_fetch，不要转述结果）、审核意见及结论（同一次汇报的意见算一轮审核；未结论的挡合入门）、执行记录。",
   input: z.object({
     ...Base,
-    done: z.string().min(1).describe("本轮做了什么"),
+    done: z.string().min(1).describe("这一段做了什么"),
     decisions: z.array(z.string()).optional().describe("新增决策"),
     remaining: z.string().optional().describe("还剩什么"),
     mr_url: z.string().optional(),
@@ -141,13 +161,12 @@ export const roundReport = defineTool({
     }
     await advanceAfterMerge(ctx.deps, t.id); // F1-8
     const task = await taskById(ctx.deps.db, t.id);
+    const p = await projectById(ctx.deps.db, task.project_id);
     const next = await computeNext(ctx.deps.db, task);
-    // F3-D1：实现 / 修复 / 返工轮没带合入请求汇报 → 写清本轮还缺什么（不叫返工）
-    const hasMr = !!report.mr_iid || !!(await ctx.deps.db.query("select 1 from task_mr where task_id = $1 limit 1", [t.id])).rows.length;
-    const missing = IMPLEMENT_KINDS.includes(out.round.kind) && !hasMr ? ["mr_iid", ...((report.evidence ?? []).length ? [] : ["evidence"])] : null;
-    if (missing) next.text = `本轮还缺：${missing.map((m) => MISSING_LABEL[m]).join("、")}（push 并建合入请求后，重新领取再汇报，带上 mr_iid、head_sha 与 evidence）。${next.text}`;
+    const hasMr = !!(await ctx.deps.db.query("select 1 from task_mr where task_id = $1 limit 1", [t.id])).rows.length;
+    if (!hasMr) next.text = `还没登记合入请求（push 并建合入请求后，汇报带上 mr_iid、head_sha 与 evidence）。${next.text}`;
     return {
-      data: { task: task.code, n: out.round.n, stage: task.stage, report: out.round.report, review_findings: out.findings, auto_fetch: autoFetch, ...(missing ? { missing } : {}) },
+      data: { task: taskRef(p.key, task), n: out.round.n, report: out.round.report, review_findings: out.findings, auto_fetch: autoFetch, has_mr: hasMr },
       next,
     };
   },
@@ -169,7 +188,7 @@ export const mrReassign = defineTool({
   input: z.object({
     project: z.string().optional().describe("项目 key；只登记一个项目时可省"),
     mr_iid: z.number().int().positive(),
-    task: z.string().describe("改挂到的任务编号 R-n / B-n"),
+    task: z.string().describe("改挂到的任务：项目#号 / #号"),
     reason: z.string().min(1).describe("为什么改挂"),
   }),
   actors: ["human"],
@@ -182,4 +201,4 @@ export const mrReassign = defineTool({
   },
 });
 
-export const module = defineModule({ name: "round", owner: "W1", tools: [taskClaim, taskRenew, taskRelease, roundReport, mrReassign] });
+export const module = defineModule({ name: "round", owner: "W1", tools: [taskClaim, taskRenew, taskRelease, milestoneTool, roundReport, mrReassign] });

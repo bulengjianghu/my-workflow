@@ -10,7 +10,6 @@ import { runWrite, type WriteScope } from "../../write/run-write.ts";
 import { judgeCheck, persistVerdict, criteriaHashOf, regCriteria, latestTaskMr, type CheckVerdict } from "../verdict/service.ts";
 import { archiveRaw } from "./archive.ts";
 import { stableHash, stableJson } from "./hash.ts";
-import { w2Hooks } from "./hooks.ts";
 import { judgeJunitForCheck, judgePipeline, type CiCheckJudge } from "./judge-ci.ts";
 import { judgeL3, L3_SCHEMA } from "./judge-l3.ts";
 import { judgeRemote } from "./judge-remote.ts";
@@ -115,7 +114,7 @@ export const testFilesOf = (check: CheckRow): string[] => {
   return [...new Set([...extra, ...fromTests])];
 };
 
-/** G5：测试指纹有变化 → 事件 evidence.test_changed（同一新指纹只记一次）+ 回调 onTestChanged（W1 出「测试有改动」卡） */
+/** 测试指纹有变化 → 事件 evidence.test_changed（同一新指纹只记一次）。K1（X11）：不出卡、不阻断，审阅页标「这条测试在第一次失败后被改过」。 */
 export async function noteTestChanged(w: WriteScope, project: Project, task: Task, check: CheckRow, fp: { fingerprint: string; files: Array<{ path: string; content_sha256: string | null }> }, commit: string): Promise<boolean> {
   const dup = await w.tx.query(`select 1 from event where action = 'evidence.test_changed' and subject_type = 'check' and subject_id = $1 and payload->>'new' = $2 limit 1`, [
     check.id,
@@ -128,16 +127,6 @@ export async function noteTestChanged(w: WriteScope, project: Project, task: Tas
     subjectType: "check",
     subjectId: check.id,
     payload: { task_id: task.id, check: check.code, old: check.test_fingerprint, new: fp.fingerprint, commit, files: fp.files },
-  });
-  await w2Hooks().onTestChanged(w, {
-    projectId: project.id,
-    taskId: task.id,
-    checkId: check.id,
-    checkCode: check.code,
-    oldFingerprint: check.test_fingerprint!,
-    newFingerprint: fp.fingerprint,
-    commit,
-    files: fp.files,
   });
   return true;
 }

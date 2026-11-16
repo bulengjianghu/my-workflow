@@ -67,7 +67,7 @@ function hintOf(state: VerdictState, check: CheckRow, reason: string): string {
     case "env_error":
       return "环境异常，不算不通过：环境恢复后重跑，再让 GIX 取证";
     case "conflict":
-      return /测试/.test(reason) ? "测试文件改过了：等人确认「测试有改动」验证卡后才算数" : "登记的判据被改了：按 verify_register 登记的断言原样重跑";
+      return "登记的判据被改了：按 verify_register 登记的断言原样重跑";
   }
 }
 
@@ -101,11 +101,8 @@ export async function judgeCheck(q: Queryable, check: CheckRow, subj: Subject, o
 
   if (!ref) return out("missing", kind === "commit" ? "不知道 MR 头提交：先汇报 MR" : "没有被测包指纹：先 verify_register 登记被测包");
 
-  // G5：锁定后测试文件变了 → 冲突，直到人确认「测试有改动」卡（W1 确认时改写 check.test_fingerprint）
-  if (check.category === "unit" && check.test_fingerprint && subj.headSha) {
-    const cur = opts.currentTestFp !== undefined ? opts.currentTestFp : await observedTestFp(q, check.id, subj.headSha);
-    if (cur && cur !== check.test_fingerprint) return out("conflict", `测试有改动：锁定的测试指纹 ${check.test_fingerprint.slice(0, 8)}，头提交上是 ${cur.slice(0, 8)}`);
-  }
+  // K1（X11）：测试文件在首次红后被改不再判冲突，只在审阅页提示（opts.currentTestFp 保留入参兼容，不再使用）
+  void opts;
 
   // F1-4：只认按当前判据取的证据（判据哈希 = 当前检查项判据），判据一改旧证据就不算
   const crit = criteriaHashOf(check);

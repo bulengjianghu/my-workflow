@@ -1,35 +1,35 @@
 import { z } from "zod";
-import { CardStatus, CardType, DecideVia } from "../../domain/enums.ts";
+import { CardStatus, CardType, DecideVia, AskMode } from "../../domain/enums.ts";
 import type { Queryable } from "../../db/pool.ts";
 import { defineModule, defineTool } from "../../tools/define.ts";
 import { runWrite } from "../../write/run-write.ts";
-import { CATEGORY_LABEL } from "../rule/match.ts";
+import { roundActor } from "../round/service.ts";
 import { CARD_TYPE_LABEL, computeNext } from "../task/next.ts";
-import { resolveCard, taskById, TIER_LABEL, type CardRow } from "../task/repo.ts";
+import { projectById, resolveCard, resolveTask, taskById, taskRef, type CardRow } from "../task/repo.ts";
+import { taskStateOf } from "../task/state.ts";
+import { resolveExplain } from "../plan/explain.ts";
+import { AskOption, createAsk } from "./ask.ts";
 import { checkDecideCaller, decideCard } from "./decide.ts";
 
-/** 待确认卡：card_list / card_get / card_decide（G7）。 */
+/**
+ * 卡（K1）：card_list / card_get / card_decide / ask_human。
+ * 「等你」排序（原型第 4 版 Z2）：发问 · 停着等 → 发问 · 先按建议做 → 立项 → 审批 / 绕过；同类按等待时长。
+ */
 
 const Proj = z.string().optional().describe("项目 key；只登记一个项目时可省（卡号全局唯一时也可省）");
-const BLOCKING = new Set(["intake", "plan", "verify", "plan_verify"]);
+
+/** 排序键：数字越小越靠前 */
+export function waitRank(c: Pick<CardRow, "type" | "payload">): number {
+  if (c.type === "ask") return c.payload.mode === "proceeding" ? 3 : 1;
+  if (c.type === "intake") return 4;
+  return 5;
+}
 
 async function cardView(q: Queryable, c: CardRow, now: Date) {
   const t = c.task_id ? await taskById(q, c.task_id) : null;
-  const lockPreview =
-    c.type === "plan" ? `确认后锁定方案 v${c.payload.plan_version}`
-    : c.type === "verify" && c.reason === "test_changed" ? `确认后接受测试改动（验证设计 v${c.payload.verify_version} 不变）`
-    : c.type === "verify" ? `确认后锁定验证设计 v${c.payload.verify_version}${c.payload.plan_locked ? ` · 方案 v${c.payload.plan_locked} · 已锁定` : ""}`
-    : c.type === "plan_verify" ? `确认后锁定方案 v${c.payload.plan_version} · 验证设计 v${c.payload.verify_version}`
-    : c.type === "intake" ? "确认后建 / 关联 issue，进方案格"
-    : null;
-  const checks = Array.isArray(c.payload.checks)
-    ? (c.payload.checks as Array<Record<string, unknown>>).map((x) => ({
-        code: x.code, name: x.name, category: x.category, category_label: CATEGORY_LABEL[x.category as keyof typeof CATEGORY_LABEL],
-        scenario_ref: x.scenario_ref ?? null, when: x.when, required_level: x.required_level, criteria: x.criteria,
-        needs_red_first: x.needs_red_first, from_rule: !!x.from_rule_id,
-        test_draft: x.test_draft ?? null, test_draft_lines: typeof x.test_draft === "string" ? x.test_draft.split("\n").length : 0,
-      }))
-    : undefined;
+  const p = await projectById(q, c.project_id);
+  const ask = c.type === "ask";
+  const q0 = c.questions[0];
   return {
     code: c.code,
     type: c.type,
@@ -38,48 +38,75 @@ async function cardView(q: Queryable, c: CardRow, now: Date) {
     reason: c.reason,
     reason_text: c.reason_text,
     title: c.title,
-    task: t ? { code: t.code, title: t.title, kind: t.kind, tier: t.tier, tier_label: `${TIER_LABEL[t.tier]}档`, stage: t.stage } : null,
-    blocking: BLOCKING.has(c.type),
+    project: p.key,
+    task: t ? { ref: taskRef(p.key, t), code: t.code, title: t.title, kind: t.kind, ...(await taskStateOf(q, t)) } : null,
+    /** 发问卡：blocking 智能体停着等 / proceeding 智能体先按建议做；其余卡 null */
+    mode: ask ? ((c.payload.mode as string | undefined) ?? "blocking") : null,
+    wait_rank: waitRank(c),
+    ask: ask
+      ? {
+          question: q0?.text ?? c.title,
+          context: (c.payload.context as string | null) ?? null,
+          options: q0?.options ?? [],
+          suggestion: q0?.suggestion ?? null,
+          why_human: (c.payload.why_human as string | null) ?? null,
+          before_mr: (c.payload.before_mr as boolean | undefined) ?? null,
+          legacy_type: (c.payload.legacy_type as string | undefined) ?? null,
+        }
+      : null,
     explain_url: c.explain_url,
-    explain_urls: { plan: (c.payload.plan_explain_url as string | undefined) ?? (c.type === "plan" ? c.explain_url : null), verify: (c.payload.verify_explain_url as string | undefined) ?? (c.type === "verify" ? c.explain_url : null) },
     questions: c.questions,
     missing_by_rule: c.missing_by_rule,
-    checks,
-    lock_preview: lockPreview,
     payload: c.payload,
     created_at: c.created_at,
-    waited_minutes: Math.max(0, Math.round((now.getTime() - Date.parse(c.created_at)) / 60000)),
-    decided: c.status === "pending" ? null : { answers: c.answers, by: c.decided_by, at: c.decided_at, via: c.via, quote: c.quote },
+    waited_minutes: Math.max(0, Math.round(((c.decided_at ? Date.parse(c.decided_at) : now.getTime()) - Date.parse(c.created_at)) / 60000)),
+    decided:
+      c.status === "pending"
+        ? null
+        : {
+            answers: c.answers,
+            answer_label: q0 && c.answers?.[q0.id] ? (q0.options.find((o) => o.id === c.answers![q0.id])?.label ?? null) : null,
+            text: (c.answers?._text as string | undefined) ?? null,
+            by: c.decided_by,
+            at: c.decided_at,
+            via: c.via,
+            quote: c.quote,
+          },
   };
 }
 
 export const cardList = defineTool({
   name: "card_list",
-  description: "列卡（默认只列待确认）。可按类型、任务筛。阻塞推进的（立项 / 方案 / 验证 / 方案与验证）在前，再按等待时长。",
-  input: z.object({ project: Proj, status: z.array(CardStatus).optional(), type: z.array(CardType).optional(), task: z.string().optional() }),
+  description: "列卡（默认只列待确认，即「等你」）。可按类型、任务筛。排序：发问 · 停着等 → 发问 · 先按建议做 → 立项 → 审批 / 绕过；同类等得久的在前。",
+  input: z.object({ project: Proj, status: z.array(CardStatus).optional(), type: z.array(CardType).optional(), task: z.string().optional().describe("任务：项目#号 / #号") }),
   readOnly: true,
   http: { method: "GET", path: "/api/cards" },
   async handler(ctx, i) {
     const q = ctx.deps.db;
+    const taskId = i.task ? (await resolveTask(q, i.task, i.project)).id : null;
     const r = await q.query(
-      `select c.* from card c join project p on p.id = c.project_id left join task t on t.id = c.task_id
-       where ($1::text is null or p.key = $1) and c.status = any($2) and ($3::text[] is null or c.type = any($3)) and ($4::text is null or t.code = $4)
-       order by (c.type in ('intake','plan','verify','plan_verify')) desc, c.created_at, c.no`,
-      [i.project ?? null, i.status ?? ["pending"], i.type ?? null, i.task?.toUpperCase() ?? null],
+      `select c.* from card c join project p on p.id = c.project_id
+       where ($1::text is null or p.key = $1) and c.status = any($2) and ($3::text[] is null or c.type = any($3)) and ($4::uuid is null or c.task_id = $4)
+       order by c.created_at, c.no`,
+      [i.task ? null : (i.project ?? null), i.status ?? ["pending"], i.type ?? null, taskId],
     );
     const now = ctx.deps.now();
     const cards = [];
     for (const row of r.rows) {
       const v = await cardView(q, row as CardRow, now);
-      cards.push({ code: v.code, type: v.type, type_label: v.type_label, status: v.status, reason: v.reason, reason_text: v.reason_text, title: v.title, task: v.task?.code ?? null, tier: v.task?.tier ?? null, blocking: v.blocking, questions: v.questions.length, missing_by_rule: v.missing_by_rule.length, explain_url: v.explain_url, waited_minutes: v.waited_minutes });
+      cards.push({
+        code: v.code, type: v.type, type_label: v.type_label, status: v.status, title: v.title, project: v.project, task: v.task?.ref ?? null, task_title: v.task?.title ?? null,
+        mode: v.mode, wait_rank: v.wait_rank, question: v.ask?.question ?? null, explain_url: v.explain_url, waited_minutes: v.waited_minutes,
+      });
     }
+    cards.sort((a, b) => a.wait_rank - b.wait_rank || b.waited_minutes - a.waited_minutes);
     return { data: { cards, count: cards.length } };
   },
 });
 
 export const cardGet = defineTool({
   name: "card_get",
-  description: "看一张卡的详情：图解链接、拍板问题（选项 + 建议与理由，建议不预选）、验证清单（含测试草稿）、规则缺项（标红）、锁定预览、立项说明。对话内确认时把这些原样摆给人。",
+  description: "看一张卡的详情：发问卡的问题背景、选项、建议与理由、为什么要人、阻塞标记，以及人的回答原话；立项卡的立项草稿；审批卡的改前改后与「为什么」（归因溯源链）。对话内确认时把这些原样摆给人。",
   input: z.object({ project: Proj, card: z.string().describe("卡号 K-n") }),
   readOnly: true,
   async handler(ctx, i) {
@@ -92,13 +119,15 @@ export const cardDecideTool = defineTool({
   name: "card_decide",
   description:
     "拍板一张卡（G7）。只在人明确回答后调：智能体必须 via=chat 并把人的原话原样放进 humanQuote，不得替人选；人用 CLI / 客户端时 via=cli / ui。" +
-    "decision：confirm 确认（每题都要有答案；立项卡档位题默认规则档）/ revise 要改（必填理由）/ shelve 先放着 / reject 不做或驳回（必填理由）。改动卡（方案有改动 / 验证设计有改动 / 测试有改动）的 reject = 驳回这次改动：新版本作废、保持原锁定版本、任务回原阶段、测试指纹冲突保留；改动卡不能 shelve。确认后按卡推进阶段并返回下一步（领取指令）。",
+    "发问卡：decision=confirm，answers.q = 选项 id 和 / 或 text = 人写的回答（原话原样记，进过程时间线）。" +
+    "立项卡：confirm 确认（建 issue、建任务）/ revise 要改（必填理由）/ shelve 先放着 / reject 不做（必填理由）。审批 / 绕过卡：confirm / reject（必填理由）。",
   input: z.object({
     project: Proj,
     card: z.string(),
     decision: z.enum(["confirm", "revise", "shelve", "reject"]),
-    answers: z.record(z.string(), z.string()).optional().describe("问题 id → 选项 id"),
-    reason: z.string().optional().describe("理由：要改 / 不做必填；档位高于规则档且不是智能体建议的档时必填"),
+    answers: z.record(z.string(), z.string()).optional().describe("问题 id → 选项 id（发问卡的问题 id 是 q）"),
+    text: z.string().optional().describe("发问卡：人写的回答 / 补充"),
+    reason: z.string().optional().describe("理由：要改 / 不做必填"),
     via: DecideVia,
     humanQuote: z.string().optional().describe("via=chat 时必填：人在对话里的原话"),
   }),
@@ -107,13 +136,54 @@ export const cardDecideTool = defineTool({
     checkDecideCaller(ctx.actor, i);
     const c = await resolveCard(ctx.deps.db, i.card, i.project);
     const out = await runWrite(ctx.deps.db, ctx.actor, { action: "card.decide", projectId: c.project_id, requestId: ctx.requestId }, (w) => decideCard(w, ctx.deps, c, i));
-    const task = c.task_id ? await taskById(ctx.deps.db, c.task_id) : null;
+    const taskId = c.task_id ?? (out.effects.task_id as string | undefined) ?? null;
+    const task = taskId ? await taskById(ctx.deps.db, taskId) : null;
+    const p = await projectById(ctx.deps.db, c.project_id);
     let next = task ? await computeNext(ctx.deps.db, task) : { text: "已处理", waiting_on: "none" as const };
-    if (task && i.decision === "confirm") next = { ...next, text: `已确认 ${c.code} · ${next.text}` };
-    return { data: { card: c.code, status: out.card.status, task: task?.code ?? null, stage: task?.stage ?? null, effects: out.effects }, next };
+    if (c.type === "ask") next = { text: `已回答 ${c.code} · 智能体下次查看时会看到（card_get / updates / task_claim）`, waiting_on: "agent", command: task ? `继续做 ${taskRef(p.key, task)}` : undefined };
+    else if (task && i.decision === "confirm") next = { ...next, text: `已确认 ${c.code} · ${next.text}` };
+    return { data: { card: c.code, status: out.card.status, task: task ? taskRef(p.key, task) : null, effects: out.effects }, next };
   },
 });
 
-export const module = defineModule({ name: "card", owner: "W1", tools: [cardList, cardGet, cardDecideTool] });
-export { createCard, createVerifyChangedCard, makeTestChangedHook, voidPendingCards, type FingerprintChange, type TestChangedInfoLike } from "./create.ts";
+export const askHuman = defineTool({
+  name: "ask_human",
+  description:
+    "向人发问（出一张发问卡，进「等你」）。只在你自己认为必须找人时用：判断不了、或判断错了代价大。" +
+    "写清题干、问题背景、选项、你的建议与理由（不预选）、为什么需要人；可附一屏图解。mode：blocking = 答之前我先停下；proceeding = 我先按建议做，人可以改。" +
+    "人的回答用 card_get(K-n) 或 updates 看；领取任务时任务包里也有。问答原话进合入审阅页的过程时间线。",
+  input: z.object({
+    project: Proj,
+    task: z.string().describe("任务：项目#号 / #号 / issue 链接"),
+    sessionId: z.string().optional().describe("智能体会话 id"),
+    question: z.string().min(1).max(300).describe("题干：一句话"),
+    context: z.string().max(4000).optional().describe("问题背景：几句话，不用技术名词"),
+    options: z.array(AskOption).max(6).optional().describe("选项；开放问题可不给"),
+    suggestion: z.object({ option: z.string(), reason: z.string().min(1) }).optional().describe("你的建议（选项 id）与理由；不预选"),
+    why_human: z.string().min(1).describe("为什么需要人拍板"),
+    mode: AskMode.describe("blocking 我先停下等你 / proceeding 我先按建议做、你可以改"),
+    explain_html: z.string().optional().describe("一屏小图解 HTML；与 explain_path 二选一"),
+    explain_path: z.string().optional().describe("一屏小图解本机文件绝对路径"),
+  }),
+  async handler(ctx, i) {
+    const t = await resolveTask(ctx.deps.db, i.task, i.project);
+    const actor = roundActor(ctx.actor, i.sessionId);
+    const ex = await resolveExplain(i);
+    const card = await runWrite(ctx.deps.db, actor, { action: "ask.create", projectId: t.project_id, requestId: ctx.requestId }, (w) =>
+      createAsk(w, ctx.deps, t.id, { ...i, explain_html: ex?.html }, `${actor.kind}:${actor.id}`),
+    );
+    const p = await projectById(ctx.deps.db, t.project_id);
+    const ref = taskRef(p.key, t);
+    return {
+      data: { card: card.code, task: ref, mode: i.mode, explain_url: card.explain_url },
+      next:
+        i.mode === "blocking"
+          ? { text: `已发问 ${card.code}，你先停下等人回答（人回答后 card_get ${card.code} 看答案）`, waiting_on: "human", command: `gix3 card ${card.code}` }
+          : { text: `已发问 ${card.code}；你先按建议 ${i.suggestion!.option} 继续做，人改了会在 updates / card_get 里看到`, waiting_on: "agent" },
+    };
+  },
+});
+
+export const module = defineModule({ name: "card", owner: "W1", tools: [cardList, cardGet, cardDecideTool, askHuman] });
+export { createCard, voidPendingCards } from "./create.ts";
 export { registerCardHandler, decideCard } from "./decide.ts";

@@ -6,13 +6,14 @@ import { addFinding, concludeFinding } from "./service.ts";
 
 export const reviewFindingAdd = defineTool({
   name: "review_finding_add",
-  description: "记一条审核意见（换模型审核或人提的），原文照录。未下结论的意见会挡住合入门；每条都要用 review_finding_conclude 下结论。",
+  description: "记一条审核意见（换模型审核或人提的），原文照录；同一轮的多条带同一个 batch。未下结论的意见会挡住合入门；每条都要用 review_finding_conclude 下结论。",
   input: z.object({
     project: z.string(),
     task: z.string(),
     text: z.string().min(1).max(8000),
     by_kind: z.enum(["model", "human"]).describe("换模型审核 / 人"),
     by: z.string().max(200).optional().describe("审核者（模型名或人名）；不给记调用方"),
+    batch: z.uuid().optional().describe("同一轮审核的后续意见带第一条返回的 batch（审核轮次按批次算）；不给 = 新开一轮"),
   }),
   http: { method: "POST", path: "/api/review/findings" },
   async handler(ctx, i) {

@@ -1,7 +1,7 @@
 import { Check, Evidence, Project, Task, VerifyRegistration } from "../../domain/entities.ts";
 import type { Queryable } from "../../db/pool.ts";
 import { getProject } from "../../repo/project.ts";
-import { getTaskByCode } from "../../repo/task.ts";
+import { resolveTask } from "../task/repo.ts";
 import { GixError, notFound } from "../../tools/result.ts";
 import type { WriteScope } from "../../write/run-write.ts";
 
@@ -18,8 +18,10 @@ export const toCheck = (row: Record<string, unknown>): CheckRow => {
 };
 
 export async function loadTask(q: Queryable, projectKey: string, taskCode: string): Promise<{ project: Project; task: Task }> {
+  // K1：任务参数接受 项目#号 / #号 / issue 链接（旧编号也认）
+  const task = await resolveTask(q, taskCode, projectKey);
   const project = await getProject(q, projectKey);
-  const task = await getTaskByCode(q, project.id, taskCode);
+  if (task.project_id !== project.id) throw new GixError("bad_input", `任务 ${taskCode} 不在项目 ${projectKey}`, "核对 project 与任务号");
   return { project, task };
 }
 

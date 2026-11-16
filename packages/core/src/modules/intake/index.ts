@@ -1,24 +1,30 @@
 import { defineModule, defineTool } from "../../tools/define.ts";
 import { runWrite } from "../../write/run-write.ts";
-import { resolveProject, taskById } from "../task/repo.ts";
+import { projectById, resolveProject, taskRef } from "../task/repo.ts";
 import { computeNext } from "../task/next.ts";
 import { IntakeInput, intakeDraft } from "./service.ts";
 
-/** 立项：intake_draft（G1）。 */
+/** 立项：intake_draft（K1：只用于没 issue 的线索）。 */
 export const intakeDraftTool = defineTool({
   name: "intake_draft",
   description:
-    "给线索立项（先看过代码）：合并 / 拆分线索、整合结论、范围（做什么 / 不做什么）、轻重缓急、档位建议（规则档 → 建议档，只升不降，上调写理由）、依赖、issue 处理（新建或关联已有 #n），生成立项卡等人确认。" +
-    "线索已决定做 / 严重或线上回归缺陷 / 关联的 issue 已排期 / 极小档时跳过立项卡，直接建任务进方案格（返回 skipped=true 与原因）。立项卡被「要改」后带 task 重写。",
+    "给还没有 issue 的线索立项（先看过代码）：合并 / 拆分线索、整合结论、范围（做什么 / 不做什么）、轻重缓急、依赖，生成立项卡等人确认；确认后 GIX 建 issue 并按 issue 建任务。" +
+    "线索已决定做 / 人明说就做 / 严重或线上回归缺陷：不出卡，直接建 issue + 任务。线索其实已有 issue（issue.mode=link）：直接按那个 issue 建任务、不出卡（已有 issue 也可直接 task_open / task_claim）。立项卡被「要改」后带 card 重写。",
   input: IntakeInput,
   http: { method: "POST", path: "/api/intake" },
   async handler(ctx, i) {
-    const p = await resolveProject(ctx.deps.db, i.project);
-    const out = await runWrite(ctx.deps.db, ctx.actor, { action: "intake.draft", projectId: p.id, requestId: ctx.requestId }, (w) => intakeDraft(w, ctx.deps, i));
-    const task = await taskById(ctx.deps.db, out.task.id);
+    const p0 = await resolveProject(ctx.deps.db, i.project);
+    const out = await runWrite(ctx.deps.db, ctx.actor, { action: "intake.draft", projectId: p0.id, requestId: ctx.requestId }, (w) => intakeDraft(w, ctx.deps, i));
+    if (out.card)
+      return {
+        data: { card: out.card.code, task: null, split_leads: out.split_leads, issue: null },
+        next: { text: `已出立项卡 ${out.card.code}，等人确认；确认后 GIX 建 issue 并建任务`, waiting_on: "human", command: `gix3 card ${out.card.code}` },
+      };
+    const p = await projectById(ctx.deps.db, out.task!.project_id);
+    const ref = taskRef(p.key, out.task!);
     return {
-      data: { task: task.code, title: task.title, stage: task.stage, tier: task.tier, rule_tier: task.rule_tier, skipped: out.skipped, skipped_reason: out.skipped_reason, card: out.card?.code ?? null, split_leads: out.split_leads, issue: out.issue },
-      next: await computeNext(ctx.deps.db, task),
+      data: { card: null, task: ref, skipped_reason: out.skipped_reason, split_leads: out.split_leads, issue: out.issue },
+      next: { ...(await computeNext(ctx.deps.db, out.task!)), text: `已建任务 ${ref}（${out.skipped_reason}）` },
     };
   },
 });

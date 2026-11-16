@@ -1,177 +1,285 @@
 import type { ServiceDeps } from "../../context.ts";
 import type { Queryable } from "../../db/pool.ts";
-import type { CardQuestion } from "../../domain/entities.ts";
-import type { Stage } from "../../domain/enums.ts";
-import { explainUrl } from "../plan/explain.ts";
-import { latestPlan, latestVerify } from "../plan/service.ts";
-import { CATEGORY_LABEL } from "../rule/match.ts";
-import { missingByRule, ruleHitsFor, taskPaths } from "../rule/service.ts";
-import { CARD_TYPE_LABEL, claimCommand, computeNext } from "./next.ts";
-import { taskGateVerdicts } from "../release/acceptance.ts";
-import { dependencies, issuesOf, pendingCards, TIER_LABEL, type CardRow, type TaskRow } from "./repo.ts";
+import type { Project } from "../../domain/entities.ts";
+import { latestPlanDoc, planDocView, planHistory } from "../plan/service.ts";
+import { CATEGORY_LABEL, pathHits } from "../rule/match.ts";
+import { ruleHitsFor, taskPaths } from "../rule/service.ts";
+import { summarize, taskGateVerdicts } from "../release/acceptance.ts";
+import type { CheckVerdict } from "../verdict/service.ts";
+import { claimCommand, computeNext } from "./next.ts";
+import { dependencies, issuesOf, projectById, taskRef, type TaskRow } from "./repo.ts";
+import { taskStateOf } from "./state.ts";
+import { taskPageUrl } from "./create.ts";
 
-/** 任务详情（支撑任务详情页 / 下一步提示条 / 吸顶条）：八格、关口、锁定三行、图解摘要、拍板记录。 */
+/**
+ * 任务视图（K1）：task_get 的聚合视图 = 合入审阅页要的全部数据（原型第 4 版 Z3 三层），字段契约见 docs/接口-K1.md。
+ * 也给 task_list 的一行、task_claim 的任务包复用。只读：会读 GitLab（issue 原文、MR 头提交与改动），读不到时降级不报错。
+ */
 
-export const GRID: Array<{ key: Stage; label: string; gate: boolean }> = [
-  { key: "lead", label: "线索", gate: false },
-  { key: "intake", label: "立项", gate: true },
-  { key: "plan", label: "方案", gate: true },
-  { key: "verify_design", label: "验证设计", gate: true },
-  { key: "implement", label: "实现", gate: false },
-  { key: "review_verify", label: "审核验证", gate: false },
-  { key: "merge", label: "合入", gate: false },
-  { key: "accept", label: "验收", gate: false },
-];
-export const STAGE_LABEL: Record<string, string> = { ...Object.fromEntries(GRID.map((g) => [g.key, g.label])), done: "完成", dropped: "不做", shelved: "先放着" };
-const DEFECT_STEPS = [
-  { key: "reproduce", label: "复现" },
-  { key: "root_cause", label: "根因" },
-  { key: "trace_source", label: "查来源" },
-];
+const KIND_LABEL: Record<string, string> = { requirement: "需求", defect: "缺陷" };
+const GATE_LABEL: Record<string, string> = {
+  pass: "可以合",
+  fail: "还不能合",
+  stale: "有新提交，正在重新判定",
+  unjudged: "还没判",
+  not_yet: "还没到",
+  merged: "已合入",
+  closed: "已关",
+};
 
-const day = (iso: string | null | undefined) => (iso ? iso.slice(5, 10) : "");
+/* ───────── 片段 ───────── */
 
-export function gridOf(t: TaskRow, pending: CardRow[]) {
-  const idx = GRID.findIndex((g) => g.key === t.stage);
-  const allDone = t.stage === "done";
-  const waiting = new Set<string>();
-  for (const c of pending) {
-    if (c.type === "intake") waiting.add("intake");
-    if (c.type === "plan") waiting.add("plan");
-    if (c.type === "verify") waiting.add("verify_design");
-    if (c.type === "plan_verify") (waiting.add("plan"), waiting.add("verify_design"));
+/** GitLab issue 原文（实时取；取不到用库里存的标题） */
+export async function issueOf(deps: ServiceDeps, project: Project, t: TaskRow) {
+  if (!t.issue_iid) return { iid: null, url: null, title: t.title, description: null, labels: [], assignees: [], state: null, fetched: false };
+  try {
+    const i = await deps.ports.gitlab.getIssue(project.gitlab_path, t.issue_iid);
+    if (i) return { iid: i.iid, url: i.web_url || t.issue_url, title: i.title, description: i.description, labels: i.labels, assignees: i.assignees ?? [], state: i.state, fetched: true };
+  } catch {
+    /* 降级 */
   }
-  return GRID.map((g, i) => {
-    let skip: string | null = null;
-    if (g.key === "intake" && t.intake_skipped_reason) skip = `免 · ${t.intake_skipped_reason}`;
-    if (g.key === "plan" && t.tier === "small") skip = "不出方案";
-    if ((g.key === "plan" || g.key === "verify_design") && t.tier === "tiny") skip = "免 · 规则免确认";
-    if (g.key === "intake" && t.tier === "tiny" && !skip) skip = "免 · 规则免确认";
-    const state = allDone || (idx >= 0 && i < idx) || g.key === "lead" ? "done" : i === idx ? "current" : "todo";
+  return { iid: t.issue_iid, url: t.issue_url, title: t.title, description: null, labels: [], assignees: [], state: null, fetched: false };
+}
+
+/** 检查项 + 当前判定（六状态），按来源分组；含「测试首次失败后被改过」标记 */
+export async function checkGroups(q: Queryable, deps: ServiceDeps, t: TaskRow) {
+  const g = await taskGateVerdicts(q, deps, t.id);
+  const rows = (
+    await q.query(
+      `select c.id, c.code, c.name, c.category, s.code as scenario_ref, c.run_when as "when", c.required_level, c.criteria, c.needs_red_first, c.test_draft,
+              c.source, c.from_rule_id, c.test_fingerprint, c.fingerprint_locked_at
+         from "check" c left join regression_scenario s on s.id = c.scenario_id where c.task_id = $1 and c.status = 'active' order by c.code`,
+      [t.id],
+    )
+  ).rows;
+  const vs = new Map<string, CheckVerdict>([...g.pre_merge, ...g.post_merge].map((v) => [v.check_id, v]));
+  const changes = await testChanges(q, t.id);
+  const list = rows.map((c) => {
+    const v = vs.get(c.id);
+    const ch = changes.filter((x) => x.check === c.code);
     return {
-      key: g.key,
-      label: g.label,
-      state,
-      gate: g.gate ? (skip ? "skipped" : waiting.has(g.key) ? "waiting_human" : state === "done" ? "passed" : "pending") : null,
-      note:
-        skip ??
-        (g.key === "plan" && t.tier === "medium" ? "方案与验证合一张卡" : null) ??
-        (g.key === "plan" && t.kind === "defect"
-          ? DEFECT_STEPS.map((s) => (t.sub_status === s.key ? `【${s.label}】` : s.label)).join(" · ") + (t.sub_status === "observing" ? " · 观测中" : "")
-          : null),
+      code: c.code, name: c.name, category: c.category, category_label: CATEGORY_LABEL[c.category as keyof typeof CATEGORY_LABEL], scenario_ref: c.scenario_ref,
+      when: c.when, required_level: c.required_level, criteria: c.criteria, needs_red_first: c.needs_red_first, test_draft: c.test_draft,
+      source: c.source as "rule" | "agent", rule_id: c.from_rule_id,
+      state: v?.state ?? "missing", reason: v?.reason ?? "", hint: v?.hint ?? "", evidence_ids: v?.evidence_ids ?? [], reused: v?.reused ?? false,
+      test_fingerprint: c.test_fingerprint, fingerprint_locked_at: c.fingerprint_locked_at,
+      test_changed: ch.length ? ch[ch.length - 1]! : null,
+    };
+  });
+  return {
+    subject: g.subject,
+    pre_merge_summary: summarize(g.pre_merge),
+    accept_summary: summarize(g.post_merge),
+    rule: list.filter((c) => c.source === "rule"),
+    agent: list.filter((c) => c.source === "agent"),
+    all: list,
+  };
+}
+
+/** 测试指纹在首次失败锁定后变了（X11：只提示不阻断） */
+export async function testChanges(q: Queryable, taskId: string) {
+  const r = await q.query<{ at: string; payload: Record<string, unknown> }>(
+    `select e.at, e.payload from event e join "check" c on c.id::text = e.subject_id
+      where e.action = 'evidence.test_changed' and e.subject_type = 'check' and c.task_id = $1 order by e.id`,
+    [taskId],
+  );
+  return r.rows.map((x) => ({
+    check: String(x.payload.check), old: x.payload.old as string | null, new: x.payload.new as string | null, commit: x.payload.commit as string | null,
+    files: ((x.payload.files as Array<{ path: string }> | undefined) ?? []).map((f) => f.path), at: x.at,
+  }));
+}
+
+export async function asksOf(q: Queryable, taskId: string) {
+  const r = await q.query(
+    `select code, title, status, questions, payload, answers, quote, decided_by, decided_at, via, created_at, created_by from card
+      where task_id = $1 and type = 'ask' and status <> 'void' order by no`,
+    [taskId],
+  );
+  return r.rows.map((c) => {
+    const q0 = (c.questions as Array<{ id: string; options: Array<{ id: string; label: string }>; suggestion?: { option: string; reason: string } }>)[0];
+    const ans = (c.answers ?? {}) as Record<string, string>;
+    return {
+      code: c.code as string, question: c.title as string, status: c.status as string, mode: (c.payload.mode as string | undefined) ?? "blocking",
+      context: (c.payload.context as string | null) ?? null, why_human: (c.payload.why_human as string | null) ?? null,
+      options: q0?.options ?? [], suggestion: q0?.suggestion ?? null, before_mr: (c.payload.before_mr as boolean | undefined) ?? (c.payload.legacy_type ? true : null),
+      legacy_type: (c.payload.legacy_type as string | undefined) ?? null,
+      asked_by: (c.payload.asked_by as string | undefined) ?? c.created_by, asked_at: c.created_at as string,
+      answer: c.status === "pending" ? null : { option: q0 ? (ans[q0.id] ?? null) : null, option_label: q0 && ans[q0.id] ? (q0.options.find((o) => o.id === ans[q0.id])?.label ?? null) : null, text: ans._text ?? null, quote: c.quote, by: c.decided_by, at: c.decided_at, via: c.via },
     };
   });
 }
 
-const EXPECTED_CARDS: Record<string, number> = { large: 3, medium: 2, small: 2, tiny: 0 };
+export async function milestonesOf(q: Queryable, taskId: string) {
+  return (await q.query<{ name: string; note: string | null; actor: string; created_at: string }>("select name, note, actor, created_at from milestone where task_id = $1 order by created_at, id", [taskId])).rows;
+}
 
-export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
-  const pending = await pendingCards(q, t.id);
-  const lockedPlan = await latestPlan(q, t.id, "locked");
-  const lockedVerify = await latestVerify(q, t.id, "locked");
-  const lastPlan = await latestPlan(q, t.id);
-  const lastVerify = await latestVerify(q, t.id);
-  const decided = (
-    await q.query("select * from card where task_id = $1 and status not in ('pending','void') order by no", [t.id])
-  ).rows as CardRow[];
-  const fp = (
-    await q.query<{ test_fingerprint: string; fingerprint_locked_at: string }>(
-      `select test_fingerprint, fingerprint_locked_at from "check" where task_id = $1 and status = 'active' and test_fingerprint is not null order by fingerprint_locked_at limit 1`,
-      [t.id],
-    )
-  ).rows[0];
-  const checks = await q.query(
-    `select c.code, c.name, c.category, s.code as scenario_ref, c.run_when as "when", c.required_level, c.criteria, c.needs_red_first, c.test_draft, c.test_fingerprint, c.fingerprint_locked_at, (c.from_rule_id is not null) as from_rule
-     from "check" c left join regression_scenario s on s.id = c.scenario_id where c.task_id = $1 and c.status = 'active' order by c.code`,
+/** 审核轮次：同一批（batch）的意见算一轮，按第一条的时间排 */
+export async function reviewRounds(q: Queryable, taskId: string) {
+  const r = await q.query(
+    `select f.id, f.batch, f.text, f.by_kind, f.by, f.conclusion, f.conclusion_detail, f.fix_commit, l.code as lead, f.created_at, f.concluded_at
+       from review_finding f left join lead l on l.id = f.lead_id where f.task_id = $1 order by f.created_at, f.id`,
+    [taskId],
+  );
+  const rounds: Array<{ n: number; batch: string; by_kind: string; by: string; at: string; findings: Array<Record<string, unknown>>; open: number }> = [];
+  for (const f of r.rows) {
+    let cur = rounds.find((x) => x.batch === f.batch);
+    if (!cur) rounds.push((cur = { n: rounds.length + 1, batch: f.batch, by_kind: f.by_kind, by: f.by, at: f.created_at, findings: [], open: 0 }));
+    cur.findings.push({ id: f.id, text: f.text, conclusion: f.conclusion, detail: f.conclusion_detail, fix_commit: f.fix_commit, lead: f.lead, at: f.created_at, concluded_at: f.concluded_at });
+    if (f.conclusion === "open") cur.open++;
+  }
+  return { rounds, findings: r.rows };
+}
+
+/** 门的状态（第 1 层大标签）+ 最近一次判定的缺项 */
+async function gateOf(q: Queryable, t: TaskRow, head: string | null, mr: { mr_iid: number; state: string } | null) {
+  if (t.status === "merged" || t.status === "done") return { state: "merged", label: GATE_LABEL.merged!, mr_iid: mr?.mr_iid ?? null, head_sha: head, judged_head_sha: null, at: null, missing: [] as unknown[] };
+  if (!mr || mr.state !== "opened") return { state: "not_yet", label: GATE_LABEL.not_yet!, mr_iid: mr?.mr_iid ?? null, head_sha: head, judged_head_sha: null, at: null, missing: [] as unknown[] };
+  const d = (await q.query("select result, missing, head_sha, created_at from gate_decision where task_id = $1 and mr_iid = $2 order by created_at desc limit 1", [t.id, mr.mr_iid])).rows[0];
+  if (!d) return { state: "unjudged", label: GATE_LABEL.unjudged!, mr_iid: mr.mr_iid, head_sha: head, judged_head_sha: null, at: null, missing: [] as unknown[] };
+  const stale = !!head && d.head_sha !== head;
+  const state = stale ? "stale" : d.result;
+  return { state, label: GATE_LABEL[state]!, mr_iid: mr.mr_iid, head_sha: head, judged_head_sha: d.head_sha as string, at: d.created_at as string, missing: d.missing as unknown[] };
+}
+
+/* ───────── 列表一行 ───────── */
+
+export async function taskRow(q: Queryable, deps: ServiceDeps, t: TaskRow) {
+  const p = await projectById(q, t.project_id);
+  const st = await taskStateOf(q, t);
+  const now = (await q.query<{ text: string; at: string }>(
+    `select text, at from (
+       select name || coalesce('：' || note, '') as text, created_at as at from milestone where task_id = $1
+       union all select '第 ' || n || ' 段开始（' || actor || '）', claimed_at from round where task_id = $1) x order by at desc limit 1`,
+    [t.id],
+  )).rows[0] ?? null;
+  const checks = await q.query<{ total: number; pass: number }>(
+    `select count(*)::int as total,
+            count(*) filter (where (select v.state from verdict v where v.check_id = c.id order by v.decided_at desc, v.id desc limit 1) = 'pass')::int as pass
+       from "check" c where c.task_id = $1 and c.status = 'active' and c.run_when = 'pre_merge'`,
     [t.id],
   );
-  const hits = await ruleHitsFor(q, t.project_id, await taskPaths(q, t.id));
-  const gate = (await q.query("select result, missing, head_sha, mr_iid, created_at from gate_decision where task_id = $1 order by created_at desc limit 1", [t.id])).rows[0] ?? null;
-  const release = (await q.query("select r.version, r.status from release_task rt join release r on r.id = rt.release_id where rt.task_id = $1 order by r.created_at desc limit 1", [t.id])).rows[0] ?? null;
-  const rounds = (await q.query("select n, kind, actor, claimed_at, expires_at, renewed_at, ended_at, end_kind, report from round where task_id = $1 order by n desc", [t.id])).rows;
-  const reminders = (await q.query("select kind, detail, first_seen from reminder where task_id = $1 and resolved_at is null", [t.id])).rows;
-  const steps = (await q.query("select step, body, created_by, created_at from defect_step where task_id = $1 order by created_at, id", [t.id])).rows;
-  const leads = (await q.query("select l.code, l.kind, l.text, l.source_type, l.source_ref, l.recorder, l.created_at from task_lead tl join lead l on l.id = tl.lead_id where tl.task_id = $1 order by l.no", [t.id])).rows;
-  const mrs = (await q.query("select mr_iid, source_branch, head_sha, state from task_mr where task_id = $1 order by mr_iid", [t.id])).rows;
-  const deps2 = await dependencies(q, t.id);
-  // W5：任务详情「审核意见」小节
-  const findings = (
-    await q.query(
-      `select f.text, f.by_kind, f.by, f.conclusion, f.conclusion_detail, f.fix_commit, l.code as lead, f.created_at, f.concluded_at
-         from review_finding f left join lead l on l.id = f.lead_id where f.task_id = $1 order by f.created_at, f.id`,
-      [t.id],
-    )
-  ).rows;
-  // 合入前 / 验收两道关口按六状态判（W3 接线，W1 遗留 3）；发版里的任务验收按候选包指纹判
-  const relFp = (await q.query("select r.candidate_fingerprint from release_task rt join release r on r.id = rt.release_id where rt.task_id = $1 order by r.created_at desc limit 1", [t.id])).rows[0]?.candidate_fingerprint ?? null;
-  const gv = await taskGateVerdicts(q, deps, t.id);
-  const gvAccept = relFp ? await taskGateVerdicts(q, deps, t.id, { packageFp: relFp }) : gv;
-  const next = await computeNext(q, t);
-
-  const verState = (locked: { version: number; locked_at: string | null } | null, last: { version: number; status: string } | null, kind: "plan" | "verify") => {
-    if (!last) return t.tier === "tiny" || (kind === "plan" && t.tier === "small") ? { status: "不出", version: null, url: null } : { status: "还没写", version: null, url: null };
-    const ver = last.status === "locked" ? locked! : last;
-    const status =
-      last.status === "locked" ? `已确认 · ${day(locked!.locked_at)}`
-      : last.status === "pending" ? (locked ? "有改动待确认" : "待确认")
-      : last.status === "draft" ? "要改" : last.status;
-    const hasExplain = !!(last as { explain_path?: string | null }).explain_path;
-    return { status, version: ver.version, url: hasExplain ? explainUrl(deps.config, t.code, kind, last.version) : null };
+  const gate = (await q.query("select result, head_sha, mr_iid from gate_decision where task_id = $1 order by created_at desc limit 1", [t.id])).rows[0] ?? null;
+  const asks = (await q.query<{ code: string; mode: string | null }>("select code, payload->>'mode' as mode from card where task_id = $1 and type = 'ask' and status = 'pending' order by no", [t.id])).rows;
+  const att = (await q.query("select kind from reminder where task_id = $1 and resolved_at is null", [t.id])).rows.map((x) => x.kind as string);
+  return {
+    ref: taskRef(p.key, t), project: p.key, code: t.code, issue_iid: t.issue_iid, title: t.title, kind: t.kind, kind_label: KIND_LABEL[t.kind],
+    status: t.status, ...st,
+    now, checks: checks.rows[0], gate: gate ? { result: gate.result, mr_iid: gate.mr_iid, head_sha: gate.head_sha } : null,
+    waiting_asks: asks.map((a) => ({ code: a.code, mode: a.mode ?? "blocking" })), attention: att, updated_at: t.updated_at,
+    next: await computeNext(q, t),
   };
+}
 
-  const answerLabel = (q0: CardQuestion, v: unknown) => q0.options.find((o) => o.id === v)?.label ?? String(v ?? "");
-  const decisionRecords = decided.flatMap((c): Array<Record<string, unknown>> => {
-    const base = { card: c.code, type: c.type, type_label: CARD_TYPE_LABEL[c.type], status: c.status, by: c.decided_by, at: c.decided_at, via: c.via, quote: c.quote };
-    const reason = (c.answers as Record<string, unknown> | null)?._reason ?? null;
-    if (!c.questions.length) return [{ ...base, question: null, answer: c.status, reason }];
-    return c.questions.map((q0) => ({ ...base, question: q0.text, question_id: q0.id, answer: answerLabel(q0, (c.answers as Record<string, unknown> | null)?.[q0.id]), reason }));
-  });
+/* ───────── 审阅页聚合视图 ───────── */
 
-  const cardsPassed = decided.filter((c) => ["intake", "plan", "verify", "plan_verify"].includes(c.type) && c.status === "confirmed" && c.reason === "first").length;
-  const expected = Math.max(0, EXPECTED_CARDS[t.tier]! - (t.intake_skipped_reason && t.tier !== "tiny" ? 1 : 0));
-  const stageIdx = GRID.findIndex((g) => g.key === t.stage);
-  const gateNow = stageIdx <= 3 ? "cards" : stageIdx <= 5 ? "pre_merge" : stageIdx === 6 || t.stage === "accept" ? "accept" : t.stage === "done" ? "release" : "cards";
+export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
+  const p = await projectById(q, t.project_id);
+  const ref = taskRef(p.key, t);
+  const st = await taskStateOf(q, t);
+  const plan = await latestPlanDoc(q, t.id);
+  const history = await planHistory(q, t.id);
+  const groups = await checkGroups(q, deps, t);
+  const mrs = (await q.query("select mr_iid, source_branch, head_sha, state, merged_at from task_mr where task_id = $1 order by mr_iid", [t.id])).rows;
+  const mr = mrs.find((m) => m.state === "opened") ?? mrs.find((m) => m.state === "merged") ?? mrs[mrs.length - 1] ?? null;
+  const head = groups.subject.head_sha;
+  const gate = await gateOf(q, t, head, mr ? { mr_iid: mr.mr_iid, state: groups.subject.mr_iid === mr.mr_iid && groups.subject.mr_state ? groups.subject.mr_state : mr.state } : null);
+  const asks = await asksOf(q, t.id);
+  const milestones = await milestonesOf(q, t.id);
+  const review = await reviewRounds(q, t.id);
+  const deps2 = await dependencies(q, t.id);
+  const leads = (await q.query("select l.code, l.kind, l.text, l.source_type, l.source_ref, l.recorder, l.created_at from task_lead tl join lead l on l.id = tl.lead_id where tl.task_id = $1 order by l.no", [t.id])).rows;
+  const hits = await ruleHitsFor(q, t.project_id, await taskPaths(q, t.id));
+  const reminders = (await q.query("select kind, detail, first_seen from reminder where task_id = $1 and resolved_at is null", [t.id])).rows;
+  const segments = (await q.query("select n, actor, claimed_at, expires_at, renewed_at, ended_at, end_kind, report from round where task_id = $1 order by n", [t.id])).rows;
+  const gates = (await q.query("select result, head_sha, mr_iid, missing, created_at from gate_decision where task_id = $1 order by created_at", [t.id])).rows;
+  const statusEvents = (await q.query("select at, payload from event where subject_type = 'task' and subject_id = $1 and action = 'task.status' order by id", [t.id])).rows;
+
+  // 改动文件（合入请求实际改动 vs 方案影响范围）
+  let changes: { files: Array<{ path: string; in_scope: boolean | null }>; fetched: boolean } = { files: [], fetched: false };
+  if (mr) {
+    try {
+      const paths = await deps.ports.gitlab.getMrChanges(p.gitlab_path, mr.mr_iid);
+      if (paths) changes = { fetched: true, files: paths.map((f) => ({ path: f, in_scope: plan ? plan.impact_paths.some((g) => pathHits(g, f)) : null })) };
+    } catch {
+      /* 降级：不显示改动文件 */
+    }
+  }
+
+  // 要你留意（GIX 自动算，只放会改变合不合决定的事）
+  const attention: Array<Record<string, unknown>> = [];
+  const outside = changes.files.filter((f) => f.in_scope === false);
+  if (outside.length) attention.push({ kind: "out_of_scope", text: `改到了图解没提的地方：${outside.map((f) => f.path).slice(0, 5).join("、")}`, files: outside.map((f) => f.path) });
+  for (const c of groups.all.filter((x) => x.test_changed))
+    attention.push({ kind: "test_changed", text: `${c.code} 的测试在第一次失败后被改过`, check: c.code, files: c.test_changed!.files, commit: c.test_changed!.commit, old: c.test_changed!.old, new: c.test_changed!.new });
+  for (const f of review.findings.filter((x) => x.conclusion === "wont_fix"))
+    attention.push({ kind: "wont_fix", text: `有不改的审核意见：${String(f.text).slice(0, 80)}`, finding: f.id, detail: f.conclusion_detail });
+  for (const a of asks.filter((x) => x.status === "pending" && x.mode === "proceeding"))
+    attention.push({ kind: "ask_unanswered", text: `智能体先按建议做了、你没回答过：${a.question}`, card: a.code, suggestion: a.suggestion });
+  for (const d of deps2.filter((x) => !x.merged)) attention.push({ kind: "dependency", text: `依赖 ${d.ref} 还没合入`, task: d.ref });
+  if (gate.state === "stale") attention.push({ kind: "new_commits", text: `合入请求在门判后又有新提交（${String(gate.judged_head_sha).slice(0, 8)} → ${String(head).slice(0, 8)}），证据要按新提交重判`, mr_iid: gate.mr_iid });
+  for (const r of reminders) attention.push({ kind: r.kind, text: (r.detail as { text?: string }).text ?? r.kind, since: r.first_seen });
+
+  // 过程时间线：节点、发问与回答原话、审核轮次与结论、门的变化、方案各版、合入
+  const timeline: Array<{ at: string; kind: string; text: string; [k: string]: unknown }> = [];
+  for (const m of milestones) timeline.push({ at: m.created_at, kind: "milestone", text: m.name, note: m.note, actor: m.actor });
+  for (const d of history) timeline.push({ at: d.created_at, kind: "plan", text: `方案 v${d.version}`, version: d.version, explain_url: planDocView(deps.config, p.key, t, d, false).explain_url, by: d.created_by });
+  for (const a of asks) {
+    timeline.push({ at: a.asked_at, kind: "ask", text: a.question, card: a.code, mode: a.mode, by: a.asked_by });
+    if (a.answer) timeline.push({ at: a.answer.at!, kind: "answer", text: a.answer.quote ?? a.answer.text ?? a.answer.option_label ?? "", card: a.code, option: a.answer.option_label, by: a.answer.by });
+  }
+  for (const r of review.rounds) timeline.push({ at: r.at, kind: "review_round", text: `审核第 ${r.n} 轮（${r.by}）：${r.findings.length} 条意见${r.open ? `，${r.open} 条没结论` : ""}`, n: r.n, by: r.by, by_kind: r.by_kind, findings: r.findings });
+  let lastGate: string | null = null;
+  for (const g of gates) {
+    if (g.result === lastGate) continue;
+    lastGate = g.result;
+    timeline.push({ at: g.created_at, kind: "gate", text: g.result === "pass" ? `门：通过（${String(g.head_sha).slice(0, 8)}）` : `门：还不能合（缺 ${(g.missing as unknown[]).length} 项）`, result: g.result, mr_iid: g.mr_iid, head_sha: g.head_sha });
+  }
+  for (const m of mrs.filter((x) => x.state === "merged" && x.merged_at)) timeline.push({ at: m.merged_at, kind: "merge", text: `合入 !${m.mr_iid}`, mr_iid: m.mr_iid });
+  for (const e of statusEvents.filter((x) => ["dropped", "shelved", "open"].includes(String(x.payload.to)))) timeline.push({ at: e.at, kind: "status", text: `${e.payload.to}：${e.payload.reason}`, to: e.payload.to });
+  timeline.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+
+  const first = segments[0]?.claimed_at ?? null;
+  const end = mrs.find((m) => m.merged_at)?.merged_at ?? (segments.length ? (segments[segments.length - 1]!.ended_at ?? deps.now().toISOString()) : null);
+  const askedInPlan = asks.some((a) => a.before_mr === true);
+  const next = await computeNext(q, t);
+  const conclusion = plan?.summary ?? null;
 
   return {
-    code: t.code, title: t.title, kind: t.kind, tier: t.tier, tier_label: `${TIER_LABEL[t.tier]}档`, tier_source: t.tier_source, tier_reason: t.tier_reason, rule_tier: t.rule_tier,
-    stage: t.stage, stage_label: STAGE_LABEL[t.stage], sub_status: t.sub_status, severity: t.severity, priority: t.priority, priority_reason: t.priority_reason,
-    summary: t.summary, scope: t.scope, impact_paths: t.impact_paths, intake_skipped_reason: t.intake_skipped_reason,
-    issues: await issuesOf(q, t.id), mrs, dependencies: deps2, leads,
-    issue_pending: ((r) => (r ? { text: "issue 待建（GitLab 不可达）", mode: r.plan?.mode ?? null, attempts: r.attempts, last_error: r.last_error, since: r.created_at } : null))(
-      (await q.query("select plan, attempts, last_error, created_at from task_issue_pending where task_id = $1", [t.id])).rows[0],
-    ),
-    grid: gridOf(t, pending),
-    next: { ...next, claim_command: claimCommand(t.code), dependency_note: deps2.some((d) => !d.merged) ? `依赖 ${deps2.filter((d) => !d.merged).map((d) => d.code).join("、")} 还没合入` : null },
-    pending_cards: pending.map((c) => ({ code: c.code, type: c.type, type_label: CARD_TYPE_LABEL[c.type], reason: c.reason, reason_text: c.reason_text, title: c.title })),
-    gates: {
-      current: gateNow,
-      cards: { passed: cardsPassed, total: expected, skipped: [t.intake_skipped_reason ? `立项 免 · ${t.intake_skipped_reason}` : null, t.tier === "small" ? "方案 不出" : null].filter(Boolean) },
-      pre_merge: {
-        ...(gate ? { result: gate.result, missing: gate.missing, head_sha: gate.head_sha, mr_iid: gate.mr_iid, at: gate.created_at } : { result: null }),
-        subject: gv.subject,
-        summary: gv.pre_merge_summary,
-        checks: gv.pre_merge,
-      },
-      accept: {
-        post_merge_checks: checks.rows.filter((c) => c.when === "post_merge").map((c) => c.code),
-        subject: gvAccept.subject,
-        summary: gvAccept.accept_summary,
-        checks: gvAccept.post_merge,
-      },
-      release,
+    ref, project: p.key, code: t.code, issue_iid: t.issue_iid, title: t.title, kind: t.kind, kind_label: KIND_LABEL[t.kind],
+    status: t.status, ...st,
+    page_url: taskPageUrl(deps.config, p.key, t),
+    issue: await issueOf(deps, p, t),
+    mr: mr ? { iid: mr.mr_iid, source_branch: mr.source_branch, head_sha: head ?? mr.head_sha, state: mr.state, merged_at: mr.merged_at } : null,
+    mrs,
+    gate: {
+      ...gate,
+      checks: { passed: groups.pre_merge_summary.passed, total: groups.pre_merge_summary.total, state: groups.pre_merge_summary.state, not_passed: groups.pre_merge_summary.not_passed },
+      explain_check: null as null | Record<string, unknown>, // K3 图解核对接上后填
     },
-    lock: {
-      plan: lockedPlan ? `方案 v${lockedPlan.version} · ${day(lockedPlan.locked_at)} 锁定` : t.tier === "small" || t.tier === "tiny" ? "不出方案" : "方案还没锁定",
-      verify: lockedVerify ? `验证设计 v${lockedVerify.version} · ${day(lockedVerify.locked_at)} 确认` : "验证设计还没锁定",
-      test: fp ? `测试 ${fp.test_fingerprint.slice(0, 6)} · ${day(fp.fingerprint_locked_at)} 首次红在判断条件上时锁定` : "等实现轮第一次红",
+    conclusion,
+    attention,
+    plan: plan ? planDocView(deps.config, p.key, t, plan) : null,
+    plan_history: history.map((d) => planDocView(deps.config, p.key, t, d, false)),
+    checks: {
+      rule: groups.rule,
+      agent: groups.agent,
+      accept: groups.accept_summary,
+      rules_hit: hits.map((h) => ({ rule_id: h.rule.id, paths: h.rule.paths, must_have: h.rule.must_have, run_when: h.rule.run_when, reason: h.rule.reason, matched: h.matched })),
+      none_required: hits.length === 0,
     },
-    explain: { plan: verState(lockedPlan, lastPlan, "plan"), verify: verState(lockedVerify, lastVerify, "verify"), decisions: decisionRecords },
-    rules: hits.map((h) => ({ paths: h.rule.paths, must_have: h.rule.must_have, tier: h.rule.tier, run_when: h.rule.run_when, matched: h.matched })),
-    missing_by_rule: lockedVerify ? await missingByRule(q, t.id) : (lastVerify?.missing_by_rule ?? []),
-    checks: checks.rows.map((c) => ({ ...c, category_label: CATEGORY_LABEL[c.category as keyof typeof CATEGORY_LABEL] })),
-    defect_steps: steps,
-    rounds,
-    attention: reminders,
-    review_findings: findings,
+    changes,
+    process: {
+      summary: { started_at: first, ended_at: end, duration_ms: first && end ? Date.parse(end) - Date.parse(first) : null, asks: asks.length, review_rounds: review.rounds.length, segments: segments.length, cost: null },
+      timeline,
+      segments,
+      review_rounds: review.rounds,
+      asks,
+      milestones,
+    },
+    archive: { leads, issues: await issuesOf(q, t.id), rules_hit: hits.map((h) => ({ paths: h.rule.paths, matched: h.matched })), dependencies: deps2, summary: t.summary, scope: t.scope, priority: t.priority, severity: t.severity },
+    stats: { asked_in_plan: askedInPlan, asks: asks.length, human_findings: review.findings.filter((f) => f.by_kind === "human").length },
+    now: milestones.length ? { text: milestones[milestones.length - 1]!.name, at: milestones[milestones.length - 1]!.created_at } : null,
+    next: { ...next, claim_command: claimCommand(ref, segments.length > 0) },
+    review_findings: review.findings,
   };
 }
