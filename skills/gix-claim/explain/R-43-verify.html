@@ -1,0 +1,822 @@
+<!doctype html>
+<!-- GIX 验证图解 · 模板 v3：样式、骨架和「模板脚本 v3」智能体不改；智能体只写 #gix-verify 的 JSON、#gix-coverage 里的覆盖图 SVG、#gix-figures 里的配图 SVG。和外层的接口见模板脚本顶部注释：地址片段 #check-C2（新）/ #case-C2（旧，兼容）；消息 gix-focus-check（旧 gix-focus-case 兼容）、gix-verify-highlight -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>R-43 验证图解</title>
+<style>
+/* ===== GIX 图解 · 模板样式 v1（智能体不改）===== */
+:root{
+  --bg:#f4f5f8;--surface:#fff;--surface-2:#f0f2f6;--line:#e1e5ec;--fg:#141821;--fg-2:#545c6b;--fg-3:#8a91a0;
+  --accent:#2f5bea;--accent-soft:#eaf0ff;--human:#7440e0;--human-soft:#f2ecff;
+  --ok:#14804a;--ok-soft:#e6f5ec;--warn:#b25a00;--warn-soft:#fdf1e0;--danger:#c42b2b;--danger-soft:#fdeceb;
+  --scene-sky:#cfe0ff;--scene-mt:#5b7fe0;--hl:#fff4d6;
+  color-scheme:light;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme=light]){
+    --bg:#0b0e16;--surface:#11151f;--surface-2:#171c29;--line:#222939;--fg:#e5e9f2;--fg-2:#a0a8ba;--fg-3:#737c90;
+    --accent:#6a92ff;--accent-soft:#18213d;--human:#ad8cff;--human-soft:#241a3d;
+    --ok:#43cf86;--ok-soft:#10291d;--warn:#f2a64b;--warn-soft:#2e2110;--danger:#ff7070;--danger-soft:#331718;
+    --scene-sky:#2a3a66;--scene-mt:#6f8ff0;--hl:#3a2f10;
+    color-scheme:dark;
+  }
+}
+:root[data-theme=dark]{
+  --bg:#0b0e16;--surface:#11151f;--surface-2:#171c29;--line:#222939;--fg:#e5e9f2;--fg-2:#a0a8ba;--fg-3:#737c90;
+  --accent:#6a92ff;--accent-soft:#18213d;--human:#ad8cff;--human-soft:#241a3d;
+  --ok:#43cf86;--ok-soft:#10291d;--warn:#f2a64b;--warn-soft:#2e2110;--danger:#ff7070;--danger-soft:#331718;
+  --scene-sky:#2a3a66;--scene-mt:#6f8ff0;--hl:#3a2f10;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%;scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+.wrap{max-width:1040px;margin:0 auto;padding:24px 24px 48px}
+code,.mono,pre{font-family:"SF Mono",Menlo,Consolas,monospace}
+code{font-size:12px;background:var(--surface-2);border-radius:4px;padding:1px 4px}
+a{color:var(--accent);text-decoration:none}
+a:hover{text-decoration:underline}
+.tag{display:inline-block;font-size:12px;line-height:20px;padding:0 8px;border-radius:999px;font-weight:600;white-space:nowrap}
+.tag.red{background:var(--danger-soft);color:var(--danger)}
+.tag.blue{background:var(--accent-soft);color:var(--accent)}
+.tag.green{background:var(--ok-soft);color:var(--ok)}
+.tag.purple{background:var(--human-soft);color:var(--human)}
+.tag.orange{background:var(--warn-soft);color:var(--warn)}
+.tag.gray{background:var(--surface-2);color:var(--fg-2)}
+
+/* 头部 */
+.hero{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:20px 24px}
+.hero .meta{color:var(--fg-2);font-size:13px;display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center}
+.hero h1{font-size:20px;line-height:1.4;margin:8px 0 12px}
+.verdict{border-left:4px solid var(--accent);background:var(--accent-soft);border-radius:8px;padding:12px 16px;font-size:16px;line-height:1.6}
+.verdict b{color:var(--accent)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.toc{position:sticky;top:0;z-index:5;background:var(--bg);padding:8px 0;display:flex;gap:6px;margin-top:8px;overflow-x:auto;scrollbar-width:none}
+.toc::-webkit-scrollbar{display:none}
+/* gix-toc-fade：溢出时两端渐隐 */
+.toc{padding-left:16px;padding-right:16px;-webkit-mask-image:linear-gradient(90deg,transparent 0,black 16px,black calc(100% - 16px),transparent);mask-image:linear-gradient(90deg,transparent 0,black 16px,black calc(100% - 16px),transparent)}
+.toc a{font-size:13px;color:var(--fg-2);background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:2px 12px;white-space:nowrap;text-decoration:none}
+.toc a:hover{border-color:var(--accent);color:var(--accent)}
+.toc a.q{color:var(--human);border-color:var(--human)}
+
+/* 分节卡片 */
+section.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:20px 24px;margin:16px 0;scroll-margin-top:56px}
+section.card h2{font-size:16px;margin:0;display:flex;align-items:center;gap:8px}
+section.card h2 .n{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:8px;background:var(--surface-2);color:var(--fg-2);font-size:12px;font-weight:700;flex:none}
+.lead{font-size:14px;color:var(--fg-2);margin:6px 0 16px}
+.fig{border:1px solid var(--line);border-radius:8px;padding:12px;background:var(--surface)}
+.fig svg{width:100%;height:auto;display:block;max-width:880px;margin:0 auto}
+.cap{font-size:13px;color:var(--fg-2);margin-top:8px}
+.legend{display:flex;flex-wrap:wrap;gap:8px 16px;font-size:12px;color:var(--fg-2);margin-top:12px}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-1px;margin-right:6px}
+
+/* 看证据 */
+details.ev{margin-top:12px;font-size:13px}
+details.ev>summary{cursor:pointer;color:var(--accent);list-style:none;display:inline-flex;align-items:center;gap:6px;user-select:none}
+details.ev>summary::-webkit-details-marker{display:none}
+details.ev>summary::before{content:"";width:0;height:0;border-left:5px solid currentColor;border-top:4px solid transparent;border-bottom:4px solid transparent;transition:transform .15s}
+details.ev[open]>summary::before{transform:rotate(90deg)}
+.ev-body{margin-top:8px;display:flex;flex-direction:column;gap:8px;color:var(--fg-2)}
+.ev-note{line-height:1.6}
+.ev-blk{border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--surface);min-width:0}
+.ev-hd{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;padding:8px 12px;font-size:12px;color:var(--fg-2);border-bottom:1px solid var(--line)}
+.ev-hd b{color:var(--fg);font-size:13px}
+.ev-hd .path{font-family:"SF Mono",Menlo,Consolas,monospace;color:var(--fg)}
+.ev-hd .lock{display:inline-flex;align-items:center;gap:4px;color:var(--fg-2)}
+.code{margin:0;background:var(--surface-2);overflow-x:auto;font-size:12px;line-height:1.65;padding:8px 0;color:var(--fg);tab-size:2}
+.code .cl{display:inline-block;min-width:100%}
+.code .l{display:block;white-space:pre;padding-right:16px}
+.code .n{display:inline-block;width:44px;padding-right:12px;text-align:right;color:var(--fg-3);user-select:none}
+.code .l.hl{background:var(--hl)}
+.code .l.hl .n{color:var(--warn);font-weight:700}
+.code .c{color:var(--fg-3)}
+.code .r{color:var(--danger);font-weight:600}
+.code .g{color:var(--ok);font-weight:600}
+.ev-ex{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;padding:8px 12px;font-size:13px;border-bottom:1px solid var(--line)}
+.ev-ex .k{color:var(--fg-3);font-size:12px;padding-top:1px}
+.ev-ex .exp{color:var(--fg)}
+.ev-ex .act.red{color:var(--danger);font-weight:600}
+.ev-ex .act.green{color:var(--ok);font-weight:600}
+.ev-links{font-size:13px}
+/* 证据级别 */
+.tier{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--accent)}
+.tier i{display:inline-block;width:10px;height:10px;border-radius:2px}
+.tier.ind i{background:var(--accent)}
+.tier.seal i{border:1.5px solid var(--accent)}
+.tier.self{color:var(--fg-3);border:1px dashed var(--fg-3);border-radius:999px;padding:0 8px;font-weight:500}
+.tier.self i{display:none}
+
+/* SVG 图元（图内文字不小于 13px；覆盖图标签 12px） */
+svg text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
+.t{fill:var(--fg);font-size:14px}
+.ts{font-size:13px}.tl{font-size:16px}
+.tm{fill:var(--fg-2)}.tb{fill:var(--accent)}.tr{fill:var(--danger)}.tg{fill:var(--ok)}.to{fill:var(--warn)}.tp{fill:var(--human)}
+.bold{font-weight:600}
+.bx{fill:var(--surface);stroke:var(--line);stroke-width:1.2}
+.bx-soft{fill:var(--surface-2);stroke:none}
+.bx-gray{fill:var(--surface-2);stroke:var(--line);stroke-width:1.2}
+.bx-blue{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.2}
+.bx-red{fill:var(--danger-soft);stroke:var(--danger);stroke-width:1.2}
+.bx-green{fill:var(--ok-soft);stroke:var(--ok);stroke-width:1.2}
+.bx-orange{fill:var(--warn-soft);stroke:var(--warn);stroke-width:1.2}
+.bx-purple{fill:var(--human-soft);stroke:var(--human);stroke-width:1.2}
+.bx-dash{fill:none;stroke:var(--fg-3);stroke-width:1.2;stroke-dasharray:5 4}
+.bx-ink{fill:#0a0a0a;stroke:var(--fg-3);stroke-width:1}
+.band{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1;stroke-dasharray:4 3;opacity:.9}
+.ln{stroke:var(--fg-3);stroke-width:1.5;fill:none}
+.ln-r{stroke:var(--danger)}.ln-g{stroke:var(--ok)}.ln-b{stroke:var(--accent)}.ln-p{stroke:var(--human)}.ln-ink{stroke:var(--fg-2)}
+.dash{stroke-dasharray:4 4}
+.ah{fill:var(--fg-3)}.ahr{fill:var(--danger)}.ahg{fill:var(--ok)}.ahb{fill:var(--accent)}
+.dot-b{fill:var(--accent)}.dot-r{fill:var(--danger)}
+.phone{fill:var(--surface);stroke:var(--fg-2);stroke-width:2}
+.sky{fill:var(--scene-sky)}.mt{fill:var(--scene-mt)}.sun{fill:#f5a524}
+.seg{fill:var(--accent)}
+.faded{opacity:.6}
+
+@media (max-width:819px){
+  .wrap{padding:16px 16px 40px}
+  section.card,.hero{padding:16px 20px}
+  .fig{padding:8px}
+}
+/* —— 验证图解专用 —— */
+.map-hint{font-size:13px;color:var(--fg-2);margin:-8px 0 12px}
+#gix-coverage svg{width:100%;height:auto;display:block;max-width:880px;margin:0 auto}
+#gix-coverage [data-seg]{cursor:pointer;outline:none}
+#gix-coverage [data-seg] .sg{transition:stroke-width .12s;pointer-events:all}
+#gix-coverage [data-seg]:hover .sg,#gix-coverage [data-seg]:focus-visible .sg{stroke:var(--accent);stroke-width:2.2}
+#gix-coverage [data-seg].gx-gap:hover .sg,#gix-coverage [data-seg].gx-gap:focus-visible .sg{stroke:var(--fg-2)}
+#gix-coverage [data-seg].gx-on .sg{stroke:var(--accent);stroke-width:3;stroke-dasharray:none}
+#gix-coverage [data-seg].gx-gap.gx-on .sg{stroke:var(--fg-2);stroke-dasharray:5 4}
+#gix-coverage svg.gx-sel [data-seg]:not(.gx-on),#gix-coverage svg.gx-sel .gx-pill:not(.on){opacity:.32}
+#gix-coverage [data-seg],#gix-coverage .gx-pill{transition:opacity .15s}
+.gx-pill{cursor:pointer}
+.gx-pill rect{fill:var(--surface);stroke:var(--accent);stroke-width:1.3}
+.gx-pill text{fill:var(--accent);font-size:12.5px;font-weight:700}
+.gx-pill.on rect{fill:var(--accent)}
+.gx-pill.on text{fill:var(--surface)}
+.gx-pill.gap rect{stroke:var(--fg-3);stroke-dasharray:3 2}
+.gx-pill.gap text{fill:var(--fg-2);font-weight:600}
+.map-legend{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.map-legend a{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--fg);border:1px solid var(--line);border-radius:999px;padding:3px 12px 3px 4px;background:var(--surface);text-decoration:none;max-width:100%}
+.map-legend a b{display:inline-grid;place-items:center;min-width:28px;height:20px;border-radius:999px;border:1.3px solid var(--accent);color:var(--accent);font-size:12px}
+.map-legend a span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.map-legend a:hover{border-color:var(--accent)}
+.map-legend a.on{border-color:var(--accent);background:var(--accent-soft)}
+.map-legend a.on b{background:var(--accent);color:var(--surface)}
+.map-legend a.gap b{border:1.3px dashed var(--fg-3);color:var(--fg-2);padding:0 6px}
+.map-info{margin-top:12px;border-radius:8px;background:var(--surface-2);padding:10px 14px;font-size:13px;color:var(--fg-2);min-height:40px}
+.map-info b{color:var(--fg)}
+.map-info.on{background:var(--accent-soft);color:var(--fg)}
+.map-info.gap{background:var(--surface-2);border:1px dashed var(--fg-3)}
+
+/* 检查项卡 */
+.case{border:1px solid var(--line);border-radius:12px;margin:12px 0 0;scroll-margin-top:16px;background:var(--surface);transition:opacity .15s,box-shadow .15s,border-color .15s}
+.case.gx-hit{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.case.gx-dim{opacity:.5}
+.case.gx-flash{animation:gxflash 1.2s ease-out}
+@keyframes gxflash{0%{box-shadow:0 0 0 6px var(--accent-soft)}100%{box-shadow:0 0 0 3px var(--accent-soft)}}
+.case-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:12px 16px;cursor:pointer}
+.case-h .id{font-weight:700;font-size:16px}
+.case-h .name{font-weight:600;font-size:14px;flex:1 1 220px;min-width:0}
+.case-h .on-map{font-size:12px;color:var(--fg-2)}
+.case-h .chev{width:24px;height:24px;display:inline-grid;place-items:center;color:var(--fg-3);border-radius:6px;flex:none}
+.case-h .chev::before{content:"";width:7px;height:7px;border-right:1.6px solid currentColor;border-bottom:1.6px solid currentColor;transform:rotate(45deg) translate(-1px,-1px);transition:transform .15s}
+.case.collapsed .chev::before{transform:rotate(-45deg)}
+.case-h .chev:hover{background:var(--surface-2);color:var(--fg)}
+.case-b{padding:0 16px 16px}
+.case.collapsed .case-b{display:none}
+.case-grid{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:12px;align-items:start}
+.steps{display:grid;grid-template-columns:auto 1fr;gap:6px 10px;font-size:14px;align-items:start}
+.steps .s{font-size:12px;font-weight:700;color:var(--fg-2);background:var(--surface-2);border-radius:6px;padding:0 6px;line-height:20px;margin-top:1px;white-space:nowrap}
+.rg{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.rg div{border-radius:8px;padding:8px 10px;font-size:13px;line-height:1.45}
+.rg .k{display:block;font-size:12px;font-weight:700}
+.rg .red{background:var(--danger-soft);color:var(--danger)}
+.rg .green{background:var(--ok-soft);color:var(--ok)}
+.rg .todo{border:1.5px dashed var(--ok);color:var(--ok)}
+.rg .pred{background:none;border:1.5px dashed currentColor}
+.lock-note{font-size:13px;color:var(--fg-2);margin:10px 0 0}
+.ev-hd .lock.draft{color:var(--warn)}
+.case-reg{margin-top:12px;font-size:13px;color:var(--fg-2);border-left:3px solid var(--accent);background:var(--surface-2);border-radius:0 8px 8px 0;padding:8px 12px}
+.case-fig{border:1px solid var(--line);border-radius:8px;padding:12px;margin-top:12px}
+.case-fig svg{width:100%;height:auto;display:block;max-width:640px;margin:0 auto}
+.case-fig .fig-meta{font-size:12px;color:var(--fg-2);margin-top:8px;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+.case-fig .fig-meta .tag{font-weight:600}
+@media (max-width:899px){.case-grid{grid-template-columns:1fr}}
+
+/* 没覆盖什么 */
+.gaps{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+.gap{border:1.5px dashed var(--line);border-radius:8px;padding:12px 14px;font-size:14px;scroll-margin-top:16px;transition:border-color .2s,background .2s}
+.gap b{display:block;margin-bottom:2px}
+.gap .why{color:var(--fg-2);font-size:13px}
+.gap .next{color:var(--fg-3);font-size:12px;margin-top:6px}
+.gap.gx-hit{border-color:var(--fg-2);background:var(--surface-2)}
+#gix-figures{display:none}
+</style>
+<script>/* GIX 图解 · 模板头脚本 v1（智能体不改）：?theme=light|dark 强制主题；方案图解里的 [data-gix-open] 链接在 GIX 客户端内改为通知外层切页签 */
+(function(){var m=/[?&]theme=(light|dark)/.exec(location.search);if(m)document.documentElement.setAttribute('data-theme',m[1]);
+document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a[data-gix-open]');if(!a||window.parent===window)return;e.preventDefault();window.parent.postMessage({type:'gix-open',kind:a.getAttribute('data-gix-open')},'*');});})();</script>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="ahr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ahr" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="ahg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ahg" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="ahb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ahb" d="M0,0 L10,5 L0,10 z"/></marker>
+    <g id="scene">
+      <rect class="sky" x="0" y="0" width="116" height="150" rx="6"/>
+      <circle class="sun" cx="88" cy="34" r="11"/>
+      <polygon class="mt" points="0,150 0,120 34,86 62,116 90,78 116,104 116,150"/>
+      <rect x="8" y="8" width="34" height="18" rx="4" fill="#d92d20"/>
+      <text x="25" y="21.5" text-anchor="middle" fill="#fff" style="font-size:13px;font-weight:600">直播</text>
+    </g>
+  </defs>
+</svg>
+<div class="wrap">
+<header class="hero" id="gix-head"></header>
+
+<section class="card" id="gix-map">
+  <h2><span class="n">1</span>覆盖图：每个检查项验的是哪一段</h2>
+  <p class="lead" id="gix-map-lead">复用方案里的改前 / 改后图；带编号的小标签是验这一段的检查项，虚线框是没覆盖的。</p>
+  <div class="fig" id="gix-coverage">
+<svg viewBox="0 0 720 232" role="img" aria-label="覆盖图：设置页多出「关于」，点进去看到版本号">
+  <rect class="bx" x="10" y="10" width="230" height="212" rx="12"/>
+  <text class="t bold" x="26" y="38">设置</text>
+  <rect class="bx-soft" x="22" y="52" width="206" height="30" rx="6"/><text class="t ts tm" x="34" y="72">清晰度</text>
+  <rect class="bx-soft" x="22" y="88" width="206" height="30" rx="6"/><text class="t ts tm" x="34" y="108">倍速</text>
+  <rect class="bx-soft" x="22" y="124" width="206" height="30" rx="6"/><text class="t ts tm" x="34" y="144">清除缓存</text>
+  <g data-seg="entry" data-badge="200,166">
+    <rect class="bx-blue sg" x="22" y="170" width="206" height="38" rx="6"/>
+    <text class="t tb bold" x="34" y="194">关于（新增，排最后）</text>
+  </g>
+  <line class="ln ln-b" x1="232" y1="189" x2="306" y2="189" marker-end="url(#ahb)"/>
+  <text class="t ts tm" x="270" y="178" text-anchor="middle">点进去</text>
+  <g data-seg="page" data-badge="510,10">
+    <rect class="bx sg" x="310" y="10" width="230" height="212" rx="12"/>
+    <text class="t bold" x="326" y="38">关于</text>
+    <text class="t ts tm" x="326" y="80">h5player 播放器</text>
+    <text class="t tl tb bold" x="326" y="110">版本 5.2.8</text>
+    <text class="t ts tb" x="326" y="200">‹ 返回设置</text>
+  </g>
+  <text class="t bold" x="566" y="38">其他情况</text>
+  <g data-seg="en" data-badge="640,48">
+    <rect class="bx-dash sg" x="566" y="52" width="148" height="66" rx="8"/>
+    <text class="t" x="578" y="80">英文界面</text>
+    <text class="t ts tm" x="578" y="102">两处文字怎么写</text>
+  </g>
+</svg>
+  </div>
+  <div class="map-legend" id="gix-legend"></div>
+  <div class="map-info" id="gix-info">点图上一段，看哪几个检查项在验它；点检查项名，看它验的是哪一段；点虚线框，跳到「没覆盖什么」。</div>
+</section>
+
+<section class="card" id="gix-checks-sec">
+  <h2><span class="n">2</span>验证清单：前提 · 操作 · 期望</h2>
+  <p class="lead" id="gix-checks-lead"></p>
+  <div id="gix-check-list"></div>
+  <div class="legend"><span><i style="background:var(--danger-soft)"></i>改前实测是红（还没有这个本事 / 问题存在）</span><span><i style="background:var(--ok-soft)"></i>改前实测是绿</span><span><i style="border:1.5px dashed var(--danger)"></i>改前预计（测试还没写，实现时先写来证实）</span><span><i style="border:1.5px dashed var(--ok)"></i>改后要达到的结果（做完再跑）</span></div>
+</section>
+
+<section class="card" id="gix-gaps">
+  <h2><span class="n">3</span>没覆盖什么</h2>
+  <p class="lead" id="gix-gaps-lead">下面几种情况这次不验证；如果你觉得要管，可以在卡片里提出加个检查项。</p>
+  <div class="gaps" id="gix-gap-list"></div>
+</section>
+</div>
+
+<div id="gix-figures" aria-hidden="true">
+<svg id="fig-C3" viewBox="0 0 640 196" role="img" aria-label="C3 条件矩阵：浅色、深色各在宽屏和手机窄屏上看关于页，四格都要显示正常">
+  <g class="t ts tm bold" text-anchor="middle"><text x="290" y="22">宽屏（电脑）</text><text x="510" y="22">窄屏（手机 390 宽）</text></g>
+  <text class="t bold" x="0" y="64">浅色</text>
+  <rect class="bx-green" style="fill:none;stroke-dasharray:5 4" x="180" y="34" width="220" height="56" rx="8"/>
+  <text class="t ts tg bold" x="290" y="58" text-anchor="middle">版本号看得清</text><text class="t ts tg" x="290" y="78" text-anchor="middle">返回在左上、没被截断</text>
+  <rect class="bx-green" style="fill:none;stroke-dasharray:5 4" x="406" y="34" width="220" height="56" rx="8"/>
+  <text class="t ts tg bold" x="516" y="58" text-anchor="middle">版本号看得清</text><text class="t ts tg" x="516" y="78" text-anchor="middle">不换行错位、不用横着滑</text>
+  <text class="t bold" x="0" y="126">深色</text>
+  <rect class="bx-green" style="fill:none;stroke-dasharray:5 4" x="180" y="96" width="220" height="56" rx="8"/>
+  <text class="t ts tg bold" x="290" y="120" text-anchor="middle">字不发灰、背景不刺眼</text><text class="t ts tg" x="290" y="140" text-anchor="middle">返回在左上、没被截断</text>
+  <rect class="bx-green" style="fill:none;stroke-dasharray:5 4" x="406" y="96" width="220" height="56" rx="8"/>
+  <text class="t ts tg bold" x="516" y="120" text-anchor="middle">字不发灰、背景不刺眼</text><text class="t ts tg" x="516" y="140" text-anchor="middle">不换行错位、不用横着滑</text>
+  <text class="t ts bold" x="0" y="178">四格都由人看过并勾选；合入后在验收环境里看</text>
+</svg>
+<svg id="fig-C2" viewBox="0 0 640 152" role="img" aria-label="C2 状态变化：设置列表 → 关于页看到版本号 → 返回设置列表">
+  <rect class="bx" x="10" y="8" width="150" height="112" rx="10"/>
+  <text class="t bold" x="22" y="30">设置</text>
+  <text class="t ts tm" x="22" y="52">清晰度</text><text class="t ts tm" x="22" y="70">倍速</text><text class="t ts tm" x="22" y="88">清除缓存</text>
+  <text class="t ts tb bold" x="22" y="108">关于</text>
+  <line class="ln ln-b" x1="166" y1="64" x2="236" y2="64" marker-end="url(#ahb)"/>
+  <text class="t ts tb" x="201" y="54" text-anchor="middle">点「关于」</text>
+  <rect class="bx-blue" x="240" y="8" width="150" height="112" rx="10"/>
+  <text class="t bold" x="252" y="30">关于</text>
+  <text class="t tb bold" x="252" y="70">版本 5.2.8</text>
+  <text class="t ts tm" x="252" y="108">‹ 返回</text>
+  <line class="ln ln-b" x1="396" y1="64" x2="466" y2="64" marker-end="url(#ahb)"/>
+  <text class="t ts tb" x="431" y="54" text-anchor="middle">点返回</text>
+  <rect class="bx" x="470" y="8" width="150" height="112" rx="10"/>
+  <text class="t bold" x="482" y="30">设置</text>
+  <text class="t ts tm" x="482" y="52">清晰度</text><text class="t ts tm" x="482" y="70">倍速</text><text class="t ts tm" x="482" y="88">清除缓存</text><text class="t ts tm" x="482" y="108">关于</text>
+  <g class="t ts tm" text-anchor="middle">
+    <text x="85" y="144">① 设置列表</text><text x="315" y="144" class="tb bold">② 看到版本号</text><text x="545" y="144">③ 回到设置列表</text>
+  </g>
+</svg>
+</div>
+
+<script type="application/json" id="gix-verify">
+{
+ "schema": "gix-verify/1",
+ "task": {
+  "id": "R-43",
+  "type": "需求",
+  "title": "设置页加「关于」入口"
+ },
+ "level": "小",
+ "design_version": "v1",
+ "test": {
+  "fingerprint": null,
+  "locked_at": null
+ },
+ "summary": "3 个检查项。命中规则：界面改动 → 单测 + 人工看。C1、C2 是单测：设置列表最后多了「关于」，点进去能看到版本号、返回能回到设置；C3 是人工看：浅色、深色和手机窄屏下关于页都显示正常，合入后验收。小档：只看这张验证图解，不出方案图解。",
+ "map_lead": "改后的设置页和关于页；带编号的小标签是验这一块的检查项，虚线框是这次没覆盖的情况。",
+ "checks_lead": "C1、C2 是新功能单测（改前预计红、改后要绿）；C3 是规则要求的人工看，合入后在验收环境里由人勾选。C1 一条配图判据都不命中，不配图。",
+ "gaps_lead": "下面这种情况这次不验证；如果你觉得要管，可以在卡片里提出加个检查项。",
+ "segments": {
+  "entry": {
+   "name": "设置列表里的「关于」"
+  },
+  "page": {
+   "name": "关于页：版本号和返回"
+  },
+  "en": {
+   "name": "英文界面下的文字"
+  }
+ },
+ "checks": [
+  {
+   "id": "C1",
+   "name": "设置列表最后一项是「关于」",
+   "kind": "单测",
+   "role": "新功能",
+   "pre": "打开设置页",
+   "op": "看列表",
+   "expect": "最后一项是「关于」",
+   "before": {
+    "result": "red",
+    "basis": "预计",
+    "text": "没有这一项"
+   },
+   "after": "最后一项是「关于」",
+   "segs": [
+    "entry"
+   ],
+   "figure": null,
+   "why_figure": "不配：五条判据都不命中（无时间先后、无交叉前提或分支、无数值门槛、无设备差异、不是关键用例），也一句话说得清。",
+   "evidence": {
+    "source": {
+     "file": "test/ui/settings/menu.spec.ts",
+     "commit": "3c8e51",
+     "start": 1,
+     "highlight": [
+      10
+     ],
+     "lines": [
+      "import { render } from '@testing-library/preact';",
+      "import { SettingsPanel } from '../../../src/ui/settings/panel';",
+      "",
+      "describe('设置 · 列表', () => {",
+      "  it('settings.about-entry：设置列表最后一项是「关于」', () => {",
+      "    const ui = render(<SettingsPanel />);",
+      "",
+      "    const items = ui.getAllByRole('menuitem').map(el => el.textContent);",
+      "",
+      "    expect(items.at(-1)).toBe('关于');",
+      "  });",
+      "});"
+     ],
+     "state": "草稿"
+    },
+    "runs": [],
+    "gitlab": "#"
+   },
+   "need_tier": "独立",
+   "when": "合入前"
+  },
+  {
+   "id": "C2",
+   "name": "点「关于」看到版本号，返回回到设置",
+   "kind": "单测",
+   "role": "新功能",
+   "pre": "打开设置页",
+   "op": "点「关于」，看版本号，再点返回",
+   "expect": "关于页显示「版本 5.2.8」；返回后回到设置列表",
+   "before": {
+    "result": "red",
+    "basis": "预计",
+    "text": "找不到「关于」入口"
+   },
+   "after": "三步都对",
+   "segs": [
+    "page"
+   ],
+   "figure": {
+    "type": "状态变化",
+    "svg": "fig-C2",
+    "caption": "三格从左到右就是三步：设置 → 关于（看到版本号）→ 回到设置。"
+   },
+   "why_figure": "配：有先后三步（进入、看版本号、返回），属于判据 ①。",
+   "evidence": {
+    "source": {
+     "file": "test/ui/settings/about.spec.ts",
+     "commit": "3c8e51",
+     "start": 1,
+     "highlight": [
+      10,
+      13,
+      16
+     ],
+     "lines": [
+      "import { render, fireEvent } from '@testing-library/preact';",
+      "import { SettingsPanel } from '../../../src/ui/settings/panel';",
+      "import { version } from '../../../package.json';",
+      "",
+      "describe('设置 · 关于', () => {",
+      "  it('settings.about-page：点进去看到版本号，返回回到设置', () => {",
+      "    const ui = render(<SettingsPanel />);",
+      "",
+      "    const entry = ui.queryByText('关于');",
+      "    expect(entry).not.toBeNull();                        // 有入口",
+      "    fireEvent.click(entry!);",
+      "",
+      "    expect(ui.getByTestId('about-version').textContent).toBe(`版本 ${version}`);",
+      "",
+      "    fireEvent.click(ui.getByLabelText('返回'));",
+      "    expect(ui.getByRole('menu', { name: '设置' })).toBeTruthy();  // 回到设置列表",
+      "  });",
+      "});"
+     ],
+     "state": "草稿"
+    },
+    "runs": [],
+    "gitlab": "#"
+   },
+   "need_tier": "独立",
+   "when": "合入前"
+  },
+  {
+   "id": "C3",
+   "name": "浅色、深色、手机窄屏下关于页显示正常",
+   "kind": "人工看",
+   "role": "收口",
+   "pre": "合入后的验收环境，打开关于页",
+   "op": "浅色、深色各看一遍；电脑宽屏和手机窄屏各看一遍",
+   "expect": "四种情况下版本号都看得清，返回在左上没被截断，不用横着滑",
+   "before": {
+    "result": "red",
+    "basis": "预计",
+    "text": "还没有关于页"
+   },
+   "after": "四格都由人勾选通过",
+   "need_tier": "独立",
+   "need_note": "人工勾选",
+   "when": "合入后验收",
+   "segs": [
+    "page"
+   ],
+   "figure": {
+    "type": "条件矩阵",
+    "svg": "fig-C3",
+    "caption": "两种颜色 × 两种宽度，四个格子都要人看过、勾上。"
+   },
+   "why_figure": "配：不同显示条件下表现可能不同（判据 ④），两个前提交叉（颜色 × 宽度，判据 ②）。",
+   "evidence": null
+  }
+ ],
+ "gaps": [
+  {
+   "id": "gap-en",
+   "seg": "en",
+   "title": "英文界面下的文字",
+   "why": "「关于」和「版本」在英文界面下怎么写，没有检查项；英文界面目前只在海外 demo 里用。",
+   "next": "要管的话加一条单测即可。"
+  }
+ ]
+}
+</script>
+<script>
+/* ===== GIX 验证图解 · 模板脚本 v3（智能体不改）=====
+ * 读 <script type="application/json" id="gix-verify"> 的数据，渲染：头部、覆盖图图例与检查项徽标、验证清单（检查项卡）、没覆盖什么；
+ * 并给 #gix-coverage 里带 data-seg 的图元接上交互：
+ *   点段 → 高亮覆盖它的检查项并展开卡片（其余收起）；点检查项 → 图上高亮它验的段；点没覆盖的段 → 跳到「没覆盖什么」对应条目。
+ * 和外层（GIX 客户端）的接口：
+ *   定位某个检查项（外层 → 本页）：
+ *     地址片段 #check-C2（第 3 版）；旧写法 #case-C2 仍然认（第 2 版兼容）。
+ *     window.postMessage({type:'gix-focus-check', id:'C2'})（第 3 版）；旧类型 'gix-focus-case' 仍然认（第 2 版兼容）。只接受来自 window.parent 的消息。
+ *   高亮变化（本页 → 外层）：{type:'gix-verify-highlight', task, ids:[...], seg}；取消时 ids: []。（第 2 版是 'gix-cases-highlight'，已不再发）
+ *   卡片元素 id 为 check-C2（第 2 版是 case-C2）。
+ * 页面里不放任何操作按钮；所有数据按纯文本渲染（不解析 HTML）。
+ */
+(function () {
+  'use strict';
+  var SVGNS = 'http://www.w3.org/2000/svg';
+  var D;
+  try { D = JSON.parse(document.getElementById('gix-verify').textContent); }
+  catch (e) { console.warn('[gix] gix-verify JSON 解析失败', e); return; }
+  function $(s, r) { return (r || document).querySelector(s); }
+  function $$(s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  var checks = D.checks || [], gaps = D.gaps || [], segs = D.segments || {};
+  var byId = {}; checks.forEach(function (c) { byId[c.id] = c; });
+  var segChecks = {};
+  checks.forEach(function (c) { (c.segs || []).forEach(function (s) { (segChecks[s] = segChecks[s] || []).push(c.id); }); });
+  var gapBySeg = {}; gaps.forEach(function (g) { if (g.seg) gapBySeg[g.seg] = g.id; });
+  function segName(id) { return (segs[id] && segs[id].name) || id; }
+  var TIER = { '独立': 'ind', '工具封存': 'seal', '自述': 'self' };
+  var LOCK = '<svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><rect x="2" y="5.5" width="8" height="5.5" rx="1.2" fill="currentColor"/><path d="M4 5.5V4a2 2 0 0 1 4 0v1.5" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>';
+
+  /* —— 头部 —— */
+  var t = D.task || {}, test = D.test || {};
+  var locked = !!test.fingerprint;
+  $('#gix-head').innerHTML =
+    '<div class="meta"><span class="tag ' + (t.type === '缺陷' ? 'red' : 'blue') + '">' + esc(t.type) + '</span>' +
+    '<span>' + esc(t.id) + '</span><span>·</span><span>验证图解</span><span>·</span>' +
+    '<span>验证设计 ' + esc(D.design_version) + '</span>' +
+    (D.plan_version ? '<span>·</span><span>依据方案 ' + esc(D.plan_version) + '</span>' : '') + '<span>·</span>' +
+    (locked
+      ? '<span>测试 <span class="mono">' + esc(test.fingerprint) + '</span>' + (test.locked_at ? ' · ' + esc(test.locked_at) + ' 锁定' : ' · 已锁定') + '</span>'
+      : '<span>测试指纹：等实现轮第一次红</span>') +
+    (D.level ? '<span class="tag gray">' + esc(D.level) + '档</span>' : '') + '</div>' +
+    '<h1>' + esc(t.title) + '</h1>' +
+    '<div class="verdict"><b>一句话：</b>' + esc(D.summary) + '</div>' +
+    '<p class="lock-note">' + (locked
+      ? '验证设计已确认；测试在实现轮第一次红在判断条件上时锁定了指纹。之后再改测试，会请你重看这张图。'
+      : '你确认的是验证设计：要证明什么、怎么证明。测试在实现时先写，第一次红在判断条件上时锁定指纹；之后再改测试，会请你重看这张图。') + '</p>';
+  if (D.map_lead) $('#gix-map-lead').textContent = D.map_lead;
+  if (D.checks_lead) $('#gix-checks-lead').textContent = D.checks_lead;
+  if (D.gaps_lead) $('#gix-gaps-lead').textContent = D.gaps_lead;
+
+  /* —— 代码片段 —— */
+  function codeLine(n, text, hl, kind) {
+    var h = esc(text);
+    if (kind === 'out') {
+      h = h.replace(/\b(FAIL|FAILED|failed|AssertionError|timeout)\b/g, '<span class="r">$1</span>')
+           .replace(/(✓|\bPASS\b|\bpassed\b)/g, '<span class="g">$1</span>');
+    } else {
+      h = h.replace(/(^|\s)(\/\/.*)$/, '$1<span class="c">$2</span>');
+    }
+    return '<span class="l' + (hl ? ' hl' : '') + '">' + (n != null ? '<span class="n">' + n + '</span>' : '<span class="n"></span>') + h + '</span>';
+  }
+  function codeBlock(lines, start, hls, kind) {
+    var hs = {}; (hls || []).forEach(function (x) { hs[x] = 1; });
+    return '<pre class="code"><code class="cl">' + lines.map(function (ln, i) {
+      var n = start != null ? start + i : null;
+      return codeLine(n, ln, n != null && hs[n], kind);
+    }).join('') + '</code></pre>';
+  }
+  // 片段状态：草稿（还没写进代码）/ 现有（代码里已有，还没锁定）/ 锁定（实现轮第一次红后锁定）
+  function srcState(s) { return s.state || (locked ? '锁定' : '草稿'); }
+  function evidence(c) {
+    var e = c.evidence; if (!e) return '';
+    var h = '<details class="ev"><summary>看证据</summary><div class="ev-body">';
+    var st = e.source ? srcState(e.source) : null;
+    if (e.source) {
+      var s = e.source;
+      var head = st === '锁定'
+        ? '<span class="lock">' + LOCK + '截自提交 <span class="mono">' + esc(s.commit) + '</span> · 已锁定</span>'
+        : st === '现有'
+          ? '<span class="lock">现有 · 截自提交 <span class="mono">' + esc(s.commit) + '</span> · 还没锁定</span>'
+          : '<span class="lock draft">草稿 · 还没写进代码</span>';
+      h += '<div class="ev-blk"><div class="ev-hd"><b>' + (st === '草稿' ? '测试草稿（判断条件）' : '测试关键片段') + '</b><span class="path">' + esc(s.file) + '</span>' + head + '</div>' +
+           codeBlock(s.lines || [], s.start || 1, s.highlight, 'src') + '</div>';
+      if (st === '草稿') h += '<div class="ev-note">这段测试实现时先写；跑一遍红在高亮的判断条件上时，GIX 锁定测试指纹，这里换成锁定后的片段和运行记录。</div>';
+    }
+    (e.runs || []).forEach(function (r) {
+      var red = r.result === 'red';
+      h += '<div class="ev-blk"><div class="ev-hd"><b>' + esc(r.label || '改前运行') + ' · ' + (red ? '红' : '绿') + '</b>' +
+           '<span>记录 <span class="mono">' + esc(r.record) + '</span></span>' +
+           '<span class="tier ' + (TIER[r.tier] || 'self') + '"><i></i>' + esc(r.tier) + (r.tier === '工具封存' ? ' ' + LOCK : '') + (r.tier === '自述' ? ' · 只作参考' : '') + '</span>' +
+           (r.source ? '<span>' + esc(r.source) + '</span>' : '') + '</div>' +
+           '<div class="ev-ex"><span class="k">期望</span><span class="exp">' + esc(r.expected) + '</span>' +
+           '<span class="k">实际</span><span class="act ' + (red ? 'red' : 'green') + '">' + esc(r.actual) + '</span></div>' +
+           codeBlock(r.output || [], null, null, 'out') + '</div>';
+    });
+    if (!(e.runs || []).length) h += '<div class="ev-note">改前还没跑：测试写好后先跑一遍，记录会出现在这里。</div>';
+    if (e.gitlab && st !== '草稿') h += '<div class="ev-links"><a href="' + esc(e.gitlab) + '" target="_blank" rel="noopener">在 GitLab 打开完整文件 ↗</a></div>';
+    return h + '</div></details>';
+  }
+
+  /* —— 验证清单（检查项卡）—— */
+  var list = $('#gix-check-list');
+  list.innerHTML = checks.map(function (c) {
+    var red = c.before && c.before.result === 'red';
+    var pred = c.before && c.before.basis === '预计';
+    var roleCls = c.role === '护栏' ? 'green' : 'red';
+    return '<article class="case" id="check-' + esc(c.id) + '" data-check="' + esc(c.id) + '">' +
+      '<div class="case-h"><span class="id">' + esc(c.id) + '</span>' +
+      '<span class="name">' + esc(c.name) + '</span>' +
+      '<span class="tag ' + (/真机/.test(c.kind) ? 'blue' : 'gray') + '">' + esc(c.kind) + '</span>' +
+      (c.role ? '<span class="tag ' + roleCls + '">' + esc(c.role) + '</span>' : '') +
+      '<span class="on-map">图上：' + (c.segs || []).map(segName).map(esc).join('、') + '</span>' +
+      '<span class="chev" title="收起 / 展开"></span></div>' +
+      '<div class="case-b"><div class="case-grid">' +
+      '<div class="steps"><span class="s">前提</span><span>' + esc(c.pre) + '</span>' +
+      '<span class="s">操作</span><span>' + esc(c.op) + '</span>' +
+      '<span class="s">期望</span><span>' + esc(c.expect) + '</span></div>' +
+      '<div class="rg"><div class="' + (red ? 'red' : 'green') + (pred ? ' pred' : '') + '"><span class="k">改前 · ' + (pred ? '预计' : '') + (red ? '红' : '绿') + '</span>' + esc(c.before && c.before.text) + '</div>' +
+      '<div class="todo"><span class="k">改后 · 要求绿' + (c.need_tier ? ' · ' + esc(c.need_tier) + '证据' + (c.need_note ? '（' + esc(c.need_note) + '）' : '') : '') + (c.when ? ' · ' + esc(c.when) : '') + '</span>' + esc(c.after) + '</div></div>' +
+      '</div>' +
+      (c.regression ? '<div class="case-reg" title="' + esc(c.regression.path || '') + '">' + esc(c.regression.note || '修好后会作为回归场景，以后改到相关代码都会再跑。') + '</div>' : '') +
+      (c.figure ? '<div class="case-fig" data-fig="' + esc(c.figure.svg) + '"></div>' : '') +
+      evidence(c) + '</div></article>';
+  }).join('');
+  checks.forEach(function (c) {
+    if (!c.figure) return;
+    var holder = $('[data-fig="' + c.figure.svg + '"]', list), svg = document.getElementById(c.figure.svg);
+    if (!svg) { console.warn('[gix] 找不到配图', c.figure.svg); return; }
+    holder.appendChild(svg);
+    var meta = document.createElement('div'); meta.className = 'fig-meta';
+    meta.innerHTML = '<span class="tag gray">' + esc(c.figure.type) + '</span><span>' + esc(c.figure.caption || '') + '</span>';
+    holder.appendChild(meta);
+  });
+
+  /* —— 没覆盖什么 —— */
+  $('#gix-gap-list').innerHTML = gaps.map(function (g) {
+    return '<div class="gap" id="' + esc(g.id) + '"><b>' + esc(g.title) + '</b><span class="why">' + esc(g.why) + '</span>' +
+      (g.next ? '<div class="next">' + esc(g.next) + '</div>' : '') + '</div>';
+  }).join('');
+  gaps.forEach(function (g) { if (!g.seg) console.warn('[gix] 「没覆盖什么」条目没有对应覆盖图上的段：', g.id); });
+
+  /* —— 覆盖图：徽标、图例 —— */
+  var svgRoot = $('#gix-coverage svg');
+  var segEls = {};
+  if (svgRoot) {
+    $$('[data-seg]', svgRoot).forEach(function (el) {
+      var id = el.getAttribute('data-seg');
+      (segEls[id] = segEls[id] || []).push(el);
+      if (!segs[id]) console.warn('[gix] 覆盖图里的段没有在 segments 里登记：', id);
+      if (!$('.sg', el)) { var f = $('rect,path,polygon,ellipse,circle', el); if (f) f.classList.add('sg'); }
+      var covered = !!segChecks[id];
+      el.classList.add(covered ? 'gx-cov' : 'gx-gap');
+      if (!covered && !gapBySeg[id]) console.warn('[gix] 没覆盖的段缺少「没覆盖什么」条目：', id);
+      el.setAttribute('tabindex', '0');
+      el.setAttribute('role', 'button');
+      el.setAttribute('aria-label', segName(id) + (covered ? '：' + segChecks[id].join('、') + ' 在验' : '：没覆盖'));
+      var b = el.getAttribute('data-badge');
+      if (!b) return;
+      var xy = b.split(',').map(Number), labels = covered ? segChecks[id] : ['没覆盖'];
+      var widths = labels.map(function () { return covered ? 32 : 52; }), gap = 4;
+      var total = widths.reduce(function (a, w) { return a + w; }, 0) + gap * (labels.length - 1);
+      var x = xy[0] - total / 2;
+      labels.forEach(function (l, i) {
+        var g = document.createElementNS(SVGNS, 'g');
+        g.setAttribute('class', 'gx-pill' + (covered ? '' : ' gap'));
+        g.setAttribute(covered ? 'data-pill-check' : 'data-pill-gap', covered ? l : id);
+        g.setAttribute('data-pill-seg', id);
+        var r = document.createElementNS(SVGNS, 'rect');
+        r.setAttribute('x', x); r.setAttribute('y', xy[1] - 10); r.setAttribute('width', widths[i]); r.setAttribute('height', 20); r.setAttribute('rx', 10);
+        var tx = document.createElementNS(SVGNS, 'text');
+        tx.setAttribute('x', x + widths[i] / 2); tx.setAttribute('y', xy[1] + 4.5); tx.setAttribute('text-anchor', 'middle');
+        tx.textContent = l;
+        g.appendChild(r); g.appendChild(tx); svgRoot.appendChild(g);
+        x += widths[i] + gap;
+      });
+    });
+    checks.forEach(function (c) { (c.segs || []).forEach(function (s) { if (!segEls[s]) console.warn('[gix] 检查项 ' + c.id + ' 引用的段不在覆盖图里：', s); }); });
+    gaps.forEach(function (g) { if (g.seg && !segEls[g.seg]) console.warn('[gix] 「没覆盖什么」条目指向的段不在覆盖图里：', g.id, g.seg); });
+  }
+  var legend = $('#gix-legend');
+  legend.innerHTML = checks.map(function (c) {
+    return '<a href="#check-' + esc(c.id) + '" data-legend-check="' + esc(c.id) + '"><b>' + esc(c.id) + '</b><span>' + esc(c.name) + '</span></a>';
+  }).join('') + (gaps.length ? '<a href="#gix-gaps" class="gap" data-legend-gaps="1"><b>没覆盖</b><span>' + gaps.length + ' 处，见第 3 节</span></a>' : '');
+  var info = $('#gix-info');
+  var INFO0 = info.innerHTML;
+
+  /* —— 选中状态 —— */
+  function clear() {
+    if (svgRoot) svgRoot.classList.remove('gx-sel');
+    $$('.gx-on').forEach(function (el) { el.classList.remove('gx-on'); });
+    $$('.gx-pill.on').forEach(function (el) { el.classList.remove('on'); });
+    $$('.case').forEach(function (el) {
+      el.classList.remove('gx-hit', 'gx-dim');
+      if (el.classList.contains('gx-auto')) el.classList.remove('gx-auto', 'collapsed');
+    });
+    $$('.gap.gx-hit').forEach(function (el) { el.classList.remove('gx-hit'); });
+    $$('.map-legend a.on').forEach(function (el) { el.classList.remove('on'); });
+    info.className = 'map-info'; info.innerHTML = INFO0;
+    if (current) notify([], null);
+    current = null;
+  }
+  // 高亮变化通知外层（GIX 客户端右栏验证清单同步标出）
+  function notify(ids, seg) {
+    if (window.parent === window) return;
+    try { window.parent.postMessage({ type: 'gix-verify-highlight', task: t.id, ids: ids, seg: seg }, '*'); } catch (e) {}
+  }
+  var current = null;
+  function checkLinks(ids) { return ids.map(function (id) { return '<a href="#check-' + esc(id) + '">' + esc(id) + ' ' + esc(byId[id] ? byId[id].name : '') + '</a>'; }).join('、'); }
+  function markSeg(id) { (segEls[id] || []).forEach(function (el) { el.classList.add('gx-on'); }); }
+  function openCard(card) { card.classList.remove('collapsed'); }
+  function selectSeg(id) {
+    if (current === 'seg:' + id) { clear(); return; }
+    clear(); current = 'seg:' + id;
+    if (svgRoot) svgRoot.classList.add('gx-sel');
+    markSeg(id);
+    var ids = segChecks[id];
+    if (ids) {
+      pillsForSeg(id).forEach(function (p) { p.classList.add('on'); });
+      $$('.case').forEach(function (card) {
+        var on = ids.indexOf(card.getAttribute('data-check')) >= 0;
+        card.classList.add(on ? 'gx-hit' : 'gx-dim');
+        if (on) openCard(card);
+        else if (!card.classList.contains('collapsed')) card.classList.add('collapsed', 'gx-auto');
+      });
+      notify(ids.slice(), id);
+      ids.forEach(function (cid) { var a = $('[data-legend-check="' + cid + '"]'); if (a) a.classList.add('on'); });
+      info.className = 'map-info on';
+      info.innerHTML = '<b>「' + esc(segName(id)) + '」</b>由 ' + checkLinks(ids) + ' 在验（下方已展开这几张卡，其余先收起）。';
+    } else {
+      pillsForSeg(id).forEach(function (p) { p.classList.add('on'); });
+      var gid = gapBySeg[id], gel = gid && document.getElementById(gid);
+      info.className = 'map-info gap';
+      info.innerHTML = '<b>「' + esc(segName(id)) + '」</b>没有检查项在验，已跳到「没覆盖什么」。';
+      if (gel) { gel.classList.add('gx-hit'); gel.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+      notify([], id);
+    }
+  }
+  function pillsForSeg(id) { return svgRoot ? $$('.gx-pill[data-pill-seg="' + id + '"]', svgRoot) : []; }
+  function selectCheck(id, opts) {
+    opts = opts || {};
+    var c = byId[id], card = document.getElementById('check-' + id);
+    if (!c || !card) { console.warn('[gix] 没有这个检查项：', id); return; }
+    if (current === 'check:' + id && !opts.scroll && !opts.keep) { clear(); return; }
+    clear(); current = 'check:' + id;
+    if (svgRoot) svgRoot.classList.add('gx-sel');
+    (c.segs || []).forEach(markSeg);
+    if (svgRoot) $$('.gx-pill[data-pill-check="' + id + '"]', svgRoot).forEach(function (p) { p.classList.add('on'); });
+    $$('.case').forEach(function (el) { el.classList.add(el === card ? 'gx-hit' : 'gx-dim'); });
+    notify([id], null);
+    openCard(card);
+    var a = $('[data-legend-check="' + id + '"]'); if (a) a.classList.add('on');
+    info.className = 'map-info on';
+    info.innerHTML = '<b>' + esc(id) + ' ' + esc(c.name) + '</b> 验的是：' + (c.segs || []).map(function (s) { return '「' + esc(segName(s)) + '」'; }).join('、') + ' · <a href="#check-' + esc(id) + '">看卡片 ↓</a>';
+    if (opts.scroll) {
+      card.scrollIntoView({ block: 'start', behavior: opts.instant ? 'instant' : 'smooth' });
+      card.classList.remove('gx-flash'); void card.offsetWidth; card.classList.add('gx-flash');
+    }
+  }
+
+  /* —— 事件 —— */
+  if (svgRoot) {
+    svgRoot.addEventListener('click', function (e) {
+      var pill = e.target.closest('.gx-pill');
+      if (pill) {
+        if (pill.hasAttribute('data-pill-check')) selectCheck(pill.getAttribute('data-pill-check'));
+        else selectSeg(pill.getAttribute('data-pill-gap'));
+        return;
+      }
+      var seg = e.target.closest('[data-seg]');
+      if (seg) selectSeg(seg.getAttribute('data-seg')); else clear();
+    });
+    svgRoot.addEventListener('keydown', function (e) {
+      var seg = e.target.closest && e.target.closest('[data-seg]');
+      if (seg && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); selectSeg(seg.getAttribute('data-seg')); }
+    });
+  }
+  document.addEventListener('click', function (e) {
+    var a = e.target.closest('a[href^="#check-"],a[href^="#case-"]');
+    if (a) {
+      e.preventDefault();
+      var id = a.getAttribute('href').replace(/^#(check|case)-/, '');
+      if (a.hasAttribute('data-legend-check')) { selectCheck(id); return; }
+      history.replaceState(null, '', '#check-' + id);
+      selectCheck(id, { scroll: true });
+      return;
+    }
+    var h = e.target.closest('.case-h');
+    if (h) {
+      var card = h.parentNode;
+      if (e.target.closest('.chev')) { card.classList.toggle('collapsed'); return; }
+      selectCheck(card.getAttribute('data-check'), { keep: card.classList.contains('collapsed') });
+    }
+  });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') clear(); });
+  // #check-C2（第 3 版）与 #case-C2（第 2 版旧地址）都认
+  function fromHash(instant) {
+    var m = /^#(?:check|case)-([A-Za-z0-9_-]+)$/.exec(location.hash);
+    if (m) selectCheck(m[1], { scroll: true, instant: instant });
+  }
+  window.addEventListener('hashchange', function () { fromHash(false); });
+  window.addEventListener('message', function (e) {
+    var d = e.data;
+    if (e.source !== window.parent || !d || (d.type !== 'gix-focus-check' && d.type !== 'gix-focus-case') || typeof d.id !== 'string') return;
+    selectCheck(d.id, { scroll: true });
+  });
+  fromHash(true);
+})();
+</script>
+</body>
+</html>
