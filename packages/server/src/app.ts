@@ -4,6 +4,7 @@ import { bearer, tokenOk } from "./auth.ts";
 import { registerExplainRoutes } from "./routes/explain.ts";
 import { registerMcpRoute } from "./routes/mcp.ts";
 import { registerToolRoutes } from "./routes/tools.ts";
+import { registerUiRoutes } from "./routes/ui.ts";
 import { startReconcileJob, type ReconcileJobOptions } from "./jobs/reconcile.ts";
 
 export interface AppOptions {
@@ -12,14 +13,16 @@ export interface AppOptions {
   logLevel?: string;
   /** 默认全部模块的工具；测试可只挂一部分 */
   tools?: readonly AnyToolDef[];
+  /** 客户端界面的身份（W5）；不给用 human:<本机用户名> */
+  uiActor?: string;
   /** 在途对账定时任务（W3）；不给不起（测试默认不起），bin.ts 按配置给 */
   reconcileJob?: ReconcileJobOptions | false;
 }
 
-/** 不需要令牌的路径（只监听 127.0.0.1）：健康检查、图解页（浏览器直接打开） */
+/** 不需要令牌的路径（只监听 127.0.0.1）：健康检查、图解页（浏览器直接打开）、客户端界面（W5，页面自带令牌，另校验 Host） */
 const isPublic = (url: string): boolean => {
   const p = url.split("?")[0]!;
-  return p === "/healthz" || p.startsWith("/explain/");
+  return p === "/healthz" || p.startsWith("/explain/") || p === "/" || p === "/ui" || p.startsWith("/ui/");
 };
 
 export async function createApp(o: AppOptions): Promise<FastifyInstance> {
@@ -46,6 +49,7 @@ export async function createApp(o: AppOptions): Promise<FastifyInstance> {
   registerToolRoutes(app, o.deps, tools);
   registerMcpRoute(app, o.deps, tools);
   registerExplainRoutes(app, o.deps);
+  registerUiRoutes(app, { token: o.token, actor: o.uiActor });
   if (o.reconcileJob) {
     const job = startReconcileJob(o.deps, o.reconcileJob, app.log);
     app.addHook("onClose", async () => job.stop());

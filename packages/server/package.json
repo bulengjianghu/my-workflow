@@ -4,15 +4,24 @@
   "private": true,
   "type": "module",
   "description": "gix3 服务：fastify HTTP + /mcp（streamable HTTP）+ 取证适配器",
-  "bin": { "gix3-server": "./src/bin.ts" },
-  "exports": { ".": { "types": "./src/index.ts", "default": "./src/index.ts" } },
+  "bin": {
+    "gix3-server": "./src/bin.ts"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
   "scripts": {
     "start": "node src/bin.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "ui-demo": "node scripts/ui-demo.ts"
   },
   "dependencies": {
     "@gix3/core": "workspace:*",
+    "@gix3/ui": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "fastify": "^5.12.8",
     "pg": "^8.23.1",

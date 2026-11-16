@@ -94,6 +94,14 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   const leads = (await q.query("select l.code, l.kind, l.text, l.source_type, l.source_ref, l.recorder, l.created_at from task_lead tl join lead l on l.id = tl.lead_id where tl.task_id = $1 order by l.no", [t.id])).rows;
   const mrs = (await q.query("select mr_iid, source_branch, head_sha, state from task_mr where task_id = $1 order by mr_iid", [t.id])).rows;
   const deps2 = await dependencies(q, t.id);
+  // W5：任务详情「审核意见」小节
+  const findings = (
+    await q.query(
+      `select f.text, f.by_kind, f.by, f.conclusion, f.conclusion_detail, f.fix_commit, l.code as lead, f.created_at, f.concluded_at
+         from review_finding f left join lead l on l.id = f.lead_id where f.task_id = $1 order by f.created_at, f.id`,
+      [t.id],
+    )
+  ).rows;
   // 合入前 / 验收两道关口按六状态判（W3 接线，W1 遗留 3）；发版里的任务验收按候选包指纹判
   const relFp = (await q.query("select r.candidate_fingerprint from release_task rt join release r on r.id = rt.release_id where rt.task_id = $1 order by r.created_at desc limit 1", [t.id])).rows[0]?.candidate_fingerprint ?? null;
   const gv = await taskGateVerdicts(q, deps, t.id);
@@ -164,5 +172,6 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     defect_steps: steps,
     rounds,
     attention: reminders,
+    review_findings: findings,
   };
 }

@@ -1,0 +1,13 @@
+{
+  "name": "@gix3/ui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "gix3 客户端界面：原型 3.1 的原生 JS 源码 + 接服务端的数据层，拼接成单页（服务端 /ui/ 托管）",
+  "exports": { ".": { "types": "./src/build.ts", "default": "./src/build.ts" } },
+  "scripts": {
+    "build": "node src/build.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  }
+}

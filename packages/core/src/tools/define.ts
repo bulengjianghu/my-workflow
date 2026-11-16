@@ -39,7 +39,7 @@ export const defineTool = <I extends z.ZodType, O>(def: ToolDef<I, O>): ToolDef<
 /** 一个服务模块：名字、归属工作包、工具清单。 */
 export interface GixModule {
   name: string;
-  owner: "W0" | "W1" | "W2" | "W3";
+  owner: "W0" | "W1" | "W2" | "W3" | "W5";
   tools: AnyToolDef[];
 }
 
