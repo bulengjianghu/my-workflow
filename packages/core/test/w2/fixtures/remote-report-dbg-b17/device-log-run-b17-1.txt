@@ -1,0 +1,2 @@
+2026-11-16 10:01:02 gix-build c3d4c36fdc298e93
+2026-11-16 10:01:30 [fhls] foreground resume ok

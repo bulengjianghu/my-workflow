@@ -1,0 +1,225 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { PortError, type GitLabPort, type GlBlameRange, type GlCommit, type GlFileMeta, type GlIssue, type GlJob, type GlMr, type GlNote, type GlPipeline, type GlTestReport } from "@gix3/core";
+
+/**
+ * GitLab 真实现（REST v4，fetch）。决策 M-5：gitlab.iptco.me 外网被 Cloudflare 403，
+ * 本文件按官方文档 + 离线快照写成，只用本地假 HTTP 服务测过，**未实测 live**（docs/待办.md）。
+ * - 只读 + 写 MR 备注 + 建 issue；不触发流水线。
+ * - 返回 HTML 且含 Cloudflare → PortError「环境异常」。404 → null。
+ * - Node 内置 fetch 不走 HTTP(S)_PROXY，直连即等价于 NO_PROXY=gitlab.iptco.me。
+ */
+
+const run = promisify(execFile);
+type J = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+export interface GitLabHttpOptions {
+  host: string;
+  token?: string;
+  /** 默认 https://<host>/api/v4（测试指向本地假服务） */
+  baseUrl?: string;
+  timeoutMs?: number;
+  /** 取令牌：默认 `glab config get token --host <host>` */
+  resolveToken?: () => Promise<string>;
+}
+
+export class GitLabHttp implements GitLabPort {
+  private readonly base: string;
+  private token: string | null;
+  private readonly timeoutMs: number;
+  private readonly resolveToken: () => Promise<string>;
+  private readonly o: GitLabHttpOptions;
+
+  constructor(o: GitLabHttpOptions) {
+    this.o = o;
+    this.base = (o.baseUrl ?? `https://${o.host}/api/v4`).replace(/\/+$/, "");
+    this.token = o.token ?? null;
+    this.timeoutMs = o.timeoutMs ?? 20_000;
+    this.resolveToken =
+      o.resolveToken ??
+      (async () => {
+        const env = { ...process.env, NO_PROXY: [process.env.NO_PROXY, o.host].filter(Boolean).join(","), no_proxy: [process.env.no_proxy, o.host].filter(Boolean).join(",") };
+        const { stdout } = await run("glab", ["config", "get", "token", "--host", o.host], { timeout: 10_000, env });
+        return stdout.trim();
+      });
+  }
+
+  private async auth(): Promise<string> {
+    if (!this.token) {
+      try {
+        this.token = await this.resolveToken();
+      } catch (e) {
+        throw new PortError("gitlab", `取不到 GitLab 令牌（glab config get token --host ${this.o.host}）：${(e as Error).message}`);
+      }
+      if (!this.token) throw new PortError("gitlab", `GitLab 令牌为空：在 config.yaml 写 gitlab.token，或先 glab auth login --hostname ${this.o.host}`);
+    }
+    return this.token;
+  }
+
+  private pid = (projectPath: string) => encodeURIComponent(projectPath);
+
+  /** 发请求；404 返回 null；其他非 2xx 抛 PortError */
+  private async req(method: string, path: string, opts: { query?: Record<string, string | number | undefined>; body?: unknown; raw?: boolean; head?: boolean } = {}): Promise<{ data: unknown; headers: Headers } | null> {
+    const url = new URL(`${this.base}${path}`);
+    for (const [k, v] of Object.entries(opts.query ?? {})) if (v !== undefined && v !== "") url.searchParams.set(k, String(v));
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        method,
+        headers: { "PRIVATE-TOKEN": await this.auth(), ...(opts.body !== undefined ? { "content-type": "application/json" } : {}) },
+        body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+    } catch (e) {
+      throw new PortError("gitlab", `连不上 ${url.host}（环境异常）：${(e as Error).message}`, { cause: e });
+    }
+    const ct = res.headers.get("content-type") ?? "";
+    if (res.status === 404) return null;
+    if (!opts.raw && !opts.head && ct.includes("text/html")) {
+      const text = await res.text();
+      if (/cloudflare|attention required/i.test(text)) throw new PortError("gitlab", `被 Cloudflare 拦截（${res.status}，环境异常）：切到内网 / 公司出口后再取`);
+      throw new PortError("gitlab", `GitLab 返回 HTML（${res.status}）而不是 JSON：${text.slice(0, 120)}`);
+    }
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      throw new PortError("gitlab", `${method} ${path} → ${res.status}：${text.slice(0, 300)}`);
+    }
+    if (opts.head) return { data: null, headers: res.headers };
+    if (opts.raw) return { data: new Uint8Array(await res.arrayBuffer()), headers: res.headers };
+    return { data: res.status === 204 ? null : await res.json(), headers: res.headers };
+  }
+
+  private async get<T>(path: string, query?: Record<string, string | number | undefined>): Promise<T | null> {
+    return ((await this.req("GET", path, { query }))?.data ?? null) as T | null;
+  }
+
+  /** 分页取全（x-next-page），最多 maxPages 页 */
+  private async getAll<T>(path: string, query: Record<string, string | number | undefined> = {}, maxPages = 20): Promise<T[]> {
+    const out: T[] = [];
+    let page: string | null = "1";
+    for (let i = 0; page && i < maxPages; i++) {
+      const r = await this.req("GET", path, { query: { ...query, per_page: 100, page } });
+      if (!r) break;
+      out.push(...((r.data as T[]) ?? []));
+      page = r.headers.get("x-next-page") || null;
+    }
+    return out;
+  }
+
+  /* ── 映射 ── */
+  private mr = (m: J): GlMr => ({
+    iid: m.iid,
+    title: m.title ?? "",
+    description: m.description ?? "",
+    state: m.state === "merged" ? "merged" : m.state === "closed" ? "closed" : "opened",
+    source_branch: m.source_branch,
+    target_branch: m.target_branch,
+    sha: m.sha,
+    merge_commit_sha: m.merge_commit_sha ?? null,
+    merged_at: m.merged_at ?? null,
+    web_url: m.web_url ?? "",
+  });
+  private issue = (i: J): GlIssue => ({
+    iid: i.iid,
+    title: i.title,
+    description: i.description ?? "",
+    state: i.state === "closed" ? "closed" : "opened",
+    labels: i.labels ?? [],
+    web_url: i.web_url ?? "",
+    milestone: i.milestone?.title ?? null,
+  });
+  private pipeline = (p: J): GlPipeline => ({ id: p.id, sha: p.sha, ref: p.ref ?? "", status: p.status, web_url: p.web_url ?? "", created_at: p.created_at ?? "", yaml_errors: p.yaml_errors ?? null });
+  private job = (j: J): GlJob => ({
+    id: j.id,
+    name: j.name,
+    stage: j.stage ?? "",
+    status: j.status,
+    pipeline_id: j.pipeline?.id ?? j.pipeline_id,
+    sha: j.commit?.id ?? j.pipeline?.sha ?? "",
+    web_url: j.web_url ?? "",
+    finished_at: j.finished_at ?? null,
+    failure_reason: j.failure_reason ?? null,
+  });
+  private commit = (c: J): GlCommit => ({ id: c.id, short_id: c.short_id ?? String(c.id).slice(0, 8), title: c.title ?? "", message: c.message ?? "", parent_ids: c.parent_ids ?? [], author_name: c.author_name ?? "", authored_date: c.authored_date ?? "" });
+
+  /* ── GitLabPort ── */
+  async createIssue(projectPath: string, input: { title: string; description: string; labels?: string[] }): Promise<GlIssue> {
+    const r = await this.req("POST", `/projects/${this.pid(projectPath)}/issues`, { body: { title: input.title, description: input.description, labels: (input.labels ?? []).join(",") } });
+    if (!r) throw new PortError("gitlab", `项目 ${projectPath} 不存在或无权限`);
+    return this.issue(r.data as J);
+  }
+  async getIssue(projectPath: string, iid: number) {
+    const i = await this.get<J>(`/projects/${this.pid(projectPath)}/issues/${iid}`);
+    return i ? this.issue(i) : null;
+  }
+  async getMr(projectPath: string, iid: number) {
+    const m = await this.get<J>(`/projects/${this.pid(projectPath)}/merge_requests/${iid}`);
+    return m ? this.mr(m) : null;
+  }
+  async addMrNote(projectPath: string, iid: number, body: string): Promise<GlNote> {
+    const r = await this.req("POST", `/projects/${this.pid(projectPath)}/merge_requests/${iid}/notes`, { body: { body } });
+    if (!r) throw new PortError("gitlab", `MR !${iid} 不存在`);
+    const n = r.data as J;
+    return { id: n.id, body: n.body };
+  }
+  async listMrNotes(projectPath: string, iid: number): Promise<GlNote[]> {
+    const ns = await this.getAll<J>(`/projects/${this.pid(projectPath)}/merge_requests/${iid}/notes`, { sort: "desc", order_by: "created_at" }, 5);
+    return ns.map((n) => ({ id: n.id, body: n.body }));
+  }
+  /** merged_after 依赖较新的 GitLab，版本未知：用 updated_after 拉，再本地按 merged_at 过滤（调研 §2.1） */
+  async listMergedMrs(projectPath: string, opts: { since: string; targetBranch?: string }) {
+    const ms = await this.getAll<J>(`/projects/${this.pid(projectPath)}/merge_requests`, { state: "merged", updated_after: opts.since, target_branch: opts.targetBranch, order_by: "updated_at", sort: "desc" });
+    return ms
+      .map(this.mr)
+      .filter((m) => m.merged_at && m.merged_at >= opts.since)
+      .sort((a, b) => (b.merged_at! < a.merged_at! ? -1 : 1));
+  }
+  async listPipelines(projectPath: string, opts: { sha?: string; ref?: string }) {
+    const ps = await this.getAll<J>(`/projects/${this.pid(projectPath)}/pipelines`, { sha: opts.sha, ref: opts.ref, order_by: "id", sort: "desc" }, 3);
+    return ps.map(this.pipeline);
+  }
+  async listPipelineJobs(projectPath: string, pipelineId: number) {
+    const js = await this.getAll<J>(`/projects/${this.pid(projectPath)}/pipelines/${pipelineId}/jobs`, {}, 5);
+    return js.map((j) => this.job({ ...j, pipeline: j.pipeline ?? { id: pipelineId } }));
+  }
+  async getJob(projectPath: string, jobId: number) {
+    const j = await this.get<J>(`/projects/${this.pid(projectPath)}/jobs/${jobId}`);
+    return j ? this.job(j) : null;
+  }
+  async getPipelineTestReport(projectPath: string, pipelineId: number) {
+    return this.get<GlTestReport>(`/projects/${this.pid(projectPath)}/pipelines/${pipelineId}/test_report`);
+  }
+  async getJobArtifactFile(projectPath: string, jobId: number, artifactPath: string) {
+    const p = artifactPath.split("/").map(encodeURIComponent).join("/");
+    const r = await this.req("GET", `/projects/${this.pid(projectPath)}/jobs/${jobId}/artifacts/${p}`, { raw: true });
+    return (r?.data as Uint8Array | undefined) ?? null;
+  }
+  /** HEAD repository/files：响应头 X-Gitlab-Content-Sha256 / X-Gitlab-Blob-Id，不下载内容 */
+  async getFileMeta(projectPath: string, filePath: string, ref: string): Promise<GlFileMeta | null> {
+    const r = await this.req("HEAD", `/projects/${this.pid(projectPath)}/repository/files/${encodeURIComponent(filePath)}`, { query: { ref }, head: true });
+    if (!r) return null;
+    const sha = r.headers.get("x-gitlab-content-sha256");
+    const blob = r.headers.get("x-gitlab-blob-id");
+    if (!sha) throw new PortError("gitlab", `repository/files 没返回 X-Gitlab-Content-Sha256（${filePath}@${ref}）`);
+    return { file_path: filePath, content_sha256: sha, blob_id: blob ?? "" };
+  }
+  async getCommit(projectPath: string, sha: string) {
+    const c = await this.get<J>(`/projects/${this.pid(projectPath)}/repository/commits/${encodeURIComponent(sha)}`);
+    return c ? this.commit(c) : null;
+  }
+  async blame(projectPath: string, file: string, ref: string, range?: { start: number; end: number }): Promise<GlBlameRange[]> {
+    const q: Record<string, string | number | undefined> = { ref, ...(range ? { "range[start]": range.start, "range[end]": range.end } : {}) };
+    const parts = (await this.get<J[]>(`/projects/${this.pid(projectPath)}/repository/files/${encodeURIComponent(file)}/blame`, q)) ?? [];
+    let line = range?.start ?? 1;
+    return parts.map((p) => {
+      const n = Array.isArray(p.lines) ? p.lines.length : 0;
+      const seg = { commit: this.commit(p.commit ?? {}), start: line, end: line + n - 1 };
+      line += n;
+      return seg;
+    });
+  }
+  async listMrsForCommit(projectPath: string, sha: string) {
+    const ms = (await this.get<J[]>(`/projects/${this.pid(projectPath)}/repository/commits/${encodeURIComponent(sha)}/merge_requests`)) ?? [];
+    return ms.map(this.mr);
+  }
+}

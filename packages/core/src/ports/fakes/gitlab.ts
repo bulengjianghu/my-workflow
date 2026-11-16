@@ -1,4 +1,4 @@
-import type { GitLabPort, GlBlameRange, GlCommit, GlIssue, GlJob, GlMr, GlNote, GlPipeline, GlTestReport } from "../gitlab.ts";
+import type { GitLabPort, GlBlameRange, GlCommit, GlFileMeta, GlIssue, GlJob, GlMr, GlNote, GlPipeline, GlTestReport } from "../gitlab.ts";
 
 interface ProjectState {
   issues: Map<number, GlIssue>;
@@ -13,6 +13,8 @@ interface ProjectState {
   blames: Map<string, GlBlameRange[]>;
   /** commit sha → mr iid[] */
   commitMrs: Map<string, number[]>;
+  /** `${ref}:${file}` → 文件元信息 */
+  files: Map<string, GlFileMeta>;
 }
 
 const empty = (): ProjectState => ({
@@ -26,6 +28,7 @@ const empty = (): ProjectState => ({
   commits: new Map(),
   blames: new Map(),
   commitMrs: new Map(),
+  files: new Map(),
 });
 
 /** 内存假 GitLab：测试用 seed* 灌数据，服务层按 GitLabPort 读写；calls 记录每次调用供断言。 */
@@ -83,6 +86,10 @@ export class FakeGitLab implements GitLabPort {
   seedBlame(path: string, file: string, ref: string, ranges: GlBlameRange[]): void {
     this.p(path).blames.set(`${ref}:${file}`, ranges);
   }
+  /** 灌某提交上某文件的内容哈希（content_sha256）；blob_id 缺省取哈希前 40 位 */
+  seedFile(path: string, ref: string, file: string, contentSha256: string, blobId?: string): void {
+    this.p(path).files.set(`${ref}:${file}`, { file_path: file, content_sha256: contentSha256, blob_id: blobId ?? contentSha256.slice(0, 40) });
+  }
   notesOf(path: string, iid: number): GlNote[] {
     return this.p(path).notes.get(iid) ?? [];
   }
@@ -109,6 +116,14 @@ export class FakeGitLab implements GitLabPort {
     const note = { id: ++this.seq, body };
     s.notes.set(iid, [...(s.notes.get(iid) ?? []), note]);
     return note;
+  }
+  async listMrNotes(path: string, iid: number) {
+    this.log("listMrNotes", path, iid);
+    return [...(this.p(path).notes.get(iid) ?? [])].reverse();
+  }
+  async getFileMeta(path: string, file: string, ref: string) {
+    this.log("getFileMeta", path, file, ref);
+    return this.p(path).files.get(`${ref}:${file}`) ?? null;
   }
   async listMergedMrs(path: string, opts: { since: string; targetBranch?: string }) {
     this.log("listMergedMrs", path, opts);
