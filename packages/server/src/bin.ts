@@ -1,0 +1,29 @@
+#!/usr/bin/env node
+import { createPool, defaultCoreConfig, migrate } from "@gix3/core";
+import { createPorts } from "./adapters/index.ts";
+import { createApp } from "./app.ts";
+import { loadConfig } from "./config.ts";
+
+/** 常驻服务入口：读配置 → 迁移 → 起 HTTP + /mcp。 */
+const config = loadConfig(process.env, { ensureToken: true });
+const r = await migrate(config.databaseUrl, config.schema);
+const db = createPool({ connectionString: config.databaseUrl, schema: config.schema === "public" ? undefined : config.schema });
+const app = await createApp({
+  deps: {
+    db,
+    ports: createPorts(config),
+    config: defaultCoreConfig({ dataDir: config.home, publicUrl: config.publicUrl, claimMinutes: config.claimMinutes, renewMinutes: config.renewMinutes }),
+    now: () => new Date(),
+  },
+  token: config.token,
+  logLevel: config.logLevel,
+});
+app.log.info({ applied: r.applied }, "迁移完成");
+const close = async () => {
+  await app.close();
+  await db.end();
+  process.exit(0);
+};
+process.on("SIGINT", close);
+process.on("SIGTERM", close);
+await app.listen({ host: config.host, port: config.port });

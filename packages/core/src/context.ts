@@ -1,0 +1,38 @@
+import type { Actor } from "./domain/actor.ts";
+import type { Db } from "./db/pool.ts";
+import type { Ports } from "./ports/index.ts";
+
+/** 服务层需要的配置（由 server 从 ~/.gix3/config.yaml 组装；测试直接给）。 */
+export interface CoreConfig {
+  /** 服务对外地址，如 http://127.0.0.1:7331（拼图解链接用） */
+  publicUrl: string;
+  /** 数据目录（evidence/、explain/ 等），测试给临时目录 */
+  dataDir: string;
+  /** 领取默认时长（分钟），G4 = 120 */
+  claimMinutes: number;
+  /** 续期间隔（分钟），G4 = 30 */
+  renewMinutes: number;
+}
+
+export const defaultCoreConfig = (o: Partial<CoreConfig> & Pick<CoreConfig, "dataDir">): CoreConfig => ({
+  publicUrl: "http://127.0.0.1:7331",
+  claimMinutes: 120,
+  renewMinutes: 30,
+  ...o,
+});
+
+/** 进程级依赖：一个服务实例一份。 */
+export interface ServiceDeps {
+  db: Db;
+  ports: Ports;
+  config: CoreConfig;
+  /** 当前时间（测试可注入固定时钟） */
+  now(): Date;
+}
+
+/** 一次工具调用的上下文。 */
+export interface ToolCtx {
+  deps: ServiceDeps;
+  actor: Actor;
+  requestId: string | null;
+}

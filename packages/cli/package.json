@@ -1,0 +1,15 @@
+{
+  "name": "@gix3/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "gix3 命令行：人确认卡、看待确认、装机诊断",
+  "bin": { "gix3": "./src/bin.ts" },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "yaml": "^2.9.1"
+  }
+}
