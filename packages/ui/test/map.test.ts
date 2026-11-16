@@ -14,7 +14,8 @@ const M: any = (() => {
 
 const NOW = Date.parse("2026-11-16T14:20:00Z");
 const ck = (o: Record<string, unknown>) => ({ code: "C1", name: "连续两段慢就降一档", category: "unit", category_label: "单测", when: "pre_merge", source: "rule", state: "pass", reason: "1 条单测全部通过", hint: "", evidence_ids: ["e1"], reused: false, test_fingerprint: "a".repeat(64), test_changed: null, criteria: { text: "两段都慢就降", tests: ["t › x"] }, ...o });
-function view(o: Record<string, unknown> = {}) {
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function view(o: Record<string, unknown> = {}): any {
   return {
     ref: "h5player#505", project: "h5player", code: "#505", issue_iid: 505, title: "弱网时自动降清晰度", kind: "requirement", status: "open", state: "in_review",
     page_url: "http://127.0.0.1:7331/ui/#/tasks/h5player-505",
