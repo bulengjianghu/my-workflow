@@ -9,7 +9,7 @@ import type { Command, CommandEnv } from "./types.ts";
 
 /**
  * gix3 doctor：装机诊断。逐项打印 ✓ / ! / ✕ 与「怎么办」；有 ✕ 时退出码 1。
- * 查：服务在不在、令牌、库版本（对仓库迁移）、MCP 是否注册且地址 / 令牌一致、技能版本与仓库一致、GitLab 可达性、mediactl。
+ * 查：服务在不在、令牌、项目、库版本（对仓库迁移）、MCP 是否注册且地址 / 令牌一致、技能版本与仓库一致（K5 起 4.0.0）、执行记录钩子、能力目录、GitLab 可达性、mediactl。
  * 外部探测都经 DoctorProbes，测试注入假的。
  */
 
@@ -54,6 +54,28 @@ function gitlabHost(p: DoctorProbes): string {
   return cfg.gitlab?.host ?? "gitlab.iptco.me";
 }
 
+/** 执行记录钩子：读 Claude Code 用户设置（CLAUDE_SETTINGS 或 ~/.claude/settings.json） */
+function hookItem(p: DoctorProbes): Item {
+  const name = "执行记录钩子";
+  if (p.env.GIX3_SKIP_HOOKS === "1") return { level: "warn", name, detail: "GIX3_SKIP_HOOKS=1，没查" };
+  const file = expandHome(p.env.CLAUDE_SETTINGS ?? "~/.claude/settings.json");
+  const fix = "deploy/gix3.sh hooks install（install 也会装）；装好后新开会话生效";
+  const raw = p.readText(file);
+  if (raw === null) return { level: "warn", name, detail: `没有 ${file}，token / 耗时不会自动记到任务`, fix };
+  let cfg: { hooks?: Record<string, Array<{ hooks?: Array<{ command?: string }> }>> };
+  try {
+    cfg = JSON.parse(raw);
+  } catch {
+    return { level: "warn", name, detail: `${file} 不是合法 JSON，没法查`, fix: "修好 JSON 后 deploy/gix3.sh hooks install" };
+  }
+  const cmds = (ev: string) => (Array.isArray(cfg.hooks?.[ev]) ? cfg.hooks![ev]! : []).flatMap((g) => (Array.isArray(g?.hooks) ? g.hooks : [])).map((x) => x?.command ?? "").filter((x) => x.includes("gix3-trail.mjs"));
+  const missing = ["Stop", "SessionEnd"].filter((ev) => !cmds(ev).length);
+  if (missing.length) return { level: "warn", name, detail: `${file} 的 ${missing.join(" / ")} 没有 GIX 钩子，token / 耗时不会自动记到任务`, fix };
+  const script = /"?([^"\s]*gix3-trail\.mjs)"?/.exec(cmds("Stop")[0]!)?.[1];
+  if (script && !p.exists(script)) return { level: "warn", name, detail: `钩子指向的 ${script} 不存在`, fix };
+  return { level: "ok", name, detail: `Stop / SessionEnd 已装（${script ?? "gix3-trail.mjs"}）` };
+}
+
 export async function diagnose(p: DoctorProbes, env: CommandEnv): Promise<Item[]> {
   const items: Item[] = [];
   const c = p.config();
@@ -80,9 +102,11 @@ export async function diagnose(p: DoctorProbes, env: CommandEnv): Promise<Item[]
   }
 
   // 2b 项目（W3-D11）
+  let projectKeys: string[] = [];
   if (c.token && h.status === 200) {
     const r = await env.client.call("project_list", {}).catch((e: Error) => ({ ok: false as const, code: "network", message: e.message, hint: "" }));
     const list = r.ok ? ((r.data as { projects?: Array<{ key: string; local_repo_path: string | null }> }).projects ?? []) : null;
+    if (list) projectKeys = list.map((x) => x.key);
     if (!list) items.push({ level: "warn", name: "项目", detail: `查不到项目：${r.ok ? "" : `${r.code} ${r.message}`}` });
     else if (!list.length) items.push({ level: "fail", name: "项目", detail: "还没有登记项目", fix: "gix3 project add <key> <gitlab_path> --repo <本机仓库路径>" });
     else {
@@ -134,6 +158,30 @@ export async function diagnose(p: DoctorProbes, env: CommandEnv): Promise<Item[]
   if (p.exists(path.join(dst, "gix-signal"))) items.push({ level: "warn", name: "旧技能", detail: "gix-signal 还在（已被 gix-lead 取代）", fix: "deploy/gix3.sh install 会备份后移除" });
   // K3：合入回到人手上（GitLab 里点合入），gix-merge 已删
   if (p.exists(path.join(dst, "gix-merge"))) items.push({ level: "warn", name: "旧技能", detail: "gix-merge 还在（已删：智能体不合入，人在 GitLab 点合入）", fix: "deploy/gix3.sh install 会备份后移除" });
+
+  // 5b 执行记录钩子（K2 装、K5 查）：Stop 与 SessionEnd 都要有一条命令含 gix3-trail.mjs，且脚本文件在
+  items.push(hookItem(p));
+
+  // 5c 能力目录（K2 登记、K5 查）：每个项目登记了哪些验证能力、指南读没读到
+  if (c.token && h.status === 200 && projectKeys.length) {
+    const lines: string[] = [];
+    const empty: string[] = [];
+    const broken: string[] = [];
+    for (const key of projectKeys) {
+      const r = await env.client.call("capabilities", { project: key }).catch((e: Error) => ({ ok: false as const, code: "network", message: e.message, hint: "" }));
+      if (!r.ok) {
+        broken.push(`${key}（${r.code} ${r.message}）`);
+        continue;
+      }
+      const caps = ((r.data as { capabilities?: Array<{ name: string; guide?: { error?: string | null } }> }).capabilities ?? []);
+      if (!caps.length) empty.push(key);
+      else lines.push(`${key} ${caps.map((x) => x.name).join(" / ")}`);
+      for (const x of caps) if (x.guide?.error) broken.push(`${key}/${x.name} 指南读不到（${x.guide.error}）`);
+    }
+    const level: Level = empty.length || broken.length ? "warn" : "ok";
+    const detail = [lines.length ? lines.join("；") : "", empty.length ? `${empty.join("、")} 没登记能力（任务包里没有 CI / Remote / 本机冒烟指南）` : "", broken.join("；")].filter(Boolean).join("；");
+    items.push({ level, name: "能力目录", detail, ...(level === "ok" ? {} : { fix: "deploy/gix3.sh project add <项目> <GitLab 路径> <本机仓库> --cap-dir <指南目录>，或 gix3 capability add <项目> <ci|remote|local_smoke|human> <名称> --summary … --guide <路径>；指南读不到：gix3 capability refresh <项目>" }) });
+  }
 
   // 6 GitLab
   const host = gitlabHost(p);
@@ -207,7 +255,7 @@ export const realProbes = (): DoctorProbes => ({
 
 export const makeDoctor = (probes: () => DoctorProbes): Command => ({
   name: "doctor",
-  summary: "装机诊断（服务、令牌、项目、库版本、MCP、技能、GitLab、mediactl）",
+  summary: "装机诊断（服务、令牌、项目、库版本、MCP、技能、执行记录钩子、能力目录、GitLab、mediactl）",
   async run(_args, env) {
     const items = await diagnose(probes(), env);
     for (const it of items) {
