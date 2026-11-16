@@ -7,7 +7,7 @@ import { evidenceFetch, verifyRegister } from "../../src/modules/evidence/index.
 import { checkStatus } from "../../src/modules/verdict/index.ts";
 import { gateBypassScan, gateCheckTool } from "../../src/modules/gate/index.ts";
 import { reviewFindingAdd, reviewFindingConclude } from "../../src/modules/review/index.ts";
-import { resetW2Hooks, setW2Hooks, type TestChangedInfo } from "../../src/modules/evidence/hooks.ts";
+import { resetW2Hooks } from "../../src/modules/evidence/hooks.ts";
 import { fetchAfterReport, parseEvidenceRef } from "../../src/modules/evidence/service.ts";
 import type { Actor } from "../../src/domain/actor.ts";
 import { GL_PATH, L3_BUILD_HASH, L3_FILE, REMOTE_DIR, REMOTE_REG, TEST_FILE, hex64, seedCi, seedTask, sha, junit, putRemoteRunsAs } from "./seed.ts";
@@ -60,29 +60,20 @@ describe("G5 测试指纹", () => {
     expect(ev.rows).toHaveLength(1);
   });
 
-  it("锁定后测试文件改了 → 合入门该项「冲突」，记 evidence.test_changed，回调 onTestChanged（只一次）", async () => {
-    const seen: TestChangedInfo[] = [];
-    setW2Hooks({ onTestChanged: async (_w, info) => void seen.push(info) });
+  it("锁定后测试文件改了 → 只记 evidence.test_changed（同一新指纹只一次），不判冲突、不挡门（K1，X11）", async () => {
     const s = await seedTask(env, { task: "B-102", mrIid: 402, checks: [{ code: "C1", category: "unit", criteria: { tests: [`${TEST_FILE} › 切后台 20 秒回来画面继续走`] }, needs_red_first: true }] });
     seedCi(env, { mrIid: 402, head: sha("4"), pipelineId: 1004, jobId: 2004, junit: junit("assertion"), testFileSha: hex64("b") });
     await call(evidenceFetch, { project: "h5player", task: "B-102", source: "ci" });
-    // 修复 + 偷改测试：CI 绿了，但测试文件哈希变了
+    // 修复 + 改了测试：CI 绿了，测试文件哈希变了
     seedCi(env, { mrIid: 402, head: sha("5"), pipelineId: 1005, jobId: 2005, junit: junit("pass"), testFileSha: hex64("c") });
     const f = await call(evidenceFetch, { project: "h5player", task: "B-102", source: "ci" });
     expect(f.data.test_changed).toHaveLength(1);
-    expect(f.data.fetched[0].verdict.state).toBe("conflict");
+    expect(f.data.fetched[0].verdict.state).toBe("pass");
     const g = await call(gateCheckTool, { project: "h5player", mr_iid: 402 });
-    expect(g.data.result).toBe("fail");
-    expect(g.data.missing).toContainEqual(expect.objectContaining({ kind: "check", ref: "C1", state: "conflict" }));
-    expect(g.next.waiting_on).toBe("human");
+    expect(g.data.result).toBe("pass");
     const ev = await env.db.query(`select payload from event where action = 'evidence.test_changed' and subject_id = $1`, [s.checks.C1]);
     expect(ev.rows).toHaveLength(1);
-    expect(seen).toHaveLength(1);
-    expect(seen[0]).toMatchObject({ checkCode: "C1", commit: sha("5") });
-    // W1 确认「测试有改动」卡后改写指纹 → 冲突解除
-    await env.db.query(`update "check" set test_fingerprint = $2 where id = $1`, [s.checks.C1, seen[0]!.newFingerprint]);
-    const g2 = await call(gateCheckTool, { project: "h5player", mr_iid: 402 });
-    expect(g2.data.result).toBe("pass");
+    expect(ev.rows[0].payload).toMatchObject({ check: "C1", commit: sha("5") });
   });
 
   it("要求改前红但没有红过 → 证据不完整", async () => {
@@ -180,21 +171,22 @@ describe("合入门其他拦截项", () => {
     expect(g2.data).toMatchObject({ result: "pass", version: sha("c").slice(0, 8) });
   });
 
-  it("规则缺项（默认最小实现）与依赖未合入挡门；missingByRule 可注入替换", async () => {
+  it("规则要求自动补成检查项、依赖未合入挡门", async () => {
     const s = await seedTask(env, { task: "B-112", mrIid: 412, impactPaths: ["src/fhls/foreground.ts"], checks: [] });
     await env.db.query(`insert into rule(project_id, paths, must_have, reason, source_kind, created_by) values ($1, $3, $2, '回前台改动要真机', 'human', 'human:qingkong')`, [
       s.projectId,
       JSON.stringify([{ category: "iphone" }]),
       ["src/fhls/{background,foreground}*"],
     ]);
-    const dep = await seedTask(env, { task: "R-5", checks: [], stage: "implement" });
+    const dep = await seedTask(env, { task: "R-5", checks: [] });
     await env.db.query(`insert into task_dependency(task_id, depends_on) values ($1, $2)`, [s.taskId, dep.taskId]);
     env.deps.ports.gitlab.seedMr(GL_PATH, { iid: 412, sha: sha("d") });
     const g = await call(gateCheckTool, { project: "h5player", mr_iid: 412 });
-    expect(g.data.missing.map((m: { kind: string; ref: string }) => `${m.kind}:${m.ref}`)).toEqual(["rule:iphone", "dependency:R-5"]);
-    setW2Hooks({ missingByRule: async () => [] });
-    // F1-6：依赖「已合入」只认 task_mr.state = 'merged'（只改阶段不算）
-    await env.db.query(`update task set stage = 'done' where id = $1`, [dep.taskId]);
+    expect(g.data.missing.map((m: { kind: string; ref: string }) => `${m.kind}:${m.ref}`)).toEqual(["check:C1", "dependency:R-5"]);
+    await env.db.query(`update rule set status = 'retired' where project_id = $1`, [s.projectId]);
+    await env.db.query(`update "check" set status = 'void' where task_id = $1`, [s.taskId]);
+    // F1-6：依赖「已合入」只认 task_mr.state = 'merged'（只改事实不算）
+    await env.db.query(`update task set status = 'done' where id = $1`, [dep.taskId]);
     expect((await call(gateCheckTool, { project: "h5player", mr_iid: 412 })).data.missing.map((m: { kind: string; ref: string }) => `${m.kind}:${m.ref}`)).toEqual(["dependency:R-5"]);
     await env.db.query(`insert into task_mr(project_id, mr_iid, task_id, state) values ($1, 499, $2, 'merged')`, [s.projectId, dep.taskId]);
     expect((await call(gateCheckTool, { project: "h5player", mr_iid: 412 })).data.result).toBe("pass");

@@ -14,19 +14,19 @@ let pid = "";
 const SINCE = "2000-01-01T00:00:00Z";
 const UNTIL = "2100-01-01T00:00:00Z";
 
-async function task(code: string, stage = "implement") {
-  const r = await env.db.query(`insert into task(project_id, no, code, kind, title, stage, created_by) values ($1,$2,$3,'requirement','t',$4,'human:q') returning id`, [pid, Number(code.split("-")[1]), code, stage]);
+async function task(code: string) {
+  const r = await env.db.query(`insert into task(project_id, no, code, kind, title, created_by) values ($1,$2,$3,'requirement','t','human:q') returning id`, [pid, Number(code.split("-")[1]), code]);
   return r.rows[0].id as string;
 }
 async function ev(action: string, payload: Record<string, unknown>, subjectId: string | null = null) {
   await env.db.query(`insert into event(actor, action, project_id, subject_type, subject_id, payload) values ('system:t',$1,$2,'x',$3,$4)`, [action, pid, subjectId, payload]);
 }
 let cardNo = 100;
-async function card(type: string, status: string, waitMs: number) {
+async function card(type: string, status: string, waitMs: number, taskId: string | null = null, payload: Record<string, unknown> = {}) {
   const no = ++cardNo;
   const r = await env.db.query(
-    `insert into card(project_id, no, code, type, subject_type, title, status, decided_by, decided_at, via, created_by) values ($1,$2,$3,$4,'plan_version','x',$5,'human:q',now(),'cli','agent:a') returning id`,
-    [pid, no, `K-${no}`, type, status],
+    `insert into card(project_id, task_id, no, code, type, subject_type, title, status, decided_by, decided_at, via, payload, created_by) values ($1,$6,$2,$3,$4,$4,'x',$5,'human:q',now(),'cli',$7,'agent:a') returning id`,
+    [pid, no, `K-${no}`, type, status, taskId, payload],
   );
   await ev("card.decide", { wait_ms: waitMs }, r.rows[0].id);
 }
@@ -60,9 +60,7 @@ describe("round_report 的审核意见落表、check_status 文案", () => {
     const id = await task("R-201");
     await env.db.query(`insert into "check"(task_id, code, name, category, criteria) values ($1,'C1','单测','unit',$2)`, [id, JSON.stringify({ text: "x", tests: [TEST_REF] })]);
     await env.db.query(`insert into "check"(task_id, code, name, category, required_level) values ($1,'C2','真机','iphone','sealed')`, [id]);
-    await env.db.query(`insert into round(task_id, n, kind, actor, expires_at) values ($1,1,'implement','agent:s1', now() + interval '2 hours')`, [id]);
-    // F1-1：合入门要求已锁定的验证设计
-    await env.db.query(`insert into verify_design(task_id, version, status, locked_at, locked_by, created_by) values ($1, 1, 'locked', now(), 'human:q', 'agent:s1')`, [id]);
+    await env.db.query(`insert into round(task_id, n, actor, expires_at) values ($1,1,'agent:s1', now() + interval '2 hours')`, [id]);
     seedCi(env, { mrIid: 401, head: sha("4"), pipelineId: 7001, jobId: 8001, junit: junit("pass"), testFileSha: hex64("5") });
     expect(await raw(env, "round_report", { project: "h5player", task: "R-201", sessionId: "s1", done: "x", review_findings: [{ text: "a", by_kind: "model", by: "m", conclusion: "fixed" }] }, { kind: "agent", id: "s1" })).toMatchObject({ ok: false, code: "bad_input" });
     expect(await raw(env, "round_report", { project: "h5player", task: "R-201", sessionId: "s1", done: "x", evidence: [{ source: "ci", mr_iid: 401, run_id: "x" }] }, { kind: "agent", id: "s1" })).toMatchObject({ ok: false, code: "bad_input" });
@@ -85,7 +83,7 @@ describe("round_report 的审核意见落表、check_status 文案", () => {
     const g = await call(env, "gate_check", { project: "h5player", mr_iid: 401 });
     expect(g.data.missing.map((m: { kind: string }) => m.kind).sort()).toEqual(["check", "review_finding"]);
     // 下一轮汇报带上结论 → 补结论，不重复记
-    await env.db.query(`insert into round(task_id, n, kind, actor, expires_at) values ($1,2,'rework','agent:s2', now() + interval '2 hours')`, [id]);
+    await env.db.query(`insert into round(task_id, n, actor, expires_at) values ($1,2,'agent:s2', now() + interval '2 hours')`, [id]);
     await call(env, "round_report", { project: "h5player", task: "R-201", sessionId: "s2", done: "改了", review_findings: [{ text: "计时器没清", by_kind: "model", by: "gpt", conclusion: "fixed", fix_commit: sha("4") }] }, { kind: "agent", id: "s2" });
     const rows = await env.db.query("select text, conclusion, fix_commit from review_finding where task_id = $1 order by created_at", [id]);
     expect(rows.rows).toHaveLength(2);
@@ -133,23 +131,20 @@ describe("版本级检查走 Remote（绑候选包指纹）、豁免驳回、版
   });
 });
 
-describe("统计六个数", () => {
-  it("只从事件、轮次、卡、证据、判定、门判算", async () => {
+describe("统计", () => {
+  it("只从事件、执行段、卡、证据、判定、门判算", async () => {
     const env2 = env;
     const a = await task("R-301");
     const b = await task("R-302");
     const ts = (h: number) => new Date(Date.now() - h * 3600000).toISOString();
-    // ① 首轮：R-301 第 1 个实现轮后直接过门；R-302 第 1 轮后门不过、返工后才过
-    await env2.db.query(`insert into round(task_id, n, kind, actor, claimed_at, expires_at, ended_at, end_kind) values ($1,1,'implement','agent:x',$2,$2,$3,'report')`, [a, ts(10), ts(9)]);
+    // ① 首轮过门：R-301 第一次门判就过；R-302 第一次不过、后来才过
     await env2.db.query(`insert into gate_decision(project_id, task_id, mr_iid, head_sha, result, created_by, created_at) values ($1,$2,501,'h501','pass','agent:x',$3)`, [pid, a, ts(8)]);
-    await env2.db.query(`insert into round(task_id, n, kind, actor, claimed_at, expires_at, ended_at, end_kind) values ($1,1,'implement','agent:x',$2,$2,$3,'report')`, [b, ts(10), ts(9)]);
     await env2.db.query(`insert into gate_decision(project_id, task_id, mr_iid, head_sha, result, missing, created_by, created_at) values ($1,$2,502,'h502a','fail',$3,'agent:x',$4)`, [pid, b, JSON.stringify([{ kind: "check", state: "fail" }]), ts(8)]);
-    await env2.db.query(`insert into round(task_id, n, kind, actor, claimed_at, expires_at, ended_at, end_kind) values ($1,2,'rework','agent:x',$2,$2,$3,'report')`, [b, ts(7), ts(6)]);
     await env2.db.query(`insert into gate_decision(project_id, task_id, mr_iid, head_sha, result, created_by, created_at) values ($1,$2,502,'h502b','pass','agent:x',$3)`, [pid, b, ts(5)]);
-    // ② 人关：立项 1 张确认（等 2 小时）；方案与验证 1 张要改 + 1 张确认
+    // ② 立项 1 张确认（等 2 小时）；发问 2 个回答（R-301 方案期问过人）
     await card("intake", "confirmed", 2 * 3600000);
-    await card("plan_verify", "revise", 3600000);
-    await card("plan_verify", "confirmed", 3 * 3600000);
+    await card("ask", "confirmed", 3600000, a, { mode: "blocking", before_mr: true });
+    await card("ask", "confirmed", 3 * 3600000, b, { mode: "proceeding", before_mr: false });
     // ④⑥ 合入：!501 带最终版本证据；!502 合入的是 h502c（门判后又推了）；!503 绕过
     await ev("mr.merged", { mr_iid: 501, head_sha: "h501" });
     await ev("mr.merged", { mr_iid: 502, head_sha: "h502c" });
@@ -157,10 +152,12 @@ describe("统计六个数", () => {
 
     const s = await call(env, "stats", { project: "h5player", since: SINCE, until: UNTIL });
     const d = s.data;
-    // R-201（上面那条）第 1 轮后门判不过、开了返工轮 → 也不算首轮通过
-    expect(d.first_round_pass).toMatchObject({ rate: 33.3, passed: 1, total: 3, failed_tasks: ["R-201", "R-302"] });
+    // R-201（上面那条）第一次门判不过 → 也不算首轮过门
+    expect(d.first_round_pass).toMatchObject({ rate: 33.3, passed: 1, total: 3 });
+    expect([...d.first_round_pass.failed_tasks].sort()).toEqual(["R-201", "R-302"]);
     expect(d.gates.intake).toMatchObject({ decided: 1, vetoed: 0, avg_wait_hours: 2 });
-    expect(d.gates.plan_verify).toMatchObject({ decided: 2, vetoed: 1, veto_rate: 50, caught_real: 1, avg_wait_hours: 2 });
+    expect(d.gates.asks).toMatchObject({ answered: 2, avg_wait_hours: 2 });
+    expect(d.gates.asked_in_plan).toMatchObject({ tasks: 3, asked: 1 });
     expect(d.gates.pre_merge.decided).toBeGreaterThanOrEqual(4);
     expect(d.gates.pre_merge.caught_real).toBeGreaterThanOrEqual(2); // R-302 的 fail + R-201 的审核意见
     expect(d.verify_cost).toMatchObject({ device_runs: 5, tasks: 1, reruns: 0 });
