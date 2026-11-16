@@ -1,6 +1,6 @@
 # gix3 规则
 
-`gix3/` 是 GIX 新版（方案页第 15 版 / 原型 3.1 版）的独立开发目录。仓库根目录及同级目录（gix-next、gix-server、gix-web、gix-agent、gix-qa、.harness 等）的 CLAUDE.md、AGENTS.md、hooks、skills、harness 流程**一律不适用于这里**，不要跑 `.harness/` 下任何脚本。
+`gix3/` 是 GIX 新版（11-16 起按方案页第 16 版 / 原型第 4 版改造，见 `docs/会后改造计划.md`）的独立开发目录。仓库根目录及同级目录（gix-next、gix-server、gix-web、gix-agent、gix-qa、.harness 等）的 CLAUDE.md、AGENTS.md、hooks、skills、harness 流程**一律不适用于这里**，不要跑 `.harness/` 下任何脚本。
 
 - 一律简体中文交流和写文档；代码标识符、命令、路径保留原样。
 - 真源：`docs/实施计划.md`（含方案页 / 原型链接与 G 编号裁决）；执行中自行决定的取舍记 `docs/决策.md`。
