@@ -9,11 +9,18 @@ const fake = (env: Envelope): ToolClient & { calls: unknown[] } => {
 
 describe("gix3 decide / cards", () => {
   it("decide 解析答案、动作、理由，via=cli", async () => {
-    const client = fake({ ok: true, data: { card: "K-12", status: "revise", task: "R-41", stage: "plan" }, next: { text: "领取", waiting_on: "agent", command: "领取 GIX 任务 R-41" } });
+    const client = fake({ ok: true, data: { card: "K-12", status: "revise", task: "h5player#41" }, next: { text: "继续做", waiting_on: "agent", command: "继续做 h5player#41" } });
     const lines: string[] = [];
-    expect(await run(["decide", "K-12", "--answer", "q1=a", "-a", "tier=large", "--revise", "--reason", "范围收窄", "--project", "h5player"], { client, out: (l) => lines.push(l) })).toBe(0);
-    expect(client.calls).toEqual([["card_decide", { card: "K-12", decision: "revise", answers: { q1: "a", tier: "large" }, reason: "范围收窄", via: "cli", project: "h5player" }]]);
-    expect(lines.join("\n")).toContain("复制指令：领取 GIX 任务 R-41");
+    expect(await run(["decide", "K-12", "--answer", "q1=a", "-a", "q2=b", "--revise", "--reason", "范围收窄", "--project", "h5player"], { client, out: (l) => lines.push(l) })).toBe(0);
+    expect(client.calls).toEqual([["card_decide", { card: "K-12", decision: "revise", answers: { q1: "a", q2: "b" }, reason: "范围收窄", via: "cli", project: "h5player" }]]);
+    expect(lines.join("\n")).toContain("复制指令：继续做 h5player#41");
+  });
+
+  it("decide 回答发问：--text 记人写的话", async () => {
+    const client = fake({ ok: true, data: { card: "K-3", status: "confirmed", task: "h5player#520" } });
+    const lines: string[] = [];
+    expect(await run(["decide", "K-3", "--answer", "q=b", "--text", "先加日志看看", "--confirm"], { client, out: (l) => lines.push(l) })).toBe(0);
+    expect(client.calls).toEqual([["card_decide", { card: "K-3", decision: "confirm", answers: { q: "b" }, text: "先加日志看看", via: "cli" }]]);
   });
 
   it("decide 缺动作或多个动作给用法", async () => {
