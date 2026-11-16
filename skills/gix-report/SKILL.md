@@ -1,7 +1,7 @@
 ---
 name: gix-report
 description: 向 GIX 做阶段汇报并结束本轮（每一轮结束必须做）：做了什么、新增决策、还剩什么、合入请求、证据位置（CI 流水线 / Remote 作业号 / 冒烟报告路径）、审核意见及结论、执行记录。建好或更新合入请求后、方案轮卡已摆给人后、一轮告一段落、要中断或交给别人、会话要结束时使用。
-version: 3.0.1
+version: 3.0.2
 ---
 
 # gix-report：每轮结束必须汇报
@@ -35,6 +35,7 @@ GIX 自己按位置去取原始记录判定；你写「通过 / 5/5」不算数�
 | Remote（真机 / 回归场景） | `{ "source": "remote", "check": "C3", "registration": "V-1a2b3c4d", "debug_id": "dbg-…", "run_ids": ["run-…", "run-…"] }`；拿不到 debugId、但已导出时用 `"export_dir": "<导出目录>"` 代替 `debug_id` |
 | 本机冒烟 | `{ "source": "local_smoke", "check": "C4", "path": "<l3-report/v1 报告绝对路径>" }` |
 | 字符串写法 | `"ci:mr/307"`、`"ci:pipeline/44362"`、`"ci:job/90002"`、`"remote:V-1a2b3c4d:dbg-…:run-1,run-2"`（debugId 不知道写 `-`）、`"smoke:C4:/abs/l3-report.json"` |
+| 版本级检查轮（`task` 填版本号） | 真机：`{ "source": "remote", "registration": "V-…", "debug_id": "dbg-…", "run_ids": [...] }` 或 `"remote:V-…:dbg-…:run-1,run-2"`（登记号来自 `verify_register { release, check: "V1", … }`，不再认 `remote:V1:…`）；冒烟：`"smoke:V4:<路径>"` |
 | 人工看 | 不在这里写。人勾选走 CLI / 客户端；人在对话里明确说了结论，用 `evidence_fetch { source: "manual", check, outcome, quote: "人的原话", commit }` 代登记 |
 
 方案轮没有证据，`evidence` 省掉。
@@ -55,7 +56,8 @@ GIX 自己按位置去取原始记录判定；你写「通过 / 5/5」不算数�
 - 把 `data.stage` 和 `next` 告诉人。
 - 汇报带了证据位置时，GIX 汇报后马上按位置去取，结果在 `data.auto_fetch`（`fetched` 取到的、`unrecognized` 写法不对认不出的、`errors` 取失败的；取失败不影响这次汇报）。再 `check_status { project, task, mr_iid }` 看各检查项六状态（通过 / 未通过 / 缺证据 / 证据不完整 / 环境异常 / 冲突）。缺什么就补什么，补完再汇报一次（要先重新领取）。
 - 审核意见的落表结果在 `data.review_findings`。
-- 要合入 → `gix-merge`。
+- 带 `mr_iid` 的汇报才把 MR 登记到任务，合入门只认登记过的 MR。
+- 要合入 → `gix-merge`。MR 已合入的任务，汇报 / 取证后 GIX 会顺手看合入后验收能否推进到完成。
 
 ## 失败码
 

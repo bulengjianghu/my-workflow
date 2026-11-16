@@ -58,7 +58,9 @@ export async function claimRound(w: WriteScope, deps: ServiceDeps, taskId: strin
     const c = cards[0]!;
     throw new GixError("awaiting_card", `${task.code} 在等人确认 ${c.code}（${CARD_TYPE_LABEL[c.type]}），现在不能领`, `等人确认 ${c.code} 后再领取；人可用 gix3 card ${c.code} 查看、gix3 decide ${c.code} 拍板`, { card: c.code });
   }
-  if (!CLAIMABLE.includes(task.stage)) throw new GixError("not_claimable", `${task.code} 在「${task.stage}」，不是智能体干活的阶段`, "合入、验收等证据；已完成 / 不做 / 先放着的任务不能领");
+  // F1-8：合入阶段但合入请求没真合入（旧数据：门判通过曾推进到 merge；或合入失败）→ 可领返工
+  const mergeRework = task.stage === "merge" && !(await w.tx.query("select 1 from task_mr where task_id = $1 and state = 'merged' limit 1", [task.id])).rows.length;
+  if (!CLAIMABLE.includes(task.stage) && !mergeRework) throw new GixError("not_claimable", `${task.code} 在「${task.stage}」，不是智能体干活的阶段`, "合入、验收等证据；已完成 / 不做 / 先放着的任务不能领");
   if (task.stage === "intake") {
     const last = await w.tx.query("select status from card where task_id = $1 and type = 'intake' order by no desc limit 1", [task.id]);
     if (last.rows[0]?.status !== "revise") throw new GixError("not_claimable", `${task.code} 在立项格，没有要改的立项草稿`, "立项草稿用 intake_draft 写，不用领取");
@@ -82,9 +84,9 @@ export async function claimRound(w: WriteScope, deps: ServiceDeps, taskId: strin
   const kind: RoundKind =
     task.stage === "intake" ? "intake"
     : task.stage === "plan" || task.stage === "verify_design" ? "plan"
-    : task.stage === "review_verify" || implemented ? "rework"
+    : task.stage === "review_verify" || mergeRework || implemented ? "rework"
     : task.kind === "defect" ? "fix" : "implement";
-  if (task.stage === "review_verify") await setStage(w, task, "implement", "领取返工轮");
+  if (task.stage === "review_verify" || mergeRework) await setStage(w, task, "implement", mergeRework ? "领取返工轮（合入请求还没合入）" : "领取返工轮");
   const expires = new Date(now.getTime() + deps.config.claimMinutes * 60000);
   const r = await w.tx.query(
     "insert into round(task_id, n, kind, actor, session_id, claimed_at, expires_at) values ($1,$2,$3,$4,$5,$6,$7) returning *",

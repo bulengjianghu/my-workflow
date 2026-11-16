@@ -72,7 +72,7 @@ export async function claimRelease(ctx: ToolCtx, i: Base): Promise<ToolOk<unknow
         blockers: st.blockers,
         todo: [
           ...todo.map((v) => `${v.code} ${v.name}：${v.command}`),
-          "真机回归场景：驱动 Remote 在候选包上跑，跑完把 runId 交给 GIX（release_check_fetch source=remote 或 round_report 证据位置 remote:<V编号>:<debugId>:<runId,…>）",
+          "真机回归场景：先 verify_register(release: 版本号, check: V编号, package_fingerprint: 候选包, commit)，再驱动 Remote 在候选包上跑，跑完把登记号 + runId 交给 GIX（release_check_fetch source=remote registration=… 或 round_report 证据位置 remote:<登记号>:<debugId>:<runId,…>）",
           "发版冒烟：跑 L3 冒烟，把报告路径交给 GIX（release_check_fetch source=local_smoke 或 smoke:<V编号>:<路径>）",
           "结束必须 round_report（task 填版本号），不要转述结果",
         ],
@@ -111,24 +111,28 @@ export async function releaseReleaseRound(ctx: ToolCtx, i: Base & { reason: stri
   return { data: { task: rel.version, n: cur.n, end_kind: "release" }, next: { text: `已释放；接着做：领取 GIX 任务 ${rel.version}`, waiting_on: "agent", command: `领取 GIX 任务 ${rel.version}` } };
 }
 
-/** 版本级检查的证据位置：smoke:<V>:<路径>、remote:<V>:<debugId 或 ->:<runId,…>，或对象 { source, check, run_ids, debug_id, export_dir, path } */
-export function parseReleaseRef(ref: unknown): { check: string; source: "remote" | "local_smoke"; run_ids?: string[]; debug_id?: string; export_dir?: string; path?: string } | null {
+/**
+ * 版本级检查的证据位置：smoke:<V>:<路径>、remote:<登记号 V-…>:<debugId 或 ->:<runId,…>，
+ * 或对象 { source, check, registration, run_ids, debug_id, export_dir, path }。真机必须带登记号（F1-9）。
+ */
+export function parseReleaseRef(ref: unknown): { check?: string; source: "remote" | "local_smoke"; registration?: string; run_ids?: string[]; debug_id?: string; export_dir?: string; path?: string } | null {
   if (typeof ref === "string") {
     let m = /^smoke:(V\d+):(.+)$/i.exec(ref.trim());
     if (m) return { check: m[1]!.toUpperCase(), source: "local_smoke", path: m[2]!.trim() };
-    m = /^remote:(V\d+):([^:\s]+):(\S+)$/i.exec(ref.trim());
-    if (m) return { check: m[1]!.toUpperCase(), source: "remote", debug_id: m[2] === "-" ? undefined : m[2], run_ids: m[3]!.split(",").filter(Boolean) };
+    m = /^remote:(V-[0-9a-f-]{8,36}):([^:\s]+):(\S+)$/i.exec(ref.trim());
+    if (m) return { source: "remote", registration: m[1]!, debug_id: m[2] === "-" ? undefined : m[2], run_ids: m[3]!.split(",").filter(Boolean) };
     return null;
   }
   if (!ref || typeof ref !== "object") return null;
   const o = ref as Record<string, unknown>;
-  if (typeof o.check !== "string") return null;
   if (o.source === "local_smoke") {
-    return typeof o.path === "string" ? { check: o.check, source: "local_smoke", path: o.path } : null;
+    return typeof o.check === "string" && typeof o.path === "string" ? { check: o.check, source: "local_smoke", path: o.path } : null;
   }
   if (o.source === "remote") {
     const runs = Array.isArray(o.run_ids) ? o.run_ids.map(String) : [];
-    return runs.length ? { check: o.check, source: "remote", run_ids: runs, debug_id: typeof o.debug_id === "string" ? o.debug_id : undefined, export_dir: typeof o.export_dir === "string" ? o.export_dir : undefined } : null;
+    return runs.length && typeof o.registration === "string"
+      ? { check: typeof o.check === "string" ? o.check : undefined, source: "remote", registration: o.registration, run_ids: runs, debug_id: typeof o.debug_id === "string" ? o.debug_id : undefined, export_dir: typeof o.export_dir === "string" ? o.export_dir : undefined }
+      : null;
   }
   return null;
 }
@@ -147,7 +151,7 @@ export async function reportRelease(ctx: ToolCtx, i: Base & { done: string; evid
   for (const raw of i.evidence ?? []) {
     const ref = parseReleaseRef(raw);
     if (!ref) {
-      errors.push({ ref: raw, code: "unrecognized", message: "认不出的证据位置" });
+      errors.push({ ref: raw, code: "unrecognized", message: "认不出的证据位置：冒烟写 smoke:<V编号>:<路径>；真机先 verify_register(release, check) 再写 remote:<登记号>:<debugId 或 ->:<runId,…>" });
       continue;
     }
     try {

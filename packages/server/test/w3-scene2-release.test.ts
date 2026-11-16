@@ -45,8 +45,9 @@ async function merge(code: string, mr: number, head: string, o: { gatePass: bool
   await db.query("update task set stage = 'merge' where id = $1", [id]);
   if (o.gatePass) await db.query(`insert into gate_decision(project_id, task_id, mr_iid, head_sha, result, created_by) values ($1,$2,$3,$4,'pass','agent:x')`, [projectId, id, mr, head]);
   for (const c of o.ciPass ?? []) {
-    const ck = await db.query(`select id from "check" where task_id = $1 and code = $2`, [id, c]);
-    await db.query(`insert into evidence(check_id, source, level, commit_sha, outcome, created_by) values ($1,'ci','independent',$2,'pass','agent:x')`, [ck.rows[0].id, head]);
+    const ck = await db.query(`select * from "check" where task_id = $1 and code = $2`, [id, c]);
+    // F1-4：证据要带取证时的判据哈希才算数
+    await db.query(`insert into evidence(check_id, source, level, commit_sha, criteria_hash, outcome, created_by) values ($1,'ci','independent',$2,$3,'pass','agent:x')`, [ck.rows[0].id, head, w2.criteriaHashOfRow(ck.rows[0])]);
   }
 }
 

@@ -146,8 +146,13 @@ export interface ScenarioInput {
   smoke_case?: unknown;
 }
 
-export async function upsertScenario(w: WriteScope, projectId: string, s: ScenarioInput): Promise<RegressionScenario> {
+const scenarioSnap = (r: RegressionScenario) => ({ name: r.name, source_task_id: r.source_task_id, remote_scenario: r.remote_scenario, smoke_case: r.smoke_case, status: r.status });
+
+/** 建 / 改回归场景（人直接改、审批卡确认后、归因自动补都经这里），history 追加一条（F1-10）。 */
+export async function upsertScenario(w: WriteScope, projectId: string, s: ScenarioInput, opts: { reason?: string | null; cardId?: string | null } = {}): Promise<RegressionScenario> {
   const code = normScenario(s.code);
+  const cur = await w.tx.query("select * from regression_scenario where project_id = $1 and code = $2 for update", [projectId, code]);
+  const before = cur.rows[0] ? scenarioSnap(RegressionScenario.parse(cur.rows[0])) : null;
   const r = await w.tx.query(
     `insert into regression_scenario(project_id, code, name, source_task_id, remote_scenario, smoke_case)
      values ($1,$2,$3,$4,$5,$6)
@@ -158,9 +163,54 @@ export async function upsertScenario(w: WriteScope, projectId: string, s: Scenar
      returning *`,
     [projectId, code, s.name, s.source_task_id ?? null, s.remote_scenario === undefined ? null : JSON.stringify(s.remote_scenario), s.smoke_case === undefined ? null : JSON.stringify(s.smoke_case)],
   );
-  const sc = RegressionScenario.parse(r.rows[0]);
-  w.emit({ action: "scenario.upsert", projectId, subjectType: "regression_scenario", subjectId: sc.id, payload: { code, name: s.name } });
+  const after = scenarioSnap(RegressionScenario.parse(r.rows[0]));
+  const entry = { at: new Date().toISOString(), by: actorText(w.actor), op: before ? "update" : "create", before, after, reason: opts.reason ?? null, card_id: opts.cardId ?? null };
+  const h = await w.tx.query("update regression_scenario set history = history || $2::jsonb where id = $1 returning *", [r.rows[0].id, JSON.stringify([entry])]);
+  const sc = RegressionScenario.parse(h.rows[0]);
+  w.emit({ action: "scenario.upsert", projectId, subjectType: "regression_scenario", subjectId: sc.id, payload: { code, name: s.name, op: entry.op, reason: entry.reason, card_id: entry.card_id } });
   return sc;
+}
+
+/** 停用回归场景（人直接、或审批卡确认后），history 追加一条 */
+export async function retireScenario(w: WriteScope, projectId: string, code0: string, reason: string, opts: { cardId?: string | null } = {}): Promise<RegressionScenario> {
+  const code = normScenario(code0);
+  const cur = await w.tx.query("select * from regression_scenario where project_id = $1 and code = $2 for update", [projectId, code]);
+  if (!cur.rows[0]) throw notFound(`回归场景 ${code0}`, "用 rule_list 看回归场景");
+  const before = scenarioSnap(RegressionScenario.parse(cur.rows[0]));
+  const entry = { at: new Date().toISOString(), by: actorText(w.actor), op: "retire", before, after: { ...before, status: "retired" }, reason, card_id: opts.cardId ?? null };
+  const r = await w.tx.query("update regression_scenario set status = 'retired', history = history || $2::jsonb where id = $1 returning *", [cur.rows[0].id, JSON.stringify([entry])]);
+  const sc = RegressionScenario.parse(r.rows[0]);
+  w.emit({ action: "scenario.retire", projectId, subjectType: "regression_scenario", subjectId: sc.id, payload: { code, reason, card_id: entry.card_id } });
+  return sc;
+}
+
+/** 回归场景改动（智能体提时出审批卡；卡的 payload.scenario_change） */
+export type ScenarioChange = ({ op: "upsert" } & ScenarioInput) | { op: "retire"; code: string };
+
+export async function applyScenarioChange(w: WriteScope, projectId: string, ch: ScenarioChange, reason: string | null, opts: { cardId?: string | null } = {}): Promise<RegressionScenario> {
+  if (ch.op === "retire") return retireScenario(w, projectId, ch.code, reason ?? "审批卡确认", opts);
+  const { op: _op, ...s } = ch;
+  return upsertScenario(w, projectId, s, { reason, cardId: opts.cardId });
+}
+
+/** 智能体提回归场景改动 → 审批卡（subject rule_change，payload.scenario_change）；人确认后 card 模块调 applyScenarioChange（F1-10） */
+export async function proposeScenarioChange(w: WriteScope, projectId: string, ch: ScenarioChange, reason: string | null, opts: { taskId?: string | null } = {}): Promise<CardRow> {
+  const code = normScenario(ch.code);
+  const cur = await w.tx.query("select * from regression_scenario where project_id = $1 and code = $2", [projectId, code]);
+  const before = cur.rows[0] ? scenarioSnap(RegressionScenario.parse(cur.rows[0])) : null;
+  if (ch.op === "retire" && !before) throw notFound(`回归场景 ${ch.code}`, "用 rule_list 看回归场景");
+  const label = ch.op === "retire" ? "停用回归场景" : before ? "改回归场景" : "新建回归场景";
+  return createCard(w, {
+    projectId,
+    taskId: opts.taskId ?? null,
+    type: "approval",
+    subjectType: "rule_change",
+    subjectId: null,
+    reason: "other",
+    reasonText: reason,
+    title: `审批 · ${label} ↺${code}${ch.op === "upsert" ? ` ${ch.name}` : ""}`,
+    payload: { scenario_change: { ...ch, code }, before, reason, proposed_by: actorText(w.actor) },
+  });
 }
 
 export async function scenarioByCode(q: Queryable, projectId: string, code: string): Promise<RegressionScenario | null> {

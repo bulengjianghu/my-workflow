@@ -1,3 +1,4 @@
+import { PortError } from "../index.ts";
 import type { GitLabPort, GlBlameRange, GlCommit, GlFileMeta, GlIssue, GlJob, GlMr, GlNote, GlPipeline, GlTestReport } from "../gitlab.ts";
 
 interface ProjectState {
@@ -15,6 +16,8 @@ interface ProjectState {
   commitMrs: Map<string, number[]>;
   /** `${ref}:${file}` → 文件元信息 */
   files: Map<string, GlFileMeta>;
+  /** MR iid → 改动路径；或要抛的错误信息 */
+  mrChanges: Map<number, string[] | { error: string }>;
 }
 
 const empty = (): ProjectState => ({
@@ -29,6 +32,7 @@ const empty = (): ProjectState => ({
   blames: new Map(),
   commitMrs: new Map(),
   files: new Map(),
+  mrChanges: new Map(),
 });
 
 /** 内存假 GitLab：测试用 seed* 灌数据，服务层按 GitLabPort 读写；calls 记录每次调用供断言。 */
@@ -90,6 +94,14 @@ export class FakeGitLab implements GitLabPort {
   seedFile(path: string, ref: string, file: string, contentSha256: string, blobId?: string): void {
     this.p(path).files.set(`${ref}:${file}`, { file_path: file, content_sha256: contentSha256, blob_id: blobId ?? contentSha256.slice(0, 40) });
   }
+  /** 灌 MR 改动路径（没灌时已存在的 MR 返回 []） */
+  seedMrChanges(path: string, iid: number, paths: string[]): void {
+    this.p(path).mrChanges.set(iid, paths);
+  }
+  /** 让 getMrChanges 抛 PortError（模拟外网取不到） */
+  failMrChanges(path: string, iid: number, error: string): void {
+    this.p(path).mrChanges.set(iid, { error });
+  }
   notesOf(path: string, iid: number): GlNote[] {
     return this.p(path).notes.get(iid) ?? [];
   }
@@ -108,6 +120,14 @@ export class FakeGitLab implements GitLabPort {
   async getMr(path: string, iid: number) {
     this.log("getMr", path, iid);
     return this.p(path).mrs.get(iid) ?? null;
+  }
+  async getMrChanges(path: string, iid: number) {
+    this.log("getMrChanges", path, iid);
+    const s = this.p(path);
+    const c = s.mrChanges.get(iid);
+    if (c && !Array.isArray(c)) throw new PortError("gitlab", c.error);
+    if (!s.mrs.has(iid)) return null;
+    return c ? [...c] : [];
   }
   async addMrNote(path: string, iid: number, body: string): Promise<GlNote> {
     this.log("addMrNote", path, iid, body);

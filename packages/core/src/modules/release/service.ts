@@ -12,7 +12,8 @@ import { archiveRaw } from "../evidence/archive.ts";
 import { stableHash, stableJson } from "../evidence/hash.ts";
 import { judgeL3, L3_SCHEMA } from "../evidence/judge-l3.ts";
 import { judgeRemote } from "../evidence/judge-remote.ts";
-import { insertEvidence, toCheck, type CheckRow, type EvidenceInsert } from "../evidence/repo.ts";
+import { getRegistration, insertEvidence, regCode, toCheck, type CheckRow, type EvidenceInsert } from "../evidence/repo.ts";
+import { assertCoversCriteria } from "../evidence/service.ts";
 import { criteriaHashOf, judgeCheck, persistVerdict, regCriteria, type CheckVerdict } from "../verdict/service.ts";
 import { STAGE_LABEL } from "../task/view.ts";
 import { resolveTask } from "../task/repo.ts";
@@ -27,7 +28,6 @@ const parseRelease = (r: Record<string, unknown>): ReleaseRow => ({
   candidate_built_at: r.candidate_built_at ? new Date(r.candidate_built_at as string).toISOString() : null,
 });
 
-const MERGED = new Set(["merge", "accept", "done"]);
 const FP_RE = /^[0-9a-f]{12,64}$/;
 export const SMOKE_NAME = "发版冒烟";
 
@@ -192,8 +192,9 @@ export function rerunCommand(rel: ReleaseRow, v: { name: string; category: strin
 export async function releaseStatus(q: Queryable, deps: ServiceDeps, rel: ReleaseRow) {
   const fp = rel.candidate_fingerprint;
   const taskRows = (
-    await q.query<{ id: string; code: string; title: string; stage: string; kind: string }>(
-      `select t.id, t.code, t.title, t.stage, t.kind from release_task rt join task t on t.id = rt.task_id where rt.release_id = $1 order by t.code`,
+    await q.query<{ id: string; code: string; title: string; stage: string; kind: string; merged: boolean }>(
+      `select t.id, t.code, t.title, t.stage, t.kind, exists(select 1 from task_mr m where m.task_id = t.id and m.state = 'merged') as merged
+         from release_task rt join task t on t.id = rt.task_id where rt.release_id = $1 order by t.code`,
       [rel.id],
     )
   ).rows;
@@ -212,10 +213,15 @@ export async function releaseStatus(q: Queryable, deps: ServiceDeps, rel: Releas
   const tasks = [];
   for (const t of taskRows) {
     const deps0 = (
-      await q.query<{ code: string; stage: string }>(`select d2.code, d2.stage from task_dependency d join task d2 on d2.id = d.depends_on where d.task_id = $1 order by d2.code`, [t.id])
+      await q.query<{ code: string; stage: string; merged: boolean }>(
+        `select d2.code, d2.stage, exists(select 1 from task_mr m where m.task_id = d2.id and m.state = 'merged') as merged
+           from task_dependency d join task d2 on d2.id = d.depends_on where d.task_id = $1 order by d2.code`,
+        [t.id],
+      )
     ).rows;
-    const depsUnmerged = deps0.filter((d) => !MERGED.has(d.stage)).map((d) => d.code);
-    const merged = MERGED.has(t.stage);
+    // F1-6：「已合入」只认 task_mr.state = 'merged'（门判通过 ≠ 合入）
+    const depsUnmerged = deps0.filter((d) => !d.merged).map((d) => d.code);
+    const merged = t.merged;
     const depNote = depsUnmerged.length ? `；依赖 ${listText(depsUnmerged)} 未合入` : "";
     const g = await taskGateVerdicts(q, deps, t.id, { packageFp: fp });
     const taskBlockers: Blocker[] = [];
@@ -360,57 +366,68 @@ export async function markReady(w: WriteScope, deps: ServiceDeps, project: Proje
 /* ───────── 版本级检查取证（绑候选包指纹） ───────── */
 
 export interface ReleaseFetchInput {
-  check: string;
+  /** 版本级检查编号 V1..；remote 给了 registration 时可省（按登记找） */
+  check?: string;
   source: "remote" | "local_smoke";
+  /** remote：verify_register(release, check) 返回的登记号（F1-4 / F1-9：先登记后取，按登记的断言判） */
+  registration?: string;
   run_ids?: string[];
   debug_id?: string;
   export_dir?: string;
-  assertions?: unknown[];
-  min_runs?: number;
   path?: string;
 }
 
 export async function fetchReleaseCheck(ctx: ToolCtx, project: Project, rel: ReleaseRow, i: ReleaseFetchInput) {
   const fp = rel.candidate_fingerprint;
   if (!fp) throw new GixError("bad_input", `${rel.version} 没有候选包指纹`, "release_update 补 candidate_fingerprint");
-  const check = (await listVersionChecks(ctx.deps.db, rel.id)).find((c) => c.code === i.check.trim().toUpperCase());
-  if (!check) throw notFound(`${rel.version} 的版本级检查 ${i.check}`, "用 release_status 看版本级检查编号（V1..）");
+  const vchecks = await listVersionChecks(ctx.deps.db, rel.id);
   const dataDir = ctx.deps.config.dataDir;
   let ins: EvidenceInsert;
-  let regId: string | null = null;
+  let check: (typeof vchecks)[number] | undefined;
   if (i.source === "remote") {
+    if (!i.registration)
+      throw new GixError("bad_input", "版本级检查走真机要先登记", `先 verify_register(project, release: "${rel.version}", check: "V…", package_fingerprint: 候选包, commit)，拿登记号再取`);
+    const reg = await getRegistration(ctx.deps.db, project.id, i.registration);
+    check = vchecks.find((c) => c.id === reg.check_id);
+    if (!check) throw new GixError("bad_input", `登记 ${regCode(reg.id)} 不是 ${rel.version} 的版本级检查`, "核对登记号与版本号");
+    if (i.check && check.code !== i.check.trim().toUpperCase()) throw new GixError("bad_input", `登记 ${regCode(reg.id)} 是 ${check.code} 的，不是 ${i.check}`, "核对登记号与检查项编号");
+    if (reg.subject_fingerprint !== fp) throw new GixError("bad_input", `登记 ${regCode(reg.id)} 的包 ${reg.subject_fingerprint.slice(0, 12)} 不是候选包 ${fp.slice(0, 12)}`, "候选包换了要重新登记、重跑");
     if (!i.run_ids?.length) throw new GixError("bad_input", "没给 runId", "把 Remote 的 runId 列在 run_ids 里");
+    const expect = (reg.expect ?? {}) as Record<string, unknown>;
+    const assertions = Array.isArray(expect.assertions) ? expect.assertions : [];
+    const minRuns = typeof expect.min_runs === "number" ? expect.min_runs : 1;
+    assertCoversCriteria(check, assertions, minRuns, `登记 ${regCode(reg.id)} `);
     const sealed = [];
     for (const runId of i.run_ids) {
       const s = await ctx.deps.ports.remote.getSealedReport(runId, { debugId: i.debug_id, exportDir: i.export_dir });
       if (!s) throw notFound(`Remote 运行 ${runId}`, "运行要先 run.finish 封存；给 debug_id 或 export_dir");
       sealed.push(s);
     }
-    const assertions = i.assertions ?? ((check.criteria.expect?.assertions as unknown[] | undefined) ?? []);
-    const minRuns = i.min_runs ?? (typeof check.criteria.expect?.min_runs === "number" ? (check.criteria.expect.min_runs as number) : 1);
     const reportJson = (sealed.find((s) => s.report)?.report?.json ?? null) as Record<string, unknown> | null;
     const records = sealed.map((s) => (s.json && typeof s.json === "object" ? (s.json as Record<string, unknown>) : { runId: s.runId, schemaVersion: "unparsable" }));
     const j = judgeRemote(reportJson, records, { fingerprint: fp, assertions, minRuns });
     const bundle = archiveRaw(dataDir, stableJson({ kind: "remote-bundle", release: rel.version, debug_id: i.debug_id ?? null, runs: sealed.map((s) => ({ runId: s.runId, ...archiveRaw(dataDir, s.raw) })) }));
-    const expect = { assertions, min_runs: minRuns, commit: null };
-    const scenario = check.scenario_code ? `↺${check.scenario_code}` : check.name;
+    const scenario = reg.scenario ?? (check.scenario_code ? `↺${check.scenario_code}` : check.name);
     ins = {
       check_id: check.id,
+      registration_id: reg.id,
       source: "remote",
       level: "sealed",
       subject_fingerprint: fp,
-      commit_sha: null,
+      commit_sha: typeof expect.commit === "string" ? expect.commit : null,
       scenario_hash: stableHash(scenario),
-      criteria_hash: stableHash(regCriteria(expect)),
+      criteria_hash: criteriaHashOf(check),
       env: { ...j.env, via: sealed[0]?.via ?? null },
       outcome: (j.outcome === "conflict" ? "incomplete" : j.outcome) as EvidenceOutcome,
       raw_ref: bundle.rawRef,
       raw_sha256: bundle.sha256,
-      facts: { reason: j.reason, passed: j.passed, min_runs: j.minRuns, runs: j.runs, release: rel.version, conflict: j.outcome === "conflict" ? j.reason : null },
+      facts: { reason: j.reason, passed: j.passed, min_runs: j.minRuns, runs: j.runs, release: rel.version, registration: regCode(reg.id), reg_criteria_hash: stableHash(regCriteria(reg.expect)), conflict: j.outcome === "conflict" ? j.reason : null },
       job_ref: `remote:${i.debug_id ?? "-"}/${[...i.run_ids].sort().join(",")}`,
     };
-    regId = scenario;
   } else {
+    if (!i.check) throw new GixError("bad_input", "没给版本级检查编号", "check 填 V1..");
+    check = vchecks.find((c) => c.code === i.check!.trim().toUpperCase());
+    if (!check) throw notFound(`${rel.version} 的版本级检查 ${i.check}`, "用 release_status 看版本级检查编号（V1..）");
     if (!i.path) throw new GixError("bad_input", "没给冒烟报告路径", "path 填 L3 报告（l3-report/v1）的绝对路径");
     const file = await ctx.deps.ports.localSmoke.readReport(i.path);
     if (!file) throw notFound(`冒烟报告 ${i.path}`, "给 L3 报告的绝对路径");
@@ -422,7 +439,7 @@ export async function fetchReleaseCheck(ctx: ToolCtx, project: Project, rel: Rel
       source: "local_smoke",
       level: isL3 ? "sealed" : "self_report",
       subject_fingerprint: j.buildHash ?? file.packageFingerprint,
-      commit_sha: null,
+      commit_sha: j.sdkCommit,
       scenario_hash: j.scenarioHash,
       criteria_hash: criteriaHashOf(check),
       env: j.env,
@@ -433,18 +450,12 @@ export async function fetchReleaseCheck(ctx: ToolCtx, project: Project, rel: Rel
       job_ref: `smoke:${i.path}@${file.sha256.slice(0, 16)}`,
     };
   }
+  const vc = check;
   return runWrite(ctx.deps.db, ctx.actor, { action: "evidence.fetch", projectId: project.id, requestId: ctx.requestId }, async (w) => {
-    if (i.source === "remote") {
-      const r = await w.tx.query(
-        `insert into verify_registration(project_id, check_id, scenario, subject_fingerprint, expect, created_by) values ($1,$2,$3,$4,$5,$6) returning id`,
-        [project.id, check.id, regId, fp, { assertions: i.assertions ?? check.criteria.expect?.assertions ?? [], min_runs: i.min_runs ?? check.criteria.expect?.min_runs ?? 1, commit: null }, actorText(ctx.actor)],
-      );
-      ins.registration_id = r.rows[0].id;
-    }
     const ev = await insertEvidence(w, project.id, ins, ctx.deps.now(), actorText(ctx.actor));
-    const v = await judgeCheck(w.tx, check, { headSha: null, packageFp: fp });
+    const v = await judgeCheck(w.tx, vc, { headSha: null, packageFp: fp });
     await persistVerdict(w, v, ctx.deps.now());
-    w.emit({ action: "release.version_check_fetch", projectId: project.id, subjectType: "release", subjectId: rel.id, payload: { version: rel.version, check: check.code, source: ins.source, outcome: ev.outcome, state: v.state, evidence_id: ev.id } });
-    return { check: check.code, name: check.name, evidence_id: ev.id, source: ev.source, level: ev.level, outcome: ev.outcome, reason: String(ev.facts.reason ?? ""), verdict: { state: v.state, subject_ref: v.subject_ref, reason: v.reason } };
+    w.emit({ action: "release.version_check_fetch", projectId: project.id, subjectType: "release", subjectId: rel.id, payload: { version: rel.version, check: vc.code, source: ins.source, outcome: ev.outcome, state: v.state, evidence_id: ev.id } });
+    return { check: vc.code, name: vc.name, evidence_id: ev.id, source: ev.source, level: ev.level, outcome: ev.outcome, reason: String(ev.facts.reason ?? ""), verdict: { state: v.state, subject_ref: v.subject_ref, reason: v.reason } };
   });
 }

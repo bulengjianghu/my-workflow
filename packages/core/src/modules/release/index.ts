@@ -101,19 +101,20 @@ export const releaseWaiverRequest = defineTool({
 export const releaseCheckFetch = defineTool({
   name: "release_check_fetch",
   description:
-    "让 GIX 去取某条版本级检查（V1..）的证据：source=remote 给 runId（+ debug_id / export_dir），按回归场景登记的断言与次数、对候选包指纹判；source=local_smoke 给 L3 冒烟报告路径。证据一律绑候选包指纹，不转述结果。",
-  input: z.object({
-    project: Proj,
-    version: Version,
-    check: z.string().describe("版本级检查编号 V1.."),
-    source: z.enum(["remote", "local_smoke"]),
-    run_ids: z.array(z.string()).optional(),
-    debug_id: z.string().optional(),
-    export_dir: z.string().optional(),
-    assertions: z.array(z.unknown()).optional().describe("不给用回归场景定义里的断言"),
-    min_runs: z.number().int().positive().optional(),
-    path: z.string().optional(),
-  }),
+    "让 GIX 去取某条版本级检查（V1..）的证据。source=remote：先 verify_register(release, check, 候选包指纹, commit) 拿登记号，跑完给 registration + run_ids（+ debug_id / export_dir），GIX 按登记的断言与次数（不低于回归场景定义）对候选包指纹判；source=local_smoke 给 check 与 L3 冒烟报告路径。证据一律绑候选包指纹，不转述结果；判据只来自回归场景定义，不接受调用方给断言。",
+  input: z
+    .object({
+      project: Proj,
+      version: Version,
+      check: z.string().optional().describe("版本级检查编号 V1..（local_smoke 必填；remote 可由登记号推出）"),
+      source: z.enum(["remote", "local_smoke"]),
+      registration: z.string().optional().describe("remote：verify_register 返回的登记号 V-…"),
+      run_ids: z.array(z.string()).optional(),
+      debug_id: z.string().optional(),
+      export_dir: z.string().optional(),
+      path: z.string().optional(),
+    })
+    .strict(),
   async handler(ctx, i) {
     const p = await resolveProject(ctx.deps.db, i.project);
     const rel = await getRelease(ctx.deps.db, p.id, i.version);

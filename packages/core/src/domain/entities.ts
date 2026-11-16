@@ -135,6 +135,8 @@ export const RegressionScenario = z.object({
   remote_scenario: z.unknown().nullable(),
   smoke_case: z.unknown().nullable(),
   status: E.RuleStatus,
+  /** 改动历史（迁移 0102，F1-10） */
+  history: z.array(z.unknown()).default([]),
   created_at: Ts,
 });
 

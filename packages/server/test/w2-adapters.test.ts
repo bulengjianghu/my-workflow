@@ -47,6 +47,12 @@ beforeAll(async () => {
       });
       return;
     }
+    if (p === "/merge_requests/307/diffs") {
+      const page = u.searchParams.get("page") ?? "1";
+      if (page === "1") return json(200, [{ old_path: "src/fhls/foreground.ts", new_path: "src/fhls/foreground.ts" }], { "x-next-page": "2" });
+      return json(200, [{ old_path: "src/old.ts", new_path: "src/new.ts" }], { "x-next-page": "" });
+    }
+    if (p === "/merge_requests/308/changes") return json(200, { changes: [{ old_path: "a.ts", new_path: "a.ts" }] });
     if (p === "/merge_requests/307/notes") return json(200, [...notes].reverse());
     if (p === "/merge_requests" && u.searchParams.get("state") === "merged") {
       const page = u.searchParams.get("page") ?? "1";
@@ -103,6 +109,13 @@ describe("GitLabHttp（假 GitLab；未实测 live）", () => {
     expect((await c.listMrsForCommit(GL_PATH, sha("c")))[0]).toMatchObject({ iid: 244, state: "merged" });
   });
 
+  it("F1-5 MR 改动路径：diffs 分页、新旧路径都计入；没有 diffs 退回 changes；MR 不存在 → null", async () => {
+    const c = client();
+    expect(await c.getMrChanges(GL_PATH, 307)).toEqual(["src/fhls/foreground.ts", "src/new.ts", "src/old.ts"]);
+    expect(await c.getMrChanges(GL_PATH, 308)).toEqual(["a.ts"]);
+    expect(await c.getMrChanges(GL_PATH, 999)).toBeNull();
+  });
+
   it("已合入 MR 分页拉全并按 merged_at 过滤；备注写入与读回", async () => {
     const c = client();
     expect((await c.listMergedMrs(GL_PATH, { since: "2026-11-01T00:00:00Z" })).map((m) => m.iid)).toEqual([300]);
@@ -145,7 +158,7 @@ describe("真适配器 → 取证判定", () => {
     await expect(remote.getSealedReport("run-b17-1", { debugId: "dbg-b17" })).rejects.toThrow(/找不到 mediactl/);
 
     const deps = withPorts({ remote });
-    const reg = await invokeTool(tool("verify_register"), ctx(deps), { project: "h5player", task: "B-202", check: "C2", package_fingerprint: REMOTE_REG.fingerprint, min_runs: 5 });
+    const reg = await invokeTool(tool("verify_register"), ctx(deps), { project: "h5player", task: "B-202", check: "C2", package_fingerprint: REMOTE_REG.fingerprint, commit: sha("2"), min_runs: 5 });
     expect(reg.ok).toBe(true);
     const r = await invokeTool(tool("evidence_fetch"), ctx(deps), {
       project: "h5player",
@@ -182,7 +195,7 @@ process.stdout.write(JSON.stringify({ ok: true, result: { value: { path: out, de
     chmodSync(bin, 0o755);
     const remote = new RemoteMediactl({ exportRoot: path.join(dir, "export"), mediactlPath: bin });
     const deps = withPorts({ remote });
-    const reg = (await invokeTool(tool("verify_register"), ctx(deps), { project: "h5player", task: "B-203", check: "C2", package_fingerprint: REMOTE_REG.fingerprint, min_runs: 5 })) as { data: { registration: string } };
+    const reg = (await invokeTool(tool("verify_register"), ctx(deps), { project: "h5player", task: "B-203", check: "C2", package_fingerprint: REMOTE_REG.fingerprint, commit: sha("2"), min_runs: 5 })) as { data: { registration: string } };
     const runIds = [1, 2, 3, 4, 5].map((i) => `run-b17-${i}`);
     const r = await invokeTool(tool("evidence_fetch"), ctx(deps), { project: "h5player", task: "B-203", source: "remote", registration: reg.data.registration, debug_id: "dbg-b17", run_ids: runIds });
     expect(r).toMatchObject({ ok: true, data: { fetched: [expect.objectContaining({ outcome: "pass" })] } });

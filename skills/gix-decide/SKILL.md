@@ -1,7 +1,7 @@
 ---
 name: gix-decide
 description: 人在对话里拍板 GIX 待确认卡（立项卡 / 方案卡 / 验证卡 / 方案与验证卡 / 归因卡 / 审批卡 / 绕过卡）：把卡原样摆出来，等人明确回答，记下人的原话再提交。用户说「看看待确认 / 有什么要我确认 / 确认 K-n / K-n 按建议 / 这张卡要改 / 先放着 / 不做」，或别的 GIX 技能出了卡需要人当场确认时使用。
-version: 3.0.0
+version: 3.0.2
 ---
 
 # gix-decide：对话内确认卡
@@ -23,6 +23,7 @@ version: 3.0.0
 5. 验证类卡列验证清单 `checks`：`code 名称 · 类别 · 何时验 · 要求级别 · 判据`，有测试草稿注明行数；**`missing_by_rule` 每条用「✕ 规则要求但缺：…」单独标出**。
 6. **每个问题** `questions[]`：题干；选项逐个列 `id = label`；建议写成「建议：<选项>，理由：<reason>」——**只是建议，不打勾**。只有带 `preselected` 的题（立项卡的档位题）写「默认：<preselected>（规则档，可改）」。
 7. 最后问：「请逐题回答；或者说『要改 / 先放着 / 不做』并说理由。」
+   **改动卡**（`reason` 是 `plan_changed` 方案有改动 / `test_changed` 测试有改动，或 `reason_text` 写「验证设计有改动」）改问：「接受这次改动（确认），还是驳回改动（保持原来锁定的版本）？要改请说改什么。」——改动卡**没有「先放着」**，「驳回」也**不是不做任务**。
 
 ## 3. 等人明确回答
 
@@ -34,12 +35,14 @@ version: 3.0.0
 
 ```jsonc
 { "project": "h5player", "card": "K-2",
-  "decision": "confirm",                 // confirm 确认 / revise 要改 / shelve 先放着 / reject 不做或驳回
+  "decision": "confirm",                 // confirm 确认 / revise 要改 / shelve 先放着（改动卡不行）/ reject 不做；改动卡上 = 驳回改动
   "answers": { "q1": "a", "tier": "large" }, // 问题 id → 选项 id；档位题人没改可省（按默认）
   "reason": "要改 / 不做时必填：人的理由；人把档位改得比规则档高时也写上",
   "via": "chat",
   "humanQuote": "人在对话里的原话，一字不改（多句就拼起来）" }
 ```
+
+改动卡上 `reject` 的效果：新提交的方案 / 验证设计作废，原锁定版本照旧，任务回到出卡前那一格（通常是实现）；测试有改动卡被驳回时测试指纹不改、合入门对该项仍判「冲突」——要把测试文件改回锁定时的样子才能过。
 
 成功后把 `data.status`、`data.stage` 和 `next` 告诉人（确认后通常是「领取 GIX 任务 X」——由人决定何时领，你不要自己马上领，除非人说「接着做」）。
 
@@ -50,7 +53,7 @@ version: 3.0.0
 - `need_human_quote`：漏了 `humanQuote` → 补上人的原话。
 - `card_not_pending`：卡已被处理或作废（可能人在 CLI 里拍过了）→ `card_get` 看结果告诉人。
 - `forbidden`：你没用 `via: "chat"`。智能体只能走对话内确认。
-- `bad_input`：问题 id / 选项 id 写错 → 对照 `card_get` 的 `questions` 改。
+- `bad_input`：问题 id / 选项 id 写错 → 对照 `card_get` 的 `questions` 改；改动卡给了 `shelve` → 问人是确认还是驳回改动。
 
 ## 人不在对话里
 

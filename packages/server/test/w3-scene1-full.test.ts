@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { GL_PATH, REMOTE_DIR, REMOTE_REG, TEST_REF, hex64, junit, seedCi, sha } from "../../core/test/w2/seed.ts";
+import { reconcileAll } from "@gix3/core";
 import { HUMAN, startW3, type W3App } from "./w3-helpers.ts";
 
 /**
@@ -112,9 +113,15 @@ describe("完整场景一 ①–㉑（接线后）", () => {
     expect(g.data).toMatchObject({ result: "pass", head_sha: HEAD_FIX, version: FP.slice(0, 8), missing: [] });
     expect(env.deps.ports.gitlab.notesOf(GL_PATH, 307).map((n) => n.body)).toEqual([`GIX 通过 · 版本 ${FP.slice(0, 8)}`]);
     const g1 = await ok("task_get", { task: "B-1" });
-    expect(g1.data.stage).toBe("merge");
+    // F1-6：门判通过只记判定，不推进阶段（门判过 ≠ 合入）
+    expect(g1.data.stage).toBe("review_verify");
     expect(g1.data.gates.pre_merge).toMatchObject({ result: "pass", summary: { state: "pass", total: 3, passed: 3 } });
 
+    // F1-8：按门判时的头提交合入 → 对账同步到已合入 → merge；没有合入后验收项 → accept → done
+    env.deps.ports.gitlab.seedMr(GL_PATH, { iid: 307, sha: HEAD_FIX, state: "merged", merged_at: "2026-11-16T10:00:00.000Z" });
+    await reconcileAll(env.deps, {}, { project: "h5player" });
+    const stages = await env.db.query(`select payload->>'to' as to from event where action = 'task.stage' and subject_id = (select id::text from task where code = 'B-1') order by id`);
+    expect(stages.rows.map((r) => r.to).slice(-3)).toEqual(["merge", "accept", "done"]);
     expect(await api("task_claim", { task: "B-1", sessionId: "sess-x" })).toMatchObject({ ok: false, code: "not_claimable" });
   });
 

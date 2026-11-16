@@ -5,6 +5,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestEnv, type TestEnv } from "@gix3/core/testing";
+import { reconcileAll } from "@gix3/core";
 import { createApp } from "../src/app.ts";
 import { GL_PATH, REMOTE_DIR, REMOTE_REG, hex64, junit, seedCi, seedTask, sha, type Seeded } from "../../core/test/w2/seed.ts";
 
@@ -121,8 +122,9 @@ describe("场景一后半：B-17 从推测试到合入门通过", () => {
     expect(notes.map((n) => n.body)).toEqual([`GIX 通过 · 版本 ${FP.slice(0, 8)}`]);
     const d = await env.db.query(`select result, head_sha, package_fingerprint, mr_note_id from gate_decision where mr_iid = 307 and result = 'pass'`);
     expect(d.rows[0]).toEqual({ result: "pass", head_sha: HEAD_FIX, package_fingerprint: FP, mr_note_id: String(notes[0]!.id) });
+    // F1-6：门判通过只记 gate_decision，不推进阶段；MR 真合入后由对账推进（见下一条）
     const t = await env.db.query(`select stage from task where id = $1`, [s.taskId]);
-    expect(t.rows[0].stage).toBe("merge");
+    expect(t.rows[0].stage).toBe("implement");
     const ev = await env.db.query(`select action from event where action in ('evidence.test_locked','evidence.register','evidence.fetch','gate.check') order by id`);
     expect(new Set(ev.rows.map((r) => r.action))).toEqual(new Set(["evidence.test_locked", "evidence.register", "evidence.fetch", "gate.check"]));
     // 再判一次不重复写备注
@@ -138,5 +140,9 @@ describe("场景一后半：B-17 从推测试到合入门通过", () => {
       body: JSON.stringify({ project: "h5player" }),
     }).then((x) => x.json());
     expect(r).toMatchObject({ ok: true, data: { scanned: 1, passed: 1, bypassed: [] } });
+    // F1-8：对账同步到 MR 已合入 → merge（没有合入后验收项 → accept → done）
+    await reconcileAll(env.deps, {}, { project: "h5player" });
+    const ev = await env.db.query(`select payload->>'to' as to from event where action = 'task.stage' and subject_id = $1 order by id`, [s.taskId]);
+    expect(ev.rows.map((x) => x.to)).toEqual(["merge", "accept", "done"]);
   });
 });

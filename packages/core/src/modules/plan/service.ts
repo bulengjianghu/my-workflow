@@ -70,6 +70,18 @@ async function raiseTier(w: WriteScope, task: TaskRow, paths: string[]): Promise
   return TaskRow.parse(r.rows[0]);
 }
 
+/** 改动卡的「回哪一格」：被顶掉的同类待确认卡记的优先（否则顶掉后会记成方案格），没有就取当前阶段 */
+async function returnStageOf(q: Queryable, task: TaskRow, types: string[]): Promise<Stage> {
+  const r = await q.query<{ ret: Stage | null }>(
+    "select payload->>'return_stage' as ret from card where task_id = $1 and status = 'pending' and type = any($2) order by no desc limit 1",
+    [task.id, types],
+  );
+  return r.rows[0]?.ret ?? task.stage;
+}
+
+/** 开工之后（实现 / 审核与验证）：小 / 极小档改方案不再自动锁定（F1-5） */
+const STARTED: Stage[] = ["implement", "review_verify"];
+
 const mergeQuestions = (a: z.infer<typeof Question>[], b: z.infer<typeof Question>[]) => {
   const ids = new Set(a.map((q) => q.id));
   return [...a, ...b.map((q) => (ids.has(q.id) ? { ...q, id: `v_${q.id}` } : q))];
@@ -81,6 +93,7 @@ async function tryPlanVerifyCard(w: WriteScope, deps: ServiceDeps, task: TaskRow
   const vd = await latestVerify(w.tx, task.id);
   if (!pv || !vd || (pv.status === "locked" && vd.status === "locked")) return null;
   if (pv.status === "draft" || vd.status === "draft") return null;
+  const ret = await returnStageOf(w.tx, task, ["plan_verify"]);
   await voidPendingCards(w, task, ["plan_verify"], "新版本顶掉");
   const planChanged = pv.status === "pending" && !!(await latestPlan(w.tx, task.id, "locked"));
   const verifyChanged = vd.status === "pending" && !!(await latestVerify(w.tx, task.id, "locked"));
@@ -100,7 +113,7 @@ async function tryPlanVerifyCard(w: WriteScope, deps: ServiceDeps, task: TaskRow
       plan_version_id: pv.id, plan_version: pv.version, verify_design_id: vd.id, verify_version: vd.version,
       plan_explain_url: pv.explain_path ? explainUrl(deps.config, task.code, "plan", pv.version) : null,
       verify_explain_url: vd.explain_path ? explainUrl(deps.config, task.code, "verify", vd.version) : null,
-      checks: vd.checks, return_stage: task.stage,
+      checks: vd.checks, return_stage: ret,
     },
   });
 }
@@ -121,6 +134,7 @@ export async function submitPlan(w: WriteScope, deps: ServiceDeps, taskId: strin
   }
   const project = await projectById(w.tx, task.project_id);
   const n = ((await w.tx.query<{ v: number }>("select coalesce(max(version), 0)::int as v from plan_version where task_id = $1", [task.id])).rows[0]!.v) + 1;
+  const planRet = await returnStageOf(w.tx, task, ["plan"]);
   await w.tx.query("update plan_version set status = 'void' where task_id = $1 and status in ('draft', 'pending')", [task.id]);
   await voidPendingCards(w, task, ["plan"], `方案 v${n} 顶掉`);
   const explainPath = i.explain_html ? await saveExplain(deps.config, project.key, task.code, "plan", n, i.explain_html) : null;
@@ -134,7 +148,8 @@ export async function submitPlan(w: WriteScope, deps: ServiceDeps, taskId: strin
   const lockedBefore = await latestPlan(w.tx, task.id, "locked");
   const changed = !!lockedBefore;
   let card: CardRow | null = null;
-  if (task.tier === "large") {
+  const smallAfterStart = (task.tier === "small" || task.tier === "tiny") && changed && STARTED.includes(planRet);
+  if (task.tier === "large" || smallAfterStart) {
     card = await createCard(w, {
       projectId: task.project_id,
       taskId: task.id,
@@ -146,7 +161,7 @@ export async function submitPlan(w: WriteScope, deps: ServiceDeps, taskId: strin
       title: `${task.code} ${task.title} · 方案 v${n}`,
       explainUrl: explainPath ? explainUrl(deps.config, task.code, "plan", n) : null,
       questions: i.questions ?? [],
-      payload: { plan_version_id: pv.id, plan_version: n, impact_paths: i.impact_paths, return_stage: task.stage },
+      payload: { plan_version_id: pv.id, plan_version: n, impact_paths: i.impact_paths, locked_impact_paths: lockedBefore?.impact_paths ?? null, return_stage: planRet },
     });
   } else if (task.tier === "medium") {
     card = await tryPlanVerifyCard(w, deps, task);
@@ -196,6 +211,7 @@ export async function submitVerify(w: WriteScope, deps: ServiceDeps, taskId: str
   }
   const { missing, covered } = compareMustHave(hits, snaps);
   const n = ((await w.tx.query<{ v: number }>("select coalesce(max(version), 0)::int as v from verify_design where task_id = $1", [task.id])).rows[0]!.v) + 1;
+  const verifyRet = await returnStageOf(w.tx, task, ["verify"]);
   await w.tx.query("update verify_design set status = 'void' where task_id = $1 and status in ('draft', 'pending')", [task.id]);
   await voidPendingCards(w, task, ["verify"], `验证设计 v${n} 顶掉`);
   const explainPath = i.explain_html ? await saveExplain(deps.config, project.key, task.code, "verify", n, i.explain_html) : null;
@@ -224,7 +240,7 @@ export async function submitVerify(w: WriteScope, deps: ServiceDeps, taskId: str
       explainUrl: explainPath ? explainUrl(deps.config, task.code, "verify", n) : null,
       questions: i.questions ?? [],
       missingByRule: missing,
-      payload: { verify_design_id: vd.id, verify_version: n, checks: snaps, return_stage: task.stage, plan_locked: (await latestPlan(w.tx, task.id, "locked"))?.version ?? null },
+      payload: { verify_design_id: vd.id, verify_version: n, checks: snaps, return_stage: verifyRet, plan_locked: (await latestPlan(w.tx, task.id, "locked"))?.version ?? null },
     });
   if (card && lockedBefore && after(task.stage, "verify_design")) await setStage(w, task, "verify_design", `验证设计有改动（${card.code}）`);
   return { task, verify: vd, missing, covered, card };

@@ -106,7 +106,7 @@ describe("Remote / 本机冒烟取证", () => {
   it("包指纹不符 → 证据不完整", async () => {
     await seedTask(env, { task: "B-105", mrIid: 405 });
     putRemoteRuns();
-    const reg = await call(verifyRegister, { project: "h5player", task: "B-105", check: "C2", package_fingerprint: hex64("9"), min_runs: 5 });
+    const reg = await call(verifyRegister, { project: "h5player", task: "B-105", check: "C2", package_fingerprint: hex64("9"), commit: sha("1"), min_runs: 5 });
     const f = await call(evidenceFetch, { project: "h5player", task: "B-105", source: "remote", registration: reg.data.registration, debug_id: "dbg-b17", run_ids: [1, 2, 3, 4, 5].map((i) => `run-b17-${i}`) });
     expect(f.data.fetched[0]).toMatchObject({ level: "sealed", outcome: "incomplete", verdict: { state: "incomplete" } });
     expect(f.data.fetched[0].reason).toContain("包指纹核不上");
@@ -116,7 +116,7 @@ describe("Remote / 本机冒烟取证", () => {
     await seedTask(env, { task: "B-106", mrIid: 406 });
     putRemoteRuns();
     const extra = [...REMOTE_REG.assertions, { kind: "log", absent: "decoder reset" }];
-    const reg = await call(verifyRegister, { project: "h5player", task: "B-106", check: "C2", package_fingerprint: REMOTE_REG.fingerprint, assertions: extra, min_runs: 5 });
+    const reg = await call(verifyRegister, { project: "h5player", task: "B-106", check: "C2", package_fingerprint: REMOTE_REG.fingerprint, commit: sha("1"), assertions: extra, min_runs: 5 });
     const f = await call(evidenceFetch, { project: "h5player", task: "B-106", source: "remote", registration: reg.data.registration, debug_id: "dbg-b17", run_ids: ["run-b17-1"] });
     expect(f.data.fetched[0]).toMatchObject({ verdict: { state: "conflict" } });
     const ev = await env.db.query(`select raw_ref, raw_sha256 from evidence where id = $1`, [f.data.fetched[0].evidence_id]);
@@ -193,7 +193,10 @@ describe("合入门其他拦截项", () => {
     const g = await call(gateCheckTool, { project: "h5player", mr_iid: 412 });
     expect(g.data.missing.map((m: { kind: string; ref: string }) => `${m.kind}:${m.ref}`)).toEqual(["rule:iphone", "dependency:R-5"]);
     setW2Hooks({ missingByRule: async () => [] });
+    // F1-6：依赖「已合入」只认 task_mr.state = 'merged'（只改阶段不算）
     await env.db.query(`update task set stage = 'done' where id = $1`, [dep.taskId]);
+    expect((await call(gateCheckTool, { project: "h5player", mr_iid: 412 })).data.missing.map((m: { kind: string; ref: string }) => `${m.kind}:${m.ref}`)).toEqual(["dependency:R-5"]);
+    await env.db.query(`insert into task_mr(project_id, mr_iid, task_id, state) values ($1, 499, $2, 'merged')`, [s.projectId, dep.taskId]);
     expect((await call(gateCheckTool, { project: "h5player", mr_iid: 412 })).data.result).toBe("pass");
   });
 });

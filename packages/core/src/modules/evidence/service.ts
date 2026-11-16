@@ -13,7 +13,8 @@ import { w2Hooks } from "./hooks.ts";
 import { judgeJunitForCheck, judgePipeline, type CiCheckJudge } from "./judge-ci.ts";
 import { judgeL3, L3_SCHEMA } from "./judge-l3.ts";
 import { judgeRemote } from "./judge-remote.ts";
-import { evidenceExists, getCheck, getCheckById, getRegistration, insertEvidence, latestRegistration, listChecks, loadTask, regCode, type CheckRow, type EvidenceInsert } from "./repo.ts";
+import { evidenceExists, getCheck, getCheckById, getRegistration, insertEvidence, latestRegistration, listChecks, loadTask, regCode, toCheck, type CheckRow, type EvidenceInsert } from "./repo.ts";
+import { getProject } from "../../repo/project.ts";
 
 /** 一条取到的证据（工具返回给智能体的摘要） */
 export interface FetchedItem {
@@ -157,7 +158,7 @@ export async function fetchCi(ctx: ToolCtx, project: Project, task: Task, i: CiI
     const pre = i.job_id ? judgePipeline(pipeline, jobs.filter((j) => j.id === i.job_id), jobs.find((j) => j.id === i.job_id)?.name ?? jobName) : judgePipeline(pipeline, jobs, jobName);
     // 自动取证时：同一 job 已取过且 job 已跑完 → 跳过（避免每次门判重复记证据）
     const ref = `ci:pipeline/${pipeline.id}${pre.job ? `/job/${pre.job.id}` : ""}`;
-    if (opts.skipIfExists && pre.job && (pre.job.status === "success" || pre.job.status === "failed") && (await evidenceExists(ctx.deps.db, check.id, ref))) {
+    if (opts.skipIfExists && pre.job && (pre.job.status === "success" || pre.job.status === "failed") && (await evidenceExists(ctx.deps.db, check.id, ref, criteriaHashOf(check)))) {
       skipped.push(`${check.code}@${ref}`);
       continue;
     }
@@ -259,7 +260,10 @@ export async function fetchRemote(ctx: ToolCtx, project: Project, task: Task, i:
   if (check.task_id !== task.id) throw new GixError("bad_input", `登记 ${regCode(reg.id)} 不属于任务 ${task.code}`, "核对登记号与任务编号");
   if (!i.run_ids.length) throw new GixError("bad_input", "没给 runId", "把 Remote 的 runId（run-…）列在 run_ids 里");
   const jobRef = remoteJobRef(i);
-  if (opts.skipIfExists && (await evidenceExists(ctx.deps.db, check.id, jobRef))) return { ...emptyResult(), skipped: [jobRef] };
+  if (opts.skipIfExists && (await evidenceExists(ctx.deps.db, check.id, jobRef, criteriaHashOf(check)))) return { ...emptyResult(), skipped: [jobRef] };
+  const expect0 = (reg.expect ?? {}) as Record<string, unknown>;
+  // F1-4：登记要覆盖当前判据（判据在登记之后改过 → 要重新登记）
+  assertCoversCriteria(check, Array.isArray(expect0.assertions) ? expect0.assertions : [], typeof expect0.min_runs === "number" ? expect0.min_runs : 1, `登记 ${regCode(reg.id)} `);
 
   const sealed: SealedReport[] = [];
   for (const runId of i.run_ids) {
@@ -300,7 +304,7 @@ export async function fetchRemote(ctx: ToolCtx, project: Project, task: Task, i:
         subject_fingerprint: reg.subject_fingerprint,
         commit_sha: typeof expect.commit === "string" ? expect.commit : null,
         scenario_hash: stableHash(reg.scenario ?? null),
-        criteria_hash: stableHash(regCriteria(reg.expect)),
+        criteria_hash: criteriaHashOf(check),
         env: { ...j.env, via: sealed[0]?.via ?? null },
         outcome,
         raw_ref: bundle.rawRef,
@@ -312,6 +316,7 @@ export async function fetchRemote(ctx: ToolCtx, project: Project, task: Task, i:
           min_runs: j.minRuns,
           runs: j.runs,
           registration: regCode(reg.id),
+          reg_criteria_hash: stableHash(regCriteria(reg.expect)),
           via: sealed[0]?.via ?? null,
         },
         job_ref: jobRef,
@@ -335,7 +340,7 @@ export async function fetchSmoke(ctx: ToolCtx, project: Project, task: Task, i: 
   const file = await ctx.deps.ports.localSmoke.readReport(i.path);
   if (!file) throw notFound(`冒烟报告 ${i.path}`, "给 L3 报告（l3-report/v1）的绝对路径");
   const jobRef = `smoke:${i.path}@${file.sha256.slice(0, 16)}`;
-  if (opts.skipIfExists && (await evidenceExists(ctx.deps.db, check.id, jobRef))) return { ...emptyResult(), skipped: [jobRef] };
+  if (opts.skipIfExists && (await evidenceExists(ctx.deps.db, check.id, jobRef, criteriaHashOf(check)))) return { ...emptyResult(), skipped: [jobRef] };
   const reg: VerifyRegistration | null = i.registration ? await getRegistration(ctx.deps.db, project.id, i.registration) : await latestRegistration(ctx.deps.db, check.id);
   const caseIds = check.criteria.tests ?? (Array.isArray(check.criteria.expect?.cases) ? (check.criteria.expect.cases as string[]) : []);
   const expected = i.package_fingerprint ?? reg?.subject_fingerprint ?? null;
@@ -411,38 +416,76 @@ export async function recordManual(ctx: ToolCtx, project: Project, task: Task, i
 
 export interface RegisterInput {
   project: string;
-  task: string;
+  task?: string;
+  /** 版本级检查：版本号（与 task 二选一，F1-9） */
+  release?: string;
   check: string;
   scenario?: unknown;
   package_fingerprint: string;
-  commit?: string;
+  commit: string;
   assertions?: unknown[];
   min_runs?: number;
 }
 
+/**
+ * F1-4：登记只许加不许减——断言必须包含检查项判据里的全部断言（逐条原样），次数下限不低于判据。
+ * 判据没写断言 / 次数的不限。
+ */
+export function assertCoversCriteria(check: Pick<CheckRow, "code" | "criteria">, assertions: unknown[], minRuns: number, who = "登记"): void {
+  const want = Array.isArray(check.criteria.expect?.assertions) ? (check.criteria.expect.assertions as unknown[]) : [];
+  const have = new Set(assertions.map((a) => stableJson(a)));
+  const lost = want.filter((a) => !have.has(stableJson(a)));
+  if (lost.length)
+    throw new GixError("bad_input", `${who}少了检查项 ${check.code} 判据里的 ${lost.length} 条断言`, `断言只能在判据之上加，不能删改；判据要改走验证设计（verify_submit）。缺：${lost.map((a) => stableJson(a)).join("；").slice(0, 400)}`);
+  const wantRuns = typeof check.criteria.expect?.min_runs === "number" ? (check.criteria.expect.min_runs as number) : 1;
+  if (minRuns < wantRuns) throw new GixError("bad_input", `${who}的通过次数下限 ${minRuns} 低于检查项 ${check.code} 判据的 ${wantRuns}`, `min_runs 至少 ${wantRuns}；判据要改走验证设计`);
+}
+
 export async function registerVerify(ctx: ToolCtx, i: RegisterInput) {
-  const { project, task } = await loadTask(ctx.deps.db, i.project, i.task);
-  const check = await getCheck(ctx.deps.db, task.id, i.check);
+  if (!!i.task === !!i.release) throw new GixError("bad_input", "task 与 release 要给且只给一个", "任务检查项给 task（R-n / B-n）；版本级检查给 release（版本号）+ check（V1..）");
+  const commit = i.commit.trim().toLowerCase();
+  if (!/^[0-9a-f]{7,64}$/.test(commit)) throw new GixError("bad_input", `构建提交格式不对：${i.commit}`, "commit 填构建这个包的提交号（应等于 MR 头提交）");
   const fp = i.package_fingerprint.trim().toLowerCase();
   if (!/^[0-9a-f]{12,64}$/.test(fp)) throw new GixError("bad_input", `包指纹格式不对：${i.package_fingerprint}`, "H5 用交付 manifest 的 buildHash（64 位十六进制）；原生 App 用包 sha256");
+  let projectId: string;
+  let owner: string;
+  let check: CheckRow;
+  if (i.task) {
+    const { project, task } = await loadTask(ctx.deps.db, i.project, i.task);
+    check = await getCheck(ctx.deps.db, task.id, i.check);
+    projectId = project.id;
+    owner = task.code;
+  } else {
+    const project = await getProject(ctx.deps.db, i.project);
+    const rel = await ctx.deps.db.query(`select id, version, candidate_fingerprint from release where project_id = $1 and version = $2`, [project.id, i.release!.trim()]);
+    if (!rel.rows[0]) throw notFound(`发版 ${i.release}`, "用 release_status 看版本号");
+    const c = await ctx.deps.db.query(`select * from "check" where release_id = $1 and code = $2 and status = 'active'`, [rel.rows[0].id, i.check.trim().toUpperCase()]);
+    if (!c.rows[0]) throw notFound(`${i.release} 的版本级检查 ${i.check}`, "用 release_status 看版本级检查编号（V1..）");
+    check = toCheck(c.rows[0]);
+    if (rel.rows[0].candidate_fingerprint !== fp)
+      throw new GixError("bad_input", `登记的包 ${fp.slice(0, 12)} 不是 ${i.release} 的候选包 ${String(rel.rows[0].candidate_fingerprint ?? "").slice(0, 12)}`, "版本级检查只在候选包上跑；换了包先 release_update");
+    projectId = project.id;
+    owner = rel.rows[0].version;
+  }
   const assertions = i.assertions ?? (Array.isArray(check.criteria.expect?.assertions) ? (check.criteria.expect.assertions as unknown[]) : []);
   const minRuns = i.min_runs ?? (typeof check.criteria.expect?.min_runs === "number" ? (check.criteria.expect.min_runs as number) : 1);
+  assertCoversCriteria(check, assertions, minRuns);
   const scenario = i.scenario === undefined ? null : typeof i.scenario === "string" ? i.scenario : stableJson(i.scenario);
-  const expect = { assertions, min_runs: minRuns, commit: i.commit ?? null };
-  return runWrite(ctx.deps.db, ctx.actor, { action: "evidence.register", projectId: project.id, requestId: ctx.requestId }, async (w) => {
+  const expect = { assertions, min_runs: minRuns, commit };
+  return runWrite(ctx.deps.db, ctx.actor, { action: "evidence.register", projectId, requestId: ctx.requestId }, async (w) => {
     const r = await w.tx.query(
       `insert into verify_registration(project_id, check_id, scenario, subject_fingerprint, expect, created_by) values ($1,$2,$3,$4,$5,$6) returning id, created_at`,
-      [project.id, check.id, scenario, fp, expect, actorText(ctx.actor)],
+      [projectId, check.id, scenario, fp, expect, actorText(ctx.actor)],
     );
     const id = r.rows[0].id as string;
     w.emit({
       action: "evidence.register",
-      projectId: project.id,
+      projectId,
       subjectType: "check",
       subjectId: check.id,
-      payload: { registration_id: id, task: task.code, check: check.code, package_fingerprint: fp, assertions: assertions.length, min_runs: minRuns, criteria_hash: stableHash(regCriteria(expect)) },
+      payload: { registration_id: id, task: i.task ? owner : null, release: i.release ? owner : null, check: check.code, package_fingerprint: fp, commit, assertions: assertions.length, min_runs: minRuns, criteria_hash: stableHash(regCriteria(expect)) },
     });
-    return { registration: regCode(id), registration_id: id, task: task.code, check: check.code, package_fingerprint: fp, assertions, min_runs: minRuns, commit: i.commit ?? null };
+    return { registration: regCode(id), registration_id: id, task: i.task ? owner : null, release: i.release ? owner : null, check: check.code, package_fingerprint: fp, assertions, min_runs: minRuns, commit };
   });
 }
 
@@ -529,3 +572,6 @@ export async function fetchAfterReport(ctx: ToolCtx, projectKey: string, taskCod
   const { project, task } = await loadTask(ctx.deps.db, projectKey, taskCode);
   return fetchFromRoundReports(ctx, project, task, { auto: true });
 }
+
+/** 检查项行（库里原样）→ 当前判据哈希（F1-4） */
+export const criteriaHashOfRow = (row: Record<string, unknown>): string => criteriaHashOf(toCheck(row));

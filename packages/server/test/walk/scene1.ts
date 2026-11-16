@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FastifyInstance } from "fastify";
-import { runWrite, upsertProject } from "@gix3/core";
+import { reconcileAll, runWrite, upsertProject } from "@gix3/core";
 import { createTestEnv, type TestEnv } from "@gix3/core/testing";
 import { createApp } from "../../src/app.ts";
 import { GL_PATH, REMOTE_DIR, REMOTE_REG, hex64, junit, seedCi, sha } from "../../../core/test/w2/seed.ts";
@@ -220,6 +220,11 @@ export async function runWalk(o: { port: number; keep?: boolean; log?: (line: st
     const g = await call("gix-merge", "gate_check", { project: P, mr_iid: MR }, AGENT, (e) => `result=${e.data.result} head_sha=${String(e.data.head_sha).slice(0, 8)} 版本 ${e.data.version}；缺 ${e.data.missing.length}${e.data.missing.length ? `：${e.data.missing.map((m: { ref: string; state?: string }) => `${m.ref} ${m.state ?? ""}`).join("、")}` : ""}；自动取证 ${e.data.auto_fetch?.fetched?.length ?? 0} 条`);
     if (g.data.result !== "pass") findings.push(`合入门没过：${JSON.stringify(g.data.missing)}`);
     say({ n: ++n, skill: "gix-merge", tool: "（照 next 合入）", ok: true, summary: `NO_PROXY=gitlab.iptco.me no_proxy=gitlab.iptco.me ${g.next?.command ?? "?"} --yes（走查不真合）；MR 备注：${env.deps.ports.gitlab.notesOf(GL_PATH, MR).map((x) => x.body).join(" | ")}` });
+    await call("gix-merge", "task_get", { project: P, task }, AGENT, (e) => `门判后 stage=${e.data.stage ?? e.data.task?.stage}（门判通过不推进阶段）`);
+    // 合入后：对账同步到 MR 已合入 → merge；没有合入后验收项 → accept → done（F1-8）
+    env.deps.ports.gitlab.seedMr(GL_PATH, { iid: MR, sha: HEAD_FIX, state: "merged", merged_at: "2026-11-16T10:00:00.000Z", source_branch: "fix/b-1-foreground" });
+    const rec = await reconcileAll(env.deps, {}, { project: P });
+    say({ n: ++n, skill: "gix-merge", tool: "（假 GitLab 合入 + 在途对账）", ok: true, summary: `同步到已合入 ${rec[0]?.mr_merged ?? 0} 个；推进 ${JSON.stringify(rec[0]?.advanced ?? [])}` });
     await call("gix-merge", "task_get", { project: P, task }, AGENT, (e) => `stage=${e.data.stage ?? e.data.task?.stage}`);
     return { base, steps, findings };
   } finally {

@@ -61,6 +61,8 @@ describe("round_report 的审核意见落表、check_status 文案", () => {
     await env.db.query(`insert into "check"(task_id, code, name, category, criteria) values ($1,'C1','单测','unit',$2)`, [id, JSON.stringify({ text: "x", tests: [TEST_REF] })]);
     await env.db.query(`insert into "check"(task_id, code, name, category, required_level) values ($1,'C2','真机','iphone','sealed')`, [id]);
     await env.db.query(`insert into round(task_id, n, kind, actor, expires_at) values ($1,1,'implement','agent:s1', now() + interval '2 hours')`, [id]);
+    // F1-1：合入门要求已锁定的验证设计
+    await env.db.query(`insert into verify_design(task_id, version, status, locked_at, locked_by, created_by) values ($1, 1, 'locked', now(), 'human:q', 'agent:s1')`, [id]);
     seedCi(env, { mrIid: 401, head: sha("4"), pipelineId: 7001, jobId: 8001, junit: junit("pass"), testFileSha: hex64("5") });
     expect(await raw(env, "round_report", { project: "h5player", task: "R-201", sessionId: "s1", done: "x", review_findings: [{ text: "a", by_kind: "model", by: "m", conclusion: "fixed" }] }, { kind: "agent", id: "s1" })).toMatchObject({ ok: false, code: "bad_input" });
     expect(await raw(env, "round_report", { project: "h5player", task: "R-201", sessionId: "s1", done: "x", evidence: [{ source: "ci", mr_iid: 401, run_id: "x" }] }, { kind: "agent", id: "s1" })).toMatchObject({ ok: false, code: "bad_input" });
@@ -101,13 +103,18 @@ describe("round_report 的审核意见落表、check_status 文案", () => {
 describe("版本级检查走 Remote（绑候选包指纹）、豁免驳回、版本级轮次续期与释放", () => {
   it("回归场景按场景定义里的断言判；候选包指纹相符 5/5 通过", async () => {
     await call(env, "scenario_upsert", { project: "h5player", code: "B-17", name: "切后台 20 秒回前台", remote_scenario: { assertions: REMOTE_REG.assertions, min_runs: 5 } }, HUMAN);
-    await task("R-202", "merge");
+    const r202 = await task("R-202", "merge");
+    // F1-6：「已合入」只认 task_mr.state = 'merged'
+    await env.db.query(`insert into task_mr(project_id, mr_iid, task_id, state, head_sha) values ($1, 402, $2, 'merged', $3)`, [pid, r202, sha("7")]);
     const c = await call(env, "release_create", { project: "h5player", version: "5.3.0", candidate_fingerprint: REMOTE_REG.fingerprint, tasks: ["R-202"] });
     expect(c.data.version_checks.map((v: { code: string; name: string }) => `${v.code} ${v.name}`)).toEqual(["V1 ↺B-17 切后台 20 秒回前台", "V2 发版冒烟"]);
     const report = JSON.parse(readFileSync(path.join(REMOTE_DIR, "report.json"), "utf8"));
     const runs = [1, 2, 3, 4, 5].map((i) => `run-b17-${i}`);
     for (const id of runs) env.deps.ports.remote.put(id, readFileSync(path.join(REMOTE_DIR, "runs", `${id}.json`), "utf8"), { report });
-    const f = await call(env, "release_check_fetch", { project: "h5player", version: "5.3.0", check: "V1", source: "remote", run_ids: runs, debug_id: "dbg-b17" });
+    // F1-4 / F1-9：版本级检查真机先登记（断言来自回归场景定义），再按登记号取
+    const reg = await call(env, "verify_register", { project: "h5player", release: "5.3.0", check: "V1", package_fingerprint: REMOTE_REG.fingerprint, commit: sha("7") });
+    expect(reg.data).toMatchObject({ release: "5.3.0", check: "V1", min_runs: 5 });
+    const f = await call(env, "release_check_fetch", { project: "h5player", version: "5.3.0", check: "V1", source: "remote", registration: reg.data.registration, run_ids: runs, debug_id: "dbg-b17" });
     expect(f.data).toMatchObject({ source: "remote", level: "sealed", outcome: "pass", verdict: { state: "pass", subject_ref: REMOTE_REG.fingerprint } });
     // 豁免整个任务被驳回 → 不算豁免、待批阻塞消失
     const w = await call(env, "release_waiver_request", { project: "h5player", version: "5.3.0", task: "R-202", reason: "试" });

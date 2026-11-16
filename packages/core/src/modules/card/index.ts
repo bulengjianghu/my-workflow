@@ -92,7 +92,7 @@ export const cardDecideTool = defineTool({
   name: "card_decide",
   description:
     "拍板一张卡（G7）。只在人明确回答后调：智能体必须 via=chat 并把人的原话原样放进 humanQuote，不得替人选；人用 CLI / 客户端时 via=cli / ui。" +
-    "decision：confirm 确认（每题都要有答案；立项卡档位题默认规则档）/ revise 要改（必填理由）/ shelve 先放着 / reject 不做或驳回（必填理由）。确认后按卡推进阶段并返回下一步（领取指令）。",
+    "decision：confirm 确认（每题都要有答案；立项卡档位题默认规则档）/ revise 要改（必填理由）/ shelve 先放着 / reject 不做或驳回（必填理由）。改动卡（方案有改动 / 验证设计有改动 / 测试有改动）的 reject = 驳回这次改动：新版本作废、保持原锁定版本、任务回原阶段、测试指纹冲突保留；改动卡不能 shelve。确认后按卡推进阶段并返回下一步（领取指令）。",
   input: z.object({
     project: Proj,
     card: z.string(),

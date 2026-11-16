@@ -106,6 +106,8 @@ export interface GitLabPort {
   addMrNote(projectPath: string, iid: number, body: string): Promise<GlNote>;
   /** MR 备注（新在前）；合入门写备注前查重用 */
   listMrNotes(projectPath: string, iid: number): Promise<GlNote[]>;
+  /** MR 改动的文件路径（新旧路径并集，含改名 / 删除）；MR 不存在返回 null（F1-5：合入门按实际改动算规则缺项） */
+  getMrChanges(projectPath: string, iid: number): Promise<string[] | null>;
   /** 近期已合入的 MR（绕过核对用），按 merged_at 倒序 */
   listMergedMrs(projectPath: string, opts: { since: string; targetBranch?: string }): Promise<GlMr[]>;
 

@@ -5,6 +5,7 @@ import { runWrite } from "../../write/run-write.ts";
 import { claimCommand, computeNext } from "../task/next.ts";
 import { resolveTask, taskById } from "../task/repo.ts";
 import { fetchAfterReport } from "../evidence/service.ts";
+import { advanceAfterMerge } from "../release/acceptance.ts";
 import { checkConclusion, recordReportFindings } from "../review/service.ts";
 import { claimRelease, releaseRefOf, releaseReleaseRound, renewRelease, reportRelease } from "../release/rounds.ts";
 import { buildHandoff, claimRound, releaseRound, renewRound, reportRound, roundActor, roundKindLabel } from "./service.ts";
@@ -135,6 +136,7 @@ export const roundReport = defineTool({
         await recordFetchFailure(ctx, t, out.round.n, autoFetch.errors as unknown[]);
       }
     }
+    await advanceAfterMerge(ctx.deps, t.id); // F1-8
     const task = await taskById(ctx.deps.db, t.id);
     return { data: { task: task.code, n: out.round.n, stage: task.stage, report: out.round.report, review_findings: out.findings, auto_fetch: autoFetch }, next: await computeNext(ctx.deps.db, task) };
   },

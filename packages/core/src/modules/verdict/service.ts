@@ -107,25 +107,26 @@ export async function judgeCheck(q: Queryable, check: CheckRow, subj: Subject, o
     if (cur && cur !== check.test_fingerprint) return out("conflict", `测试有改动：锁定的测试指纹 ${check.test_fingerprint.slice(0, 8)}，头提交上是 ${cur.slice(0, 8)}`);
   }
 
+  // F1-4：只认按当前判据取的证据（判据哈希 = 当前检查项判据），判据一改旧证据就不算
+  const crit = criteriaHashOf(check);
   const own = (
-    await q.query(`select * from evidence where check_id = $1 and ${kind === "commit" ? "commit_sha" : "subject_fingerprint"} = $2 order by fetched_at desc, id desc`, [check.id, ref])
+    await q.query(
+      `select * from evidence where check_id = $1 and ${kind === "commit" ? "commit_sha" : "subject_fingerprint"} = $2 and criteria_hash = $3 order by fetched_at desc, id desc`,
+      [check.id, ref, crit],
+    )
   ).rows.map((r) => Evidence.parse(r));
   const refs = own.filter((e) => !countsFor(check, e.level)).map((e) => e.id);
   let counting = own.filter((e) => countsFor(check, e.level));
   let reused = false;
 
   if (counting.length === 0) {
-    // G6 复用：同一被测对象 + 同判据（+ 同场景）+ 同类检查项的「通过 / 确定不通过」
-    const pairs = (
-      await q.query(`select scenario, expect from verify_registration where check_id = $1 and subject_fingerprint = $2`, [check.id, ref])
-    ).rows.map((r) => [stableHash(r.scenario ?? null), stableHash(regCriteria(r.expect))]);
+    // G6 复用：同一被测对象 + 同判据 + 同类检查项的「通过 / 确定不通过」
     const r = await q.query(
       `select e.* from evidence e join "check" c on c.id = e.check_id
         where e.check_id <> $1 and c.category = $2 and e.outcome in ('pass','fail') and e.level <> 'self_report'
-          and e.${kind === "commit" ? "commit_sha" : "subject_fingerprint"} = $3
-          and (e.criteria_hash = $4 or (e.scenario_hash, e.criteria_hash) in (select x->>0, x->>1 from jsonb_array_elements($5::jsonb) x))
+          and e.${kind === "commit" ? "commit_sha" : "subject_fingerprint"} = $3 and e.criteria_hash = $4
         order by e.fetched_at desc limit 5`,
-      [check.id, check.category, ref, criteriaHashOf(check), JSON.stringify(pairs)],
+      [check.id, check.category, ref, crit],
     );
     counting = r.rows.map((x) => Evidence.parse(x)).filter((e) => countsFor(check, e.level));
     reused = counting.length > 0;
@@ -138,10 +139,18 @@ export async function judgeCheck(q: Queryable, check: CheckRow, subj: Subject, o
   let reason = String(latest.facts.reason ?? "") || `${latest.source} 证据：${latest.outcome}`;
   if (typeof latest.facts.conflict === "string" && latest.facts.conflict) reason = latest.facts.conflict;
 
-  // 包证据要从当前头提交构建（登记 / 报告里声明了构建提交时核对）
-  if (kind === "package" && subj.headSha && latest.commit_sha && latest.commit_sha !== subj.headSha && state === "pass") {
-    state = "incomplete";
-    reason = `被测包是从提交 ${latest.commit_sha.slice(0, 8)} 构建的，不是 MR 头提交 ${subj.headSha.slice(0, 8)}`;
+  // F1-3：任务的包类证据必须声明构建提交（登记 commit / L3 sdkCommit），合入前项还必须等于 MR 头提交
+  if (kind === "package" && check.task_id && state !== "conflict" && state !== "incomplete") {
+    if (!latest.commit_sha) {
+      state = "incomplete";
+      reason = "证据没声明被测包的构建提交（登记要带 commit；L3 报告要有 sdk.sdkCommit），核不了验的是不是这一版";
+    } else if (check.run_when === "pre_merge" && !subj.headSha) {
+      state = "incomplete";
+      reason = "不知道 MR 头提交，核不了被测包是不是这一版：先汇报合入请求";
+    } else if (check.run_when === "pre_merge" && latest.commit_sha !== subj.headSha) {
+      state = "incomplete";
+      reason = `被测包是从提交 ${latest.commit_sha.slice(0, 8)} 构建的，不是 MR 头提交 ${subj.headSha!.slice(0, 8)}`;
+    }
   }
   // 改前红（G5）：要求改前红的单测，没有锁定记录 → 证据不完整
   if (state === "pass" && check.needs_red_first && check.category === "unit" && !check.test_fingerprint) {

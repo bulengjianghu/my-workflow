@@ -32,6 +32,10 @@ export async function seedTask(
     stage?: string;
     mrIid?: number;
     impactPaths?: string[];
+    /** 档位；不给时没有合入前检查项 = 极小档（F1：非极小档零合入前检查项门判不过），否则中档 */
+    tier?: string;
+    /** 是否插一版已锁定的验证设计（F1：门判要求已锁定验证设计），默认 true */
+    verifyLocked?: boolean;
     checks?: Array<{ code: string; category: string; criteria?: unknown; needs_red_first?: boolean; required_level?: string; run_when?: string }>;
   } = {},
 ): Promise<Seeded> {
@@ -43,16 +47,22 @@ export async function seedTask(
   );
   const projectId = p.rows[0].id as string;
   const code = o.task ?? "B-17";
-  const t = await db.query(
-    `insert into task(project_id, no, code, kind, title, stage, impact_paths, created_by) values ($1,$2,$3,$4,$5,$6,$7,'human:qingkong') returning id`,
-    [projectId, Number(code.split("-")[1]), code, code.startsWith("B") ? "defect" : "requirement", "iPhone 切后台 20 秒回来，画面卡住", o.stage ?? "implement", o.impactPaths ?? []],
-  );
-  const taskId = t.rows[0].id as string;
-  const checks: Record<string, string> = {};
   const list = o.checks ?? [
     { code: "C1", category: "unit", criteria: { text: "切后台 20 秒回来画面继续走", tests: [TEST_REF] }, needs_red_first: true },
     { code: "C2", category: "iphone", criteria: { text: "iPhone 切后台 20 秒 ×5 都恢复", expect: { assertions: REMOTE_REG.assertions, min_runs: 5 } }, required_level: "sealed" },
   ];
+  const tier = o.tier ?? (list.some((c) => (c.run_when ?? "pre_merge") === "pre_merge") ? "medium" : "tiny");
+  const t = await db.query(
+    `insert into task(project_id, no, code, kind, title, stage, impact_paths, tier, created_by) values ($1,$2,$3,$4,$5,$6,$7,$8,'human:qingkong') returning id`,
+    [projectId, Number(code.split("-")[1]), code, code.startsWith("B") ? "defect" : "requirement", "iPhone 切后台 20 秒回来，画面卡住", o.stage ?? "implement", o.impactPaths ?? [], tier],
+  );
+  const taskId = t.rows[0].id as string;
+  if (o.verifyLocked !== false)
+    await db.query(`insert into verify_design(task_id, version, checks, status, locked_at, locked_by, created_by) values ($1, 1, $2, 'locked', now(), 'human:qingkong', 'agent:sess-b17')`, [
+      taskId,
+      JSON.stringify(list.map((c) => ({ code: c.code, category: c.category }))),
+    ]);
+  const checks: Record<string, string> = {};
   for (const c of list) {
     const r = await db.query(
       `insert into "check"(task_id, code, name, category, criteria, needs_red_first, required_level, run_when) values ($1,$2,$3,$4,$5,$6,$7,$8) returning id`,

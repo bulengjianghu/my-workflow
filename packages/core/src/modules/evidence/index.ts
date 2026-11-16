@@ -3,6 +3,7 @@ import { defineModule, defineTool } from "../../tools/define.ts";
 import { GixError } from "../../tools/result.ts";
 import type { Next } from "../../tools/result.ts";
 import { loadTask } from "./repo.ts";
+import { advanceAfterMerge } from "../release/acceptance.ts";
 import { fetchCi, fetchFromRoundReports, fetchRemote, fetchSmoke, recordManual, registerVerify, type FetchResult } from "./service.ts";
 
 /** 证据：evidence_fetch / verify_register（证据三级、复用 G6、测试指纹 G5）（W2）。 */
@@ -74,30 +75,38 @@ export const evidenceFetch = defineTool({
         r = await fetchFromRoundReports(ctx, project, task, { auto: false });
         break;
     }
-    return { data: r, next: nextOf(r) };
+    // F1-8：取到证据后看一次合入后验收能否推进（MR 已合入 → merge → accept → done）
+    const advanced = await advanceAfterMerge(ctx.deps, task.id);
+    return { data: advanced.length ? { ...r, advanced } : r, next: nextOf(r) };
   },
 });
 
 export const verifyRegister = defineTool({
   name: "verify_register",
-  description:
-    "跑真机（或冒烟）前先登记：检查项、场景、被测包指纹（H5 = 交付 manifest 的 buildHash；原生 App = 包 sha256）、构建它的提交、Remote 断言（原样，GIX 之后核对运行记录里一条不少、一字不改）、通过次数下限。返回登记号 V-…，跑完把登记号 + debugId + runId 交给 evidence_fetch 或写进 round_report。",
+  description: [
+    "跑真机（或冒烟）前先登记：检查项、场景、被测包指纹（H5 = 交付 manifest 的 buildHash；原生 App = 包 sha256）、构建它的提交（必填，合入前项必须等于 MR 头提交）、Remote 断言（原样，GIX 之后核对运行记录里一条不少、一字不改）、通过次数下限。",
+    "断言只能在检查项判据之上加、不能删改；次数下限不能低于判据——判据要改走验证设计。",
+    "任务检查项给 task + check（C1..）；版本级检查给 release（版本号）+ check（V1..），包指纹必须是候选包。",
+    "返回登记号 V-…，跑完把登记号 + debugId + runId 交给 evidence_fetch / release_check_fetch 或写进 round_report。",
+  ].join("\n"),
   input: z.object({
     project: z.string(),
-    task: z.string(),
-    check: z.string().describe("检查项编号 C1.."),
+    task: z.string().optional().describe("任务编号 R-n / B-n（与 release 二选一）"),
+    release: z.string().optional().describe("版本级检查：版本号，如 5.2.8（与 task 二选一）"),
+    check: z.string().describe("检查项编号 C1..；版本级检查 V1.."),
     scenario: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("场景（Remote run.start 的 scenario 原样）"),
     package_fingerprint: z.string().describe("被测包指纹（十六进制，≥12 位，建议给全长）"),
-    commit: z.string().optional().describe("构建这个包的提交（应等于 MR 头提交）"),
-    assertions: z.array(z.record(z.string(), z.unknown())).max(100).optional().describe("Remote 断言（kind=log/ui/app/step …）；不给用检查项判据里的"),
-    min_runs: z.number().int().min(1).max(100).optional().describe("至少通过几次，如 5"),
+    commit: z.string().min(7).describe("构建这个包的提交（必填；合入前检查项必须等于 MR 头提交）"),
+    assertions: z.array(z.record(z.string(), z.unknown())).max(100).optional().describe("Remote 断言（kind=log/ui/app/step …）；不给用检查项判据里的；给了必须包含判据里的全部断言"),
+    min_runs: z.number().int().min(1).max(100).optional().describe("至少通过几次；不低于判据"),
   }),
   http: { method: "POST", path: "/api/verify/register" },
   async handler(ctx, i) {
     const data = await registerVerify(ctx, i);
+    const fetchTool = data.release ? "release_check_fetch" : "evidence_fetch";
     return {
       data,
-      next: { text: `已登记 ${data.registration}：驱动 Remote 跑 ${data.min_runs} 次（run.start 带上断言），跑完把 ${data.registration} + debugId + runId 交给 GIX`, waiting_on: "agent" },
+      next: { text: `已登记 ${data.registration}：驱动 Remote 跑 ${data.min_runs} 次（run.start 带上断言），跑完把 ${data.registration} + debugId + runId 交给 GIX（${fetchTool} 或 round_report）`, waiting_on: "agent" },
     };
   },
 });

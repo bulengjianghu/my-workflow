@@ -7,7 +7,7 @@ import type { ToolCtx } from "../../context.ts";
 import { runWrite } from "../../write/run-write.ts";
 import { resolveProject, resolveTask } from "../task/repo.ts";
 import { CATEGORY_LABEL, compareMustHave, type CheckLike } from "./match.ts";
-import { activeRules, applyRuleChange, taskPaths, proposeRuleChange, ruleHitsFor, ruleTierOf, upsertScenario, type RuleChange } from "./service.ts";
+import { activeRules, applyRuleChange, taskPaths, proposeRuleChange, proposeScenarioChange, retireScenario, ruleHitsFor, ruleTierOf, upsertScenario, type RuleChange } from "./service.ts";
 
 /** 项目规则与回归场景：人改直接生效留历史；智能体提的改动出审批卡。命中计算与守下限（G1 / G3）。 */
 
@@ -114,7 +114,8 @@ export const ruleMatch = defineTool({
 
 export const scenarioUpsert = defineTool({
   name: "scenario_upsert",
-  description: "新建或修改回归场景（编号取来源缺陷号，如 B-07，显示为 ↺B-07）；可带 Remote 场景定义 / 冒烟用例定义。",
+  description:
+    "新建或修改回归场景（编号取来源缺陷号，如 B-07，显示为 ↺B-07）；可带 Remote 场景定义（assertions / min_runs，版本级检查按它判）/ 冒烟用例定义。人调用直接生效并记历史；智能体调用不改场景，而是出一张审批卡等人批（回归场景定义就是版本级检查的判据）。",
   input: z.object({
     project: Proj,
     code: z.string().min(1),
@@ -122,30 +123,40 @@ export const scenarioUpsert = defineTool({
     source_task: z.string().optional().describe("来源缺陷编号"),
     remote_scenario: z.unknown().optional(),
     smoke_case: z.unknown().optional(),
+    reason: z.string().optional().describe("为什么建 / 改（智能体提时写清楚）"),
+    task: z.string().optional().describe("由哪个任务提出（智能体提时填）"),
   }),
   async handler(ctx, i) {
     const p = await resolveProject(ctx.deps.db, i.project);
-    const sc = await runWrite(ctx.deps.db, ctx.actor, { action: "scenario.upsert", projectId: p.id, requestId: ctx.requestId }, async (w) => {
+    return runWrite(ctx.deps.db, ctx.actor, { action: "scenario.upsert", projectId: p.id, requestId: ctx.requestId }, async (w): Promise<{ data: Record<string, unknown>; next: Next }> => {
       const src = i.source_task ? (await resolveTask(w.tx, i.source_task, p.key)).id : null;
-      return upsertScenario(w, p.id, { code: i.code, name: i.name, source_task_id: src, remote_scenario: i.remote_scenario, smoke_case: i.smoke_case });
+      const ch = { op: "upsert" as const, code: i.code, name: i.name, source_task_id: src, remote_scenario: i.remote_scenario, smoke_case: i.smoke_case };
+      if (ctx.actor.kind === "human") {
+        const sc = await upsertScenario(w, p.id, ch, { reason: i.reason ?? null });
+        return { data: { applied: true, scenario: sc, ...sc }, next: { text: `回归场景 ↺${sc.code} 已登记；要挂到规则上用 rule_upsert`, waiting_on: "none" as const } };
+      }
+      const taskId = i.task ? (await resolveTask(w.tx, i.task, p.key)).id : null;
+      const card = await proposeScenarioChange(w, p.id, ch, i.reason ?? null, { taskId });
+      return { data: { applied: false, card: card.code }, next: { text: `回归场景改动要人批：等人确认审批卡 ${card.code}`, waiting_on: "human" as const, command: `gix3 card ${card.code}` } };
     });
-    return { data: sc, next: { text: `回归场景 ↺${sc.code} 已登记；要挂到规则上用 rule_upsert`, waiting_on: "none" } };
   },
 });
 
 export const scenarioRetire = defineTool({
   name: "scenario_retire",
-  description: "停用回归场景（必填理由）。",
-  input: z.object({ project: Proj, code: z.string(), reason: z.string().min(1) }),
+  description: "停用回归场景（必填理由）。人调用直接生效并记历史；智能体调用出审批卡等人批。",
+  input: z.object({ project: Proj, code: z.string(), reason: z.string().min(1), task: z.string().optional() }),
   async handler(ctx, i) {
     const p = await resolveProject(ctx.deps.db, i.project);
-    const sc = await runWrite(ctx.deps.db, ctx.actor, { action: "scenario.retire", projectId: p.id, requestId: ctx.requestId }, async (w) => {
-      const r = await w.tx.query("update regression_scenario set status = 'retired' where project_id = $1 and code = $2 returning *", [p.id, i.code.replace(/^↺/, "").trim().toUpperCase()]);
-      if (!r.rows[0]) throw notFound(`回归场景 ${i.code}`, "用 rule_list 看回归场景");
-      w.emit({ action: "scenario.retire", projectId: p.id, subjectType: "regression_scenario", subjectId: r.rows[0].id, payload: { code: r.rows[0].code, reason: i.reason } });
-      return RegressionScenario.parse(r.rows[0]);
+    return runWrite(ctx.deps.db, ctx.actor, { action: "scenario.retire", projectId: p.id, requestId: ctx.requestId }, async (w): Promise<{ data: Record<string, unknown>; next: Next }> => {
+      if (ctx.actor.kind === "human") {
+        const sc = await retireScenario(w, p.id, i.code, i.reason);
+        return { data: { applied: true, scenario: sc, ...sc }, next: { text: `回归场景 ↺${sc.code} 已停用；挂着它的规则要另行修改`, waiting_on: "none" as const } };
+      }
+      const taskId = i.task ? (await resolveTask(w.tx, i.task, p.key)).id : null;
+      const card = await proposeScenarioChange(w, p.id, { op: "retire", code: i.code }, i.reason, { taskId });
+      return { data: { applied: false, card: card.code }, next: { text: `停用回归场景要人批：等人确认审批卡 ${card.code}`, waiting_on: "human" as const, command: `gix3 card ${card.code}` } };
     });
-    return { data: sc, next: { text: `回归场景 ↺${sc.code} 已停用；挂着它的规则要另行修改`, waiting_on: "none" } };
   },
 });
 

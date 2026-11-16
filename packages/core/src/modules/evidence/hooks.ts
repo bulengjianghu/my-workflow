@@ -28,12 +28,12 @@ export interface MissingRuleItem {
 
 export interface W2Hooks {
   onTestChanged(w: WriteScope, info: TestChangedInfo): Promise<void>;
-  missingByRule: (q: Queryable, taskId: string) => Promise<MissingRuleItem[]>;
+  missingByRule: (q: Queryable, taskId: string, opts?: { changedPaths?: readonly string[] }) => Promise<MissingRuleItem[]>;
 }
 
 /** W1 正式守下限，合入门只看「合入前」规则的缺项 */
-export const preMergeMissingByRule = async (q: Queryable, taskId: string): Promise<MissingRuleItem[]> =>
-  (await w1MissingByRule(q, taskId)).filter((m) => m.run_when === "pre_merge");
+export const preMergeMissingByRule = async (q: Queryable, taskId: string, opts: { changedPaths?: readonly string[] } = {}): Promise<MissingRuleItem[]> =>
+  (await w1MissingByRule(q, taskId, opts)).filter((m) => m.run_when === "pre_merge");
 
 const defaults = (): W2Hooks => ({ onTestChanged: async () => {}, missingByRule: preMergeMissingByRule });
 let hooks: W2Hooks = defaults();

@@ -1,7 +1,7 @@
 ---
 name: gix-verify
 description: 在 Remote 上做真机验证（iPhone / Android 真机、回归场景），让 GIX 按 Remote 的原始记录判定。检查项是真机或回归场景类、缺陷要真机复现、或合入门报某真机项缺证据时使用。先登记，再自己驱动 Remote，跑完只把登记号、debugId、runId 交给 GIX，不要转述结果。
-version: 3.0.1
+version: 3.0.2
 ---
 
 # gix-verify：先登记 → 驱动 Remote → 把作业号交给 GIX
@@ -14,7 +14,7 @@ Remote 命令行：`/Applications/Remote.app/Contents/Resources/mediactl`（下�
 
 - **H5**：包指纹 = 交付 manifest 的 `buildHash`（64 位十六进制）。测试页会打出 `gix-build <包指纹前 16 位> <目录>`。
 - **原生 App**：包指纹 = 安装包文件的 sha256。
-- 包必须由 MR 当前头提交构建（`commit` 写这个提交）。之后再推提交，要重新构建、重新登记、重新跑。
+- 包必须由 MR 当前头提交构建（`commit` **必填**，写这个提交）。之后再推提交，要重新构建、重新登记、重新跑——GIX 合入门只认「登记里 commit = MR 头提交」的包，旧包上的证据判「证据不完整」。
 
 ## 2. 登记：`verify_register`
 
@@ -30,9 +30,11 @@ Remote 命令行：`/Applications/Remote.app/Contents/Resources/mediactl`（下�
   ],
   "min_runs": 5 }
 ```
-- 不给 `assertions` / `min_runs` 时 GIX 用检查项判据 `criteria.expect` 里的；**H5 包身份两条无论如何都要在**，否则证明不了跑的是登记的包。原生 App 改为 run.start 带 `package`（含 sha256）由 Remote 安装。
+- 不给 `assertions` / `min_runs` 时 GIX 用检查项判据 `criteria.expect` 里的；**给了就必须包含判据里的全部断言（逐条原样，只许加）、`min_runs` 不低于判据**，否则 `bad_input`。判据本身要改走验证设计（`verify_submit`），不能在登记时改。
+- **H5 包身份两条无论如何都要在**，否则证明不了跑的是登记的包。原生 App 改为 run.start 带 `package`（含 sha256）由 Remote 安装。
 - 记下返回的登记号 `V-xxxxxxxx`。
-- 失败码：`bad_input`（包指纹格式不对 → H5 给 64 位 buildHash；检查项编号不对 → `task_get` 看）、`not_found`（任务 / 检查项不存在）。
+- 失败码：`bad_input`（包指纹格式不对 → H5 给 64 位 buildHash；漏了 `commit`；断言少了判据里的 / 次数低于判据 → 按判据补齐；检查项编号不对 → `task_get` 看）、`not_found`（任务 / 检查项不存在）。
+- 判据在登记之后改过（验证设计重新锁定）：旧登记取证会被拒，按新判据重新登记、重跑；旧判据下取的证据不再算数。
 
 ## 3. 在 Remote 上跑
 
@@ -50,10 +52,24 @@ Remote 命令行：`/Applications/Remote.app/Contents/Resources/mediactl`（下�
 
 Remote 闭合报告只保留 7 天，别拖。
 
+## 4b. 版本级检查（发版的回归场景，`领取 GIX 任务 5.2.8` 之后）
+
+版本级检查 `V1..` 的判据 = 回归场景定义（`remote_scenario.assertions / min_runs`），证据绑**候选包**指纹。真机项同样先登记：
+```jsonc
+{ "project": "h5player", "release": "5.2.8", "check": "V1",
+  "package_fingerprint": "<候选包指纹，必须等于 release_status 里的 candidate.fingerprint>",
+  "commit": "<构建候选包的提交>",
+  "assertions": [ /* 不给 = 回归场景定义里的；给了必须包含它们，只许加（再加 H5 包身份两条） */ ] }
+```
+- 不给 `task`，给 `release`；包指纹不是候选包 → `bad_input`（候选包换了先 `release_update`）。
+- 跑完二选一：`release_check_fetch { project, version: "5.2.8", source: "remote", registration: "V-…", run_ids: [...], debug_id }`；或写进版本级检查轮的汇报 `evidence`：`{ "source": "remote", "registration": "V-…", "debug_id": "dbg-…", "run_ids": [...] }` / `"remote:V-…:dbg-…:run-1,run-2"`。
+- `release_check_fetch` 不收 `assertions` / `min_runs`（判据只来自回归场景定义）；不给 `registration` 会被拒。
+- 发版冒烟（本机 L3）不用登记：`release_check_fetch { project, version, check: "V4", source: "local_smoke", path }` 或 `"smoke:V4:<路径>"`。
+
 ## 5. 看判定：`check_status { project, task, check: "C3", package_fingerprint }`
 
 六状态：通过 / 未通过 / 缺证据 / 证据不完整 / 环境异常 / 冲突，带依据。把 GIX 的结论和 `next` 告诉人——**用 GIX 的原话，不要自己总结成「修好了」**。
-- 证据不完整：看依据——包指纹对不上（包不是登记的那个 / 提交不是 MR 头提交）、次数不够、没封存。补齐后重跑。
+- 证据不完整：看依据——包指纹对不上（包不是登记的那个 / 提交不是 MR 头提交 / 证据没声明构建提交，如 L3 报告缺 `sdk.sdkCommit`）、次数不够、没封存。补齐后重跑。
 - 冲突：断言和登记的不一致，或测试有改动等人确认。不要删断言让它变绿。
 - 环境异常：设备 / 网络问题，换设备重跑。
 

@@ -156,6 +156,30 @@ export class GitLabHttp implements GitLabPort {
     const m = await this.get<J>(`/projects/${this.pid(projectPath)}/merge_requests/${iid}`);
     return m ? this.mr(m) : null;
   }
+  /**
+   * MR 改动路径：先 GET merge_requests/:iid/diffs（分页，GitLab 15.7+），取不到再退回 merge_requests/:iid/changes（老接口）。
+   * 新旧路径都计入（改名 / 删除的旧路径也可能命中规则）。
+   */
+  async getMrChanges(projectPath: string, iid: number): Promise<string[] | null> {
+    const base = `/projects/${this.pid(projectPath)}/merge_requests/${iid}`;
+    let diffs: J[] | null = null;
+    const first = await this.req("GET", `${base}/diffs`, { query: { per_page: 100, page: 1 } });
+    if (first) {
+      diffs = [...((first.data as J[]) ?? [])];
+      let page = first.headers.get("x-next-page") || null;
+      for (let i = 0; page && i < 20; i++) {
+        const r = await this.req("GET", `${base}/diffs`, { query: { per_page: 100, page } });
+        if (!r) break;
+        diffs.push(...((r.data as J[]) ?? []));
+        page = r.headers.get("x-next-page") || null;
+      }
+    } else {
+      const c = await this.get<J>(`${base}/changes`);
+      if (!c) return null;
+      diffs = Array.isArray(c.changes) ? c.changes : [];
+    }
+    return [...new Set(diffs.flatMap((d) => [d.new_path, d.old_path]).filter((x): x is string => typeof x === "string" && x.length > 0))];
+  }
   async addMrNote(projectPath: string, iid: number, body: string): Promise<GlNote> {
     const r = await this.req("POST", `/projects/${this.pid(projectPath)}/merge_requests/${iid}/notes`, { body: { body } });
     if (!r) throw new PortError("gitlab", `MR !${iid} 不存在`);

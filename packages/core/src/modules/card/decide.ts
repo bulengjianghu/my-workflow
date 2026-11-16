@@ -6,7 +6,7 @@ import { GixError } from "../../tools/result.ts";
 import type { WriteScope } from "../../write/run-write.ts";
 import { closeIntake, confirmIntake } from "../intake/service.ts";
 import { latestPlan, latestVerify, lockPlan, lockVerify } from "../plan/service.ts";
-import { applyRuleChange, type RuleChange } from "../rule/service.ts";
+import { applyRuleChange, applyScenarioChange, type RuleChange, type ScenarioChange } from "../rule/service.ts";
 import { CardRow, lockTask } from "../task/repo.ts";
 
 /** 人拍板（G7）：校验入口与原话 → 记答案 → 按卡类型落实（G2 推进阶段）。 */
@@ -54,6 +54,10 @@ export async function decideCard(w: WriteScope, deps: ServiceDeps, card0: CardRo
   const cr = await w.tx.query("select * from card where id = $1 for update", [card0.id]);
   const card = CardRow.parse(cr.rows[0]);
   if (card.status !== "pending") throw new GixError("card_not_pending", `${card.code} 已是「${card.status}」`, "只能拍板待确认的卡；用 card_list 看待确认");
+  // F1-7：改动卡（方案有改动 / 测试有改动 / 验证设计有改动）：驳回 = 驳回这次改动，不是不做任务；不许「先放着」
+  const isChange = ["plan", "verify", "plan_verify"].includes(card.type) && card.reason !== "first";
+  if (isChange && i.decision === "shelve")
+    throw new GixError("bad_input", `${card.code} 是改动卡，不能「先放着」`, "确认改动，或驳回改动（保持原锁定版本、任务回原阶段）；要停整个任务另行处理");
   const allowed = ALLOWED[card.type] ?? ["confirm", "reject"];
   if (!allowed.includes(i.decision)) throw new GixError("bad_input", `${card.code} 不能「${DECISION_LABEL[i.decision]}」`, `可选：${allowed.map((d) => DECISION_LABEL[d]).join(" / ")}`);
   if ((i.decision === "reject" || i.decision === "revise") && !i.reason?.trim())
@@ -82,8 +86,29 @@ export async function decideCard(w: WriteScope, deps: ServiceDeps, card0: CardRo
   };
   const decisionText = `${card.code} ${DECISION_LABEL[i.decision]}${i.reason ? ` · ${i.reason}` : ""}`;
 
-  if (task && (i.decision === "shelve" || i.decision === "reject") && card.type !== "intake" && ["plan", "verify", "plan_verify"].includes(card.type))
+  if (task && !isChange && (i.decision === "shelve" || i.decision === "reject") && ["plan", "verify", "plan_verify"].includes(card.type))
     await toStage(i.decision === "shelve" ? "shelved" : "dropped", decisionText);
+
+  if (task && isChange && i.decision === "reject") {
+    // 驳回改动：新提交的版本作废，原锁定版本照旧；任务回到出卡前的那一格；测试指纹冲突保留（合入门照样判冲突）
+    const ret = (card.payload.return_stage as Stage | undefined) ?? "implement";
+    const back: Stage = card.reason === "test_changed" && ret === "verify_design" ? "implement" : ret;
+    const voided: string[] = [];
+    for (const [table, key] of [["plan_version", "plan_version_id"], ["verify_design", "verify_design_id"]] as const) {
+      const id = card.payload[key];
+      if (typeof id === "string" && card.reason !== "test_changed") {
+        const r = await w.tx.query(`update ${table} set status = 'void' where id = $1 and status = 'pending' returning version`, [id]);
+        if (r.rows[0]) voided.push(`${table === "plan_version" ? "方案" : "验证设计"} v${r.rows[0].version}`);
+      }
+    }
+    w.emit({
+      action: card.reason === "test_changed" ? "verify.test_change_rejected" : "card.change_rejected",
+      projectId: card.project_id, subjectType: "task", subjectId: task.id,
+      payload: { task_id: task.id, card: card.code, reason: card.reason, voided, return_stage: back, check_ids: card.payload.check_ids ?? [], decide_reason: i.reason ?? null },
+    });
+    effects.voided = voided;
+    await toStage(back, `${decisionText}（驳回改动，保持原锁定版本）`);
+  }
 
   switch (card.type) {
     case "intake":
@@ -107,6 +132,7 @@ export async function decideCard(w: WriteScope, deps: ServiceDeps, card0: CardRo
     case "verify": {
       const ret = (card.payload.return_stage as Stage | undefined) ?? "implement";
       if (card.reason === "test_changed") {
+        if (i.decision === "reject") break; // 驳回改动已在上面处理：指纹不改、冲突保留
         w.emit({
           action: i.decision === "confirm" ? "verify.test_change_confirmed" : "verify.test_change_revise",
           projectId: card.project_id, subjectType: "task", subjectId: task!.id,
@@ -147,7 +173,11 @@ export async function decideCard(w: WriteScope, deps: ServiceDeps, card0: CardRo
       break;
     }
     case "approval":
-      if (card.subject_type === "rule_change" && i.decision === "confirm") {
+      if (card.subject_type === "rule_change" && i.decision === "confirm" && card.payload.scenario_change) {
+        // F1-10：回归场景改动（智能体提的）人确认后生效，留历史
+        const sc = await applyScenarioChange(w, card.project_id, card.payload.scenario_change as ScenarioChange, (card.payload.reason as string | null) ?? null, { cardId: card.id });
+        effects.scenario = sc.code;
+      } else if (card.subject_type === "rule_change" && i.decision === "confirm") {
         const rule = await applyRuleChange(w, card.project_id, card.payload.change as RuleChange, {
           cardId: card.id,
           sourceKind: (card.payload.source_kind as "human" | "attribution" | undefined) ?? "human",

@@ -108,8 +108,11 @@ export async function insertEvidence(w: WriteScope, projectId: string, e: Eviden
   return ev;
 }
 
-export async function evidenceExists(q: Queryable, checkId: string, jobRef: string): Promise<boolean> {
-  const r = await q.query(`select 1 from evidence where check_id = $1 and job_ref = $2 limit 1`, [checkId, jobRef]);
+/** 同一作业已取过（给 criteriaHash 时还要是按同一判据取的；判据变了要重取，F1-4） */
+export async function evidenceExists(q: Queryable, checkId: string, jobRef: string, criteriaHash?: string): Promise<boolean> {
+  const r = criteriaHash
+    ? await q.query(`select 1 from evidence where check_id = $1 and job_ref = $2 and criteria_hash = $3 limit 1`, [checkId, jobRef, criteriaHash])
+    : await q.query(`select 1 from evidence where check_id = $1 and job_ref = $2 limit 1`, [checkId, jobRef]);
   return r.rows.length > 0;
 }
 

@@ -1,7 +1,7 @@
 ---
 name: gix-claim
 description: 领取 GIX 任务的一轮并按接手资料干活——方案轮写方案、图解和验证设计；实现 / 修复轮先推测试再推修复；缺陷先复现、找根因、查来源；领取后定期续期。用户说「领取 GIX 任务 R-n / B-n」「接手 / 开始做 / 继续做 GIX 任务」「有哪些 GIX 任务 / 领一个」「做 5.2.8 版本级检查」时使用。
-version: 3.0.0
+version: 3.0.2
 ---
 
 # gix-claim：领取一轮，按 handoff 干活
@@ -26,7 +26,7 @@ GIX 只记账和判定，不派活。你领一轮 → 干 → 每轮结束用 `g
 | 成功 | 读 `data.handoff`（下一节）；`resumed: true` = 你这会话之前领过，接着做 |
 | `awaiting_card` | 在等人确认某张卡。人在对话里 → 按 `gix-decide` 摆卡；否则把 hint 告诉人，结束 |
 | `round_busy` | 别人在做，告诉人领取人和到期时间，**不要抢** |
-| `not_claimable` | 不在智能体干活的阶段（等证据 / 已完成 / 立项格没「要改」），把 message 告诉人 |
+| `not_claimable` | 不在智能体干活的阶段（等证据 / 已完成 / 立项格没「要改」），把 message 告诉人。合入门不过、合入失败时任务还在「审核与验证」（或旧数据停在「合入」但 MR 没合）——这些都能领返工轮 |
 | `need_session_id` | 你漏了 sessionId |
 
 ## 3. 读 handoff（按这个顺序）
@@ -79,6 +79,8 @@ GIX 只记账和判定，不派活。你领一轮 → 干 → 每轮结束用 `g
 
 **图解**：照 `explain/TEMPLATE.md`（本技能目录下）写。方案图解参考 `explain/R-41-plan.html`；验证图解**从 `explain/R-43-verify.html` 复制**，只改 `#gix-verify` 的 JSON、覆盖图和配图 SVG，模板样式与脚本不动。要点：先列拍板问题和建议；问题 / 根因 / 方案 / 影响范围用图说；写放弃的方案；大档加关键流程时序图；正文不用技术名词。返回的 `explain_url` 就是人看的地址。
 
+**开工后改方案**：任务已在实现 / 审核与验证格时再 `plan_submit`，任何档位（含小档、极小档）都会出「方案有改动」卡、任务回方案格，不再自动锁定；人驳回改动 = 保持原方案、回原阶段。
+
 **出卡后**：返回 `card` 不空 → 按 `gix-decide` 摆卡请人确认。大档方案卡确认后**同一轮**接着写验证设计。全部确认（或人不在、要等）→ `gix-report` 汇报，结束本轮。
 
 ## 6. 实现 / 修复 / 返工轮（`round.kind = implement | fix | rework`）
@@ -92,7 +94,11 @@ GIX 只记账和判定，不派活。你领一轮 → 干 → 每轮结束用 `g
 
 ## 7. 版本级检查轮（`round.kind = release_check`）
 
-按 handoff 的检查项跑回归场景全集与发版冒烟，全部绑定候选包指纹（真机走 `gix-verify`），汇报交作业号。
+`task_claim { project, task: "5.2.8", sessionId }`（`task` 填版本号）。按 handoff 的 `version_checks` 跑回归场景全集与发版冒烟，全部绑定候选包指纹：
+1. 真机回归场景（`V1..`，判据 = 回归场景定义）：**先** `verify_register { project, release: "5.2.8", check: "V1", package_fingerprint: <候选包>, commit }`，再按 `gix-verify` 第 3 节驱动 Remote，跑完交登记号 + runId（见 `gix-verify` 第 4b 节）。不登记直接取会被拒；断言只能在场景定义之上加。
+2. 发版冒烟（本机 L3）：报告路径 `smoke:V4:<路径>`。
+3. `round_report { project, task: "5.2.8", sessionId, done, evidence: [...] }` 汇报，GIX 当场取证；`release_status` 看还剩什么。
+回归场景定义本身要改（`scenario_upsert` / `scenario_retire`）：你调用只会出审批卡等人批，不会直接生效。
 
 ## 不要做
 
