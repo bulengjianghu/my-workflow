@@ -1,0 +1,57 @@
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError, type Tool } from "@modelcontextprotocol/sdk/types.js";
+import type { FastifyInstance, FastifyReply } from "fastify";
+import type { Logger } from "pino";
+import { z } from "zod";
+import { invokeTool, type Actor, type AnyToolDef, type ServiceDeps } from "@gix3/core";
+import { actorFromHeaders, MCP_FALLBACK_ACTOR } from "../auth.ts";
+
+export const MCP_SERVER_NAME = "gix3";
+export const MCP_SERVER_VERSION = "0.1.0";
+
+function toMcpTool(def: AnyToolDef): Tool {
+  const js = z.toJSONSchema(def.input as z.ZodType, { io: "input", target: "draft-7", unrepresentable: "any" }) as Record<string, unknown>;
+  delete js.$schema;
+  return { name: def.name, description: def.description, inputSchema: js as Tool["inputSchema"] };
+}
+
+/** 一次请求一个 MCP Server（无状态 streamable HTTP）；工具调用走 core 的 invokeTool，返回信封 JSON。 */
+function createMcpServer(deps: ServiceDeps, tools: readonly AnyToolDef[], actor: Actor, requestId: string, log: Logger): Server {
+  const server = new Server({ name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION }, { capabilities: { tools: {} } });
+  const listed = tools.filter((t) => t.expose?.mcp !== false);
+  const mcpTools = listed.map(toMcpTool);
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: mcpTools }));
+  server.setRequestHandler(CallToolRequestSchema, async (req) => {
+    const def = listed.find((t) => t.name === req.params.name);
+    if (!def) throw new McpError(ErrorCode.MethodNotFound, `没有这个工具：${req.params.name}`);
+    const env = await invokeTool(def, { deps, actor, requestId }, req.params.arguments ?? {});
+    if (!env.ok && env.code === "internal") log.error({ tool: def.name, env }, "MCP 工具内部错误");
+    return {
+      content: [{ type: "text" as const, text: JSON.stringify(env) }],
+      structuredContent: env as unknown as Record<string, unknown>,
+      isError: !env.ok,
+    };
+  });
+  return server;
+}
+
+export function registerMcpRoute(app: FastifyInstance, deps: ServiceDeps, tools: readonly AnyToolDef[]): void {
+  app.post("/mcp", async (req, reply) => {
+    const actor = actorFromHeaders(req.headers) ?? MCP_FALLBACK_ACTOR;
+    const server = createMcpServer(deps, tools, actor, req.id, req.log as unknown as Logger);
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    reply.hijack();
+    reply.raw.on("close", () => {
+      void transport.close();
+      void server.close();
+    });
+    await server.connect(transport);
+    await transport.handleRequest(req.raw, reply.raw, req.body);
+  });
+  // 无状态服务：不提供 SSE 流与会话删除
+  const notAllowed = async (_req: unknown, reply: FastifyReply) =>
+    reply.code(405).header("allow", "POST").send({ ok: false, code: "bad_input", message: "MCP 只接受 POST（无状态 streamable HTTP）", hint: "用 POST /mcp" });
+  app.get("/mcp", notAllowed);
+  app.delete("/mcp", notAllowed);
+}

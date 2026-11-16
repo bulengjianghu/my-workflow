@@ -1,0 +1,46 @@
+import { z } from "zod";
+import type { Actor } from "../domain/actor.ts";
+import type { ToolCtx } from "../context.ts";
+import type { Next } from "./result.ts";
+
+export interface ToolOk<O> {
+  data: O;
+  next?: Next;
+}
+
+/**
+ * 一个工具定义同时生成：
+ * - MCP 工具（名 = name，入参 JSON Schema 由 input 生成）；
+ * - HTTP `POST /api/tools/<name>`（body = 入参）；
+ * - 可选 HTTP 别名 http（给以后的 UI 用；入参 = path 参数 ∪ query ∪ body）。
+ * handler 抛 GixError 得 { ok:false, code, message, hint }；返回 { data, next? } 得 { ok:true, ... }。
+ * 写操作在 handler 里用 runWrite；只读的标 readOnly。
+ */
+export interface ToolDef<I extends z.ZodType = z.ZodType, O = unknown> {
+  /** snake_case，带模块前缀，如 lead_record；全局唯一（registry 会查重） */
+  name: string;
+  /** 给智能体看的说明：何时用、前置条件、返回什么 */
+  description: string;
+  input: I;
+  http?: { method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; path: string };
+  readOnly?: boolean;
+  /** 允许的调用方；默认全部 */
+  actors?: ReadonlyArray<Actor["kind"]>;
+  /** 暴露面；默认 MCP 与 HTTP 都有 */
+  expose?: { mcp?: boolean; http?: boolean };
+  handler(ctx: ToolCtx, input: z.output<I>): Promise<ToolOk<O>>;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type AnyToolDef = ToolDef<any, any>;
+
+export const defineTool = <I extends z.ZodType, O>(def: ToolDef<I, O>): ToolDef<I, O> => def;
+
+/** 一个服务模块：名字、归属工作包、工具清单。 */
+export interface GixModule {
+  name: string;
+  owner: "W0" | "W1" | "W2" | "W3";
+  tools: AnyToolDef[];
+}
+
+export const defineModule = (m: GixModule): GixModule => m;

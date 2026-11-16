@@ -1,0 +1,155 @@
+import type { GitLabPort, GlBlameRange, GlCommit, GlIssue, GlJob, GlMr, GlNote, GlPipeline, GlTestReport } from "../gitlab.ts";
+
+interface ProjectState {
+  issues: Map<number, GlIssue>;
+  mrs: Map<number, GlMr>;
+  notes: Map<number, GlNote[]>;
+  pipelines: GlPipeline[];
+  jobs: Map<number, GlJob>;
+  testReports: Map<number, GlTestReport>;
+  artifacts: Map<string, Uint8Array>;
+  commits: Map<string, GlCommit>;
+  /** `${ref}:${file}` → 段 */
+  blames: Map<string, GlBlameRange[]>;
+  /** commit sha → mr iid[] */
+  commitMrs: Map<string, number[]>;
+}
+
+const empty = (): ProjectState => ({
+  issues: new Map(),
+  mrs: new Map(),
+  notes: new Map(),
+  pipelines: [],
+  jobs: new Map(),
+  testReports: new Map(),
+  artifacts: new Map(),
+  commits: new Map(),
+  blames: new Map(),
+  commitMrs: new Map(),
+});
+
+/** 内存假 GitLab：测试用 seed* 灌数据，服务层按 GitLabPort 读写；calls 记录每次调用供断言。 */
+export class FakeGitLab implements GitLabPort {
+  private readonly projects = new Map<string, ProjectState>();
+  private seq = 100;
+  readonly calls: Array<{ method: string; args: unknown[] }> = [];
+
+  p(path: string): ProjectState {
+    let s = this.projects.get(path);
+    if (!s) this.projects.set(path, (s = empty()));
+    return s;
+  }
+  private log(method: string, ...args: unknown[]) {
+    this.calls.push({ method, args });
+  }
+
+  /* ── seed ── */
+  seedIssue(path: string, i: Partial<GlIssue> & { iid: number }): GlIssue {
+    const v: GlIssue = { title: `issue ${i.iid}`, description: "", state: "opened", labels: [], web_url: `https://gitlab.fake/${path}/-/issues/${i.iid}`, milestone: null, ...i };
+    this.p(path).issues.set(v.iid, v);
+    return v;
+  }
+  seedMr(path: string, m: Partial<GlMr> & { iid: number; sha: string }): GlMr {
+    const v: GlMr = {
+      title: `mr ${m.iid}`,
+      description: "",
+      state: "opened",
+      source_branch: `branch-${m.iid}`,
+      target_branch: "main",
+      merge_commit_sha: null,
+      merged_at: null,
+      web_url: `https://gitlab.fake/${path}/-/merge_requests/${m.iid}`,
+      ...m,
+    };
+    this.p(path).mrs.set(v.iid, v);
+    return v;
+  }
+  seedPipeline(path: string, pl: GlPipeline, jobs: GlJob[] = [], report?: GlTestReport): void {
+    const s = this.p(path);
+    s.pipelines.push(pl);
+    for (const j of jobs) s.jobs.set(j.id, j);
+    if (report) s.testReports.set(pl.id, report);
+  }
+  seedArtifact(path: string, jobId: number, artifactPath: string, content: string | Uint8Array): void {
+    this.p(path).artifacts.set(`${jobId}:${artifactPath}`, typeof content === "string" ? new TextEncoder().encode(content) : content);
+  }
+  seedCommit(path: string, c: Partial<GlCommit> & { id: string }, mrIids: number[] = []): GlCommit {
+    const v: GlCommit = { short_id: c.id.slice(0, 8), title: `commit ${c.id.slice(0, 8)}`, message: "", parent_ids: [], author_name: "fake", authored_date: "2026-01-01T00:00:00.000Z", ...c };
+    const s = this.p(path);
+    s.commits.set(v.id, v);
+    if (mrIids.length) s.commitMrs.set(v.id, mrIids);
+    return v;
+  }
+  seedBlame(path: string, file: string, ref: string, ranges: GlBlameRange[]): void {
+    this.p(path).blames.set(`${ref}:${file}`, ranges);
+  }
+  notesOf(path: string, iid: number): GlNote[] {
+    return this.p(path).notes.get(iid) ?? [];
+  }
+
+  /* ── GitLabPort ── */
+  async createIssue(path: string, input: { title: string; description: string; labels?: string[] }): Promise<GlIssue> {
+    this.log("createIssue", path, input);
+    const s = this.p(path);
+    const iid = Math.max(0, ...s.issues.keys()) + 1;
+    return this.seedIssue(path, { iid, title: input.title, description: input.description, labels: input.labels ?? [] });
+  }
+  async getIssue(path: string, iid: number) {
+    this.log("getIssue", path, iid);
+    return this.p(path).issues.get(iid) ?? null;
+  }
+  async getMr(path: string, iid: number) {
+    this.log("getMr", path, iid);
+    return this.p(path).mrs.get(iid) ?? null;
+  }
+  async addMrNote(path: string, iid: number, body: string): Promise<GlNote> {
+    this.log("addMrNote", path, iid, body);
+    const s = this.p(path);
+    if (!s.mrs.has(iid)) throw new Error(`假 GitLab：MR !${iid} 不存在`);
+    const note = { id: ++this.seq, body };
+    s.notes.set(iid, [...(s.notes.get(iid) ?? []), note]);
+    return note;
+  }
+  async listMergedMrs(path: string, opts: { since: string; targetBranch?: string }) {
+    this.log("listMergedMrs", path, opts);
+    return [...this.p(path).mrs.values()]
+      .filter((m) => m.state === "merged" && m.merged_at !== null && m.merged_at >= opts.since && (!opts.targetBranch || m.target_branch === opts.targetBranch))
+      .sort((a, b) => (b.merged_at! < a.merged_at! ? -1 : 1));
+  }
+  async listPipelines(path: string, opts: { sha?: string; ref?: string }) {
+    this.log("listPipelines", path, opts);
+    return this.p(path)
+      .pipelines.filter((pl) => (!opts.sha || pl.sha === opts.sha) && (!opts.ref || pl.ref === opts.ref))
+      .sort((a, b) => b.id - a.id);
+  }
+  async listPipelineJobs(path: string, pipelineId: number) {
+    this.log("listPipelineJobs", path, pipelineId);
+    return [...this.p(path).jobs.values()].filter((j) => j.pipeline_id === pipelineId);
+  }
+  async getJob(path: string, jobId: number) {
+    this.log("getJob", path, jobId);
+    return this.p(path).jobs.get(jobId) ?? null;
+  }
+  async getPipelineTestReport(path: string, pipelineId: number) {
+    this.log("getPipelineTestReport", path, pipelineId);
+    return this.p(path).testReports.get(pipelineId) ?? null;
+  }
+  async getJobArtifactFile(path: string, jobId: number, artifactPath: string) {
+    this.log("getJobArtifactFile", path, jobId, artifactPath);
+    return this.p(path).artifacts.get(`${jobId}:${artifactPath}`) ?? null;
+  }
+  async getCommit(path: string, sha: string) {
+    this.log("getCommit", path, sha);
+    return this.p(path).commits.get(sha) ?? null;
+  }
+  async blame(path: string, file: string, ref: string, range?: { start: number; end: number }) {
+    this.log("blame", path, file, ref, range);
+    const all = this.p(path).blames.get(`${ref}:${file}`) ?? [];
+    return range ? all.filter((b) => b.end >= range.start && b.start <= range.end) : all;
+  }
+  async listMrsForCommit(path: string, sha: string) {
+    this.log("listMrsForCommit", path, sha);
+    const s = this.p(path);
+    return (s.commitMrs.get(sha) ?? []).map((iid) => s.mrs.get(iid)).filter((m): m is GlMr => !!m);
+  }
+}

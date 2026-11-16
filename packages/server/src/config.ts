@@ -1,0 +1,61 @@
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { homedir } from "node:os";
+import path from "node:path";
+import YAML from "yaml";
+import { z } from "zod";
+
+export const expandHome = (p: string): string => (p === "~" || p.startsWith("~/") ? path.join(homedir(), p.slice(1)) : p);
+
+/** ~/.gix3/config.yaml 的形状；全部可省。 */
+export const ConfigFile = z.object({
+  port: z.number().int().min(1).max(65535).default(7331),
+  /** 只监听本机 */
+  host: z.literal("127.0.0.1").default("127.0.0.1"),
+  databaseUrl: z.string().default("postgres://gix3_app:gix3_app_dev@127.0.0.1:5432/gix3"),
+  /** 业务 schema，默认 public */
+  schema: z.string().regex(/^[a-z_][a-z0-9_]*$/).default("public"),
+  publicUrl: z.string().optional(),
+  /** 个人令牌；不写则用 <home>/token（首次启动生成，0600） */
+  token: z.string().optional(),
+  claimMinutes: z.number().int().positive().default(120),
+  renewMinutes: z.number().int().positive().default(30),
+  gitlab: z
+    .object({
+      host: z.string().default("gitlab.iptco.me"),
+      /** 不写则由 W2 适配器按 `glab config get token --host <host>` 取 */
+      token: z.string().optional(),
+    })
+    .default({ host: "gitlab.iptco.me" }),
+  logLevel: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
+});
+export type ConfigFile = z.infer<typeof ConfigFile>;
+
+export interface ResolvedConfig extends Omit<ConfigFile, "token" | "publicUrl"> {
+  /** 数据目录（config.yaml、token、evidence/、explain/、logs/） */
+  home: string;
+  publicUrl: string;
+  token: string;
+}
+
+/**
+ * 读 <home>/config.yaml（home 默认 ~/.gix3，GIX3_HOME 覆盖），缺文件全取默认；GIX3_PORT / GIX3_DATABASE_URL 覆盖。
+ * ensureToken=true 时没有令牌就在 <home>/token 生成一个（只给常驻服务用；测试直接构造 ResolvedConfig）。
+ */
+export function loadConfig(env: NodeJS.ProcessEnv = process.env, opts: { ensureToken?: boolean } = {}): ResolvedConfig {
+  const home = expandHome(env.GIX3_HOME ?? "~/.gix3");
+  const file = path.join(home, "config.yaml");
+  const raw = (existsSync(file) ? (YAML.parse(readFileSync(file, "utf8")) as Record<string, unknown> | null) : null) ?? {};
+  if (env.GIX3_PORT) raw.port = Number(env.GIX3_PORT);
+  if (env.GIX3_DATABASE_URL) raw.databaseUrl = env.GIX3_DATABASE_URL;
+  const cfg = ConfigFile.parse(raw);
+  const tokenFile = path.join(home, "token");
+  let token = cfg.token ?? (existsSync(tokenFile) ? readFileSync(tokenFile, "utf8").trim() : "");
+  if (!token && opts.ensureToken) {
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    token = `gix3_${randomBytes(24).toString("base64url")}`;
+    writeFileSync(tokenFile, `${token}\n`, { mode: 0o600, flag: "wx" });
+    chmodSync(tokenFile, 0o600);
+  }
+  return { ...cfg, home, token, publicUrl: cfg.publicUrl ?? `http://127.0.0.1:${cfg.port}` };
+}

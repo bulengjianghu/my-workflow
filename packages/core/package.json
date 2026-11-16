@@ -1,0 +1,24 @@
+{
+  "name": "@gix3/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "gix3 领域类型、存储、服务层（纯逻辑，不含 HTTP）",
+  "exports": {
+    ".": { "types": "./src/index.ts", "default": "./src/index.ts" },
+    "./testing": { "types": "./src/testing/index.ts", "default": "./src/testing/index.ts" }
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "pg": "^8.23.1",
+    "picomatch": "^4.0.3",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.23.1",
+    "@types/picomatch": "^4.0.2"
+  }
+}
