@@ -63,11 +63,11 @@ describe("迁移 0401：旧数据按事实映射", () => {
   it("阶段 → 事实；有主 issue 的任务号改成 #iid；同 issue 的后一个任务保留旧编号；档位丢弃", async () => {
     const rows = await one("select id, code, no, status, issue_iid, issue_url from task order by created_at, id");
     const by = Object.fromEntries(rows.map((r) => [r.id, r]));
-    expect(by[ids["B-17"]]).toMatchObject({ code: "#501", no: 501, status: "open", issue_iid: 501, issue_url: "u501" });
-    expect(by[ids["R-41"]]).toMatchObject({ code: "#505", status: "merged", issue_iid: 505 });
-    expect(by[ids["R-45"]]).toMatchObject({ code: "R-45", status: "open", issue_iid: null });
-    expect(by[ids["R-43"]]).toMatchObject({ code: "R-43", status: "open", issue_iid: null });
-    expect(by[ids["R-44"]]).toMatchObject({ status: "dropped" });
+    expect(by[ids["B-17"]!]).toMatchObject({ code: "#501", no: 501, status: "open", issue_iid: 501, issue_url: "u501" });
+    expect(by[ids["R-41"]!]).toMatchObject({ code: "#505", status: "merged", issue_iid: 505 });
+    expect(by[ids["R-45"]!]).toMatchObject({ code: "R-45", status: "open", issue_iid: null });
+    expect(by[ids["R-43"]!]).toMatchObject({ code: "R-43", status: "open", issue_iid: null });
+    expect(by[ids["R-44"]!]).toMatchObject({ status: "dropped" });
     const cols = (await one("select column_name from information_schema.columns where table_schema = current_schema() and table_name = 'task'")).map((r) => r.column_name);
     for (const c of ["stage", "tier", "tier_source", "tier_reason", "rule_tier", "sub_status", "intake_skipped_reason"]) expect(cols).not.toContain(c);
     expect((await one("select column_name from information_schema.columns where table_schema = current_schema() and table_name = 'rule' and column_name = 'tier'")).length).toBe(0);

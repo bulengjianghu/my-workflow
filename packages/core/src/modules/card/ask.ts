@@ -43,6 +43,7 @@ export async function createAsk(w: WriteScope, deps: ServiceDeps, taskId: string
     type: "ask",
     subjectType: "ask",
     title: i.question,
+    createdAt: deps.now().toISOString(),
     questions: [{ id: "q", text: i.question, options: i.options ?? [], ...(i.suggestion ? { suggestion: i.suggestion } : {}) }],
     payload: { context: i.context ?? null, why_human: i.why_human, mode: i.mode, before_mr, asked_by: sessionActor, explain_path: explain },
   });

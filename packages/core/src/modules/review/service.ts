@@ -27,13 +27,14 @@ export async function addFinding(ctx: ToolCtx, i: AddInput) {
       const b = await w.tx.query("select 1 from review_finding where task_id = $1 and batch = $2 limit 1", [task.id, i.batch]);
       if (!b.rows[0]) throw new GixError("bad_input", `批次 ${i.batch} 不是这个任务的审核意见批次`, "batch 填同一轮第一条意见返回的 batch；新开一轮不填");
     }
-    const r = await w.tx.query(`insert into review_finding(task_id, round_id, batch, text, by_kind, by) values ($1,$2,coalesce($6::uuid, gen_random_uuid()),$3,$4,$5) returning *`, [
+    const r = await w.tx.query(`insert into review_finding(task_id, round_id, batch, text, by_kind, by, created_at) values ($1,$2,coalesce($6::uuid, gen_random_uuid()),$3,$4,$5,$7) returning *`, [
       task.id,
       round.rows[0]?.id ?? null,
       i.text,
       i.by_kind,
       i.by ?? actorText(ctx.actor),
       i.batch ?? null,
+      ctx.deps.now().toISOString(),
     ]);
     const f = ReviewFinding.parse(r.rows[0]);
     w.emit({ action: "review.add", projectId: project.id, subjectType: "review_finding", subjectId: f.id, payload: { task: task.code, by_kind: f.by_kind, by: f.by } });

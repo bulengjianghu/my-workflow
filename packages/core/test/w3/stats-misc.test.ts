@@ -101,7 +101,7 @@ describe("round_report 的审核意见落表、check_status 文案", () => {
 describe("版本级检查走 Remote（绑候选包指纹）、豁免驳回、版本级轮次续期与释放", () => {
   it("回归场景按场景定义里的断言判；候选包指纹相符 5/5 通过", async () => {
     await call(env, "scenario_upsert", { project: "h5player", code: "B-17", name: "切后台 20 秒回前台", remote_scenario: { assertions: REMOTE_REG.assertions, min_runs: 5 } }, HUMAN);
-    const r202 = await task("R-202", "merge");
+    const r202 = await task("R-202");
     // F1-6：「已合入」只认 task_mr.state = 'merged'
     await env.db.query(`insert into task_mr(project_id, mr_iid, task_id, state, head_sha) values ($1, 402, $2, 'merged', $3)`, [pid, r202, sha("7")]);
     const c = await call(env, "release_create", { project: "h5player", version: "5.3.0", candidate_fingerprint: REMOTE_REG.fingerprint, tasks: ["R-202"] });
