@@ -28,7 +28,7 @@ export const evidenceFetch = defineTool({
   ].join("\n"),
   input: z.object({
     project: z.string().describe("项目 key，如 h5player"),
-    task: z.string().describe("任务编号 R-n / B-n"),
+    task: z.string().describe("任务：项目#issue号 / #号"),
     source: z.enum(["ci", "remote", "local_smoke", "manual", "report"]),
     check: z.string().optional().describe("检查项编号 C1..；ci 不给 = 本任务全部单测类检查项"),
     mr_iid: z.number().int().positive().optional(),
@@ -91,7 +91,7 @@ export const verifyRegister = defineTool({
   ].join("\n"),
   input: z.object({
     project: z.string(),
-    task: z.string().optional().describe("任务编号 R-n / B-n（与 release 二选一）"),
+    task: z.string().optional().describe("任务：项目#issue号 / #号（与 release 二选一）"),
     release: z.string().optional().describe("版本级检查：版本号，如 5.2.8（与 task 二选一）"),
     check: z.string().describe("检查项编号 C1..；版本级检查 V1.."),
     scenario: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("场景（Remote run.start 的 scenario 原样）"),

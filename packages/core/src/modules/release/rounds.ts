@@ -14,7 +14,7 @@ import { fetchReleaseCheck, getRelease, releaseStatus, syncVersionChecks, type R
  * 的 task 填版本号（如 `5.2.8` 或 `5.2.8 版本级检查`）时转到这里，执行段挂 release_id（决策 W3-D7；K1 起不分种类）。
  */
 
-/** 不是 R-n / B-n、以数字版本号开头的当发版 */
+/** 不是 issue 号（#n / 项目#n / 纯数字）、像版本号（如 5.2.8）的当发版 */
 export const releaseRefOf = (task: string): string | null => {
   const m = /^\s*v?(\d+(?:\.\d+)+)(?:\s*版本级检查)?\s*$/i.exec(task);
   return m ? m[1]! : null;
@@ -85,7 +85,7 @@ export async function claimRelease(ctx: ToolCtx, i: Base): Promise<ToolOk<unknow
 async function myRound(ctx: ToolCtx, i: Base) {
   const { rel, actor, projectKey } = await load(ctx, i);
   const cur = await active(ctx.deps.db, rel.id);
-  if (!cur) throw new GixError("no_active_round", `${rel.version} 没有在途的版本级检查轮次`, `先领取：领取 GIX 任务 ${rel.version}`);
+  if (!cur) throw new GixError("no_active_round", `${rel.version} 没有在途的版本级检查轮次`, `先领取：做 ${rel.version} 版本级检查`);
   if (cur.actor !== actorText(actor)) throw new GixError("not_your_round", `${rel.version} 第 ${cur.n} 轮是 ${cur.actor} 领的`, "sessionId 要和领取时一致");
   return { rel, actor, cur, projectKey };
 }
@@ -93,7 +93,7 @@ async function myRound(ctx: ToolCtx, i: Base) {
 export async function renewRelease(ctx: ToolCtx, i: Base): Promise<ToolOk<unknown>> {
   const { rel, actor, cur } = await myRound(ctx, i);
   const now = ctx.deps.now();
-  if (Date.parse(cur.expires_at) <= now.getTime()) throw new GixError("round_expired", `${rel.version} 第 ${cur.n} 轮已到期`, `重新领取：领取 GIX 任务 ${rel.version}`);
+  if (Date.parse(cur.expires_at) <= now.getTime()) throw new GixError("round_expired", `${rel.version} 第 ${cur.n} 轮已到期`, `重新领取：做 ${rel.version} 版本级检查`);
   const exp = new Date(now.getTime() + ctx.deps.config.claimMinutes * 60000).toISOString();
   await runWrite(ctx.deps.db, actor, { action: "round.renew", projectId: rel.project_id, requestId: ctx.requestId }, async (w) => {
     await w.tx.query("update round set expires_at = $2, renewed_at = $3 where id = $1", [cur.id, exp, now.toISOString()]);
@@ -108,7 +108,7 @@ export async function releaseReleaseRound(ctx: ToolCtx, i: Base & { reason: stri
     await w.tx.query("update round set ended_at = $2, end_kind = 'release', report = $3 where id = $1", [cur.id, ctx.deps.now().toISOString(), JSON.stringify({ released_reason: i.reason })]);
     w.emit({ action: "round.release", projectId: rel.project_id, subjectType: "round", subjectId: cur.id, payload: { release_id: rel.id, version: rel.version, n: cur.n, reason: i.reason } });
   });
-  return { data: { task: rel.version, n: cur.n, end_kind: "release" }, next: { text: `已释放；接着做：领取 GIX 任务 ${rel.version}`, waiting_on: "agent", command: `领取 GIX 任务 ${rel.version}` } };
+  return { data: { task: rel.version, n: cur.n, end_kind: "release" }, next: { text: `已释放；接着做：做 ${rel.version} 版本级检查`, waiting_on: "agent", command: `做 ${rel.version} 版本级检查` } };
 }
 
 /**

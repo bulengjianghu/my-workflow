@@ -83,7 +83,7 @@ describe("场景二：5.2.8 发版", () => {
       "V3 ↺B-14 回直播延迟不为负 regression",
       "V4 发版冒烟 local_smoke",
     ]);
-    expect(c.next?.command).toBe("领取 GIX 任务 5.2.8");
+    expect(c.next?.command).toBe("做 5.2.8 版本级检查");
 
     // 智能体领取「5.2.8 版本级检查」（task_claim 填版本号）
     const cl = await ok("task_claim", { project: "h5player", task: "5.2.8", sessionId: "sess-rel" });

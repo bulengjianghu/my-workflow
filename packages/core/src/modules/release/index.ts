@@ -23,14 +23,14 @@ export const releaseCreate = defineTool({
     candidate_fingerprint: z.string().min(12),
     candidate_label: z.string().optional().describe("候选包名，如 rc2"),
     candidate_built_at: z.string().datetime({ offset: true }).optional().describe("出包时间"),
-    tasks: z.array(z.string()).default([]).describe("任务编号 R-n / B-n"),
+    tasks: z.array(z.string()).default([]).describe("任务：#issue号 / 项目#号"),
   }),
   http: { method: "POST", path: "/api/releases" },
   async handler(ctx, i) {
     const p = await resolveProject(ctx.deps.db, i.project);
     const rel = await runWrite(ctx.deps.db, ctx.actor, { action: "release.create", projectId: p.id, requestId: ctx.requestId }, (w) => createRelease(w, p, i));
     const st = await releaseStatus(ctx.deps.db, ctx.deps, rel);
-    return { data: st, next: { text: `${rel.version} 已圈定：${st.summary}`, waiting_on: st.ready ? "human" : "agent", command: `领取 GIX 任务 ${rel.version}` } };
+    return { data: st, next: { text: `${rel.version} 已圈定：${st.summary}`, waiting_on: st.ready ? "human" : "agent", command: `做 ${rel.version} 版本级检查` } };
   },
 });
 

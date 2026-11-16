@@ -475,7 +475,7 @@ export function assertCoversCriteria(check: Pick<CheckRow, "code" | "criteria">,
 }
 
 export async function registerVerify(ctx: ToolCtx, i: RegisterInput) {
-  if (!!i.task === !!i.release) throw new GixError("bad_input", "task 与 release 要给且只给一个", "任务检查项给 task（R-n / B-n）；版本级检查给 release（版本号）+ check（V1..）");
+  if (!!i.task === !!i.release) throw new GixError("bad_input", "task 与 release 要给且只给一个", "任务检查项给 task（#issue号）；版本级检查给 release（版本号）+ check（V1..）");
   const commit = i.commit.trim().toLowerCase();
   if (!/^[0-9a-f]{7,64}$/.test(commit)) throw new GixError("bad_input", `构建提交格式不对：${i.commit}`, "commit 填构建这个包的提交号（应等于 MR 头提交）");
   const fp = i.package_fingerprint.trim().toLowerCase();

@@ -143,7 +143,7 @@ export interface UpdateInput {
 
 export async function updateRelease(w: WriteScope, project: Project, rel0: ReleaseRow, i: UpdateInput): Promise<ReleaseRow> {
   const rel = await getRelease(w.tx, project.id, rel0.version, true);
-  if (rel.status === "released") throw new GixError("bad_stage", `${rel.version} 已发，不能再改`, "新开一个版本");
+  if (rel.status === "released") throw new GixError("release_closed", `${rel.version} 已发，不能再改`, "新开一个版本");
   const added = await addTasks(w, rel, project, i.add_tasks ?? []);
   const removed: string[] = [];
   for (const code of i.remove_tasks ?? []) {
@@ -273,7 +273,7 @@ export async function releaseStatus(q: Queryable, deps: ServiceDeps, rel: Releas
     const cmd = rerunCommand(rel, c);
     vchecks.push({ code: c.code, name: c.name, category: c.category, scenario: c.scenario_code, state: v.state, level: ev?.level ?? null, source: ev?.source ?? null, fetched_at: ev?.fetched_at ?? null, evidence_ids: v.evidence_ids, reason: v.reason, command: v.state === "pass" ? null : cmd });
     if (v.state !== "pass")
-      blockers.push({ kind: "version_check", ref: c.code, task: null, state: v.state, reason: `版本级检查 ${c.code} ${c.name}：${v.state === "missing" ? "候选包上还没跑" : v.reason}`, evidence_ids: [...v.evidence_ids, ...v.reference_ids], hint: `${cmd}（领取 GIX 任务 ${rel.version}）` });
+      blockers.push({ kind: "version_check", ref: c.code, task: null, state: v.state, reason: `版本级检查 ${c.code} ${c.name}：${v.state === "missing" ? "候选包上还没跑" : v.reason}`, evidence_ids: [...v.evidence_ids, ...v.reference_ids], hint: `${cmd}（做 ${rel.version} 版本级检查）` });
   }
 
   const count = (k: Blocker["kind"]) => blockers.filter((b) => b.kind === k).length;
@@ -349,7 +349,7 @@ export const onWaiverDecided: CardHandler = async (w, _deps, card, input) => {
 export async function markReady(w: WriteScope, deps: ServiceDeps, project: Project, version: string, i: { via: DecideVia; humanQuote?: string | null }) {
   checkDecideCaller(w.actor, { decision: "confirm", via: i.via, humanQuote: i.humanQuote ?? null });
   const rel = await getRelease(w.tx, project.id, version, true);
-  if (rel.status !== "preparing") throw new GixError("bad_stage", `${rel.version} 已是「${rel.status}」`, "只有准备中的版本能标记可发");
+  if (rel.status !== "preparing") throw new GixError("release_closed", `${rel.version} 已是「${rel.status}」`, "只有准备中的版本能标记可发");
   const st = await releaseStatus(w.tx, deps, rel);
   if (!st.ready) throw new GixError("not_ready", `${rel.version} ${st.summary}`, "阻塞清零后再标记可发；用 release_status 看阻塞清单", { blockers: st.blockers });
   const r = await w.tx.query("update release set status = 'ready', marked_by = $2, marked_at = $3, updated_at = now() where id = $1 returning *", [rel.id, actorText(w.actor), deps.now().toISOString()]);
