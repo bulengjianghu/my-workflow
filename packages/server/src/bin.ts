@@ -12,11 +12,18 @@ const app = await createApp({
   deps: {
     db,
     ports: createPorts(config),
-    config: defaultCoreConfig({ dataDir: config.home, publicUrl: config.publicUrl, claimMinutes: config.claimMinutes, renewMinutes: config.renewMinutes }),
+    config: defaultCoreConfig({
+      dataDir: config.home,
+      publicUrl: config.publicUrl,
+      claimMinutes: config.claimMinutes,
+      renewMinutes: config.renewMinutes,
+      reconcile: { unpushedHours: config.reconcile.unpushedHours, stuckHours: config.reconcile.stuckHours, bypassEveryHours: config.reconcile.bypassEveryHours },
+    }),
     now: () => new Date(),
   },
   token: config.token,
   logLevel: config.logLevel,
+  reconcileJob: config.reconcile.enabled ? { intervalMinutes: config.reconcile.intervalMinutes } : false,
 });
 app.log.info({ applied: r.applied }, "迁移完成");
 const close = async () => {

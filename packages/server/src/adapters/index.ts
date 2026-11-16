@@ -2,6 +2,7 @@ import path from "node:path";
 import type { Ports } from "@gix3/core";
 import type { ResolvedConfig } from "../config.ts";
 import { GitLabHttp } from "./gitlab-http.ts";
+import { GitLocalCli } from "./git-local-cli.ts";
 import { LocalSmokeFile } from "./local-smoke-file.ts";
 import { RemoteMediactl } from "./remote-mediactl.ts";
 import { unimplementedPorts } from "./unimplemented.ts";
@@ -17,5 +18,6 @@ export function createPorts(config: ResolvedConfig): Ports {
     gitlab: new GitLabHttp({ host: config.gitlab.host, token: config.gitlab.token }),
     remote: new RemoteMediactl({ exportRoot: path.join(config.home, "remote-export") }),
     localSmoke: new LocalSmokeFile(),
+    gitLocal: new GitLocalCli(),
   };
 }

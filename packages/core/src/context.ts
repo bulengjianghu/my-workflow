@@ -12,6 +12,8 @@ export interface CoreConfig {
   claimMinutes: number;
   /** 续期间隔（分钟），G4 = 30 */
   renewMinutes: number;
+  /** 在途对账阈值（W3，G10）；不给用默认：未推送 4 小时、卡住 4 小时、绕过核对每 24 小时 */
+  reconcile?: { unpushedHours?: number; stuckHours?: number; bypassEveryHours?: number };
 }
 
 export const defaultCoreConfig = (o: Partial<CoreConfig> & Pick<CoreConfig, "dataDir">): CoreConfig => ({

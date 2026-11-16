@@ -27,6 +27,16 @@ export const ConfigFile = z.object({
       token: z.string().optional(),
     })
     .default({ host: "gitlab.iptco.me" }),
+  /** 在途对账（W3，G10）：定时间隔与阈值 */
+  reconcile: z
+    .object({
+      enabled: z.boolean().default(true),
+      intervalMinutes: z.number().positive().default(30),
+      unpushedHours: z.number().positive().default(4),
+      stuckHours: z.number().positive().default(4),
+      bypassEveryHours: z.number().positive().default(24),
+    })
+    .default({ enabled: true, intervalMinutes: 30, unpushedHours: 4, stuckHours: 4, bypassEveryHours: 24 }),
   logLevel: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
 });
 export type ConfigFile = z.infer<typeof ConfigFile>;

@@ -15,3 +15,4 @@ export * from "./repo/task.ts";
 export { MODULES, allTools } from "./modules/registry.ts";
 export * as w2 from "./modules/evidence/api.ts";
 export { installHooks } from "./wiring.ts";
+export { reconcileAll, reconcileProject, DEFAULT_RECONCILE, type ReconcileOptions } from "./modules/reconcile/service.ts";

@@ -60,7 +60,7 @@ export async function taskSubject(q: Queryable, deps: ServiceDeps, taskId: strin
   if (!head) {
     // 还没汇报 MR：用本任务最近一次 CI 证据的提交
     const e = await q.query<{ commit_sha: string }>(
-      `select e.commit_sha from evidence e join "check" c on c.id = e.check_id where c.task_id = $1 and e.source = 'ci' and e.commit_sha is not null order by e.fetched_at desc, e.id desc limit 1`,
+      `select e.commit_sha from evidence e join "check" c on c.id = e.check_id where c.task_id = $1 and e.source = 'ci' and e.commit_sha is not null order by e.fetched_at desc, (select max(v.id) from event v where v.action = 'evidence.fetch' and v.payload->>'evidence_id' = e.id::text) desc nulls last limit 1`,
       [taskId],
     );
     head = e.rows[0]?.commit_sha ?? null;
