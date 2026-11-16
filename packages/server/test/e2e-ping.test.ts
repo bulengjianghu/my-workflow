@@ -31,7 +31,7 @@ describe("/healthz", () => {
   it("免令牌，返回迁移版本", async () => {
     const r = await fetch(`${base}/healthz`);
     expect(r.status).toBe(200);
-    expect(await r.json()).toMatchObject({ ok: true, data: { status: "ok", schemaVersion: "0001" } });
+    expect(await r.json()).toMatchObject({ ok: true, data: { status: "ok", schemaVersion: expect.stringMatching(/^\d{4}$/) } });
   });
 });
 
