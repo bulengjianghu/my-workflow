@@ -56,6 +56,8 @@ export const CHECK_REF_RE = /^check:C\d+$/;
 const VOID = new Set("area base br col embed hr img input link meta source track wbr".split(" "));
 const FORBIDDEN = new Set(["button", "input", "form", "select", "textarea"]);
 
+const hasClass = (a: Record<string, string>, c: string) => !!a.class && a.class.split(/\s+/).includes(c);
+
 function decode(s: string): string {
   return s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp|#39);/gi, (_m, e: string) => {
     e = e.toLowerCase();
@@ -123,7 +125,7 @@ function parse(html: string): Parsed {
   const stack: Frame[] = [];
   const R: Parsed = { parts: [], partText: {}, counted: "", visible: [], refs: [], gapEls: [], forbidden: [], external: [], scripts: [], dataBlock: null, attnItems: 0, partSvg: {}, partHasDropped: false, impactMatrix: false, hasWrap: false };
   const has = (pred: (f: Frame) => boolean) => stack.some(pred);
-  const isWrap = (f: Frame) => !!f.a.class && /\bwrap\b/.test(f.a.class);
+  const isWrap = (f: Frame) => hasClass(f.a, "wrap");
   let m: RegExpExecArray | null;
   while ((m = tokRe.exec(html))) {
     if (m[0].startsWith("<!--") || m[0].startsWith("<style")) continue;
@@ -173,7 +175,7 @@ function parse(html: string): Parsed {
       R.parts.push(a["data-part"]);
       if (a["data-part"] === "dropped" && partF && partF.a["data-part"] === "plan") R.partHasDropped = true;
     }
-    if (a.class && /\bimpact\b/.test(a.class) && partF && partF.a["data-part"] === "impact") R.impactMatrix = true;
+    if (hasClass(a, "impact") && partF && partF.a["data-part"] === "impact") R.impactMatrix = true;
     if (tag === "svg" && partF) R.partSvg[partF.a["data-part"]!] = true;
     if (tag === "svg" && a["data-part"]) R.partSvg[a["data-part"]] = true;
     if (tag === "li" && has((f) => f.a["data-part"] === "attention")) R.attnItems++;
@@ -185,7 +187,7 @@ function parse(html: string): Parsed {
       frame.gap = { id: a["data-gap"]!, text: "", dashed: false, inSvg: has((f) => f.tag === "svg"), part: partF ? partF.a["data-part"]! : null };
       R.gapEls.push(frame.gap);
     }
-    if (a.class && /\bbx-dash\b/.test(a.class)) {
+    if (hasClass(a, "bx-dash")) {
       const g = [...stack].reverse().find((f) => f.gap);
       if (g) g.gap!.dashed = true;
     }
