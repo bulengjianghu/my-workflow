@@ -1,61 +1,67 @@
 ---
 name: gix-decide
-description: 人在对话里拍板 GIX 待确认卡（立项卡 / 方案卡 / 验证卡 / 方案与验证卡 / 归因卡 / 审批卡 / 绕过卡）：把卡原样摆出来，等人明确回答，记下人的原话再提交。用户说「看看待确认 / 有什么要我确认 / 确认 K-n / K-n 按建议 / 这张卡要改 / 先放着 / 不做」，或别的 GIX 技能出了卡需要人当场确认时使用。
-version: 3.0.4
+description: 人在对话里拍板 GIX 等你的卡（发问卡 ask / 立项卡 intake / 审批卡 approval / 绕过卡 bypass）：把卡原样摆出来，等人明确回答，记下人的原话再提交（card_decide）。用户说「看看等我的 / 有什么要我确认 / 回答 K-n / K-n 按建议 / 这张卡要改 / 先放着 / 不做」，或智能体刚发了问、立项出了卡需要人当场回答时使用。
+version: 4.0.0
 ---
 
-# gix-decide：对话内确认卡
+# gix-decide：对话内拍板
 
 你只是**传话的**：把卡原样摆给人，人明确回答后替人提交，并附人的原话。**不替人选，不预选，不揣测。**
-工具在 MCP 服务 `gix3`；返回 `{ ok, data, next }`，失败按 `hint` 办；**`next.text` 原样告诉人，`next.command` 单独一行贴出来**（服务不是默认实例时，`gix3 …` 命令前会带 `GIX3_HOME=… GIX3_URL=…`，照原样贴）。
-**每个调用都带 `project`**（项目 key，如 `h5player`）。
+工具在 MCP 服务 `gix3`；返回 `{ ok, data, next }`，失败按 `hint` 办；**`next.text` 原样告诉人，`next.command` 单独一行贴出来**（服务不是默认实例时 `gix3 …` 命令前会带 `GIX3_HOME=… GIX3_URL=…`，照原样贴）。
+**每个调用都带 `project`**（项目 key，如 `media-platform`）；任务编号写 `项目#iid`。
+
+卡只有四种：**发问**（`ask`，智能体发起的拍板请求）、**立项**（`intake`，只用于还没有 issue 的线索）、**审批**（`approval`：改规则 / 归因后的规则变更 / 发版豁免 / 回归场景变更）、**绕过**（`bypass`：合入请求没经过 GIX 门就合了）。合入审阅不是卡：人看审阅页后在 GitLab 点合入。
 
 ## 1. 找卡
 
-- 点了卡号：直接 `card_get { project, card: "K-n" }`。
-- 没点：`card_list { project }`（默认只列待确认；阻塞推进的在前），列出 `code · type_label · title · task · waited_minutes`，让人挑。
+- 点了卡号：`card_get { project, card: "K-n" }`。
+- 没点：`card_list { project }`（默认只列等你的；发问·停着等 → 发问·先按建议做 → 立项 → 审批 / 绕过），列 `code · type_label · title · task · mode · waited_minutes`，让人挑。
 
-## 2. 原样摆出来（照这个顺序，不删不改）
+## 2. 原样摆出来（不删不改）
 
-1. **`K-n · type_label · title`**，任务 `task.code task.title`（`tier_label`），`reason_text`（如「方案有改动」「测试有改动」）。
-2. **图解链接**：`explain_urls.plan` / `explain_urls.verify` / `explain_url`，有几个列几个，写成可点的完整地址（`http://127.0.0.1:7331/explain/...`），请人先打开看。
-3. **锁定预览** `lock_preview`（确认后锁什么）。
-4. 立项卡另列 `payload` 里的：整合结论、范围（做 / 不做）、并入的线索、轻重缓急、档位（规则档 → 建议档 + 理由）、依赖、issue 处理。
-5. 验证类卡列验证清单 `checks`：`code 名称 · 类别 · 何时验 · 要求级别 · 判据`，有测试草稿注明行数；**`missing_by_rule` 每条用「✕ 规则要求但缺：…」单独标出**。
-6. **每个问题** `questions[]`：题干；选项逐个列 `id = label`；建议写成「建议：<选项>，理由：<reason>」——**只是建议，不打勾**。只有带 `preselected` 的题（立项卡的档位题）写「默认：<preselected>（规则档，可改）」；档位题只列不低于规则档的选项，照列即可。
-7. 最后问：「请逐题回答；或者说『要改 / 先放着 / 不做』并说理由。」
-   **改动卡**（`reason` 是 `plan_changed` 方案有改动 / `test_changed` 测试有改动，或 `reason_text` 写「验证设计有改动」）改问：「接受这次改动（确认），还是驳回改动（保持原来锁定的版本）？要改请说改什么。」——改动卡**没有「先放着」**，「驳回」也**不是不做任务**。
+**发问卡**（`type = ask`）：
+1. `K-n · 发问 · <mode：blocking「智能体停着等你」/ proceeding「智能体先按建议做，你可以改」>`，任务 `<项目#iid> <标题>`。
+2. 题干 `ask.question`；问题背景 `ask.context`；为什么要人 `ask.why_human`。
+3. 有一屏图解 `explain_url` 就写成可点的完整地址，请人先看。
+4. 选项逐个列 `id = label`；建议写成「建议：<选项>，理由：<reason>」——**只是建议，不打勾**。
+5. 问：「请选一个选项，或者直接写你的回答。」
+
+**立项卡**（`intake`）：列 `payload.draft` 的标题、整合结论、范围（做 / 不做）、并入的线索、轻重缓急、依赖、范围题（选项 + 建议，不预选）。问：「确认 / 要改（说改什么）/ 先放着 / 不做（说理由）？」确认后 GIX 建 issue 并按 issue 建任务。
+
+**审批卡**（`approval`）：列改什么 `payload.change` 与改前 `payload.before`；归因来的列「为什么」`payload.attribution`（归类、理由、溯源链、引入任务、文件:行、回归场景）。问：「批准 / 驳回（说理由）？」
+
+**绕过卡**（`bypass`）：列哪个合入请求、什么时候合的、为什么判为绕过。问：「确认（知道了，记一次绕过）/ 驳回（说理由）？」
 
 ## 3. 等人明确回答
 
-- 算明确：逐题选了选项；「都按建议」「按你的建议来」（人自己点头接受建议也是人选的）；「要改：……」「先放着」「不做，因为……」。
-- 不算：「你看着办」「都行」「随便」、只回了一部分题、答非所问。→ 再问一次缺的那几题，**不要自己补**。
+- 算明确：选了选项；写了自己的回答；「按建议」「按你的建议来」（人自己点头接受建议也是人选的）；「要改：……」「先放着」「不做，因为……」。
+- 不算：「你看着办」「都行」「随便」、答非所问 → 再问一次，**不要自己补**。
 - 人要先看图解 / 问问题：回答问题，等他回来。
 
 ## 4. 提交：`card_decide`
 
 ```jsonc
-{ "project": "h5player", "card": "K-2",
-  "decision": "confirm",                 // confirm 确认 / revise 要改 / shelve 先放着（改动卡不行）/ reject 不做；改动卡上 = 驳回改动
-  "answers": { "q1": "a", "tier": "large" }, // 问题 id → 选项 id；档位题人没改可省（按默认）
-  "reason": "要改 / 不做时必填：人的理由；人把档位改得比规则档高时也写上",
-  "via": "chat",
-  "humanQuote": "人在对话里的原话，一字不改（多句就拼起来）" }
+// 发问卡：只能 confirm；answers.q = 选项 id 和 / 或 text = 人写的回答（至少一个）
+{ "project": "media-platform", "card": "K-3", "decision": "confirm",
+  "answers": { "q": "a" }, "text": "人写的回答（人没写就省）",
+  "via": "chat", "humanQuote": "人在对话里的原话，一字不改（多句就拼起来）" }
+
+// 立项卡：confirm / revise 要改 / shelve 先放着 / reject 不做；审批卡、绕过卡：confirm / reject
+{ "project": "media-platform", "card": "K-5", "decision": "revise", "answers": { "q1": "no" },
+  "reason": "要改 / 不做 / 驳回时必填：人的理由", "via": "chat", "humanQuote": "…" }
 ```
-
-改动卡上「要改」后，智能体重交的新版本仍是改动卡（回的格子不变），照样摆给人。改动卡上 `reject` 的效果：新提交的方案 / 验证设计作废，原锁定版本照旧，任务回到出卡前那一格（通常是实现）；测试有改动卡被驳回时测试指纹不改、合入门对该项仍判「冲突」——要把测试文件改回锁定时的样子才能过。
-
-成功后把 `data.status`、`data.stage` 和 `next` 告诉人（确认后通常是「领取 GIX 任务 X」——由人决定何时领，你不要自己马上领，除非人说「接着做」）。
+- **人的原话必须记全**：`humanQuote` 一字不改；人自己写了回答（不只是选项）就同时放进 `text`。这些进审阅页过程时间线，是「中间决策」的唯一记录。
+- 成功后把 `next` 告诉人。发问卡答完：如果你就是发问的那个智能体，按回答接着做（选了和建议不同的，按人的改、再交一版方案）；否则告诉人「智能体下次领取或看 `updates` 时会读到」。立项卡确认后 `next.command` 是「做 <项目#iid>」——由人决定何时做。
 
 ## 失败码
 
-- `need_answer`：还有题没答 → 只问那一题，再提交。
-- `need_reason`：要改 / 不做没给理由 → 问人理由。
+- `need_answer`：发问卡没给选项也没给 `text` / 范围题没答 → 只问缺的，再提交。
+- `need_reason`：要改 / 不做 / 驳回没给理由 → 问人理由。
 - `need_human_quote`：漏了 `humanQuote` → 补上人的原话。
-- `card_not_pending`：卡已被处理或作废（可能人在 CLI 里拍过了）→ `card_get` 看结果告诉人。
-- `forbidden`：你没用 `via: "chat"`。智能体只能走对话内确认。
-- `bad_input`：问题 id / 选项 id 写错 → 对照 `card_get` 的 `questions` 改；改动卡给了 `shelve` → 问人是确认还是驳回改动。
+- `card_not_pending`：卡已被处理或作废（可能人在审阅页 / CLI 里答过了）→ `card_get` 看结果告诉人。
+- `forbidden`：没用 `via: "chat"`。智能体只能走对话内确认。
+- `bad_input`：问题 id / 选项 id 写错，或这类卡不能这样拍（如发问卡给了 reject）→ 对照 `card_get` 改。
 
 ## 人不在对话里
 
-只告诉人：「K-n 等你确认，可以在终端 `gix3 card K-n` 看、`gix3 decide K-n ...` 拍板，或回到这里跟我说。」然后结束，不要自己拍。
+只告诉人：「K-n 等你回答，可以在 GIX 客户端「等你」里看、终端 `gix3 card K-n` / `gix3 decide K-n …`，或回到这里跟我说。」然后结束，不要自己拍。

@@ -1,5 +1,5 @@
 #!/bin/bash
-# gix3 装机：gix3.sh install|restart|status|uninstall|logs [-f]|project <key> <gitlab_path> [--repo <本机仓库>] [--branch main]|hooks install|uninstall
+# gix3 装机：gix3.sh install|restart|status|uninstall|logs [-f]|project add <key> <gitlab_path> <本机仓库> [--branch main] [--cap-dir <目录>]|hooks install|uninstall
 #
 # install   建数据目录（config.yaml、token、evidence/、explain/、logs/、backup/）→ 同步运行副本 → 跑迁移 →
 #           装 launchd 服务并等 /healthz → 注册 MCP（claude mcp add）→ 同步技能到 ~/.claude/skills（旧同名技能先备份）→
@@ -9,7 +9,10 @@
 # status    服务状态、健康检查、已登记项目、MCP 与技能概况
 # uninstall 卸服务、删 MCP 注册、删本次装的技能并从备份还原旧技能、撤掉执行记录钩子；数据目录保留
 # logs      看服务日志（-f 跟随）
-# project   登记 / 更新项目（GIX 里的项目 = 一个 GitLab 项目）
+# project   登记 / 更新项目（GIX 里的项目 = 一个 GitLab 项目），可一并登记能力指南：
+#             gix3.sh project add <key> <gitlab_path> <本机仓库> [--branch <默认分支 / 合入目标>] [--cap-dir <目录>]
+#           --cap-dir 目录里的 ci.md / remote.md / local-smoke.md / human.md 按文件名登记成 ci / remote / local_smoke / human 能力
+#           （名称 = 文件名去 .md，一句话 = 第一行标题去掉「# 能力：」）；要服务在跑。旧写法 project <key> <gitlab_path> [--repo p] [--branch b] 仍可用
 # hooks     只写 / 只撤执行记录钩子（install / uninstall 已包含；单独用于补装或测试）
 #
 # 环境变量（全部可省，默认就是本机正式装法；测试时指向临时目录）：
@@ -269,6 +272,45 @@ cmd_status() {
   done
   return $ok
 }
+# ───── 项目登记 + 能力指南（K5）─────
+cap_kind() { case "$1" in ci) echo ci ;; remote) echo remote ;; local-smoke|local_smoke) echo local_smoke ;; human) echo human ;; *) echo "" ;; esac; }
+cap_summary() { # 第一行 markdown 标题，去掉「# 」与「能力：」，≤200 字
+  local t; t="$(awk '/^# /{sub(/^# +/,""); print; exit}' "$1")"; t="${t#能力：}"; t="${t#能力:}"
+  [[ -n "$t" ]] || t="$(basename "$1" .md)"
+  printf '%s' "$t" | cut -c1-600 | awk '{print substr($0,1,200)}'
+}
+register_caps() { # $1 项目 key，$2 目录
+  local key="$1" dir f name kind n=0
+  dir="$(cd "$2" 2>/dev/null && pwd)" || die "能力目录不存在：$2"
+  curl -sf --noproxy '*' --max-time 2 "$(health_url)" >/dev/null 2>&1 || die "服务没在跑（$(health_url)）：能力登记要经服务读指南，先 install / restart"
+  for f in "$dir"/*.md; do
+    [[ -f "$f" ]] || continue
+    name="$(basename "$f" .md)"; kind="$(cap_kind "$name")"
+    if [[ -z "$kind" ]]; then say "  跳过 $f（文件名不是 ci / remote / local-smoke / human）"; continue; fi
+    "$HOME_DIR/bin/gix3" capability add "$key" "$kind" "$name" --summary "$(cap_summary "$f")" --guide "$f" | sed 's/^/  /' || die "登记能力 $name 失败"
+    n=$((n + 1))
+  done
+  say "  能力登记 $n 条（gix3 capability list $key 查看）"
+}
+cmd_project() {
+  NODE="$(resolve_node)"; [[ -d "$APP_DIR" ]] || die "先 install"
+  if [[ "${1:-}" != "add" ]]; then ops project "$@"; return; fi
+  shift
+  local key="${1:-}" gl="${2:-}" repo="${3:-}" branch="" capdir=""
+  [[ -n "$key" && -n "$gl" && -n "$repo" && "$repo" != --* ]] || die "用法：$0 project add <key> <gitlab_path> <本机仓库> [--branch <默认分支>] [--cap-dir <目录>]"
+  shift 3
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --branch) branch="${2:-}"; shift 2 ;;
+      --cap-dir) capdir="${2:-}"; shift 2 ;;
+      *) die "不认识的参数：$1" ;;
+    esac
+  done
+  [[ -d "$repo" ]] || say "  提醒：本机仓库 $repo 不存在（在途对账 / 本机 blame 用不上）"
+  if [[ -n "$branch" ]]; then ops project "$key" "$gl" --repo "$repo" --branch "$branch"; else ops project "$key" "$gl" --repo "$repo"; fi
+  [[ -z "$capdir" ]] || register_caps "$key" "$capdir"
+}
+
 cmd_logs() {
   local files=("$HOME_DIR/logs/server.log" "$HOME_DIR/logs/server.stderr.log")
   if [[ "${1:-}" == "-f" ]]; then tail -n 50 -F "${files[@]}"; else tail -n 50 "${files[@]}" 2>/dev/null || true; fi
@@ -280,9 +322,9 @@ case "${1:-}" in
   restart) cmd_restart ;;
   status) cmd_status ;;
   logs) shift; cmd_logs "$@" ;;
-  project) shift; NODE="$(resolve_node)"; [[ -d "$APP_DIR" ]] || die "先 install"; ops project "$@" ;;
+  project) shift; cmd_project "$@" ;;
   hooks)
     NODE="$(resolve_node)"
     case "${2:-}" in install) hooks_install ;; uninstall) hooks_uninstall ;; *) die "用法：$0 hooks install|uninstall" ;; esac ;;
-  *) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+  *) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac
