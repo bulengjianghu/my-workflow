@@ -1,0 +1,245 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { invokeTool } from "../../src/tools/invoke.ts";
+import { createTestEnv, type TestEnv } from "../../src/testing/index.ts";
+import { evidenceFetch, verifyRegister } from "../../src/modules/evidence/index.ts";
+import { checkStatus } from "../../src/modules/verdict/index.ts";
+import { gateBypassScan, gateCheckTool } from "../../src/modules/gate/index.ts";
+import { reviewFindingAdd, reviewFindingConclude } from "../../src/modules/review/index.ts";
+import { resetW2Hooks, setW2Hooks, type TestChangedInfo } from "../../src/modules/evidence/hooks.ts";
+import { fetchAfterReport, parseEvidenceRef } from "../../src/modules/evidence/service.ts";
+import type { Actor } from "../../src/domain/actor.ts";
+import { GL_PATH, L3_BUILD_HASH, L3_FILE, REMOTE_DIR, REMOTE_REG, TEST_FILE, hex64, seedCi, seedTask, sha, junit } from "./seed.ts";
+
+let env: TestEnv;
+beforeAll(async () => {
+  env = await createTestEnv("w2_flow");
+});
+afterAll(async () => env.cleanup());
+afterEach(() => resetW2Hooks());
+
+const human: Actor = { kind: "human", id: "qingkong" };
+const sys: Actor = { kind: "system", id: "cron" };
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const call = async (def: any, input: unknown, actor?: Actor): Promise<any> => {
+  const r = await invokeTool(def, env.ctx(actor), input);
+  if (!r.ok) throw Object.assign(new Error(`${r.code}: ${r.message}`), { env: r });
+  return r;
+};
+const callRaw = (def: Parameters<typeof invokeTool>[0], input: unknown, actor?: Actor) => invokeTool(def, env.ctx(actor), input);
+const putRemoteRuns = (fp?: string) => {
+  const report = JSON.parse(readFileSync(path.join(REMOTE_DIR, "report.json"), "utf8"));
+  for (let i = 1; i <= 5; i++) {
+    const run = readFileSync(path.join(REMOTE_DIR, "runs", `run-b17-${i}.json`), "utf8");
+    env.deps.ports.remote.put(`run-b17-${i}`, run, { report, packageFingerprint: fp ?? null });
+  }
+};
+
+describe("G5 测试指纹", () => {
+  it("编译错不算改前红；之后红在断言上才锁定", async () => {
+    const s = await seedTask(env, { task: "B-101", mrIid: 401 });
+    seedCi(env, { mrIid: 401, head: sha("1"), pipelineId: 1001, jobId: 2001, junit: junit("compile"), testFileSha: hex64("a") });
+    const r1 = await call(evidenceFetch, { project: "h5player", task: "B-101", source: "ci", mr_iid: 401 });
+    expect(r1.data.fetched[0]).toMatchObject({ check: "C1", outcome: "incomplete" });
+    expect(r1.data.locked).toEqual([]);
+    let c = await env.db.query(`select test_fingerprint from "check" where id = $1`, [s.checks.C1]);
+    expect(c.rows[0].test_fingerprint).toBeNull();
+
+    seedCi(env, { mrIid: 401, head: sha("2"), pipelineId: 1002, jobId: 2002, junit: junit("runtime"), testFileSha: hex64("a") });
+    const r2 = await call(evidenceFetch, { project: "h5player", task: "B-101", source: "ci", mr_iid: 401 });
+    expect(r2.data.fetched[0]).toMatchObject({ outcome: "fail" });
+    expect(r2.data.locked).toEqual([]);
+
+    seedCi(env, { mrIid: 401, head: sha("3"), pipelineId: 1003, jobId: 2003, junit: junit("assertion"), testFileSha: hex64("a") });
+    const r3 = await call(evidenceFetch, { project: "h5player", task: "B-101", source: "ci", mr_iid: 401 });
+    expect(r3.data.locked).toHaveLength(1);
+    c = await env.db.query(`select test_fingerprint, fingerprint_locked_at from "check" where id = $1`, [s.checks.C1]);
+    expect(c.rows[0].test_fingerprint).toBe(r3.data.locked[0].fingerprint);
+    const ev = await env.db.query(`select payload from event where action = 'evidence.test_locked' and subject_id = $1`, [s.checks.C1]);
+    expect(ev.rows).toHaveLength(1);
+  });
+
+  it("锁定后测试文件改了 → 合入门该项「冲突」，记 evidence.test_changed，回调 onTestChanged（只一次）", async () => {
+    const seen: TestChangedInfo[] = [];
+    setW2Hooks({ onTestChanged: async (_w, info) => void seen.push(info) });
+    const s = await seedTask(env, { task: "B-102", mrIid: 402, checks: [{ code: "C1", category: "unit", criteria: { tests: [`${TEST_FILE} › 切后台 20 秒回来画面继续走`] }, needs_red_first: true }] });
+    seedCi(env, { mrIid: 402, head: sha("4"), pipelineId: 1004, jobId: 2004, junit: junit("assertion"), testFileSha: hex64("b") });
+    await call(evidenceFetch, { project: "h5player", task: "B-102", source: "ci" });
+    // 修复 + 偷改测试：CI 绿了，但测试文件哈希变了
+    seedCi(env, { mrIid: 402, head: sha("5"), pipelineId: 1005, jobId: 2005, junit: junit("pass"), testFileSha: hex64("c") });
+    const f = await call(evidenceFetch, { project: "h5player", task: "B-102", source: "ci" });
+    expect(f.data.test_changed).toHaveLength(1);
+    expect(f.data.fetched[0].verdict.state).toBe("conflict");
+    const g = await call(gateCheckTool, { project: "h5player", mr_iid: 402 });
+    expect(g.data.result).toBe("fail");
+    expect(g.data.missing).toContainEqual(expect.objectContaining({ kind: "check", ref: "C1", state: "conflict" }));
+    expect(g.next.waiting_on).toBe("human");
+    const ev = await env.db.query(`select payload from event where action = 'evidence.test_changed' and subject_id = $1`, [s.checks.C1]);
+    expect(ev.rows).toHaveLength(1);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ checkCode: "C1", commit: sha("5") });
+    // W1 确认「测试有改动」卡后改写指纹 → 冲突解除
+    await env.db.query(`update "check" set test_fingerprint = $2 where id = $1`, [s.checks.C1, seen[0]!.newFingerprint]);
+    const g2 = await call(gateCheckTool, { project: "h5player", mr_iid: 402 });
+    expect(g2.data.result).toBe("pass");
+  });
+
+  it("要求改前红但没有红过 → 证据不完整", async () => {
+    await seedTask(env, { task: "B-103", mrIid: 403, checks: [{ code: "C1", category: "unit", criteria: { tests: [`${TEST_FILE} › 切后台 20 秒回来画面继续走`] }, needs_red_first: true }] });
+    seedCi(env, { mrIid: 403, head: sha("6"), pipelineId: 1006, jobId: 2006, junit: junit("pass"), testFileSha: hex64("d") });
+    const f = await call(evidenceFetch, { project: "h5player", task: "B-103", source: "ci" });
+    expect(f.data.fetched[0]).toMatchObject({ outcome: "pass", verdict: { state: "incomplete" } });
+    expect(f.data.fetched[0].verdict.reason).toContain("缺改前红");
+  });
+
+  it("job 环境失败 → 环境异常；还在跑 → 证据不完整", async () => {
+    await seedTask(env, { task: "B-104", mrIid: 404 });
+    seedCi(env, { mrIid: 404, head: sha("7"), pipelineId: 1007, jobId: 2007, junit: null, testFileSha: hex64("e"), failureReason: "runner_system_failure" });
+    expect((await call(evidenceFetch, { project: "h5player", task: "B-104", source: "ci" })).data.fetched[0].outcome).toBe("env_error");
+    seedCi(env, { mrIid: 404, head: sha("8"), pipelineId: 1008, jobId: 2008, junit: null, testFileSha: hex64("e"), status: "running", failureReason: null });
+    expect((await call(evidenceFetch, { project: "h5player", task: "B-104", source: "ci" })).data.fetched[0].outcome).toBe("incomplete");
+  });
+});
+
+describe("Remote / 本机冒烟取证", () => {
+  it("包指纹不符 → 证据不完整", async () => {
+    await seedTask(env, { task: "B-105", mrIid: 405 });
+    putRemoteRuns();
+    const reg = await call(verifyRegister, { project: "h5player", task: "B-105", check: "C2", package_fingerprint: hex64("9"), min_runs: 5 });
+    const f = await call(evidenceFetch, { project: "h5player", task: "B-105", source: "remote", registration: reg.data.registration, debug_id: "dbg-b17", run_ids: [1, 2, 3, 4, 5].map((i) => `run-b17-${i}`) });
+    expect(f.data.fetched[0]).toMatchObject({ level: "sealed", outcome: "incomplete", verdict: { state: "incomplete" } });
+    expect(f.data.fetched[0].reason).toContain("包指纹核不上");
+  });
+
+  it("登记后断言被改写 → 冲突；原始记录归档带 sha256", async () => {
+    await seedTask(env, { task: "B-106", mrIid: 406 });
+    putRemoteRuns();
+    const extra = [...REMOTE_REG.assertions, { kind: "log", absent: "decoder reset" }];
+    const reg = await call(verifyRegister, { project: "h5player", task: "B-106", check: "C2", package_fingerprint: REMOTE_REG.fingerprint, assertions: extra, min_runs: 5 });
+    const f = await call(evidenceFetch, { project: "h5player", task: "B-106", source: "remote", registration: reg.data.registration, debug_id: "dbg-b17", run_ids: ["run-b17-1"] });
+    expect(f.data.fetched[0]).toMatchObject({ verdict: { state: "conflict" } });
+    const ev = await env.db.query(`select raw_ref, raw_sha256 from evidence where id = $1`, [f.data.fetched[0].evidence_id]);
+    expect(ev.rows[0].raw_sha256).toMatch(/^[0-9a-f]{64}$/);
+    const bundle = JSON.parse(readFileSync(path.join(env.deps.config.dataDir, ev.rows[0].raw_ref), "utf8"));
+    expect(bundle.runs[0]).toMatchObject({ runId: "run-b17-1" });
+  });
+
+  it("L3 冒烟：按判据用例通过、包指纹相符 → 通过；同一包同判据另一检查项复用（G6）", async () => {
+    const crit = { tests: ["config.auto-init.live-flv.mse", "config.auto-init.vod-mp4.mse"] };
+    const s = await seedTask(env, { task: "B-107", mrIid: 407, checks: [{ code: "C1", category: "local_smoke", criteria: crit }] });
+    env.deps.ports.localSmoke.put(L3_FILE, readFileSync(L3_FILE, "utf8"));
+    const f = await call(evidenceFetch, { project: "h5player", task: "B-107", source: "local_smoke", check: "C1", path: L3_FILE, package_fingerprint: L3_BUILD_HASH });
+    expect(f.data.fetched[0]).toMatchObject({ level: "sealed", outcome: "pass", verdict: { state: "pass", subject_ref: L3_BUILD_HASH } });
+    // 另一任务的同类同判据检查项，没取证也复用到通过
+    await seedTask(env, { task: "B-108", mrIid: 408, checks: [{ code: "C1", category: "local_smoke", criteria: crit }] });
+    const sdkCommit = "a14e01dfa93713f039603f2e33ad74fa93ea1e42";
+    const st = await call(checkStatus, { project: "h5player", task: "B-108", package_fingerprint: L3_BUILD_HASH, head_sha: sdkCommit });
+    expect(st.data.checks[0]).toMatchObject({ state: "pass", reused: true, evidence_ids: [f.data.fetched[0].evidence_id] });
+    // 包是从别的提交构建的 → 不算这一版
+    const other = await call(checkStatus, { project: "h5player", task: "B-108", package_fingerprint: L3_BUILD_HASH, head_sha: sha("0") });
+    expect(other.data.checks[0].state).toBe("incomplete");
+    expect(other.data.checks[0].reason).toContain("不是 MR 头提交");
+    expect(s.checks.C1).toBeTruthy();
+  });
+
+  it("非 L3 冒烟报告只算自述 → 缺证据", async () => {
+    await seedTask(env, { task: "B-109", mrIid: 409, checks: [{ code: "C1", category: "local_smoke", criteria: { tests: ["x"] } }] });
+    env.deps.ports.localSmoke.put("/tmp/guard-log.json", { layer: "L2", passed: 30, failed: 0 });
+    const f = await call(evidenceFetch, { project: "h5player", task: "B-109", source: "local_smoke", check: "C1", path: "/tmp/guard-log.json" });
+    expect(f.data.fetched[0]).toMatchObject({ level: "self_report" });
+    const st = await call(checkStatus, { project: "h5player", task: "B-109", package_fingerprint: hex64("1") });
+    expect(st.data.checks[0].state).toBe("missing");
+  });
+
+  it("人工勾选：智能体不带人的原话被拒；人勾选算独立证据", async () => {
+    await seedTask(env, { task: "B-110", mrIid: 410, checks: [{ code: "C1", category: "manual", criteria: { text: "看一眼进度条" } }] });
+    env.deps.ports.gitlab.seedMr(GL_PATH, { iid: 410, sha: sha("b") });
+    const bad = await callRaw(evidenceFetch, { project: "h5player", task: "B-110", source: "manual", check: "C1", outcome: "pass" });
+    expect(bad).toMatchObject({ ok: false, code: "forbidden" });
+    const ok = await call(evidenceFetch, { project: "h5player", task: "B-110", source: "manual", check: "C1", outcome: "pass", note: "看过了" }, human);
+    expect(ok.data.fetched[0]).toMatchObject({ level: "independent", verdict: { state: "pass", subject_ref: sha("b") } });
+  });
+});
+
+describe("合入门其他拦截项", () => {
+  it("未结论审核意见挡门；范围外结论自动录线索", async () => {
+    await seedTask(env, { task: "B-111", mrIid: 411, checks: [] });
+    env.deps.ports.gitlab.seedMr(GL_PATH, { iid: 411, sha: sha("c") });
+    const f = await call(reviewFindingAdd, { project: "h5player", task: "B-111", text: "foreground.ts 里 20 秒是写死的", by_kind: "model", by: "gpt-5" });
+    const g = await call(gateCheckTool, { project: "h5player", mr_iid: 411 });
+    expect(g.data.result).toBe("fail");
+    expect(g.data.missing[0]).toMatchObject({ kind: "review_finding" });
+    const bad = await callRaw(reviewFindingConclude, { project: "h5player", finding: f.data.finding, conclusion: "fixed" });
+    expect(bad).toMatchObject({ ok: false, code: "bad_input" });
+    const c = await call(reviewFindingConclude, { project: "h5player", finding: f.data.finding.slice(0, 8), conclusion: "out_of_scope", detail: "另起需求" });
+    expect(c.data.lead_code).toMatch(/^L-\d+$/);
+    const lead = await env.db.query(`select source_type, text from lead where code = $1`, [c.data.lead_code]);
+    expect(lead.rows[0]).toMatchObject({ source_type: "mr_review" });
+    const g2 = await call(gateCheckTool, { project: "h5player", mr_iid: 411 });
+    expect(g2.data).toMatchObject({ result: "pass", version: sha("c").slice(0, 8) });
+  });
+
+  it("规则缺项（默认最小实现）与依赖未合入挡门；missingByRule 可注入替换", async () => {
+    const s = await seedTask(env, { task: "B-112", mrIid: 412, impactPaths: ["src/fhls/foreground.ts"], checks: [] });
+    await env.db.query(`insert into rule(project_id, paths, must_have, reason, source_kind, created_by) values ($1, $3, $2, '回前台改动要真机', 'human', 'human:qingkong')`, [
+      s.projectId,
+      JSON.stringify([{ category: "iphone" }]),
+      ["src/fhls/{background,foreground}*"],
+    ]);
+    const dep = await seedTask(env, { task: "R-5", checks: [], stage: "implement" });
+    await env.db.query(`insert into task_dependency(task_id, depends_on) values ($1, $2)`, [s.taskId, dep.taskId]);
+    env.deps.ports.gitlab.seedMr(GL_PATH, { iid: 412, sha: sha("d") });
+    const g = await call(gateCheckTool, { project: "h5player", mr_iid: 412 });
+    expect(g.data.missing.map((m: { kind: string; ref: string }) => `${m.kind}:${m.ref}`)).toEqual(["rule:iphone", "dependency:R-5"]);
+    setW2Hooks({ missingByRule: async () => [] });
+    await env.db.query(`update task set stage = 'done' where id = $1`, [dep.taskId]);
+    expect((await call(gateCheckTool, { project: "h5player", mr_iid: 412 })).data.result).toBe("pass");
+  });
+});
+
+describe("绕过核对", () => {
+  it("已合入 MR 的头提交没有通过记录 → 出绕过卡（只出一张）；通过后又推提交也算绕过", async () => {
+    const s = await seedTask(env, { task: "B-113", mrIid: 413, checks: [] });
+    const gl = env.deps.ports.gitlab;
+    gl.seedMr(GL_PATH, { iid: 413, sha: sha("e") });
+    expect((await call(gateCheckTool, { project: "h5player", mr_iid: 413 })).data.result).toBe("pass");
+    // 门判通过后又推了一个提交才合入；merge_commit_sha 不参与匹配
+    gl.seedMr(GL_PATH, { iid: 413, sha: sha("f"), state: "merged", merged_at: "2026-11-16T08:00:00.000Z", merge_commit_sha: sha("e") });
+    gl.seedMr(GL_PATH, { iid: 414, sha: sha("9"), state: "merged", merged_at: "2026-11-15T08:00:00.000Z" });
+    const bad = await callRaw(gateBypassScan, { project: "h5player" });
+    expect(bad).toMatchObject({ ok: false, code: "forbidden" });
+    const r = await call(gateBypassScan, { project: "h5player" }, sys);
+    const mine = r.data.bypassed.filter((b: { mr_iid: number }) => b.mr_iid === 413 || b.mr_iid === 414);
+    expect(mine).toHaveLength(2);
+    const card = await env.db.query(`select type, subject_type, subject_id, task_id, reason_text, status from card where code = $1`, [mine.find((b: { mr_iid: number }) => b.mr_iid === 413).card]);
+    expect(card.rows[0]).toMatchObject({ type: "bypass", subject_type: "merge_request", subject_id: `!413@${sha("f")}`, task_id: s.taskId, status: "pending" });
+    expect(card.rows[0].reason_text).toContain("通过后又推了提交");
+    const again = await call(gateBypassScan, { project: "h5player" }, human);
+    expect(again.data.bypassed.filter((b: { mr_iid: number }) => b.mr_iid === 413)).toEqual([]);
+  });
+});
+
+describe("轮次汇报里的证据位置", () => {
+  it("解析字符串与对象写法；认不出的原样报回", () => {
+    expect(parseEvidenceRef("ci:mr/307")).toEqual({ source: "ci", mr_iid: 307 });
+    expect(parseEvidenceRef("remote:V-1a2b3c4d:dbg-b17:run-1,run-2")).toEqual({ source: "remote", registration: "V-1a2b3c4d", debug_id: "dbg-b17", run_ids: ["run-1", "run-2"] });
+    expect(parseEvidenceRef("smoke:C3:/a/b.json")).toEqual({ source: "local_smoke", check: "C3", path: "/a/b.json" });
+    expect(parseEvidenceRef("已在 iPhone 验证通过")).toBeNull();
+  });
+
+  it("fetchAfterReport 取汇报里的位置，已取过的跳过", async () => {
+    const s = await seedTask(env, { task: "B-115", mrIid: 415 });
+    putRemoteRuns();
+    const reg = await call(verifyRegister, { project: "h5player", task: "B-115", check: "C2", package_fingerprint: REMOTE_REG.fingerprint, min_runs: 5, commit: sha("a") });
+    const runs = [1, 2, 3, 4, 5].map((i) => `run-b17-${i}`).join(",");
+    await env.db.query(`update round set report = $2 where task_id = $1`, [s.taskId, JSON.stringify({ evidence_refs: [`remote:${reg.data.registration}:dbg-b17:${runs}`, "已在 iPhone 验证通过（自述）"] })]);
+    const r = await fetchAfterReport(env.ctx(), "h5player", "B-115");
+    expect(r.fetched).toHaveLength(1);
+    expect(r.fetched[0]).toMatchObject({ check: "C2", outcome: "pass" });
+    expect(r.unrecognized).toEqual(["已在 iPhone 验证通过（自述）"]);
+    const again = await fetchAfterReport(env.ctx(), "h5player", "B-115");
+    expect(again.fetched).toHaveLength(0);
+    expect(again.skipped).toHaveLength(1);
+  });
+});

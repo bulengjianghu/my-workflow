@@ -40,6 +40,8 @@ export interface GlPipeline {
   status: string;
   web_url: string;
   created_at: string;
+  /** .gitlab-ci.yml 错误（W2 判环境异常用；可缺） */
+  yaml_errors?: string | null;
 }
 
 export interface GlJob {
@@ -51,6 +53,8 @@ export interface GlJob {
   sha: string;
   web_url: string;
   finished_at: string | null;
+  /** 失败原因（script_failure / runner_system_failure …；W2 判环境异常用；可缺） */
+  failure_reason?: string | null;
 }
 
 export interface GlTestCase {
@@ -87,12 +91,21 @@ export interface GlBlameRange {
   end: number;
 }
 
+/** 仓库文件元信息（GET /projects/:id/repository/files/:path?ref=）；W2 测试指纹（G5）用 */
+export interface GlFileMeta {
+  file_path: string;
+  blob_id: string;
+  content_sha256: string;
+}
+
 export interface GitLabPort {
   createIssue(projectPath: string, input: { title: string; description: string; labels?: string[] }): Promise<GlIssue>;
   getIssue(projectPath: string, iid: number): Promise<GlIssue | null>;
 
   getMr(projectPath: string, iid: number): Promise<GlMr | null>;
   addMrNote(projectPath: string, iid: number, body: string): Promise<GlNote>;
+  /** MR 备注（新在前）；合入门写备注前查重用 */
+  listMrNotes(projectPath: string, iid: number): Promise<GlNote[]>;
   /** 近期已合入的 MR（绕过核对用），按 merged_at 倒序 */
   listMergedMrs(projectPath: string, opts: { since: string; targetBranch?: string }): Promise<GlMr[]>;
 
@@ -103,6 +116,8 @@ export interface GitLabPort {
   getPipelineTestReport(projectPath: string, pipelineId: number): Promise<GlTestReport | null>;
   /** job 产物里的单个文件；没有返回 null */
   getJobArtifactFile(projectPath: string, jobId: number, artifactPath: string): Promise<Uint8Array | null>;
+  /** 某提交上某文件的元信息（content_sha256 / blob_id）；文件不存在返回 null */
+  getFileMeta(projectPath: string, filePath: string, ref: string): Promise<GlFileMeta | null>;
 
   /** 溯源：提交详情、某文件某行的 blame、提交反查 MR */
   getCommit(projectPath: string, sha: string): Promise<GlCommit | null>;

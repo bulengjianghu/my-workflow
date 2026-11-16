@@ -1,0 +1,215 @@
+import { Evidence, type Project, type Task } from "../../domain/entities.ts";
+import type { CheckCategory, EvidenceLevel, VerdictState, VerdictSubjectKind } from "../../domain/enums.ts";
+import type { Queryable } from "../../db/pool.ts";
+import type { ServiceDeps } from "../../context.ts";
+import type { WriteScope } from "../../write/run-write.ts";
+import { stableHash } from "../evidence/hash.ts";
+import type { CheckRow } from "../evidence/repo.ts";
+
+/**
+ * 六状态判定：检查项 × 对象版本（MR 头提交 / 包指纹）→ 通过 / 未通过 / 缺证据 / 证据不完整 / 环境异常 / 冲突，带依据的 evidence id。
+ * 单测、人工看绑提交；真机、本机冒烟、回归场景绑包指纹（决策 W2-D2）。
+ */
+
+export const subjectKindOf = (c: CheckCategory): VerdictSubjectKind => (c === "unit" || c === "manual" ? "commit" : "package");
+
+export interface Subject {
+  headSha: string | null;
+  packageFp: string | null;
+}
+
+export interface CheckVerdict {
+  check_id: string;
+  code: string;
+  name: string;
+  category: CheckCategory;
+  run_when: string;
+  state: VerdictState;
+  subject_kind: VerdictSubjectKind;
+  subject_ref: string | null;
+  /** 依据（算数的证据；复用来的也在内） */
+  evidence_ids: string[];
+  /** 只作参考的自述证据 */
+  reference_ids: string[];
+  reused: boolean;
+  reason: string;
+  hint: string;
+}
+
+const RANK: Record<EvidenceLevel, number> = { self_report: 0, sealed: 1, independent: 2 };
+/** 真机 / 冒烟 / 回归场景类：工具封存即算数（W2-D4） */
+const SEALED_OK = new Set<CheckCategory>(["iphone", "android", "local_smoke", "regression"]);
+
+export function countsFor(check: Pick<CheckRow, "category" | "required_level">, level: EvidenceLevel): boolean {
+  if (level === "self_report") return false;
+  return RANK[level] >= RANK[check.required_level] || SEALED_OK.has(check.category);
+}
+
+const MISSING_HINT: Record<CheckCategory, string> = {
+  unit: "推测试与修复建 MR 后，调 evidence_fetch(source=ci, mr_iid) 让 GIX 取 CI 报告",
+  local_smoke: "跑 L3 冒烟（l3-report/v1）后调 evidence_fetch(source=local_smoke, check, path)",
+  iphone: "先 verify_register 登记包指纹与断言，再驱动 Remote 跑，跑完把 debugId / runId 交给 evidence_fetch(source=remote)",
+  android: "先 verify_register 登记包指纹与断言，再驱动 Remote 跑，跑完把 debugId / runId 交给 evidence_fetch(source=remote)",
+  manual: "请人勾选：人用 CLI / 客户端，或在对话里明确确认后智能体调 evidence_fetch(source=manual, quote=人的原话)",
+  regression: "按回归场景跑 Remote（先 verify_register）或 L3 冒烟，再调 evidence_fetch 交出作业号 / 报告路径",
+};
+
+function hintOf(state: VerdictState, check: CheckRow, reason: string): string {
+  switch (state) {
+    case "pass":
+      return "";
+    case "missing":
+      return MISSING_HINT[check.category];
+    case "fail":
+      return "证据显示不通过：修复后重新取证（同一判据、同一被测对象）";
+    case "incomplete":
+      return `补齐后重新取证：${reason}`;
+    case "env_error":
+      return "环境异常，不算不通过：环境恢复后重跑，再让 GIX 取证";
+    case "conflict":
+      return /测试/.test(reason) ? "测试文件改过了：等人确认「测试有改动」验证卡后才算数" : "登记的判据被改了：按 verify_register 登记的断言原样重跑";
+  }
+}
+
+const mapOutcome = (e: Evidence): VerdictState => {
+  if (typeof e.facts.conflict === "string" && e.facts.conflict) return "conflict";
+  return e.outcome === "pass" ? "pass" : e.outcome === "fail" ? "fail" : e.outcome === "env_error" ? "env_error" : "incomplete";
+};
+
+/** 测试指纹（G5）：该检查项在这个提交上最近一次观测到的指纹 */
+export async function observedTestFp(q: Queryable, checkId: string, headSha: string): Promise<string | null> {
+  const r = await q.query(
+    `select facts->>'test_fingerprint' as fp from evidence where check_id = $1 and commit_sha = $2 and facts ? 'test_fingerprint' order by fetched_at desc limit 1`,
+    [checkId, headSha],
+  );
+  return r.rows[0]?.fp ?? null;
+}
+
+export async function judgeCheck(q: Queryable, check: CheckRow, subj: Subject, opts: { currentTestFp?: string | null } = {}): Promise<CheckVerdict> {
+  const kind = subjectKindOf(check.category);
+  const ref = kind === "commit" ? subj.headSha : subj.packageFp;
+  const base = { check_id: check.id, code: check.code, name: check.name, category: check.category, run_when: check.run_when, subject_kind: kind, subject_ref: ref };
+  const out = (state: VerdictState, reason: string, ids: string[] = [], refs: string[] = [], reused = false): CheckVerdict => ({
+    ...base,
+    state,
+    evidence_ids: ids,
+    reference_ids: refs,
+    reused,
+    reason,
+    hint: hintOf(state, check, reason),
+  });
+
+  if (!ref) return out("missing", kind === "commit" ? "不知道 MR 头提交：先汇报 MR" : "没有被测包指纹：先 verify_register 登记被测包");
+
+  // G5：锁定后测试文件变了 → 冲突，直到人确认「测试有改动」卡（W1 确认时改写 check.test_fingerprint）
+  if (check.category === "unit" && check.test_fingerprint && subj.headSha) {
+    const cur = opts.currentTestFp !== undefined ? opts.currentTestFp : await observedTestFp(q, check.id, subj.headSha);
+    if (cur && cur !== check.test_fingerprint) return out("conflict", `测试有改动：锁定的测试指纹 ${check.test_fingerprint.slice(0, 8)}，头提交上是 ${cur.slice(0, 8)}`);
+  }
+
+  const own = (
+    await q.query(`select * from evidence where check_id = $1 and ${kind === "commit" ? "commit_sha" : "subject_fingerprint"} = $2 order by fetched_at desc, id desc`, [check.id, ref])
+  ).rows.map((r) => Evidence.parse(r));
+  const refs = own.filter((e) => !countsFor(check, e.level)).map((e) => e.id);
+  let counting = own.filter((e) => countsFor(check, e.level));
+  let reused = false;
+
+  if (counting.length === 0) {
+    // G6 复用：同一被测对象 + 同判据（+ 同场景）+ 同类检查项的「通过 / 确定不通过」
+    const pairs = (
+      await q.query(`select scenario, expect from verify_registration where check_id = $1 and subject_fingerprint = $2`, [check.id, ref])
+    ).rows.map((r) => [stableHash(r.scenario ?? null), stableHash(regCriteria(r.expect))]);
+    const r = await q.query(
+      `select e.* from evidence e join "check" c on c.id = e.check_id
+        where e.check_id <> $1 and c.category = $2 and e.outcome in ('pass','fail') and e.level <> 'self_report'
+          and e.${kind === "commit" ? "commit_sha" : "subject_fingerprint"} = $3
+          and (e.criteria_hash = $4 or (e.scenario_hash, e.criteria_hash) in (select x->>0, x->>1 from jsonb_array_elements($5::jsonb) x))
+        order by e.fetched_at desc limit 5`,
+      [check.id, check.category, ref, criteriaHashOf(check), JSON.stringify(pairs)],
+    );
+    counting = r.rows.map((x) => Evidence.parse(x)).filter((e) => countsFor(check, e.level));
+    reused = counting.length > 0;
+  }
+
+  if (counting.length === 0) return out("missing", refs.length ? `只有自述（${refs.length} 条），不算数` : "还没有证据", [], refs);
+
+  const latest = counting[0]!;
+  let state = mapOutcome(latest);
+  let reason = String(latest.facts.reason ?? "") || `${latest.source} 证据：${latest.outcome}`;
+  if (typeof latest.facts.conflict === "string" && latest.facts.conflict) reason = latest.facts.conflict;
+
+  // 包证据要从当前头提交构建（登记 / 报告里声明了构建提交时核对）
+  if (kind === "package" && subj.headSha && latest.commit_sha && latest.commit_sha !== subj.headSha && state === "pass") {
+    state = "incomplete";
+    reason = `被测包是从提交 ${latest.commit_sha.slice(0, 8)} 构建的，不是 MR 头提交 ${subj.headSha.slice(0, 8)}`;
+  }
+  // 改前红（G5）：要求改前红的单测，没有锁定记录 → 证据不完整
+  if (state === "pass" && check.needs_red_first && check.category === "unit" && !check.test_fingerprint) {
+    state = "incomplete";
+    reason = "缺改前红记录：这条单测要求先在 CI 上红在断言上（先推测试再推修复）";
+  }
+  return out(state, reason, [latest.id], refs, reused);
+}
+
+/** 检查项判据哈希（复用键之一） */
+export const criteriaHashOf = (check: Pick<CheckRow, "criteria">): string => stableHash(check.criteria);
+/** 登记的判据（Remote 断言 + 次数下限） */
+export const regCriteria = (expect: unknown): unknown => {
+  const e = (expect ?? {}) as Record<string, unknown>;
+  return { assertions: e.assertions ?? [], min_runs: e.min_runs ?? 1 };
+};
+
+export async function persistVerdict(w: WriteScope, v: CheckVerdict, at: Date): Promise<void> {
+  if (!v.subject_ref) return;
+  await w.tx.query(`insert into verdict(check_id, subject_kind, subject_ref, state, evidence_ids, reason, decided_at) values ($1,$2,$3,$4,$5,$6,$7)`, [
+    v.check_id,
+    v.subject_kind,
+    v.subject_ref,
+    v.state,
+    v.evidence_ids,
+    v.reason,
+    at.toISOString(),
+  ]);
+}
+
+/** 本任务最新登记的 MR（task_mr，W1 汇报时写） */
+export async function latestTaskMr(q: Queryable, taskId: string): Promise<{ mr_iid: number; head_sha: string | null } | null> {
+  const r = await q.query(`select mr_iid, head_sha from task_mr where task_id = $1 order by updated_at desc, mr_iid desc limit 1`, [taskId]);
+  return r.rows[0] ?? null;
+}
+
+/** 本任务最近登记的包指纹（verify_register） */
+export async function latestPackageFp(q: Queryable, taskId: string): Promise<string | null> {
+  const r = await q.query(
+    `select vr.subject_fingerprint from verify_registration vr join "check" c on c.id = vr.check_id where c.task_id = $1 order by vr.created_at desc limit 1`,
+    [taskId],
+  );
+  if (r.rows[0]) return r.rows[0].subject_fingerprint;
+  const e = await q.query(
+    `select e.subject_fingerprint from evidence e join "check" c on c.id = e.check_id where c.task_id = $1 and e.subject_fingerprint is not null and e.source in ('remote','local_smoke') order by e.fetched_at desc limit 1`,
+    [taskId],
+  );
+  return e.rows[0]?.subject_fingerprint ?? null;
+}
+
+/** 确定判定对象：头提交（给的 > MR 实时 > task_mr 记的）、包指纹（给的 > 最近登记 > 最近包证据） */
+export async function resolveSubject(
+  deps: ServiceDeps,
+  project: Project,
+  task: Task,
+  o: { mr_iid?: number; head_sha?: string; package_fingerprint?: string },
+): Promise<Subject & { mr_iid: number | null }> {
+  let mrIid = o.mr_iid ?? null;
+  let head = o.head_sha ?? null;
+  if (!mrIid) {
+    const m = await latestTaskMr(deps.db, task.id);
+    mrIid = m?.mr_iid ?? null;
+    if (!head) head = m?.head_sha ?? null;
+  }
+  if (!o.head_sha && mrIid) {
+    const mr = await deps.ports.gitlab.getMr(project.gitlab_path, mrIid);
+    if (mr) head = mr.sha;
+  }
+  const packageFp = o.package_fingerprint ?? (await latestPackageFp(deps.db, task.id));
+  return { headSha: head, packageFp, mr_iid: mrIid };
+}

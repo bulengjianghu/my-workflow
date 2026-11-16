@@ -1,0 +1,531 @@
+import { actorText } from "../../domain/actor.ts";
+import type { Project, Task, VerifyRegistration } from "../../domain/entities.ts";
+import type { EvidenceLevel, EvidenceOutcome } from "../../domain/enums.ts";
+import type { ToolCtx } from "../../context.ts";
+import type { GlJob, GlPipeline } from "../../ports/gitlab.ts";
+import type { SealedReport } from "../../ports/remote.ts";
+import { GixError, notFound } from "../../tools/result.ts";
+import { runWrite, type WriteScope } from "../../write/run-write.ts";
+import { judgeCheck, persistVerdict, criteriaHashOf, regCriteria, latestTaskMr, type CheckVerdict } from "../verdict/service.ts";
+import { archiveRaw } from "./archive.ts";
+import { stableHash, stableJson } from "./hash.ts";
+import { w2Hooks } from "./hooks.ts";
+import { judgeJunitForCheck, judgePipeline, type CiCheckJudge } from "./judge-ci.ts";
+import { judgeL3, L3_SCHEMA } from "./judge-l3.ts";
+import { judgeRemote } from "./judge-remote.ts";
+import { evidenceExists, getCheck, getCheckById, getRegistration, insertEvidence, latestRegistration, listChecks, loadTask, regCode, type CheckRow, type EvidenceInsert } from "./repo.ts";
+
+/** 一条取到的证据（工具返回给智能体的摘要） */
+export interface FetchedItem {
+  evidence_id: string;
+  check: string;
+  source: string;
+  level: EvidenceLevel;
+  outcome: EvidenceOutcome;
+  conflict: string | null;
+  reason: string;
+  job_ref: string | null;
+  verdict: { state: string; subject_ref: string | null; reason: string };
+}
+
+export interface FetchResult {
+  fetched: FetchedItem[];
+  /** G5 本次锁定的测试指纹 */
+  locked: Array<{ check: string; fingerprint: string; commit: string }>;
+  /** G5 本次发现测试有改动 */
+  test_changed: Array<{ check: string; old: string; new: string; commit: string }>;
+  /** 轮次汇报里认不出的证据位置（原样返回，当数据） */
+  unrecognized?: unknown[];
+  errors?: Array<{ ref: unknown; code: string; message: string }>;
+  skipped?: unknown[];
+}
+
+const emptyResult = (): FetchResult => ({ fetched: [], locked: [], test_changed: [] });
+
+/** 写一条证据 + 记该检查项在该对象上的判定 */
+async function writeEvidence(ctx: ToolCtx, w: WriteScope, project: Project, task: Task, check: CheckRow, e: EvidenceInsert): Promise<FetchedItem> {
+  const ev = await insertEvidence(w, project.id, e, ctx.deps.now(), actorText(ctx.actor));
+  const v: CheckVerdict = await judgeCheck(w.tx, check, {
+    headSha: e.commit_sha ?? (await latestTaskMr(w.tx, task.id))?.head_sha ?? null,
+    packageFp: e.subject_fingerprint ?? null,
+  });
+  await persistVerdict(w, v, ctx.deps.now());
+  return {
+    evidence_id: ev.id,
+    check: check.code,
+    source: ev.source,
+    level: ev.level,
+    outcome: ev.outcome,
+    conflict: (ev.facts.conflict as string | undefined) ?? null,
+    reason: String(ev.facts.reason ?? ""),
+    job_ref: ev.job_ref,
+    verdict: { state: v.state, subject_ref: v.subject_ref, reason: v.reason },
+  };
+}
+
+/* ───────── CI（GitLab） ───────── */
+
+export interface CiInput {
+  check?: string;
+  mr_iid?: number;
+  pipeline_id?: number;
+  job_id?: number;
+}
+
+const JUNIT_PATH = "reports/junit.xml";
+
+async function resolvePipeline(ctx: ToolCtx, project: Project, task: Task, i: CiInput): Promise<GlPipeline> {
+  const gl = ctx.deps.ports.gitlab;
+  const path = project.gitlab_path;
+  if (i.job_id) {
+    const job = await gl.getJob(path, i.job_id);
+    if (!job) throw notFound(`CI job ${i.job_id}`, "核对 job 号（GitLab 流水线页里的 job id）");
+    const pl = (await gl.listPipelines(path, { sha: job.sha })).find((p) => p.id === job.pipeline_id);
+    return pl ?? { id: job.pipeline_id, sha: job.sha, ref: "", status: job.status, web_url: "", created_at: "" };
+  }
+  if (i.pipeline_id) {
+    const pl = (await gl.listPipelines(path, {})).find((p) => p.id === i.pipeline_id);
+    if (!pl) throw notFound(`流水线 ${i.pipeline_id}`, "核对流水线号");
+    return pl;
+  }
+  const mrIid = i.mr_iid ?? (await latestTaskMr(ctx.deps.db, task.id))?.mr_iid;
+  if (!mrIid) throw new GixError("bad_input", "不知道取哪条流水线", "给 mr_iid / pipeline_id / job_id 之一（或先 round_report 汇报 MR）");
+  const mr = await gl.getMr(path, mrIid);
+  if (!mr) throw notFound(`MR !${mrIid}`, "核对 MR 编号");
+  // 取 sha 等于 MR 头提交的最新一条，不只看 head_pipeline（调研 §1.3）
+  const pl = (await gl.listPipelines(path, { sha: mr.sha })).sort((a, b) => b.id - a.id)[0];
+  if (!pl) throw new GixError("evidence_not_ready", `MR !${mrIid} 头提交 ${mr.sha.slice(0, 8)} 还没有流水线`, "等 CI 跑起来后再取；GIX 不触发流水线");
+  return pl;
+}
+
+/** 测试指纹：判据涉及的测试文件在某提交上的 content_sha256 列表的哈希；一个都取不到返回 null */
+export async function testFingerprintAt(ctx: ToolCtx, project: Project, files: string[], sha: string) {
+  const metas = await Promise.all(
+    [...files].sort().map(async (f) => ({ path: f, content_sha256: (await ctx.deps.ports.gitlab.getFileMeta(project.gitlab_path, f, sha))?.content_sha256 ?? null })),
+  );
+  if (metas.every((m) => m.content_sha256 === null)) return null;
+  return { fingerprint: stableHash(metas.map((m) => `${m.path}:${m.content_sha256 ?? "-"}`)), files: metas };
+}
+
+export const testFilesOf = (check: CheckRow): string[] => {
+  const extra = Array.isArray(check.criteria.expect?.test_files) ? (check.criteria.expect.test_files as string[]) : [];
+  const fromTests = (check.criteria.tests ?? []).map((t) => /^(.*?)\s+(?:›|>)\s+.+$/.exec(t.trim())?.[1]?.trim() ?? t.trim());
+  return [...new Set([...extra, ...fromTests])];
+};
+
+/** G5：测试指纹有变化 → 事件 evidence.test_changed（同一新指纹只记一次）+ 回调 onTestChanged（W1 出「测试有改动」卡） */
+export async function noteTestChanged(w: WriteScope, project: Project, task: Task, check: CheckRow, fp: { fingerprint: string; files: Array<{ path: string; content_sha256: string | null }> }, commit: string): Promise<boolean> {
+  const dup = await w.tx.query(`select 1 from event where action = 'evidence.test_changed' and subject_type = 'check' and subject_id = $1 and payload->>'new' = $2 limit 1`, [
+    check.id,
+    fp.fingerprint,
+  ]);
+  if (dup.rows.length) return false;
+  w.emit({
+    action: "evidence.test_changed",
+    projectId: project.id,
+    subjectType: "check",
+    subjectId: check.id,
+    payload: { task_id: task.id, check: check.code, old: check.test_fingerprint, new: fp.fingerprint, commit, files: fp.files },
+  });
+  await w2Hooks().onTestChanged(w, {
+    projectId: project.id,
+    taskId: task.id,
+    checkId: check.id,
+    checkCode: check.code,
+    oldFingerprint: check.test_fingerprint!,
+    newFingerprint: fp.fingerprint,
+    commit,
+    files: fp.files,
+  });
+  return true;
+}
+
+export async function fetchCi(ctx: ToolCtx, project: Project, task: Task, i: CiInput, opts: { skipIfExists?: boolean } = {}): Promise<FetchResult> {
+  const gl = ctx.deps.ports.gitlab;
+  const path = project.gitlab_path;
+  const checks = i.check ? [await getCheck(ctx.deps.db, task.id, i.check)] : (await listChecks(ctx.deps.db, task.id)).filter((c) => c.category === "unit");
+  if (checks.length === 0) throw new GixError("bad_input", "本任务没有单测类检查项", "CI 证据只用于单测类检查项；指定 check 或先锁定验证设计");
+  const pipeline = await resolvePipeline(ctx, project, task, i);
+  const jobs = await gl.listPipelineJobs(path, pipeline.id);
+
+  // 先把外部数据取齐（junit 按 job 取一次并归档），再进写事务
+  const junitByJob = new Map<number, { xml: string; rawRef: string; sha256: string } | null>();
+  const skipped: string[] = [];
+  const plan: Array<{ check: CheckRow; job: GlJob | null; pre: ReturnType<typeof judgePipeline>; judge: CiCheckJudge | null; junit: { rawRef: string; sha256: string } | null; fp: Awaited<ReturnType<typeof testFingerprintAt>> }> = [];
+  for (const check of checks) {
+    const jobName = typeof check.criteria.expect?.ci_job === "string" ? (check.criteria.expect.ci_job as string) : "test";
+    const pre = i.job_id ? judgePipeline(pipeline, jobs.filter((j) => j.id === i.job_id), jobs.find((j) => j.id === i.job_id)?.name ?? jobName) : judgePipeline(pipeline, jobs, jobName);
+    // 自动取证时：同一 job 已取过且 job 已跑完 → 跳过（避免每次门判重复记证据）
+    const ref = `ci:pipeline/${pipeline.id}${pre.job ? `/job/${pre.job.id}` : ""}`;
+    if (opts.skipIfExists && pre.job && (pre.job.status === "success" || pre.job.status === "failed") && (await evidenceExists(ctx.deps.db, check.id, ref))) {
+      skipped.push(`${check.code}@${ref}`);
+      continue;
+    }
+    let judge: CiCheckJudge | null = null;
+    let junit: { rawRef: string; sha256: string } | null = null;
+    if (pre.outcome === null && pre.job) {
+      if (!junitByJob.has(pre.job.id)) {
+        const bytes = await gl.getJobArtifactFile(path, pre.job.id, typeof check.criteria.expect?.junit_path === "string" ? (check.criteria.expect.junit_path as string) : JUNIT_PATH);
+        if (bytes) {
+          const a = archiveRaw(ctx.deps.config.dataDir, bytes);
+          junitByJob.set(pre.job.id, { xml: new TextDecoder().decode(bytes), ...a });
+        } else junitByJob.set(pre.job.id, null);
+      }
+      const j = junitByJob.get(pre.job.id) ?? null;
+      junit = j ? { rawRef: j.rawRef, sha256: j.sha256 } : null;
+      judge = judgeJunitForCheck(j?.xml ?? null, pre.job, check.criteria.tests ?? []);
+    }
+    const files = judge?.files ?? testFilesOf(check);
+    const fp = check.category === "unit" && files.length ? await testFingerprintAt(ctx, project, files, pipeline.sha) : null;
+    plan.push({ check, job: pre.job, pre, judge, junit, fp });
+  }
+
+  const res: FetchResult = { ...emptyResult(), skipped };
+  if (plan.length === 0) return res;
+  await runWrite(ctx.deps.db, ctx.actor, { action: "evidence.fetch", projectId: project.id, requestId: ctx.requestId }, async (w) => {
+    for (const p of plan) {
+      const outcome: EvidenceOutcome = p.pre.outcome ?? p.judge!.outcome;
+      const reason = p.pre.outcome ? p.pre.reason : p.judge!.reason;
+      const facts: Record<string, unknown> = {
+        reason,
+        pipeline_id: pipeline.id,
+        pipeline_status: pipeline.status,
+        job_id: p.job?.id ?? null,
+        job_status: p.job?.status ?? null,
+        failure_reason: p.job?.failure_reason ?? null,
+        cases: p.judge?.cases ?? [],
+        red_on_assertion: p.judge?.redOnAssertion ?? false,
+      };
+      if (p.fp) {
+        facts.test_fingerprint = p.fp.fingerprint;
+        facts.test_files = p.fp.files;
+        if (!p.check.test_fingerprint && p.judge?.redOnAssertion) {
+          // G5：第一次红在断言上 → 锁定测试指纹
+          await w.tx.query(`update "check" set test_fingerprint = $2, fingerprint_locked_at = $3, updated_at = now() where id = $1 and test_fingerprint is null`, [
+            p.check.id,
+            p.fp.fingerprint,
+            ctx.deps.now().toISOString(),
+          ]);
+          w.emit({
+            action: "evidence.test_locked",
+            projectId: project.id,
+            subjectType: "check",
+            subjectId: p.check.id,
+            payload: { task_id: task.id, check: p.check.code, fingerprint: p.fp.fingerprint, commit: pipeline.sha, pipeline_id: pipeline.id, files: p.fp.files },
+          });
+          facts.red_first = true;
+          p.check.test_fingerprint = p.fp.fingerprint;
+          res.locked.push({ check: p.check.code, fingerprint: p.fp.fingerprint, commit: pipeline.sha });
+        } else if (p.check.test_fingerprint && p.fp.fingerprint !== p.check.test_fingerprint) {
+          if (await noteTestChanged(w, project, task, p.check, p.fp, pipeline.sha))
+            res.test_changed.push({ check: p.check.code, old: p.check.test_fingerprint, new: p.fp.fingerprint, commit: pipeline.sha });
+        }
+      }
+      res.fetched.push(
+        await writeEvidence(ctx, w, project, task, p.check, {
+          check_id: p.check.id,
+          source: "ci",
+          level: "independent",
+          subject_fingerprint: null,
+          commit_sha: pipeline.sha,
+          criteria_hash: criteriaHashOf(p.check),
+          env: { pipeline_ref: pipeline.ref || null, job: p.job?.name ?? null },
+          outcome,
+          raw_ref: p.junit?.rawRef ?? null,
+          raw_sha256: p.junit?.sha256 ?? null,
+          facts,
+          job_ref: `ci:pipeline/${pipeline.id}${p.job ? `/job/${p.job.id}` : ""}`,
+        }),
+      );
+    }
+  });
+  return res;
+}
+
+/* ───────── Remote 真机 ───────── */
+
+export interface RemoteInput {
+  registration: string;
+  run_ids: string[];
+  debug_id?: string;
+  export_dir?: string;
+}
+
+export const remoteJobRef = (i: RemoteInput) => `remote:${i.debug_id ?? "-"}/${[...i.run_ids].sort().join(",")}`;
+
+export async function fetchRemote(ctx: ToolCtx, project: Project, task: Task, i: RemoteInput, opts: { skipIfExists?: boolean } = {}): Promise<FetchResult> {
+  const reg = await getRegistration(ctx.deps.db, project.id, i.registration);
+  const check = await getCheckById(ctx.deps.db, reg.check_id);
+  if (check.task_id !== task.id) throw new GixError("bad_input", `登记 ${regCode(reg.id)} 不属于任务 ${task.code}`, "核对登记号与任务编号");
+  if (!i.run_ids.length) throw new GixError("bad_input", "没给 runId", "把 Remote 的 runId（run-…）列在 run_ids 里");
+  const jobRef = remoteJobRef(i);
+  if (opts.skipIfExists && (await evidenceExists(ctx.deps.db, check.id, jobRef))) return { ...emptyResult(), skipped: [jobRef] };
+
+  const sealed: SealedReport[] = [];
+  for (const runId of i.run_ids) {
+    const s = await ctx.deps.ports.remote.getSealedReport(runId, { debugId: i.debug_id, exportDir: i.export_dir });
+    if (!s) throw notFound(`Remote 运行 ${runId}`, "运行要先 run.finish 封存；闭合报告 7 天后会被 Remote 回收；mediactl 导出要给 debug_id，或给 export_dir");
+    sealed.push(s);
+  }
+  const expect = (reg.expect ?? {}) as Record<string, unknown>;
+  const assertions = Array.isArray(expect.assertions) ? expect.assertions : [];
+  const minRuns = typeof expect.min_runs === "number" ? expect.min_runs : 1;
+  const reportJson = (sealed.find((s) => s.report)?.report?.json ?? null) as Record<string, unknown> | null;
+  const records = sealed.map((s) => (s.json && typeof s.json === "object" ? (s.json as Record<string, unknown>) : { runId: s.runId, schemaVersion: "unparsable" }));
+  const j = judgeRemote(reportJson, records, { fingerprint: reg.subject_fingerprint, assertions, minRuns });
+  const badArtifacts = sealed.flatMap((s) => (s.artifacts ?? []).filter((a) => !a.ok).map((a) => a.name));
+
+  // 归档：每份 run / report 原文 + 一份清单
+  const dataDir = ctx.deps.config.dataDir;
+  const runsArch = sealed.map((s) => ({ runId: s.runId, ...archiveRaw(dataDir, s.raw) }));
+  const rep = sealed.find((s) => s.report)?.report;
+  const repArch = rep ? archiveRaw(dataDir, rep.raw) : null;
+  const bundle = archiveRaw(
+    dataDir,
+    stableJson({ kind: "remote-bundle", debug_id: i.debug_id ?? null, via: sealed[0]?.via ?? null, report: repArch, runs: runsArch, artifacts: sealed.flatMap((s) => s.artifacts ?? []) }),
+  );
+
+  let outcome: EvidenceOutcome = j.outcome === "conflict" ? "incomplete" : j.outcome;
+  let reason = j.reason;
+  if (badArtifacts.length && outcome === "pass") [outcome, reason] = ["incomplete", `产物 sha256 复核不符：${badArtifacts.join("、")}`];
+
+  const res = emptyResult();
+  await runWrite(ctx.deps.db, ctx.actor, { action: "evidence.fetch", projectId: project.id, requestId: ctx.requestId }, async (w) => {
+    res.fetched.push(
+      await writeEvidence(ctx, w, project, task, check, {
+        check_id: check.id,
+        registration_id: reg.id,
+        source: "remote",
+        level: "sealed",
+        subject_fingerprint: reg.subject_fingerprint,
+        commit_sha: typeof expect.commit === "string" ? expect.commit : null,
+        scenario_hash: stableHash(reg.scenario ?? null),
+        criteria_hash: stableHash(regCriteria(reg.expect)),
+        env: { ...j.env, via: sealed[0]?.via ?? null },
+        outcome,
+        raw_ref: bundle.rawRef,
+        raw_sha256: bundle.sha256,
+        facts: {
+          reason,
+          conflict: j.outcome === "conflict" ? `登记的断言被少传或改写：${j.reason}` : null,
+          passed: j.passed,
+          min_runs: j.minRuns,
+          runs: j.runs,
+          registration: regCode(reg.id),
+          via: sealed[0]?.via ?? null,
+        },
+        job_ref: jobRef,
+      }),
+    );
+  });
+  return res;
+}
+
+/* ───────── 本机冒烟（L3） ───────── */
+
+export interface SmokeInput {
+  check: string;
+  path: string;
+  registration?: string;
+  package_fingerprint?: string;
+}
+
+export async function fetchSmoke(ctx: ToolCtx, project: Project, task: Task, i: SmokeInput, opts: { skipIfExists?: boolean } = {}): Promise<FetchResult> {
+  const check = await getCheck(ctx.deps.db, task.id, i.check);
+  const file = await ctx.deps.ports.localSmoke.readReport(i.path);
+  if (!file) throw notFound(`冒烟报告 ${i.path}`, "给 L3 报告（l3-report/v1）的绝对路径");
+  const jobRef = `smoke:${i.path}@${file.sha256.slice(0, 16)}`;
+  if (opts.skipIfExists && (await evidenceExists(ctx.deps.db, check.id, jobRef))) return { ...emptyResult(), skipped: [jobRef] };
+  const reg: VerifyRegistration | null = i.registration ? await getRegistration(ctx.deps.db, project.id, i.registration) : await latestRegistration(ctx.deps.db, check.id);
+  const caseIds = check.criteria.tests ?? (Array.isArray(check.criteria.expect?.cases) ? (check.criteria.expect.cases as string[]) : []);
+  const expected = i.package_fingerprint ?? reg?.subject_fingerprint ?? null;
+  const j = judgeL3(file.json, { caseIds, expectedFingerprint: expected, requireDevice: check.category === "iphone" || check.category === "android" });
+  const isL3 = (file.json as { schema?: unknown } | null)?.schema === L3_SCHEMA;
+  const a = archiveRaw(ctx.deps.config.dataDir, file.raw);
+  const res = emptyResult();
+  await runWrite(ctx.deps.db, ctx.actor, { action: "evidence.fetch", projectId: project.id, requestId: ctx.requestId }, async (w) => {
+    res.fetched.push(
+      await writeEvidence(ctx, w, project, task, check, {
+        check_id: check.id,
+        registration_id: reg?.id ?? null,
+        source: "local_smoke",
+        // 决策 M-3：只认 L3；其他冒烟报告只算自述
+        level: isL3 ? "sealed" : "self_report",
+        subject_fingerprint: j.buildHash ?? file.packageFingerprint,
+        commit_sha: j.sdkCommit,
+        scenario_hash: j.scenarioHash,
+        criteria_hash: criteriaHashOf(check),
+        env: j.env,
+        outcome: isL3 ? j.outcome : "incomplete",
+        raw_ref: a.rawRef,
+        raw_sha256: a.sha256,
+        facts: { reason: j.reason, cases: j.cases.slice(0, 200), expected_fingerprint: expected, path: i.path },
+        job_ref: jobRef,
+      }),
+    );
+  });
+  return res;
+}
+
+/* ───────── 人工勾选 ───────── */
+
+export interface ManualInput {
+  check: string;
+  outcome: "pass" | "fail";
+  note?: string;
+  quote?: string;
+  commit?: string;
+  mr_iid?: number;
+}
+
+export async function recordManual(ctx: ToolCtx, project: Project, task: Task, i: ManualInput): Promise<FetchResult> {
+  const check = await getCheck(ctx.deps.db, task.id, i.check);
+  if (ctx.actor.kind === "agent" && !i.quote)
+    throw new GixError("forbidden", "人工勾选只能由人做", "人用 CLI / 客户端勾选；或人在对话里明确回答后，智能体带上人的原话（quote）代为登记（G7）");
+  let commit = i.commit ?? null;
+  if (!commit && i.mr_iid) commit = (await ctx.deps.ports.gitlab.getMr(project.gitlab_path, i.mr_iid))?.sha ?? null;
+  if (!commit) {
+    const m = await latestTaskMr(ctx.deps.db, task.id);
+    if (m?.mr_iid) commit = (await ctx.deps.ports.gitlab.getMr(project.gitlab_path, m.mr_iid))?.sha ?? m.head_sha;
+  }
+  if (!commit) throw new GixError("bad_input", "不知道勾选的是哪个版本", "给 commit 或 mr_iid");
+  const res = emptyResult();
+  await runWrite(ctx.deps.db, ctx.actor, { action: "evidence.fetch", projectId: project.id, requestId: ctx.requestId }, async (w) => {
+    res.fetched.push(
+      await writeEvidence(ctx, w, project, task, check, {
+        check_id: check.id,
+        source: "manual",
+        level: "independent",
+        commit_sha: commit,
+        criteria_hash: criteriaHashOf(check),
+        outcome: i.outcome,
+        facts: { reason: i.note ?? (i.outcome === "pass" ? "人工看过：通过" : "人工看过：不通过"), via: ctx.actor.kind === "human" ? "direct" : "chat", quote: i.quote ?? null },
+        job_ref: `manual:${actorText(ctx.actor)}@${ctx.deps.now().toISOString()}`,
+      }),
+    );
+  });
+  return res;
+}
+
+/* ───────── 真机前登记 ───────── */
+
+export interface RegisterInput {
+  project: string;
+  task: string;
+  check: string;
+  scenario?: unknown;
+  package_fingerprint: string;
+  commit?: string;
+  assertions?: unknown[];
+  min_runs?: number;
+}
+
+export async function registerVerify(ctx: ToolCtx, i: RegisterInput) {
+  const { project, task } = await loadTask(ctx.deps.db, i.project, i.task);
+  const check = await getCheck(ctx.deps.db, task.id, i.check);
+  const fp = i.package_fingerprint.trim().toLowerCase();
+  if (!/^[0-9a-f]{12,64}$/.test(fp)) throw new GixError("bad_input", `包指纹格式不对：${i.package_fingerprint}`, "H5 用交付 manifest 的 buildHash（64 位十六进制）；原生 App 用包 sha256");
+  const assertions = i.assertions ?? (Array.isArray(check.criteria.expect?.assertions) ? (check.criteria.expect.assertions as unknown[]) : []);
+  const minRuns = i.min_runs ?? (typeof check.criteria.expect?.min_runs === "number" ? (check.criteria.expect.min_runs as number) : 1);
+  const scenario = i.scenario === undefined ? null : typeof i.scenario === "string" ? i.scenario : stableJson(i.scenario);
+  const expect = { assertions, min_runs: minRuns, commit: i.commit ?? null };
+  return runWrite(ctx.deps.db, ctx.actor, { action: "evidence.register", projectId: project.id, requestId: ctx.requestId }, async (w) => {
+    const r = await w.tx.query(
+      `insert into verify_registration(project_id, check_id, scenario, subject_fingerprint, expect, created_by) values ($1,$2,$3,$4,$5,$6) returning id, created_at`,
+      [project.id, check.id, scenario, fp, expect, actorText(ctx.actor)],
+    );
+    const id = r.rows[0].id as string;
+    w.emit({
+      action: "evidence.register",
+      projectId: project.id,
+      subjectType: "check",
+      subjectId: check.id,
+      payload: { registration_id: id, task: task.code, check: check.code, package_fingerprint: fp, assertions: assertions.length, min_runs: minRuns, criteria_hash: stableHash(regCriteria(expect)) },
+    });
+    return { registration: regCode(id), registration_id: id, task: task.code, check: check.code, package_fingerprint: fp, assertions, min_runs: minRuns, commit: i.commit ?? null };
+  });
+}
+
+/* ───────── 轮次汇报里的证据位置 → 自动去取 ───────── */
+
+export type EvidenceRef =
+  | ({ source: "ci" } & CiInput)
+  | ({ source: "remote" } & RemoteInput)
+  | ({ source: "local_smoke" } & SmokeInput);
+
+/**
+ * 解析证据位置。字符串写法（决策 W2-D5）：
+ * - `ci:mr/<iid>`、`ci:pipeline/<id>`、`ci:job/<id>`
+ * - `remote:<登记号>:<debugId>:<runId>[,<runId>…]`（debugId 不知道写 `-`）
+ * - `smoke:<检查项>:<报告路径>`
+ * 也认对象写法 { source, … }（字段同 evidence_fetch）。认不出的返回 null（当数据原样报回）。
+ */
+export function parseEvidenceRef(ref: unknown): EvidenceRef | null {
+  if (ref && typeof ref === "object") {
+    const o = ref as Record<string, unknown>;
+    const num = (k: string) => (typeof o[k] === "number" ? (o[k] as number) : typeof o[k] === "string" && /^\d+$/.test(o[k] as string) ? Number(o[k]) : undefined);
+    if (o.source === "ci") return { source: "ci", mr_iid: num("mr_iid"), pipeline_id: num("pipeline_id"), job_id: num("job_id"), check: typeof o.check === "string" ? o.check : undefined };
+    if (o.source === "remote" && typeof o.registration === "string" && Array.isArray(o.run_ids))
+      return {
+        source: "remote",
+        registration: o.registration,
+        run_ids: o.run_ids.map(String),
+        debug_id: typeof o.debug_id === "string" ? o.debug_id : undefined,
+        export_dir: typeof o.export_dir === "string" ? o.export_dir : undefined,
+      };
+    if (o.source === "local_smoke" && typeof o.check === "string" && typeof o.path === "string") return { source: "local_smoke", check: o.check, path: o.path };
+    return null;
+  }
+  if (typeof ref !== "string") return null;
+  const s = ref.trim();
+  let m = /^ci:(mr|pipeline|job)\/(\d+)$/i.exec(s);
+  if (m) return { source: "ci", ...(m[1]!.toLowerCase() === "mr" ? { mr_iid: Number(m[2]) } : m[1]!.toLowerCase() === "pipeline" ? { pipeline_id: Number(m[2]) } : { job_id: Number(m[2]) }) };
+  m = /^remote:([^:\s]+):([^:\s]+):([^\s]+)$/i.exec(s);
+  if (m) return { source: "remote", registration: m[1]!, debug_id: m[2] === "-" ? undefined : m[2]!, run_ids: m[3]!.split(",").map((x) => x.trim()).filter(Boolean) };
+  m = /^smoke:([^:\s]+):(.+)$/i.exec(s);
+  if (m) return { source: "local_smoke", check: m[1]!, path: m[2]!.trim() };
+  return null;
+}
+
+/** 读本任务各轮汇报里的证据位置（round.report.evidence_refs / evidence），逐个去取；auto=true 时已取过的跳过 */
+export async function fetchFromRoundReports(ctx: ToolCtx, project: Project, task: Task, opts: { auto: boolean }): Promise<FetchResult> {
+  const r = await ctx.deps.db.query(`select n, report from round where task_id = $1 and report is not null order by n desc`, [task.id]);
+  const refs: unknown[] = [];
+  for (const row of r.rows) {
+    const rep = (row.report ?? {}) as Record<string, unknown>;
+    for (const k of ["evidence_refs", "evidence"]) if (Array.isArray(rep[k])) refs.push(...(rep[k] as unknown[]));
+  }
+  const out: FetchResult = { ...emptyResult(), unrecognized: [], errors: [], skipped: [] };
+  const seen = new Set<string>();
+  for (const raw of refs) {
+    const ref = parseEvidenceRef(raw);
+    if (!ref) {
+      out.unrecognized!.push(raw);
+      continue;
+    }
+    const key = stableJson(ref);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    try {
+      const got =
+        ref.source === "ci"
+          ? await fetchCi(ctx, project, task, ref, { skipIfExists: opts.auto })
+          : ref.source === "remote"
+            ? await fetchRemote(ctx, project, task, ref, { skipIfExists: opts.auto })
+            : await fetchSmoke(ctx, project, task, ref, { skipIfExists: opts.auto });
+      out.fetched.push(...got.fetched);
+      out.locked.push(...got.locked);
+      out.test_changed.push(...got.test_changed);
+      out.skipped!.push(...(got.skipped ?? []));
+    } catch (e) {
+      out.errors!.push({ ref: raw, code: (e as GixError).code ?? "error", message: (e as Error).message });
+    }
+  }
+  return out;
+}
+
+/** 给 W1 的 round_report 汇报后调用（注入点之一）：按汇报里的证据位置去取 */
+export async function fetchAfterReport(ctx: ToolCtx, projectKey: string, taskCode: string): Promise<FetchResult> {
+  const { project, task } = await loadTask(ctx.deps.db, projectKey, taskCode);
+  return fetchFromRoundReports(ctx, project, task, { auto: true });
+}

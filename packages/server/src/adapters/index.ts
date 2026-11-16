@@ -1,5 +1,9 @@
+import path from "node:path";
 import type { Ports } from "@gix3/core";
 import type { ResolvedConfig } from "../config.ts";
+import { GitLabHttp } from "./gitlab-http.ts";
+import { LocalSmokeFile } from "./local-smoke-file.ts";
+import { RemoteMediactl } from "./remote-mediactl.ts";
 import { unimplementedPorts } from "./unimplemented.ts";
 
 /**
@@ -7,6 +11,11 @@ import { unimplementedPorts } from "./unimplemented.ts";
  * - gitlab-http.ts（W2）、remote-mediactl.ts（W2）、local-smoke-file.ts（W2）、git-local-cli.ts（W3）
  * 各自写好后在这里替换对应字段。
  */
-export function createPorts(_config: ResolvedConfig): Ports {
-  return { ...unimplementedPorts() };
+export function createPorts(config: ResolvedConfig): Ports {
+  return {
+    ...unimplementedPorts(),
+    gitlab: new GitLabHttp({ host: config.gitlab.host, token: config.gitlab.token }),
+    remote: new RemoteMediactl({ exportRoot: path.join(config.home, "remote-export") }),
+    localSmoke: new LocalSmokeFile(),
+  };
 }

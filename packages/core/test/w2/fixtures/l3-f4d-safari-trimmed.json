@@ -1,0 +1,310 @@
+{
+  "schema": "l3-report/v1",
+  "runId": "run-1792373592569-w4nxbg",
+  "generatedAt": "2026-10-19T01:33:09.847Z",
+  "sdk": {
+    "versionDir": "f4-a14e01dfa-dev",
+    "sdkCommit": "a14e01dfa93713f039603f2e33ad74fa93ea1e42",
+    "manifestDigest": "0a35b94e7b62d9d8be2c344077324438ad8cca22025b18cd0b96006d34ee6893",
+    "artifacts": [
+      {
+        "path": "libs/audioEngine-2.5.6.wasm.gz",
+        "sha256": "f36d4f4ab23670ec8e1423026b92ddb387682da36848d064cd47dc3a10a564ea"
+      },
+      {
+        "path": "libs/core-d.e.v-build.js",
+        "sha256": "05074a7024f0c33a380fb6f66c7e38f30dd3fae5ab1045575e24bfa9d1f9c90a"
+      },
+      {
+        "path": "libs/helper-d.e.v-build.js",
+        "sha256": "39276d65903b319cd16ea9f2b3b3e421cbc0c1db4a3674f32e4f300266599dab"
+      },
+      {
+        "path": "libs/libsonic.wasm.gz",
+        "sha256": "e57280775906ab5456584201efad88a5f668c644a9dca55fcef71a7ac3ec0a9b"
+      },
+      {
+        "path": "libs/player-d.e.v-build.js",
+        "sha256": "9c6d6f8af9da4925a0e566cc0134e4855660b0adeae60bb8fe00f2b6aa8f647b"
+      },
+      {
+        "path": "libs/rms-d.e.v-build.js",
+        "sha256": "7792ad34347811b32ce2cf338e2e0321cf7cd0b7b891cda864ee7f13d676e107"
+      },
+      {
+        "path": "libs/runtime-d.e.v-build.js",
+        "sha256": "0b374624e9febe490f345293f6d1376ac10cf3002ac7515bfe1384fd09ac7624"
+      },
+      {
+        "path": "libs/transferEngine-2.5.6.wasm.gz",
+        "sha256": "bd025317bbdfef82704c39301c8615242a90a4418fea2d44fdf4edb60585b981"
+      },
+      {
+        "path": "libs/videoEngine-2.5.6.wasm.gz",
+        "sha256": "5e9a520a9bd5bdbd7ca1e4ed538fe9414eb81c4897b943d4b1b55c287aa6ffa1"
+      },
+      {
+        "path": "logic-d.e.v-build.js",
+        "sha256": "31ef461dbdd9f994d1191b4a1a00ac98718c7e29ff0cbcae9d180d0f08f1dc5a"
+      },
+      {
+        "path": "utils-1.1.4.js",
+        "sha256": "4a305308bfdba4e7618a239473d3cee5c6ebbfeede391ff66e6b40d8c6f08746"
+      }
+    ]
+  },
+  "demo": {
+    "commit": "e28c0c0813042c8b906e228b9d2d67c12e7e91df",
+    "dirty": true
+  },
+  "cases": [
+    {
+      "caseId": "config.auto-init.live-flv.mse",
+      "casePath": "docs/cases/config/auto-init-live-flv-mse.md",
+      "revision": "f90d6e4c5979e3d1080391ec2743e429f11fd410b173ce6d614ea3f1762cdd38",
+      "status": "passed",
+      "failedPhase": null,
+      "feedbackId": null,
+      "artifacts": [
+        "indexeddb:caseRuns/run-1792373592569-w4nxbg-case-0",
+        "indexeddb:artifacts/artifact-events-1792373595976-9a97wvv2",
+        "indexeddb:artifacts/artifact-errors-1792373595977-42owumjs",
+        "indexeddb:artifacts/artifact-logs-1792373595977-gk9s5zvf",
+        "indexeddb:artifacts/artifact-snapshot-1792373595977-z4fq6uv0",
+        "indexeddb:artifacts/artifact-screenshot-1792373595980-dq3xqt4x"
+      ],
+      "attempts": 1,
+      "durationMs": 3405
+    },
+    {
+      "caseId": "config.auto-init.vod-mp4.mse",
+      "casePath": "docs/cases/config/auto-init-vod-mp4-mse.md",
+      "revision": "5ee37c19776a8fd6c8fce03ca2e71112439cf51001656f3fa66921422bc2561c",
+      "status": "passed",
+      "failedPhase": null,
+      "feedbackId": null,
+      "artifacts": [
+        "indexeddb:caseRuns/run-1792373592569-w4nxbg-case-1",
+        "indexeddb:artifacts/artifact-events-1792373599388-i9wruukb",
+        "indexeddb:artifacts/artifact-errors-1792373599388-kptj06cr",
+        "indexeddb:artifacts/artifact-logs-1792373599389-x5x1fh2m",
+        "indexeddb:artifacts/artifact-snapshot-1792373599389-qze5ysx5",
+        "indexeddb:artifacts/artifact-screenshot-1792373599391-k3oml4pz"
+      ],
+      "attempts": 1,
+      "durationMs": 3402
+    },
+    {
+      "caseId": "config.decrypt.vod-mp4-encrypted.fhls",
+      "casePath": "docs/cases/config/decrypt-vod-mp4-encrypted-fhls.md",
+      "revision": "eb41fd79c4ac25fcf3e23f1e62e1bd6a40c634f0fe4b1da7a3cf7b481ac39e4b",
+      "status": "passed",
+      "failedPhase": null,
+      "feedbackId": null,
+      "artifacts": [
+        "indexeddb:caseRuns/run-1792373592569-w4nxbg-case-2",
+        "indexeddb:artifacts/artifact-events-1792373602770-88ri159t",
+        "indexeddb:artifacts/artifact-errors-1792373602770-pg9vgstr",
+        "indexeddb:artifacts/artifact-logs-1792373602770-4xmxyyo1",
+        "indexeddb:artifacts/artifact-snapshot-1792373602770-kfiud5ve",
+        "indexeddb:artifacts/artifact-screenshot-1792373602773-qyyfi21l"
+      ],
+      "attempts": 1,
+      "durationMs": 3371
+    },
+    {
+      "caseId": "config.decrypt.vod-mp4-encrypted.mse",
+      "casePath": "docs/cases/config/decrypt-vod-mp4-encrypted-mse.md",
+      "revision": "a59ef0269235771a91528207ff4bf3b104e2234e12937a226ee22810ef20bffd",
+      "status": "passed",
+      "failedPhase": null,
+      "feedbackId": null,
+      "artifacts": [
+        "indexeddb:caseRuns/run-1792373592569-w4nxbg-case-3",
+        "indexeddb:artifacts/artifact-events-1792373606216-jhxhknpx",
+        "indexeddb:artifacts/artifact-errors-1792373606216-0k15sgp7",
+        "indexeddb:artifacts/artifact-logs-1792373606216-4ax6keli",
+        "indexeddb:artifacts/artifact-snapshot-1792373606216-954fc4gm",
+        "indexeddb:artifacts/artifact-screenshot-1792373606219-kqtw7hga"
+      ],
+      "attempts": 1,
+      "durationMs": 3441
+    },
+    {
+      "caseId": "playback.seek.vod-hls.fhls",
+      "casePath": "docs/cases/seek/seek-vod-hls-fhls.md",
+      "revision": "5e65d63c6b90ef5facb8e50c4393c0bb9902304b4d4f60fd29ff224f9538a68b",
+      "status": "failed",
+      "failedPhase": "steps",
+      "feedbackId": null,
+      "artifacts": [
+        "indexeddb:caseRuns/run-1792373592569-w4nxbg-case-180-attempt-2",
+        "indexeddb:artifacts/artifact-events-1792374550046-us8mwy69",
+        "indexeddb:artifacts/artifact-errors-1792374550047-41hev2d2",
+        "indexeddb:artifacts/artifact-logs-1792374550047-ycm9x1jj",
+        "indexeddb:artifacts/artifact-snapshot-1792374550048-otb6buoo",
+        "indexeddb:artifacts/artifact-screenshot-1792374550070-6zy0m08n",
+        "indexeddb:artifacts/artifact-screenshot-1792374550076-qwb2vibs",
+        "indexeddb:artifacts/artifact-screenshot-1792374550076-qggr96da",
+        "indexeddb:artifacts/artifact-screenshot-1792374550076-dt14u36u",
+        "indexeddb:artifacts/artifact-screenshot-1792374550076-jr1kkvwi",
+        "indexeddb:artifacts/artifact-screenshot-1792374550076-m1jo7ej3"
+      ],
+      "failure": {
+        "anchor": "failed-step",
+        "stepIndex": 51,
+        "action": "waitForEvent",
+        "target": "VideoRendered",
+        "reason": "VideoRendered timeout after 15000ms",
+        "steps": [
+          {
+            "index": 46,
+            "action": "markCursor",
+            "startedAt": "2026-10-19T01:48:55.042Z",
+            "status": "passed",
+            "eventCursorBefore": 309,
+            "actionContext": "pause",
+            "name": "beforeSeekPaused",
+            "endedAt": "2026-10-19T01:48:55.042Z",
+            "durationMs": 0,
+            "eventCursorAfter": 309
+          },
+          {
+            "index": 47,
+            "action": "seek",
+            "startedAt": "2026-10-19T01:48:55.042Z",
+            "status": "passed",
+            "eventCursorBefore": 309,
+            "actionContext": "seek",
+            "endedAt": "2026-10-19T01:48:55.043Z",
+            "durationMs": 1,
+            "eventCursorAfter": 312
+          },
+          {
+            "index": 48,
+            "action": "waitForEvent",
+            "startedAt": "2026-10-19T01:48:55.043Z",
+            "status": "passed",
+            "eventCursorBefore": 312,
+            "actionContext": "seek",
+            "target": "SeekStart",
+            "endedAt": "2026-10-19T01:48:55.043Z",
+            "durationMs": 0,
+            "eventCursorAfter": 312
+          },
+          {
+            "index": 49,
+            "action": "waitForEvent",
+            "startedAt": "2026-10-19T01:48:55.043Z",
+            "status": "passed",
+            "eventCursorBefore": 312,
+            "actionContext": "seek",
+            "target": "SeekEnd",
+            "endedAt": "2026-10-19T01:48:55.044Z",
+            "durationMs": 1,
+            "eventCursorAfter": 315
+          },
+          {
+            "index": 50,
+            "action": "markCursor",
+            "startedAt": "2026-10-19T01:48:55.044Z",
+            "status": "passed",
+            "eventCursorBefore": 315,
+            "actionContext": "seek",
+            "name": "afterSeekEndPaused",
+            "endedAt": "2026-10-19T01:48:55.044Z",
+            "durationMs": 0,
+            "eventCursorAfter": 315
+          },
+          {
+            "index": 51,
+            "action": "waitForEvent",
+            "startedAt": "2026-10-19T01:48:55.044Z",
+            "status": "failed",
+            "eventCursorBefore": 315,
+            "actionContext": "seek",
+            "target": "VideoRendered",
+            "endedAt": "2026-10-19T01:49:10.045Z",
+            "durationMs": 15001,
+            "eventCursorAfter": 404,
+            "error": "VideoRendered timeout after 15000ms"
+          },
+          {
+            "index": 52,
+            "action": "assertProgressNear",
+            "startedAt": "2026-10-19T01:49:10.045Z",
+            "endedAt": "2026-10-19T01:49:10.045Z",
+            "durationMs": 0,
+            "status": "skipped"
+          },
+          {
+            "index": 53,
+            "action": "captureScreenshot",
+            "startedAt": "2026-10-19T01:49:10.045Z",
+            "endedAt": "2026-10-19T01:49:10.045Z",
+            "durationMs": 0,
+            "status": "skipped"
+          },
+          {
+            "index": 54,
+            "action": "assertProgressFrozen",
+            "startedAt": "2026-10-19T01:49:10.045Z",
+            "endedAt": "2026-10-19T01:49:10.045Z",
+            "durationMs": 0,
+            "status": "skipped"
+          },
+          {
+            "index": 55,
+            "action": "markCursor",
+            "startedAt": "2026-10-19T01:49:10.045Z",
+            "endedAt": "2026-10-19T01:49:10.045Z",
+            "durationMs": 0,
+            "status": "skipped"
+          },
+          {
+            "index": 56,
+            "action": "resume",
+            "startedAt": "2026-10-19T01:49:10.045Z",
+            "endedAt": "2026-10-19T01:49:10.045Z",
+            "durationMs": 0,
+            "status": "skipped"
+          }
+        ]
+      },
+      "attempts": 2,
+      "durationMs": 46642
+    },
+    {
+      "caseId": "config.decrypt.live-flv-encrypted.mse",
+      "casePath": "docs/cases/config/decrypt-live-flv-encrypted-mse.md",
+      "revision": "2903f1f0fc6aa3bc702db04f858a2b47df727b12a94426a1dbdd3550b835c6c5",
+      "status": "skipped",
+      "failedPhase": null,
+      "feedbackId": null,
+      "artifacts": []
+    }
+  ],
+  "stats": {
+    "total": 6,
+    "passed": 4,
+    "failed": 1,
+    "skipped": 1,
+    "aborted": 0,
+    "blocked": 0,
+    "flaky": 0
+  },
+  "environment": {
+    "environmentClass": "browser",
+    "browser": "safari/18.4",
+    "os": "Darwin 24.4.0 arm64",
+    "headless": false,
+    "mediaMode": "media-server@0.1.0/local",
+    "driver": "local-safaridriver"
+  },
+  "owner": {
+    "conclusion": "fail",
+    "by": "qingkong",
+    "at": "2026-10-19T01:33:09.847Z",
+    "note": "（夹具：从 f4d-safari-all.json 240 条裁成 6 条，其余字段原样）"
+  }
+}

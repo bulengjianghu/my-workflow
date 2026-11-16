@@ -1,0 +1,215 @@
+import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { invokeTool, PortError, type Ports, type ServiceDeps } from "@gix3/core";
+import { createTestEnv, type TestEnv } from "@gix3/core/testing";
+import { allTools } from "@gix3/core";
+import { GitLabHttp } from "../src/adapters/gitlab-http.ts";
+import { LocalSmokeFile } from "../src/adapters/local-smoke-file.ts";
+import { RemoteMediactl } from "../src/adapters/remote-mediactl.ts";
+import { GL_PATH, L3_BUILD_HASH, L3_FILE, REMOTE_DIR, REMOTE_REG, TEST_FILE, hex64, junit, seedTask, sha } from "../../core/test/w2/seed.ts";
+
+const tool = (name: string) => allTools().find((t) => t.name === name)!;
+
+/* ───────── 假 GitLab HTTP 服务（按 REST v4 形状，未实测 live，决策 M-5） ───────── */
+const PID = encodeURIComponent(GL_PATH);
+let gl: Server;
+let glBase = "";
+const hits: string[] = [];
+const notes: Array<{ id: number; body: string }> = [];
+
+beforeAll(async () => {
+  gl = createServer((req, res) => {
+    const u = new URL(req.url!, "http://x");
+    hits.push(`${req.method} ${u.pathname}${u.search}`);
+    const json = (code: number, v: unknown, h: Record<string, string> = {}) => {
+      res.writeHead(code, { "content-type": "application/json", ...h });
+      res.end(JSON.stringify(v));
+    };
+    if (req.headers["private-token"] !== "tok") return json(401, { message: "401 Unauthorized" });
+    const p = u.pathname.replace(`/api/v4/projects/${PID}`, "");
+    if (u.pathname.startsWith("/cf/")) {
+      res.writeHead(403, { "content-type": "text/html" });
+      return res.end("<html><title>Attention Required! | Cloudflare</title></html>");
+    }
+    if (p === "/merge_requests/307") return json(200, { iid: 307, title: "fix", description: "", state: "opened", source_branch: "fix/b17", target_branch: "release/5.2.8", sha: sha("2"), merge_commit_sha: null, merged_at: null, web_url: "w" });
+    if (p === "/merge_requests/999") return json(404, { message: "404 Not found" });
+    if (p === "/merge_requests/307/notes" && req.method === "POST") {
+      let b = "";
+      req.on("data", (c) => (b += c));
+      req.on("end", () => {
+        const n = { id: 700 + notes.length, body: JSON.parse(b).body };
+        notes.push(n);
+        json(201, n);
+      });
+      return;
+    }
+    if (p === "/merge_requests/307/notes") return json(200, [...notes].reverse());
+    if (p === "/merge_requests" && u.searchParams.get("state") === "merged") {
+      const page = u.searchParams.get("page") ?? "1";
+      if (page === "1") return json(200, [{ iid: 300, state: "merged", sha: sha("a"), merged_at: "2026-11-15T01:00:00Z", source_branch: "a", target_branch: "main" }], { "x-next-page": "2" });
+      return json(200, [{ iid: 299, state: "merged", sha: sha("b"), merged_at: "2026-10-01T01:00:00Z", source_branch: "b", target_branch: "main" }], { "x-next-page": "" });
+    }
+    if (p === "/pipelines") return json(200, u.searchParams.get("sha") === sha("2") ? [{ id: 44362, sha: sha("2"), ref: "refs/merge-requests/307/head", status: "failed", yaml_errors: null }] : []);
+    if (p === "/pipelines/44362/jobs")
+      return json(200, [
+        { id: 90002, name: "test", stage: "test", status: "failed", failure_reason: "script_failure", commit: { id: sha("2") }, pipeline: { id: 44362 } },
+        { id: 90003, name: "build", stage: "build", status: "success", commit: { id: sha("2") }, pipeline: { id: 44362 } },
+      ]);
+    if (p === "/jobs/90002/artifacts/reports/junit.xml") {
+      res.writeHead(200, { "content-type": "application/octet-stream" });
+      return res.end(junit("assertion"));
+    }
+    if (p === `/repository/files/${encodeURIComponent(TEST_FILE)}` && req.method === "HEAD") {
+      res.writeHead(200, { "x-gitlab-content-sha256": hex64("7"), "x-gitlab-blob-id": "b".repeat(40) });
+      return res.end();
+    }
+    if (p === "/repository/files/src%2Fa.ts/blame")
+      return json(200, [
+        { commit: { id: sha("c"), title: "c1" }, lines: ["a", "b"] },
+        { commit: { id: sha("d"), title: "c2" }, lines: ["c"] },
+      ]);
+    if (p === `/repository/commits/${sha("c")}/merge_requests`) return json(200, [{ iid: 244, state: "merged", sha: sha("c"), merged_at: "2026-09-01T00:00:00Z" }]);
+    return json(404, { message: "404 Not found" });
+  });
+  await new Promise<void>((r) => gl.listen(0, "127.0.0.1", () => r()));
+  glBase = `http://127.0.0.1:${(gl.address() as AddressInfo).port}/api/v4`;
+});
+afterAll(async () => new Promise<void>((r) => gl.close(() => r())));
+
+const client = () => new GitLabHttp({ host: "gitlab.example", baseUrl: glBase, token: "tok" });
+
+describe("GitLabHttp（假 GitLab；未实测 live）", () => {
+  it("MR / 流水线 / job / junit 原文 / 文件指纹 / blame / 反查 MR 的映射", async () => {
+    const c = client();
+    expect(await c.getMr(GL_PATH, 307)).toMatchObject({ iid: 307, sha: sha("2"), state: "opened" });
+    expect(await c.getMr(GL_PATH, 999)).toBeNull();
+    expect(await c.listPipelines(GL_PATH, { sha: sha("2") })).toEqual([expect.objectContaining({ id: 44362, sha: sha("2"), yaml_errors: null })]);
+    expect(await c.listPipelineJobs(GL_PATH, 44362)).toEqual([
+      expect.objectContaining({ id: 90002, pipeline_id: 44362, sha: sha("2"), failure_reason: "script_failure" }),
+      expect.objectContaining({ id: 90003, name: "build" }),
+    ]);
+    const x = await c.getJobArtifactFile(GL_PATH, 90002, "reports/junit.xml");
+    expect(new TextDecoder().decode(x!)).toContain('type="AssertionError"');
+    expect(await c.getFileMeta(GL_PATH, TEST_FILE, sha("2"))).toEqual({ file_path: TEST_FILE, content_sha256: hex64("7"), blob_id: "b".repeat(40) });
+    expect(await c.getFileMeta(GL_PATH, "nope.ts", sha("2"))).toBeNull();
+    expect((await c.blame(GL_PATH, "src/a.ts", "main")).map((b) => [b.commit.id, b.start, b.end])).toEqual([
+      [sha("c"), 1, 2],
+      [sha("d"), 3, 3],
+    ]);
+    expect((await c.listMrsForCommit(GL_PATH, sha("c")))[0]).toMatchObject({ iid: 244, state: "merged" });
+  });
+
+  it("已合入 MR 分页拉全并按 merged_at 过滤；备注写入与读回", async () => {
+    const c = client();
+    expect((await c.listMergedMrs(GL_PATH, { since: "2026-11-01T00:00:00Z" })).map((m) => m.iid)).toEqual([300]);
+    expect(hits.filter((h) => h.includes("state=merged"))).toHaveLength(2);
+    const n = await c.addMrNote(GL_PATH, 307, "GIX 通过 · 版本 c3d4c36f");
+    expect(await c.listMrNotes(GL_PATH, 307)).toEqual([n]);
+  });
+
+  it("Cloudflare HTML → PortError（环境异常）；令牌错 → PortError", async () => {
+    const cf = new GitLabHttp({ host: "gitlab.example", baseUrl: glBase.replace("/api/v4", "/cf"), token: "tok" });
+    await expect(cf.getMr(GL_PATH, 1)).rejects.toThrow(/Cloudflare/);
+    await expect(new GitLabHttp({ host: "x", baseUrl: glBase, token: "bad" }).getMr(GL_PATH, 307)).rejects.toBeInstanceOf(PortError);
+  });
+});
+
+/* ───────── 真适配器接到取证流程 ───────── */
+let env: TestEnv;
+beforeAll(async () => {
+  env = await createTestEnv("w2_adapters");
+});
+afterAll(async () => env.cleanup());
+
+const withPorts = (ports: Partial<Ports>): ServiceDeps => ({ ...env.deps, ports: { ...env.deps.ports, ...ports } });
+const ctx = (deps: ServiceDeps, actor = { kind: "agent" as const, id: "t" }) => ({ deps, actor, requestId: null });
+
+describe("真适配器 → 取证判定", () => {
+  it("GitLabHttp：CI 断言红 → 锁测试指纹（文件指纹走 HEAD repository/files）", async () => {
+    await seedTask(env, { task: "B-201", mrIid: 307 });
+    const r = await invokeTool(tool("evidence_fetch"), ctx(withPorts({ gitlab: client() })), { project: "h5player", task: "B-201", source: "ci", mr_iid: 307 });
+    expect(r).toMatchObject({ ok: true, data: { fetched: [expect.objectContaining({ check: "C1", outcome: "fail" })], locked: [expect.objectContaining({ commit: sha("2") })] } });
+  });
+
+  it("RemoteMediactl 读导出目录（export_dir）：5/5 通过、包指纹相符、产物 sha256 复核通过", async () => {
+    await seedTask(env, { task: "B-202" });
+    const remote = new RemoteMediactl({ exportRoot: mkdtempSync(path.join(tmpdir(), "gix3-rx-")), mediactlPath: "/nonexistent/mediactl" });
+    const s = remote.readExport(REMOTE_DIR, "run-b17-1", "export_dir")!;
+    expect(s).toMatchObject({ via: "export_dir", packageFingerprint: null, artifacts: [{ name: "device-log-run-b17-1.txt", ok: true }] });
+    expect(remote.readExport(REMOTE_DIR, "run-b17-9", "export_dir")).toBeNull();
+    expect(() => remote.readExport(REMOTE_DIR, "../report", "export_dir")).toThrow(/runId/);
+    await expect(remote.getSealedReport("run-b17-1", { debugId: "dbg-b17" })).rejects.toThrow(/找不到 mediactl/);
+
+    const deps = withPorts({ remote });
+    const reg = await invokeTool(tool("verify_register"), ctx(deps), { project: "h5player", task: "B-202", check: "C2", package_fingerprint: REMOTE_REG.fingerprint, min_runs: 5 });
+    expect(reg.ok).toBe(true);
+    const r = await invokeTool(tool("evidence_fetch"), ctx(deps), {
+      project: "h5player",
+      task: "B-202",
+      source: "remote",
+      registration: (reg as { data: { registration: string } }).data.registration,
+      export_dir: REMOTE_DIR,
+      run_ids: [1, 2, 3, 4, 5].map((i) => `run-b17-${i}`),
+    });
+    expect(r).toMatchObject({ ok: true, data: { fetched: [expect.objectContaining({ level: "sealed", outcome: "pass", reason: "5/5 次通过，包指纹相符", verdict: expect.objectContaining({ state: "pass" }) })] } });
+    const ev = await env.db.query(`select env, facts->>'via' as via from evidence where check_id = (select id from "check" where task_id = (select id from task where code = 'B-202') and code = 'C2')`);
+    expect(ev.rows[0]).toMatchObject({ via: "export_dir", env: expect.objectContaining({ deviceName: "iPhone 15（测试机 01）", platform: "ios" }) });
+  });
+
+  it("RemoteMediactl 调 mediactl 导出（假 mediactl 脚本）：同一 debugId 只导出一次；产物被改 → 证据不完整", async () => {
+    await seedTask(env, { task: "B-203" });
+    const dir = mkdtempSync(path.join(tmpdir(), "gix3-mctl-"));
+    const counter = path.join(dir, "count");
+    const tamper = path.join(dir, "tamper");
+    const bin = path.join(dir, "mediactl");
+    writeFileSync(
+      bin,
+      `#!${process.execPath}
+const fs = require("node:fs"), path = require("node:path");
+const argv = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(counter)}, argv.join(" ") + "\\n");
+const a = JSON.parse(argv[argv.indexOf("--args") + 1]);
+const out = path.join(a.directory, "remote-report-" + a.debugId);
+fs.cpSync(${JSON.stringify(REMOTE_DIR)}, out, { recursive: true });
+if (fs.existsSync(${JSON.stringify(tamper)})) fs.writeFileSync(path.join(out, "device-log-run-b17-1.txt"), "被改过");
+process.stdout.write(JSON.stringify({ ok: true, result: { value: { path: out, debugId: a.debugId, selfContained: true } } }));
+`,
+    );
+    chmodSync(bin, 0o755);
+    const remote = new RemoteMediactl({ exportRoot: path.join(dir, "export"), mediactlPath: bin });
+    const deps = withPorts({ remote });
+    const reg = (await invokeTool(tool("verify_register"), ctx(deps), { project: "h5player", task: "B-203", check: "C2", package_fingerprint: REMOTE_REG.fingerprint, min_runs: 5 })) as { data: { registration: string } };
+    const runIds = [1, 2, 3, 4, 5].map((i) => `run-b17-${i}`);
+    const r = await invokeTool(tool("evidence_fetch"), ctx(deps), { project: "h5player", task: "B-203", source: "remote", registration: reg.data.registration, debug_id: "dbg-b17", run_ids: runIds });
+    expect(r).toMatchObject({ ok: true, data: { fetched: [expect.objectContaining({ outcome: "pass" })] } });
+    const lines = readFileSync(counter, "utf8").trim().split("\n");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("call remote.app.debug.report.export");
+    expect(lines[0]).toContain("--yes --wait");
+
+    writeFileSync(tamper, "1");
+    const remote2 = new RemoteMediactl({ exportRoot: path.join(dir, "export2"), mediactlPath: bin });
+    const r2 = await invokeTool(tool("evidence_fetch"), ctx(withPorts({ remote: remote2 })), { project: "h5player", task: "B-203", source: "remote", registration: reg.data.registration, debug_id: "dbg-b17", run_ids: runIds });
+    expect(r2).toMatchObject({ ok: true, data: { fetched: [expect.objectContaining({ outcome: "incomplete", reason: expect.stringContaining("产物 sha256 复核不符") })] } });
+  });
+
+  it("LocalSmokeFile 读 L3 样本：sha256、buildHash；判据用例通过 → 通过", async () => {
+    const f = new LocalSmokeFile();
+    const rep = (await f.readReport(L3_FILE))!;
+    expect(rep.packageFingerprint).toBe(L3_BUILD_HASH);
+    expect(rep.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(await f.readReport(path.join(path.dirname(L3_FILE), "nope.json"))).toBeNull();
+    await expect(f.readReport("relative.json")).rejects.toThrow(/绝对路径/);
+
+    const tmp = mkdtempSync(path.join(tmpdir(), "gix3-l3-"));
+    cpSync(L3_FILE, path.join(tmp, "l3.json"));
+    await seedTask(env, { task: "B-204", checks: [{ code: "C1", category: "local_smoke", criteria: { tests: ["config.auto-init.live-flv.mse", "config.decrypt.vod-mp4-encrypted.mse"] } }] });
+    const r = await invokeTool(tool("evidence_fetch"), ctx(withPorts({ localSmoke: f })), { project: "h5player", task: "B-204", source: "local_smoke", check: "C1", path: path.join(tmp, "l3.json"), package_fingerprint: L3_BUILD_HASH });
+    expect(r).toMatchObject({ ok: true, data: { fetched: [expect.objectContaining({ level: "sealed", outcome: "pass" })] } });
+    expect(existsSync(env.deps.config.dataDir)).toBe(true);
+  });
+});

@@ -1,0 +1,22 @@
+{
+  "fingerprint": "c3d4c36fdc298e939dca04a5c0c6ae10c96fda318d03bd012942528c03ce19fd",
+  "assertions": [
+    {
+      "kind": "log",
+      "contains": "gix-build c3d4c36fdc298e93"
+    },
+    {
+      "kind": "log",
+      "contains": "foreground resume ok",
+      "minCount": 1
+    },
+    {
+      "kind": "log",
+      "absent": "stall detected"
+    },
+    {
+      "kind": "ui",
+      "text": "播放中"
+    }
+  ]
+}
