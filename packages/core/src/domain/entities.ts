@@ -330,6 +330,8 @@ export const ReviewBatch = z.object({
   prompt: Nullable(z.string()),
   raw_output: Nullable(z.string()),
   same_as_executor: z.boolean(),
+  identity_verified: z.boolean(),
+  finalized_at: Nullable(Ts),
   created_by: z.string(),
   created_at: Ts,
 });

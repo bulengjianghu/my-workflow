@@ -25,6 +25,15 @@ export interface AddInput {
   raw_output?: string;
 }
 
+async function verifyReviewer(w: WriteScope, taskId: string, sessionId: string, executor: string) {
+  const r = await w.tx.query(
+    `select 1 from trail_session s join exec_trail e on e.task_id = s.task_id and e.session_id = s.session_id
+      where s.task_id = $1 and s.session_id = $2 and e.executor = $3 limit 1`,
+    [taskId, sessionId, executor],
+  );
+  return r.rows.length > 0;
+}
+
 export async function addFinding(ctx: ToolCtx, i: AddInput) {
   const { project, task } = await loadTask(ctx.deps.db, i.project, i.task);
   return runWrite(ctx.deps.db, ctx.actor, { action: "review.add", projectId: project.id, requestId: ctx.requestId }, async (w) => {
@@ -36,16 +45,17 @@ export async function addFinding(ctx: ToolCtx, i: AddInput) {
       if (i.reviewer_session_id || i.reviewer_executor || i.prompt || i.raw_output)
         throw new GixError("bad_input", "同一审核轮次的上下文只在第一条意见保存", "后续意见只传 batch 和 text；新一轮不传 batch");
     } else {
-      if (i.by_kind === "model" && (!i.reviewer_session_id || !i.reviewer_executor || !i.prompt || !i.raw_output))
-        throw new GixError("bad_input", "模型审核必须记录审核者会话、执行端、提示词和原始输出", "新建模型审核轮次时带 reviewer_session_id、reviewer_executor、prompt、raw_output");
+      if (i.by_kind === "model" && (!i.reviewer_session_id || !i.reviewer_executor || !i.prompt))
+        throw new GixError("bad_input", "模型审核必须记录审核者会话、执行端和提示词", "新建模型审核轮次时带 reviewer_session_id、reviewer_executor、prompt；审核完成后用 review_batch_finalize 补完整原始输出");
+      const identityVerified = i.by_kind === "model" ? await verifyReviewer(w, task.id, i.reviewer_session_id!, i.reviewer_executor!) : false;
       const same = i.reviewer_session_id
         ? await w.tx.query("select 1 from round where task_id = $1 and session_id = $2 limit 1", [task.id, i.reviewer_session_id])
         : { rows: [] };
       const sameAsExecutor = same.rows.length > 0;
       const b = await w.tx.query(
-        `insert into review_batch(task_id, round_id, reviewer_session_id, reviewer_executor, prompt, raw_output, same_as_executor, created_by, created_at)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id`,
-        [task.id, round.rows[0]?.id ?? null, i.reviewer_session_id ?? null, i.reviewer_executor ?? null, i.prompt ?? null, i.raw_output ?? null, sameAsExecutor, actorText(ctx.actor), ctx.deps.now().toISOString()],
+        `insert into review_batch(task_id, round_id, reviewer_session_id, reviewer_executor, prompt, raw_output, same_as_executor, identity_verified, finalized_at, created_by, created_at)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id`,
+        [task.id, round.rows[0]?.id ?? null, i.reviewer_session_id ?? null, i.reviewer_executor ?? null, i.prompt ?? null, i.raw_output ?? null, sameAsExecutor, identityVerified, i.raw_output ? ctx.deps.now().toISOString() : null, actorText(ctx.actor), ctx.deps.now().toISOString()],
       );
       batch = b.rows[0]!.id as string;
     }
@@ -62,6 +72,27 @@ export async function addFinding(ctx: ToolCtx, i: AddInput) {
     w.emit({ action: "review.add", projectId: project.id, subjectType: "review_finding", subjectId: f.id, payload: { task: task.code, by_kind: f.by_kind, by: f.by, batch } });
     return f;
   });
+}
+
+export async function finalizeBatch(ctx: ToolCtx, i: { project: string; task: string; batch: string; raw_output: string }) {
+  const { project, task } = await loadTask(ctx.deps.db, i.project, i.task);
+  return runWrite(ctx.deps.db, ctx.actor, { action: "review.finalize", projectId: project.id, requestId: ctx.requestId }, async (w) => {
+    const b = await w.tx.query("select * from review_batch where task_id = $1 and id = $2", [task.id, i.batch]);
+    if (!b.rows[0]) throw notFound(`审核批次 ${i.batch}`, "batch 填 review_finding_add 返回的 batch");
+    if (!b.rows[0].reviewer_session_id || !b.rows[0].reviewer_executor) throw new GixError("bad_input", "只有模型审核批次可以补原始输出", "使用模型审核首条意见返回的 batch");
+    const identityVerified = await verifyReviewer(w, task.id, b.rows[0].reviewer_session_id, b.rows[0].reviewer_executor);
+    const r = await w.tx.query("update review_batch set raw_output = $3, identity_verified = $4, finalized_at = $5 where task_id = $1 and id = $2 and finalized_at is null returning *", [task.id, i.batch, i.raw_output, identityVerified, ctx.deps.now().toISOString()]);
+    if (!r.rows[0]) throw new GixError("conflict", "该审核批次已经收尾，不能覆盖原始输出", "原始输出只允许补一次");
+    w.emit({ action: "review.finalize", projectId: project.id, subjectType: "review_batch", subjectId: i.batch, payload: { task: task.code } });
+    return r.rows[0];
+  });
+}
+
+export async function getBatch(ctx: ToolCtx, i: { project: string; task: string; batch: string }) {
+  const { task } = await loadTask(ctx.deps.db, i.project, i.task);
+  const r = await ctx.deps.db.query("select id, reviewer_session_id, reviewer_executor, prompt, raw_output, same_as_executor, identity_verified, finalized_at, created_at from review_batch where task_id = $1 and id = $2", [task.id, i.batch]);
+  if (!r.rows[0]) throw notFound(`审核批次 ${i.batch}`, "batch 填 review_finding_add 返回的 batch");
+  return r.rows[0];
 }
 
 export interface ConcludeInput {
@@ -142,15 +173,14 @@ export function checkConclusion(f: Pick<ReportFinding, "conclusion" | "fix_commi
  */
 export async function recordReportFindings(w: WriteScope, task: { id: string; project_id: string; code: string }, roundId: string, list: ReportFinding[], now: Date) {
   const out: Array<{ id: string; text: string; conclusion: string; lead: string | null; existed: boolean }> = [];
-  const batch = list.length
-    ? (await w.tx.query(`insert into review_batch(task_id, round_id, created_by, created_at) values ($1,$2,$3,$4) returning id`, [task.id, roundId, actorText(w.actor), now.toISOString()])).rows[0]!.id
-    : null;
+  let batch: string | null = null;
   for (const f of list) {
     checkConclusion(f);
     const ex = await w.tx.query(`select * from review_finding where task_id = $1 and text = $2 order by created_at limit 1`, [task.id, f.text]);
     let row = ex.rows[0] ? ReviewFinding.parse(ex.rows[0]) : null;
     const existed = !!row;
     if (!row) {
+      if (!batch) batch = (await w.tx.query(`insert into review_batch(task_id, round_id, created_by, created_at) values ($1,$2,$3,$4) returning id`, [task.id, roundId, actorText(w.actor), now.toISOString()])).rows[0]!.id as string;
       const r = await w.tx.query(`insert into review_finding(task_id, round_id, batch, text, by_kind, by, created_at) values ($1,$2,$3,$4,$5,$6,$7) returning *`, [task.id, roundId, batch, f.text, f.by_kind, f.by, now.toISOString()]);
       row = ReviewFinding.parse(r.rows[0]);
       w.emit({ action: "review.add", projectId: task.project_id, subjectType: "review_finding", subjectId: row.id, payload: { task: task.code, by_kind: row.by_kind, by: row.by, via: "round_report" } });

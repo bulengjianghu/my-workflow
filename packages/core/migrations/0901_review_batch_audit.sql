@@ -13,7 +13,7 @@ create table review_batch (
 );
 
 insert into review_batch(id, task_id, round_id, created_by, created_at)
-select distinct on (f.batch, f.task_id) f.batch, f.task_id, f.round_id, f.by, f.created_at
+select distinct on (f.batch, f.task_id) f.batch, f.task_id, f.round_id, 'system:migration-0901', f.created_at
 from review_finding f
 order by f.batch, f.task_id, f.created_at, f.id;
 

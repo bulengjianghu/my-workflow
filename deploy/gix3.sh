@@ -108,13 +108,13 @@ sync_app() {
   # 命令行入口
   cat >"$HOME_DIR/bin/gix3" <<EOF
 #!/bin/bash
-GIX3_HOME="\${GIX3_HOME:-$HOME_DIR}" exec "$NODE" "$APP_DIR/packages/cli/src/bin.ts" "\$@"
+GIX3_HOME="\${GIX3_HOME:-$HOME_DIR}" exec "$NODE" "${APP_DIR}/packages/cli/src/bin.ts" "\$@"
 EOF
   chmod 755 "$HOME_DIR/bin/gix3"
-  say "运行副本已同步：$APP_DIR；命令行：$HOME_DIR/bin/gix3"
+  say "运行副本已同步：${APP_DIR}；命令行：${HOME_DIR}/bin/gix3"
 }
 
-ops() { GIX3_HOME="$HOME_DIR" "$NODE" "$APP_DIR/packages/server/src/ops.ts" "$@"; }
+ops() { GIX3_HOME="$HOME_DIR" "$NODE" "${APP_DIR}/packages/server/src/ops.ts" "$@"; }
 
 # ───── launchd ─────
 xml_escape() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' <<<"$1"; }
@@ -155,7 +155,7 @@ mcp_add() {
   # --header 是变长参数，必须放在名字和地址之后
   (cd "$HOME" && claude mcp add --scope "$MCP_SCOPE" --transport http "$MCP_NAME" "http://127.0.0.1:$(port)/mcp" --header "Authorization: Bearer $(token)" >/dev/null) \
     || die "claude mcp add 失败"
-  say "已注册 MCP $MCP_NAME（scope $MCP_SCOPE）→ http://127.0.0.1:$(port)/mcp"
+  say "已注册 MCP ${MCP_NAME}（scope ${MCP_SCOPE}）→ http://127.0.0.1:$(port)/mcp"
 }
 mcp_remove() {
   if [[ "${GIX3_SKIP_MCP:-}" == "1" ]]; then say "跳过 MCP 删除（GIX3_SKIP_MCP=1）"; return 0; fi
@@ -165,17 +165,26 @@ mcp_remove() {
 
 # ───── Codex MCP ─────
 codex_mcp_setup() {
-  local cfg="$HOME/.codex/config.toml"
+  local cfg="$HOME/.codex/config.toml" tmp stanza
   mkdir -p "$HOME/.codex"
-  if [[ ! -f "$cfg" ]] || ! grep -q '^\[mcp_servers\.gix3\]' "$cfg"; then
-    cat >>"$cfg" <<EOF
+  stanza="[mcp_servers.gix3]
+url = \"http://127.0.0.1:$(port)/mcp\"
+bearer_token_env_var = \"GIX3_TOKEN\"
 
-[mcp_servers.gix3]
-url = "http://127.0.0.1:$(port)/mcp"
-bearer_token_env_var = "GIX3_TOKEN"
-EOF
-    say "已写入 Codex MCP 配置：$cfg"
-  fi
+[mcp_servers.gix3.tools.review_finding_add]
+approval_mode = \"approve\"
+
+[mcp_servers.gix3.tools.review_batch_finalize]
+approval_mode = \"approve\""
+  tmp="$(mktemp)"
+  awk -v stanza="$stanza" '
+    /^\[mcp_servers\.gix3([.]|\])/{ if (!wrote) { print stanza; wrote=1 }; skip=1; next }
+    /^\[/{ skip=0 }
+    !skip { print }
+    END { if (!wrote) { if (NR) print ""; print stanza } }
+  ' "$cfg" 2>/dev/null >"$tmp" || printf '%s\n' "$stanza" >"$tmp"
+  mv "$tmp" "$cfg"
+  say "已核对 Codex MCP 配置与审核写入授权：$cfg"
   cat >"$HOME_DIR/bin/gix3-codex" <<EOF
 #!/bin/bash
 export GIX3_TOKEN="\$(tr -d ' \\n\\r\\t' <"$HOME_DIR/token")"
@@ -183,6 +192,20 @@ exec codex "\$@"
 EOF
   chmod 755 "$HOME_DIR/bin/gix3-codex"
   say "已写入 Codex 包装命令：$HOME_DIR/bin/gix3-codex（调用时从令牌文件读取 GIX3_TOKEN）"
+}
+
+codex_mcp_remove() {
+  local cfg="$HOME/.codex/config.toml" tmp
+  [[ -f "$cfg" ]] || return 0
+  tmp="$(mktemp)"
+  awk '
+    /^\[mcp_servers\.gix3([.]|\])/{ skip=1; next }
+    /^\[/{ skip=0 }
+    !skip { print }
+  ' "$cfg" >"$tmp"
+  mv "$tmp" "$cfg"
+  rm -f "$HOME_DIR/bin/gix3-codex"
+  say "已移除 Codex 的 GIX3 MCP 配置与包装命令"
 }
 
 # ───── 技能 ─────
@@ -233,7 +256,7 @@ hooks_install() {
   local cmd="\"$NODE\" \"$APP_DIR/deploy/hooks/gix3-trail.mjs\""
   [[ "$HOME_DIR" == "$HOME/.gix3" ]] || cmd="GIX3_HOME=\"$HOME_DIR\" $cmd"
   "$NODE" "$ROOT/deploy/hooks/claude-settings.mjs" add "$CLAUDE_SETTINGS_FILE" "$HOME_DIR/backup" "$cmd" | sed 's/^/  /' \
-    || { say "  执行记录钩子没写进 $CLAUDE_SETTINGS_FILE（见上面的原因）；不影响其它功能"; return 0; }
+    || { say "  执行记录钩子没写进 ${CLAUDE_SETTINGS_FILE}（见上面的原因）；不影响其它功能"; return 0; }
 }
 hooks_uninstall() {
   if [[ "${GIX3_SKIP_HOOKS:-}" == "1" ]]; then say "跳过执行记录钩子（GIX3_SKIP_HOOKS=1）"; return 0; fi
@@ -265,6 +288,7 @@ cmd_install() {
 cmd_uninstall() {
   bootout; rm -f "$PLIST"; say "已卸载服务 $LABEL"
   mcp_remove
+  codex_mcp_remove
   say "还原技能 …"; uninstall_skills
   NODE="$(resolve_node)"; say "撤执行记录钩子 …"; hooks_uninstall
   say "数据目录 $HOME_DIR 保留（令牌、证据、备份都在）；彻底删除请自己 rm -rf"
@@ -281,7 +305,7 @@ sched_check() {
   [[ -n "$pid" ]] || { say "调度等级：服务没在跑"; return 0; }
   pri="$(ps -o pri= -p "$pid" 2>/dev/null | tr -d ' ')"
   if [[ "${pri:-0}" -le 4 ]]; then say "! 调度等级：ProcessType=$pt，PRI ${pri:-?}（后台）——本机 runner 的时序测试会被拖慢；重跑 install 换成 Interactive"
-  else say "调度等级：ProcessType=$pt，PRI $pri"; fi
+  else say "调度等级：ProcessType=${pt}，PRI ${pri}"; fi
 }
 
 cmd_status() {
@@ -301,7 +325,7 @@ cmd_status() {
     say "已登记项目（key / GitLab 路径 / 默认分支 / 本机仓库）："
     ops projects | sed 's/^/  /' || ok=1
   fi
-  say "技能（$SKILLS_DST）："
+  say "技能（${SKILLS_DST}）："
   for d in "$ROOT"/skills/*/; do
     name="$(basename "$d")"
     say "  $name 仓库 v$(skill_version "$d") / 已装 v$(skill_version "$SKILLS_DST/$name")"

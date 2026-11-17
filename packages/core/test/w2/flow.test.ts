@@ -6,7 +6,7 @@ import { createTestEnv, type TestEnv } from "../../src/testing/index.ts";
 import { evidenceFetch, verifyRegister } from "../../src/modules/evidence/index.ts";
 import { checkStatus } from "../../src/modules/verdict/index.ts";
 import { gateBypassScan, gateCheckTool } from "../../src/modules/gate/index.ts";
-import { reviewFindingAdd, reviewFindingConclude } from "../../src/modules/review/index.ts";
+import { reviewBatchFinalize, reviewBatchGet, reviewFindingAdd, reviewFindingConclude } from "../../src/modules/review/index.ts";
 import { resetW2Hooks } from "../../src/modules/evidence/hooks.ts";
 import { fetchAfterReport, parseEvidenceRef } from "../../src/modules/evidence/service.ts";
 import type { Actor } from "../../src/domain/actor.ts";
@@ -34,6 +34,12 @@ const putRemoteRuns = (fp?: string) => {
     const run = readFileSync(path.join(REMOTE_DIR, "runs", `run-b17-${i}.json`), "utf8");
     env.deps.ports.remote.put(`run-b17-${i}`, run, { report, packageFingerprint: fp ?? null });
   }
+};
+
+const registerReviewer = async (s: { taskId: string; projectId: string }, sessionId: string, executor = "codex") => {
+  const roundId = (await env.db.query("select id from round where task_id = $1 order by n desc limit 1", [s.taskId])).rows[0]!.id;
+  await env.db.query("insert into trail_session(session_id, task_id, round_id) values ($1,$2,$3)", [sessionId, s.taskId, roundId]);
+  await env.db.query("insert into exec_trail(project_id, task_id, round_id, session_id, executor, source, reported_by) values ($1,$2,$3,$4,$5,'manual','human:qingkong')", [s.projectId, s.taskId, roundId, sessionId, executor]);
 };
 
 describe("G5 测试指纹", () => {
@@ -155,7 +161,9 @@ describe("Remote / 本机冒烟取证", () => {
 
 describe("合入门其他拦截项", () => {
   it("未结论审核意见挡门；范围外结论自动录线索", async () => {
-    await seedTask(env, { task: "B-111", mrIid: 411, checks: [] });
+    const seeded = await seedTask(env, { task: "B-111", mrIid: 411, checks: [] });
+    // B-111 已有独立执行段；登记审核者会话用于核验模型审核身份。
+    await registerReviewer(seeded, "reviewer-b111");
     env.deps.ports.gitlab.seedMr(GL_PATH, { iid: 411, sha: sha("c") });
     const f = await call(reviewFindingAdd, { project: "h5player", task: "B-111", text: "foreground.ts 里 20 秒是写死的", by_kind: "model", by: "gpt-5", reviewer_session_id: "reviewer-b111", reviewer_executor: "codex", prompt: "审核变更", raw_output: "发现一条意见" });
     const g = await call(gateCheckTool, { project: "h5player", mr_iid: 411 });
@@ -203,6 +211,19 @@ describe("合入门其他拦截项", () => {
     ], new Date());
     const rows = await env.db.query("select distinct batch from review_finding where task_id = $1", [s.taskId]);
     expect(rows.rows).toHaveLength(1);
+  });
+
+  it("模型审核批次在身份未核验或原始输出未收尾时挡门，收尾后可读取原文", async () => {
+    const s = await seedTask(env, { task: "B-119", mrIid: 419, checks: [] });
+    env.deps.ports.gitlab.seedMr(GL_PATH, { iid: 419, sha: sha("z") });
+    const f = await call(reviewFindingAdd, { project: "h5player", task: "B-119", text: "待收尾", by_kind: "model", by: "codex", reviewer_session_id: "reviewer-b119", reviewer_executor: "codex", prompt: "审核" });
+    expect((await call(gateCheckTool, { project: "h5player", mr_iid: 419 })).data.missing).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "review_batch" })]));
+    await registerReviewer(s, "reviewer-b119");
+    await call(reviewBatchFinalize, { project: "h5player", task: "B-119", batch: f.data.batch, raw_output: "完整原始输出" });
+    const b = await call(reviewBatchGet, { project: "h5player", task: "B-119", batch: f.data.batch });
+    expect(b.data).toMatchObject({ prompt: "审核", raw_output: "完整原始输出", identity_verified: true });
+    await call(reviewFindingConclude, { project: "h5player", finding: f.data.finding, conclusion: "wont_fix", detail: "测试结论" });
+    expect((await call(gateCheckTool, { project: "h5player", mr_iid: 419 })).data.result).toBe("pass");
   });
 
   it("规则要求自动补成检查项、依赖未合入挡门", async () => {

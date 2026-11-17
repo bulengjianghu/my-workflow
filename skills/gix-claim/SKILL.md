@@ -147,9 +147,9 @@ token / 耗时由 Claude Code 的 GIX hook 自动报（按 `session_id` 记到�
 
 ## 7. 审核意见（审核者自己落账）
 
-- 要换模型审核时，用**和写代码的不是同一个模型**的独立会话审。Claude Code 执行时，到审核点运行 `<GIX3_HOME>/bin/gix3-codex exec "审核 gix#104：经 gix3 MCP 自己记录全部意见；第一条带审核会话、提示词和你的完整输出"` 拉起 Codex；包装命令会在每次启动时从 GIX 的令牌文件读取 `GIX3_TOKEN`。Codex 直接经 `gix3` MCP 记意见，Claude Code 不转述。
-- 审核者第一条意见调用 `review_finding_add { project, task, text, by_kind: "model", by, reviewer_session_id, reviewer_executor: "codex", prompt, raw_output }`。这四项对新建模型审核轮次必填；`raw_output` 填审核者已经生成的完整回复。返回 `batch` 后，同轮后续意见只带 `batch` 和自己的 `text`。GIX 会把审核者会话与该任务所有执行会话比较；相同会标注为同会话审核，不能当独立审核。
-- 执行者逐条调用 `review_finding_conclude { project, finding, conclusion: fixed（带 fix_commit）| wont_fix（带 detail 理由）| out_of_scope（带 lead，或不带由 GIX 自动录线索）}`。`round_report.review_findings` 只用于人工或历史兼容路径，不能代替审核者自己记录的模型审核。
+- 要换模型审核时，用**和写代码的不是同一个模型**的独立会话审。先设 `GIX3_HOME="${GIX3_HOME:-$HOME/.gix3}"`，再运行 `"$GIX3_HOME/bin/gix3-codex" exec --json -o /tmp/gix-review-last.md "审核 <project>#<task>：经 gix3 MCP 自己记录全部意见；会话结束前报告自己的 session id"` 拉起 Codex；包装命令会在每次启动时从 GIX 的令牌文件读取 `GIX3_TOKEN`。从 JSON 事件流取 Codex 的 `session_id`，不要自行编造。Codex 直接经 `gix3` MCP 记意见，Claude Code 不转述。
+- 审核者先调用 `trail_report { task, session_id, executor: "codex", source: "manual" }` 登记自己的会话，再以真实的 `session_id` 调 `review_finding_add { project, task, text, by_kind: "model", by, reviewer_session_id, reviewer_executor: "codex", prompt }`。服务端会核对该会话确实登记在任务下并有匹配执行端；返回 `batch` 后，同轮后续意见只带 `batch` 和自己的 `text`。审核结束后由审核者调用 `review_batch_finalize { project, task, batch, raw_output }`，把 `-o` 写出的完整原始回复补一次；已收尾不能覆盖。GIX 会标注同会话审核，未核验或未收尾的模型审核批次会挡门。
+- 执行者逐条调用 `review_finding_conclude { project, finding, conclusion: fixed（带 fix_commit）| wont_fix（带 detail 理由）| out_of_scope（带 lead，或不带由 GIX 自动录线索）}`。`round_report.review_findings` 只接收人工意见与已有意见结论，服务端拒绝代录模型审核。需要查看原始提示词和输出时用 `review_batch_get { project, task, batch }`。
 - 报节点「换模型复审」，`note` 写谁审、几条、怎么处理的。没结论的意见挡门。
 
 ## 8. 证据与取证

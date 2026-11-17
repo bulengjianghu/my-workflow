@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { defineModule, defineTool } from "../../tools/define.ts";
-import { addFinding, concludeFinding } from "./service.ts";
+import { addFinding, concludeFinding, finalizeBatch, getBatch } from "./service.ts";
 
 /** 审核意见：review_finding_add / review_finding_conclude（W2）。 */
 
@@ -17,13 +17,32 @@ export const reviewFindingAdd = defineTool({
     reviewer_session_id: z.string().min(1).max(200).optional().describe("审核者自己的会话 id；与当前执行段相同会在审核轮次中标注"),
     reviewer_executor: z.string().regex(/^[a-z0-9_-]+$/).max(100).optional().describe("审核者执行端，如 codex / claude_code"),
     prompt: z.string().min(1).max(40000).optional().describe("本轮审核提示词原文；只在新建审核轮次时传"),
-    raw_output: z.string().min(1).max(100000).optional().describe("审核者原始输出；只在新建审核轮次时传"),
+    raw_output: z.string().min(1).max(100000).optional().describe("审核者原始输出；可在首条意见时传，或审核完成后用 review_batch_finalize 补一次完整输出"),
   }),
   http: { method: "POST", path: "/api/review/findings" },
   async handler(ctx, i) {
     const f = await addFinding(ctx, i);
     return { data: { finding: f.id, ...f }, next: { text: "改完或决定不改后用 review_finding_conclude 下结论", waiting_on: "agent" } };
   },
+});
+
+export const reviewBatchFinalize = defineTool({
+  name: "review_batch_finalize",
+  description: "审核者完成模型审核后，向自己的审核批次补一次完整原始输出；已经收尾的批次不能覆盖。",
+  input: z.object({ project: z.string(), task: z.string(), batch: z.uuid(), raw_output: z.string().min(1).max(100000) }),
+  http: { method: "POST", path: "/api/review/batches/finalize" },
+  async handler(ctx, i) {
+    const b = await finalizeBatch(ctx, i);
+    return { data: { batch: b.id, finalized_at: b.finalized_at }, next: { text: "审核原始输出已收尾；执行者可逐条下结论", waiting_on: "agent" } };
+  },
+});
+
+export const reviewBatchGet = defineTool({
+  name: "review_batch_get",
+  description: "读取一轮审核保存的提示词和原始输出；任务视图只给 batch 标识，原文经此只读接口按需取。",
+  input: z.object({ project: z.string(), task: z.string(), batch: z.uuid() }),
+  http: { method: "GET", path: "/api/review/batches/:batch" },
+  async handler(ctx, i) { return { data: await getBatch(ctx, i), next: { text: "已读取审核批次原文", waiting_on: "none" } }; },
 });
 
 export const reviewFindingConclude = defineTool({
@@ -45,4 +64,4 @@ export const reviewFindingConclude = defineTool({
   },
 });
 
-export const module = defineModule({ name: "review", owner: "W2", tools: [reviewFindingAdd, reviewFindingConclude] });
+export const module = defineModule({ name: "review", owner: "W2", tools: [reviewFindingAdd, reviewFindingConclude, reviewBatchFinalize, reviewBatchGet] });
