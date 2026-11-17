@@ -147,9 +147,12 @@ token / 耗时由 Claude Code 的 GIX hook 自动报（按 `session_id` 记到�
 
 ## 7. 审核意见（审核者自己落账）
 
-- 要换模型审核时，用**和写代码的不是同一个模型**的独立会话审。先设 `GIX3_HOME="${GIX3_HOME:-$HOME/.gix3}"`，再运行 `"$GIX3_HOME/bin/gix3-codex" exec --json -o /tmp/gix-review-last.md "审核 <project>#<task>：经 gix3 MCP 自己记录全部意见；会话结束前报告自己的 session id"` 拉起 Codex；包装命令会在每次启动时从 GIX 的令牌文件读取 `GIX3_TOKEN`。从 JSON 事件流取 Codex 的 `session_id`，不要自行编造。Codex 直接经 `gix3` MCP 记意见，Claude Code 不转述。
-- 审核者先调用 `trail_report { task, session_id, executor: "codex", source: "manual" }` 登记自己的会话，再以真实的 `session_id` 调 `review_finding_add { project, task, text, by_kind: "model", by, reviewer_session_id, reviewer_executor: "codex", prompt }`。服务端会核对该会话确实登记在任务下并有匹配执行端；返回 `batch` 后，同轮后续意见只带 `batch` 和自己的 `text`。审核结束后由审核者调用 `review_batch_finalize { project, task, batch, raw_output }`，把 `-o` 写出的完整原始回复补一次；已收尾不能覆盖。GIX 会标注同会话审核，未核验或未收尾的模型审核批次会挡门。
-- 执行者逐条调用 `review_finding_conclude { project, finding, conclusion: fixed（带 fix_commit）| wont_fix（带 detail 理由）| out_of_scope（带 lead，或不带由 GIX 自动录线索）}`。`round_report.review_findings` 只接收人工意见与已有意见结论，服务端拒绝代录模型审核。需要查看原始提示词和输出时用 `review_batch_get { project, task, batch }`。
+- 要换模型审核时，用**和写代码的不是同一个模型**的独立会话审；审核者经 `gix3` MCP 自己记意见，执行者不转述。分工：
+  - **执行者**先起一个审核会话号 `review-<任务号>-<年月日时分>`（如 `review-10006-202611171530`），写进审核提示词，再拉起审核者。Codex：`"${GIX3_HOME:-$HOME/.gix3}/bin/gix3-codex" exec -s read-only --json -o "<临时目录>/gix-review-<任务号>-<时间>.md" "<提示词>"`（包装命令每次启动从令牌文件读 `GIX3_TOKEN`；输出文件按任务号和时间命名，几轮不会互相覆盖）。
+  - **审核者**每次调 gix3 都带 `sessionId: "<提示词里给的审核会话号>"`（GIX 把它记成审核者身份 `agent:<会话号>`）。新开一轮：`review_finding_add { project, task, text, by_kind: "model", by: "<模型名>", reviewer_executor: "codex", prompt: "<提示词原文>", sessionId }`；返回 `batch` 后，同轮后续意见只带 `batch`、`text`、`sessionId`。
+  - **执行者**在审核进程结束后，把 `-o` 文件内容原样用 `review_batch_finalize { project, task, batch, raw_output, sessionId: <执行者自己的> }` 补进这一轮（只补一次，GIX 记下收尾人）。没补原始输出的模型审核批次挡门。
+  - GIX 不拿自报的会话号当核验：任务页写「已登记（审核者自报会话号）」；审核者会话号与本任务任何一段执行会话相同会标「同会话」。
+- 执行者逐条调用 `review_finding_conclude { project, finding, conclusion: fixed（带 fix_commit）| wont_fix（带 detail 理由）| out_of_scope（带 lead，或不带由 GIX 自动录线索）}`。`round_report.review_findings` 只收人提的意见，以及已有意见（原文一致）的结论；新的模型意见会被拒收。查看原始提示词和输出用 `review_batch_get { project, task, batch }`。
 - 报节点「换模型复审」，`note` 写谁审、几条、怎么处理的。没结论的意见挡门。
 
 ## 8. 证据与取证

@@ -53,14 +53,14 @@ GIX 自己按位置去取原始记录判定；你写「通过 / 5/5」不算数�
 
 ### 审核意见 `review_findings`
 
-人提的意见、历史兼容的意见写在这里（同一次汇报的算一轮审核；同原文只记一次，原来没结论这次带了会补上）。模型审核由审核者自己调用 `review_finding_add` 落账，保存会话、执行端、提示词和原始输出；执行者只在这里或用 `review_finding_conclude` 写结论。
+人提的意见写在这里（同一次汇报的算一轮审核；同原文只记一次，原来没结论这次带了会补上）；已有意见（含模型审核的）也可以在这里按原文补结论。**新的模型审核意见这里不收**（整次汇报会被拒）：模型审核由审核者自己调 `review_finding_add` 落账（见 `gix-claim` 第 7 节）。
 ```jsonc
-{ "text": "意见原文", "by_kind": "model",            // 或 human
-  "by": "模型名（如 claude-sonnet-4-5）/ self / 人名",
+{ "text": "意见原文", "by_kind": "human",            // 给已有模型意见补结论时写 model，text 与原文一致
+  "by": "人名 / 模型名",
   "conclusion": "fixed",                             // fixed 已改（带 fix_commit）/ wont_fix 不改（带 detail 理由）/ out_of_scope 范围外（可带 lead: "L-n"，不带 GIX 自动录线索）/ open 还没结论
   "fix_commit": "<提交>", "detail": "…" }
 ```
-汇报之外临时记：`review_finding_add { project, task, text, by_kind, by, batch? }` / `review_finding_conclude { project, finding, conclusion, … }`。没结论的意见挡合入门。
+汇报之外：人提的意见 `review_finding_add { project, task, text, by_kind: "human", by, batch? }`；下结论 `review_finding_conclude { project, finding, conclusion, … }`。没结论的意见挡合入门。
 
 ## 汇报之后
 

@@ -122,7 +122,7 @@ export async function milestonesOf(q: Queryable, taskId: string) {
 export async function reviewRounds(q: Queryable, taskId: string) {
   const r = await q.query(
     `select f.id, f.batch, f.text, f.by_kind, f.by, f.conclusion, f.conclusion_detail, f.fix_commit, l.code as lead, f.created_at, f.concluded_at,
-            b.reviewer_session_id, b.reviewer_executor, (b.prompt is not null) as has_prompt, coalesce(length(b.raw_output), 0) as raw_output_length, b.same_as_executor, b.identity_verified, b.finalized_at
+            b.reviewer_session_id, b.reviewer_executor, (b.prompt is not null) as has_prompt, coalesce(length(b.raw_output), 0) as raw_output_length, b.same_as_executor, b.identity_verified, b.finalized_at, b.finalized_by, b.protocol_note
        from review_finding f left join lead l on l.id = f.lead_id left join review_batch b on b.id = f.batch where f.task_id = $1 order by f.created_at, f.id`,
     [taskId],
   );
@@ -131,7 +131,9 @@ export async function reviewRounds(q: Queryable, taskId: string) {
     let cur = rounds.find((x) => x.batch === f.batch);
     if (!cur) rounds.push((cur = {
       n: rounds.length + 1, batch: f.batch, by_kind: f.by_kind, by: f.by, at: f.created_at, findings: [], open: 0,
-      reviewer: { session_id: f.reviewer_session_id, executor: f.reviewer_executor, has_prompt: f.has_prompt, raw_output_length: f.raw_output_length, same_as_executor: f.same_as_executor, identity_verified: f.identity_verified, finalized_at: f.finalized_at, read_tool: "review_batch_get" },
+      reviewer: { session_id: f.reviewer_session_id, executor: f.reviewer_executor, has_prompt: f.has_prompt, raw_output_length: f.raw_output_length, same_as_executor: f.same_as_executor, identity_verified: f.identity_verified,
+        identity: f.identity_verified ? "GIX 拉起的审核者" : f.reviewer_session_id ? "已登记（审核者自报会话号）" : null,
+        finalized_at: f.finalized_at, finalized_by: f.finalized_by, protocol_note: f.protocol_note, read_tool: "review_batch_get" },
     }));
     cur.findings.push({ id: f.id, text: f.text, conclusion: f.conclusion, detail: f.conclusion_detail, fix_commit: f.fix_commit, lead: f.lead, at: f.created_at, concluded_at: f.concluded_at });
     if (f.conclusion === "open") cur.open++;
@@ -266,7 +268,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     timeline.push({ at: a.asked_at, kind: "ask", text: a.question, card: a.code, mode: a.mode, by: a.asked_by });
     if (a.answer) timeline.push({ at: a.answer.at!, kind: "answer", text: a.answer.quote ?? a.answer.text ?? a.answer.option_label ?? "", card: a.code, option: a.answer.option_label, by: a.answer.by });
   }
-  for (const r of review.rounds) timeline.push({ at: r.at, kind: "review_round", text: `审核第 ${r.n} 轮（${r.by}）：${r.findings.length} 条意见${r.open ? `，${r.open} 条没结论` : ""}`, n: r.n, by: r.by, by_kind: r.by_kind, findings: r.findings });
+  for (const r of review.rounds) timeline.push({ at: r.at, kind: "review_round", text: `审核第 ${r.n} 轮（${r.by}）：${r.findings.length} 条意见${r.open ? `，${r.open} 条没结论` : ""}`, n: r.n, by: r.by, by_kind: r.by_kind, reviewer: r.reviewer, findings: r.findings });
   let lastGate: string | null = null;
   for (const g of gates) {
     const key = `${g.result}|${g.head_source ? "rec" : "gl"}`;

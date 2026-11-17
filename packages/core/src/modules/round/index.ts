@@ -1,6 +1,5 @@
 import { z } from "zod";
 import type { ToolCtx } from "../../context.ts";
-import { GixError } from "../../tools/result.ts";
 import { defineModule, defineTool } from "../../tools/define.ts";
 import { runWrite } from "../../write/run-write.ts";
 import { claimCommand, computeNext } from "../task/next.ts";
@@ -143,8 +142,6 @@ export const roundReport = defineTool({
   }),
   async handler(ctx, i) {
     if (releaseRefOf(i.task)) return reportRelease(ctx, i);
-    if (i.review_findings?.some((f) => f.by_kind === "model"))
-      throw new GixError("bad_input", "round_report 不能代录模型审核意见", "由审核者本人调用 review_finding_add；round_report 只可汇报人工意见与已有意见的结论");
     const { t, actor } = await prep(ctx, i);
     const { project: _p, task: _t, sessionId: _s, ...report } = i;
     for (const f of report.review_findings ?? []) checkConclusion(f);

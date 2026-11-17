@@ -36,11 +36,9 @@ const putRemoteRuns = (fp?: string) => {
   }
 };
 
-const registerReviewer = async (s: { taskId: string; projectId: string }, sessionId: string, executor = "codex") => {
-  const roundId = (await env.db.query("select id from round where task_id = $1 order by n desc limit 1", [s.taskId])).rows[0]!.id;
-  await env.db.query("insert into trail_session(session_id, task_id, round_id) values ($1,$2,$3)", [sessionId, s.taskId, roundId]);
-  await env.db.query("insert into exec_trail(project_id, task_id, round_id, session_id, executor, source, reported_by) values ($1,$2,$3,$4,$5,'manual','human:qingkong')", [s.projectId, s.taskId, roundId, sessionId, executor]);
-};
+/** 审核者经 MCP 调用：MCP 兜底身份 agent:anonymous，入参带 sessionId → 记账身份 agent:<sessionId>（10003） */
+const mcpAgent: Actor = { kind: "agent", id: "anonymous" };
+const asReviewer = (sessionId: string, input: Record<string, unknown>) => ({ ...input, sessionId });
 
 describe("G5 测试指纹", () => {
   it("编译错不算改前红；之后红在断言上才锁定", async () => {
@@ -161,11 +159,9 @@ describe("Remote / 本机冒烟取证", () => {
 
 describe("合入门其他拦截项", () => {
   it("未结论审核意见挡门；范围外结论自动录线索", async () => {
-    const seeded = await seedTask(env, { task: "B-111", mrIid: 411, checks: [] });
-    // B-111 已有独立执行段；登记审核者会话用于核验模型审核身份。
-    await registerReviewer(seeded, "reviewer-b111");
+    await seedTask(env, { task: "B-111", mrIid: 411, checks: [] });
     env.deps.ports.gitlab.seedMr(GL_PATH, { iid: 411, sha: sha("c") });
-    const f = await call(reviewFindingAdd, { project: "h5player", task: "B-111", text: "foreground.ts 里 20 秒是写死的", by_kind: "model", by: "gpt-5", reviewer_session_id: "reviewer-b111", reviewer_executor: "codex", prompt: "审核变更", raw_output: "发现一条意见" });
+    const f = await call(reviewFindingAdd, asReviewer("reviewer-b111", { project: "h5player", task: "B-111", text: "foreground.ts 里 20 秒是写死的", by_kind: "model", by: "gpt-5", reviewer_executor: "codex", prompt: "审核变更", raw_output: "发现一条意见" }), mcpAgent);
     const g = await call(gateCheckTool, { project: "h5player", mr_iid: 411 });
     expect(g.data.result).toBe("fail");
     expect(g.data.missing[0]).toMatchObject({ kind: "review_finding" });
@@ -179,25 +175,33 @@ describe("合入门其他拦截项", () => {
     expect(g2.data).toMatchObject({ result: "pass", version: sha("c").slice(0, 8) });
   });
 
-  it("审核者自己记录的轮次保留提示词、原始输出和同会话标记", async () => {
+  it("审核者会话取调用方身份（sessionId → agent:<id>），保留提示词与原始输出；和执行段同会话会标注", async () => {
     const s = await seedTask(env, { task: "B-114", checks: [] });
     await env.db.query("update round set actor = 'agent:writer', session_id = 'writer' where task_id = $1 and n = 1", [s.taskId]);
-    const first = await call(reviewFindingAdd, {
+    const first = await call(reviewFindingAdd, asReviewer("writer", {
       project: "h5player", task: "B-114", text: "字段缺少边界说明", by_kind: "model", by: "codex",
+      reviewer_executor: "codex", prompt: "审核这次变更", raw_output: "发现一条意见",
+    }), mcpAgent);
+    await call(reviewFindingAdd, asReviewer("writer", { project: "h5player", task: "B-114", text: "还要补测试", by_kind: "model", by: "codex", batch: first.data.batch }), mcpAgent);
+    const batch = await env.db.query("select reviewer_session_id, reviewer_executor, prompt, raw_output, same_as_executor, identity_verified, finalized_by, created_by from review_batch where id = $1", [first.data.batch]);
+    expect(batch.rows[0]).toMatchObject({
       reviewer_session_id: "writer", reviewer_executor: "codex", prompt: "审核这次变更", raw_output: "发现一条意见",
+      same_as_executor: true, identity_verified: false, finalized_by: "agent:writer", created_by: "agent:writer",
     });
-    await call(reviewFindingAdd, { project: "h5player", task: "B-114", text: "还要补测试", by_kind: "model", by: "codex", batch: first.data.batch });
-    const batch = await env.db.query("select reviewer_session_id, reviewer_executor, prompt, raw_output, same_as_executor from review_batch where id = $1", [first.data.batch]);
-    expect(batch.rows[0]).toMatchObject({ reviewer_session_id: "writer", reviewer_executor: "codex", prompt: "审核这次变更", raw_output: "发现一条意见", same_as_executor: true });
-    await expect(callRaw(reviewFindingAdd, { project: "h5player", task: "B-114", text: "重复写上下文", by_kind: "model", batch: first.data.batch, prompt: "不该重复" })).resolves.toMatchObject({ ok: false, code: "bad_input" });
+    await expect(callRaw(reviewFindingAdd, asReviewer("writer", { project: "h5player", task: "B-114", text: "重复写上下文", by_kind: "model", batch: first.data.batch, prompt: "不该重复" }), mcpAgent)).resolves.toMatchObject({ ok: false, code: "bad_input" });
   });
 
-  it("模型审核缺少可核验的轮次信息会被拒绝；历史执行会话也会标记", async () => {
+  it("模型审核：没带 sessionId（匿名）或缺执行端 / 提示词 → 拒；不同会话 same_as_executor = false；入参自报的 reviewer_session_id 不再生效", async () => {
     const s = await seedTask(env, { task: "B-118", checks: [] });
     await env.db.query("update round set session_id = 'old-writer' where task_id = $1 and n = 1", [s.taskId]);
-    await expect(callRaw(reviewFindingAdd, { project: "h5player", task: "B-118", text: "缺少原始输出", by_kind: "model" })).resolves.toMatchObject({ ok: false, code: "bad_input" });
-    const f = await call(reviewFindingAdd, { project: "h5player", task: "B-118", text: "已标记旧会话", by_kind: "model", reviewer_session_id: "old-writer", reviewer_executor: "codex", prompt: "审核", raw_output: "发现一条" });
-    expect((await env.db.query("select same_as_executor from review_batch where id = $1", [f.data.batch])).rows[0]).toMatchObject({ same_as_executor: true });
+    const base = { project: "h5player", task: "B-118", by_kind: "model", reviewer_executor: "codex", prompt: "审核" };
+    await expect(callRaw(reviewFindingAdd, { ...base, text: "匿名" }, mcpAgent)).resolves.toMatchObject({ ok: false, code: "bad_input", message: expect.stringContaining("会话号") });
+    await expect(callRaw(reviewFindingAdd, asReviewer("r-118", { project: "h5player", task: "B-118", text: "缺提示词", by_kind: "model", reviewer_executor: "codex" }), mcpAgent)).resolves.toMatchObject({ ok: false, code: "bad_input" });
+    // 旧入参 reviewer_session_id 被忽略：身份仍取调用方
+    const f = await call(reviewFindingAdd, asReviewer("r-118", { ...base, text: "不同会话", reviewer_session_id: "old-writer" }), mcpAgent);
+    expect((await env.db.query("select reviewer_session_id, same_as_executor from review_batch where id = $1", [f.data.batch])).rows[0]).toEqual({ reviewer_session_id: "r-118", same_as_executor: false });
+    const same = await call(reviewFindingAdd, asReviewer("old-writer", { ...base, text: "历史执行会话" }), mcpAgent);
+    expect((await env.db.query("select same_as_executor from review_batch where id = $1", [same.data.batch])).rows[0]).toMatchObject({ same_as_executor: true });
   });
 
   it("同一次 round_report 的多条新意见属于一个审核轮次", async () => {
@@ -213,15 +217,31 @@ describe("合入门其他拦截项", () => {
     expect(rows.rows).toHaveLength(1);
   });
 
-  it("模型审核批次在身份未核验或原始输出未收尾时挡门，收尾后可读取原文", async () => {
-    const s = await seedTask(env, { task: "B-119", mrIid: 419, checks: [] });
+  it("round_report：新的模型意见拒收；已有模型意见可在汇报里补结论", async () => {
+    const s = await seedTask(env, { task: "B-120", checks: [] });
+    const round = (await env.db.query("select id from round where task_id = $1", [s.taskId])).rows[0]!.id;
+    const f = await call(reviewFindingAdd, asReviewer("r-120", { project: "h5player", task: "B-120", text: "已有模型意见", by_kind: "model", by: "codex", reviewer_executor: "codex", prompt: "审核", raw_output: "原文" }), mcpAgent);
+    const { recordReportFindings } = await import("../../src/modules/review/service.ts");
+    const w = { tx: env.db, actor: human, emit: () => undefined } as never;
+    await expect(recordReportFindings(w, { id: s.taskId, project_id: s.projectId, code: "B-120" }, round, [{ text: "新模型意见", by_kind: "model", by: "codex", conclusion: "open" }], new Date())).rejects.toMatchObject({ code: "bad_input" });
+    const out = await recordReportFindings(w, { id: s.taskId, project_id: s.projectId, code: "B-120" }, round, [{ text: "已有模型意见", by_kind: "model", by: "codex", conclusion: "wont_fix", detail: "测试" }], new Date());
+    expect(out[0]).toMatchObject({ id: f.data.finding, conclusion: "wont_fix", existed: true });
+  });
+
+  it("模型审核批次没收尾挡门；执行者补原始输出后放行、记收尾人、不能覆盖；任务视图带审核者信息", async () => {
+    await seedTask(env, { task: "B-119", mrIid: 419, checks: [] });
     env.deps.ports.gitlab.seedMr(GL_PATH, { iid: 419, sha: sha("z") });
-    const f = await call(reviewFindingAdd, { project: "h5player", task: "B-119", text: "待收尾", by_kind: "model", by: "codex", reviewer_session_id: "reviewer-b119", reviewer_executor: "codex", prompt: "审核" });
-    expect((await call(gateCheckTool, { project: "h5player", mr_iid: 419 })).data.missing).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "review_batch" })]));
-    await registerReviewer(s, "reviewer-b119");
-    await call(reviewBatchFinalize, { project: "h5player", task: "B-119", batch: f.data.batch, raw_output: "完整原始输出" });
+    const f = await call(reviewFindingAdd, asReviewer("reviewer-b119", { project: "h5player", task: "B-119", text: "待收尾", by_kind: "model", by: "codex", reviewer_executor: "codex", prompt: "审核" }), mcpAgent);
+    const g = await call(gateCheckTool, { project: "h5player", mr_iid: 419 });
+    expect(g.data.missing).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "review_batch", ref: f.data.batch })]));
+    // 执行者（另一个会话）收尾
+    await call(reviewBatchFinalize, asReviewer("executor-b119", { project: "h5player", task: "B-119", batch: f.data.batch, raw_output: "完整原始输出" }), mcpAgent);
+    await expect(callRaw(reviewBatchFinalize, { project: "h5player", task: "B-119", batch: f.data.batch, raw_output: "再补一次" })).resolves.toMatchObject({ ok: false, code: "conflict" });
     const b = await call(reviewBatchGet, { project: "h5player", task: "B-119", batch: f.data.batch });
-    expect(b.data).toMatchObject({ prompt: "审核", raw_output: "完整原始输出", identity_verified: true });
+    expect(b.data).toMatchObject({ prompt: "审核", raw_output: "完整原始输出", identity_verified: false, finalized_by: "agent:executor-b119", reviewer_session_id: "reviewer-b119" });
+    const { taskGet } = await import("../../src/modules/task/index.ts");
+    const tg = await call(taskGet, { project: "h5player", task: "B-119" });
+    expect(tg.data.process.review_rounds.at(-1).reviewer).toMatchObject({ session_id: "reviewer-b119", executor: "codex", has_prompt: true, raw_output_length: "完整原始输出".length, same_as_executor: false, identity: "已登记（审核者自报会话号）", finalized_by: "agent:executor-b119" });
     await call(reviewFindingConclude, { project: "h5player", finding: f.data.finding, conclusion: "wont_fix", detail: "测试结论" });
     expect((await call(gateCheckTool, { project: "h5player", mr_iid: 419 })).data.result).toBe("pass");
   });

@@ -189,7 +189,7 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
   const findings = await openFindings(deps.db, task.id);
   const unfinalizedBatches = await deps.db.query<{ id: string }>(
     `select distinct b.id from review_batch b join review_finding f on f.batch = b.id
-      where b.task_id = $1 and b.audit_protocol and f.by_kind = 'model' and (not b.identity_verified or b.finalized_at is null)`,
+      where b.task_id = $1 and b.audit_protocol and f.by_kind = 'model' and b.finalized_at is null`,
     [task.id],
   );
   // F1-6：依赖「已合入」只认 task_mr.state = 'merged'
@@ -207,7 +207,7 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
     ...verdicts.filter((v) => v.state !== "pass").map((v) => ({ kind: "check" as const, ref: v.code, state: v.state, reason: v.reason, hint: localCiHint(project, checks, v) ?? v.hint })),
     ...missingRule.map((m) => ({ kind: "rule" as const, ref: m.scenario ? `${m.category} ↺${m.scenario.replace(/^↺/, "")}` : m.category, state: "missing", reason: `项目规则要求：${m.reason}`, hint: RULE_HINT })),
     ...findings.map((f) => ({ kind: "review_finding" as const, ref: f.id, reason: `审核意见未下结论：${f.text.slice(0, 120)}`, hint: "用 review_finding_conclude 下结论（已改 / 不改 + 理由 / 范围外转线索）" })),
-    ...unfinalizedBatches.rows.map((b) => ({ kind: "review_batch" as const, ref: b.id, reason: "模型审核批次尚未完成身份核验或原始输出收尾", hint: "由审核者用 review_batch_finalize 补一次完整原始输出；不要由执行者转述" })),
+    ...unfinalizedBatches.rows.map((b) => ({ kind: "review_batch" as const, ref: b.id, reason: "模型审核批次还没补审核者的完整原始输出", hint: "审核进程结束后用 review_batch_finalize 把审核者的原始输出原样补进这一轮（不要改写或摘要）" })),
     ...deps0.rows
       .filter((d) => !d.merged)
       .map((d) => ({ kind: "dependency" as const, ref: d.code, reason: `依赖 ${d.code} 还没合入（${d.status}，没有已合入的合入请求）`, hint: `先让 ${d.code} 过合入门并合入` })),

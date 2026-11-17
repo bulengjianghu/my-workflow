@@ -52,9 +52,9 @@ describe("W5 界面托管", () => {
     await ok("lead_record", { project: "h5player", kind: "requirement", text: "界面样例", source_type: "conversation", decided: true });
     const d = await ok("intake_draft", { project: "h5player", kind: "requirement", title: "界面样例", leads: ["L-1"], summary: "x", scope: { do: ["x"] }, priority: { level: "low", reason: "x" }, issue: { mode: "create" }, decided_reason: "就做" });
     const task = d.data.task as string;
-    await ok("review_finding_add", { project: "h5player", task, text: "缓存没上限", by_kind: "model", by: "GLM" });
+    await ok("review_finding_add", { project: "h5player", task, text: "缓存没上限", by_kind: "human", by: "qingkong" });
     const g = await ok("task_get", { task });
-    expect(g.data.review_findings).toEqual([expect.objectContaining({ text: "缓存没上限", by_kind: "model", conclusion: "open", lead: null })]);
+    expect(g.data.review_findings).toEqual([expect.objectContaining({ text: "缓存没上限", by_kind: "human", conclusion: "open", lead: null })]);
     const tk = await env.db.query("select id from task where issue_iid = $1", [Number(task.split("#")[1])]);
     const ck = await env.db.query(`insert into "check"(task_id, code, name, category) values ($1, 'C1', '单测', 'unit') returning id`, [tk.rows[0].id]);
     await env.db.query(`insert into evidence(check_id, source, level, outcome, job_ref, facts, created_by) values ($1, 'ci', 'independent', 'pass', 'ci:job/1', '{"reason":"1 条通过"}', 'agent:x')`, [ck.rows[0].id]);

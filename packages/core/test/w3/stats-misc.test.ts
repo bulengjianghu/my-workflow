@@ -64,6 +64,8 @@ describe("round_report 的审核意见落表、check_status 文案", () => {
     seedCi(env, { mrIid: 401, head: sha("4"), pipelineId: 7001, jobId: 8001, junit: junit("pass"), testFileSha: hex64("5") });
     expect(await raw(env, "round_report", { project: "h5player", task: "R-201", sessionId: "s1", done: "x", review_findings: [{ text: "a", by_kind: "model", by: "m", conclusion: "fixed" }] }, { kind: "agent", id: "s1" })).toMatchObject({ ok: false, code: "bad_input" });
     expect(await raw(env, "round_report", { project: "h5player", task: "R-201", sessionId: "s1", done: "x", evidence: [{ source: "ci", mr_iid: 401, run_id: "x" }] }, { kind: "agent", id: "s1" })).toMatchObject({ ok: false, code: "bad_input" });
+    // 模型意见由审核者本人先落账（gix#10006）；汇报里只能给已有的模型意见带结论
+    await call(env, "review_finding_add", { project: "h5player", task: "R-201", text: "计时器没清", by_kind: "model", by: "gpt", reviewer_executor: "codex", prompt: "审核", raw_output: "一条", sessionId: "rev-201" }, { kind: "agent", id: "anonymous" });
     const r = await call(
       env,
       "round_report",

@@ -187,12 +187,13 @@ describe("审核轮次从意见批次推导", () => {
   it("同一 batch 算一轮；round_report 一次汇报算一轮", async () => {
     seedIssue(env, 620, { path: GL });
     await call(env, "task_claim", { task: "media-platform#620", sessionId: "s620" }, agent("s620"));
-    const f1 = await call(env, "review_finding_add", { project: "media-platform", task: "#620", text: "计时器没清", by_kind: "model", by: "gpt-x" });
-    await call(env, "review_finding_add", { project: "media-platform", task: "#620", text: "命名不清楚", by_kind: "model", by: "gpt-x", batch: f1.data.batch });
+    // 审核者本人经 MCP 落账（gix#10006）：带自己的 sessionId、执行端、提示词
+    const f1 = await call(env, "review_finding_add", { project: "media-platform", task: "#620", text: "计时器没清", by_kind: "model", by: "gpt-x", reviewer_executor: "codex", prompt: "审核", raw_output: "两条", sessionId: "rev620" }, agent("anonymous"));
+    await call(env, "review_finding_add", { project: "media-platform", task: "#620", text: "命名不清楚", by_kind: "model", by: "gpt-x", batch: f1.data.batch, sessionId: "rev620" }, agent("anonymous"));
     tick();
-    await call(env, "round_report", { task: "media-platform#620", sessionId: "s620", done: "改了", review_findings: [{ text: "边界没测", by_kind: "model", by: "opus", conclusion: "open" }] }, agent("s620"));
+    await call(env, "round_report", { task: "media-platform#620", sessionId: "s620", done: "改了", review_findings: [{ text: "边界没测", by_kind: "human", by: "qingkong", conclusion: "open" }] }, agent("s620"));
     const v = (await call(env, "task_get", { task: "media-platform#620" }, HUMAN)).data;
-    expect(v.process.review_rounds.map((r: { n: number; findings: unknown[]; by: string }) => `${r.n}:${r.by}:${r.findings.length}`)).toEqual(["1:gpt-x:2", "2:opus:1"]);
+    expect(v.process.review_rounds.map((r: { n: number; findings: unknown[]; by: string }) => `${r.n}:${r.by}:${r.findings.length}`)).toEqual(["1:gpt-x:2", "2:qingkong:1"]);
     expect(v.process.summary.review_rounds).toBe(2);
   });
 });

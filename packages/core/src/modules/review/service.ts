@@ -17,21 +17,24 @@ export interface AddInput {
   by?: string;
   /** 同一轮审核的意见带同一个 batch（第一条返回的 batch）；不给 = 新开一轮 */
   batch?: string;
-  /** 审核者自身会话；与当前执行段相同时记录为同会话审核。 */
-  reviewer_session_id?: string;
+  /** 审核者执行端（自报，如 codex / claude_code）；审核者会话取调用方身份 agent:<sessionId>，不再由入参自报。 */
   reviewer_executor?: string;
   /** 新开审核轮次时保存的审核提示词与原始输出。 */
   prompt?: string;
   raw_output?: string;
 }
 
-async function verifyReviewer(w: WriteScope, taskId: string, sessionId: string, executor: string) {
-  const r = await w.tx.query(
-    `select 1 from trail_session s join exec_trail e on e.task_id = s.task_id and e.session_id = s.session_id
-      where s.task_id = $1 and s.session_id = $2 and e.executor = $3 limit 1`,
-    [taskId, sessionId, executor],
-  );
-  return r.rows.length > 0;
+/** MCP 没带 sessionId 时的兜底身份（server/auth.ts MCP_FALLBACK_ACTOR），不能当审核者会话。 */
+const ANONYMOUS = "anonymous";
+
+/**
+ * gix#10006 第 3 轮：审核者会话 = 调用方身份（10003 起入参 sessionId → actor agent:<id>），不再查 trail_session。
+ * 这仍是调用方自报的会话号，只算「已登记」，identity_verified 保持 false（不当成核验通过）。
+ */
+export function reviewerSessionOf(ctx: ToolCtx): string {
+  if (ctx.actor.kind !== "agent" || !ctx.actor.id || ctx.actor.id === ANONYMOUS)
+    throw new GixError("bad_input", "模型审核要带审核者自己的会话号", "审核者调用 review_finding_add 时带 sessionId（审核者自己的会话号，不是执行者的）");
+  return ctx.actor.id;
 }
 
 export async function addFinding(ctx: ToolCtx, i: AddInput) {
@@ -42,20 +45,23 @@ export async function addFinding(ctx: ToolCtx, i: AddInput) {
     if (batch) {
       const b = await w.tx.query("select id from review_batch where task_id = $1 and id = $2", [task.id, batch]);
       if (!b.rows[0]) throw new GixError("bad_input", `批次 ${batch} 不是这个任务的审核意见批次`, "batch 填同一轮第一条意见返回的 batch；新开一轮不填");
-      if (i.reviewer_session_id || i.reviewer_executor || i.prompt || i.raw_output)
+      if (i.reviewer_executor || i.prompt || i.raw_output)
         throw new GixError("bad_input", "同一审核轮次的上下文只在第一条意见保存", "后续意见只传 batch 和 text；新一轮不传 batch");
     } else {
-      if (i.by_kind === "model" && (!i.reviewer_session_id || !i.reviewer_executor || !i.prompt))
-        throw new GixError("bad_input", "模型审核必须记录审核者会话、执行端和提示词", "新建模型审核轮次时带 reviewer_session_id、reviewer_executor、prompt；审核完成后用 review_batch_finalize 补完整原始输出");
-      const identityVerified = i.by_kind === "model" ? await verifyReviewer(w, task.id, i.reviewer_session_id!, i.reviewer_executor!) : false;
-      const same = i.reviewer_session_id
-        ? await w.tx.query("select 1 from round where task_id = $1 and session_id = $2 limit 1", [task.id, i.reviewer_session_id])
+      const model = i.by_kind === "model";
+      const reviewerSession = model ? reviewerSessionOf(ctx) : null;
+      if (model && (!i.reviewer_executor || !i.prompt))
+        throw new GixError("bad_input", "模型审核必须记录审核者执行端和提示词", "新建模型审核轮次时带 reviewer_executor、prompt（和 sessionId）；原始输出可同时带 raw_output，或审核结束后由执行者用 review_batch_finalize 补");
+      const identityVerified = false; // 调用方自报的会话号只算「已登记」
+      // 审核者会话号与本任务任何一段执行的会话号相同 → 同会话审核（只标注，不拒）
+      const same = reviewerSession
+        ? await w.tx.query("select 1 from round where task_id = $1 and session_id = $2 limit 1", [task.id, reviewerSession])
         : { rows: [] };
       const sameAsExecutor = same.rows.length > 0;
       const b = await w.tx.query(
-        `insert into review_batch(task_id, round_id, reviewer_session_id, reviewer_executor, prompt, raw_output, same_as_executor, identity_verified, finalized_at, audit_protocol, created_by, created_at)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,true,$10,$11) returning id`,
-        [task.id, round.rows[0]?.id ?? null, i.reviewer_session_id ?? null, i.reviewer_executor ?? null, i.prompt ?? null, i.raw_output ?? null, sameAsExecutor, identityVerified, i.raw_output ? ctx.deps.now().toISOString() : null, actorText(ctx.actor), ctx.deps.now().toISOString()],
+        `insert into review_batch(task_id, round_id, reviewer_session_id, reviewer_executor, prompt, raw_output, same_as_executor, identity_verified, finalized_at, finalized_by, audit_protocol, created_by, created_at)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true,$11,$12) returning id`,
+        [task.id, round.rows[0]?.id ?? null, reviewerSession, i.reviewer_executor ?? null, i.prompt ?? null, i.raw_output ?? null, sameAsExecutor, identityVerified, i.raw_output ? ctx.deps.now().toISOString() : null, i.raw_output ? actorText(ctx.actor) : null, actorText(ctx.actor), ctx.deps.now().toISOString()],
       );
       batch = b.rows[0]!.id as string;
     }
@@ -74,23 +80,31 @@ export async function addFinding(ctx: ToolCtx, i: AddInput) {
   });
 }
 
+/**
+ * 收尾：把审核者的完整原始输出补进批次（只一次）。审核者自己在会话里拿不到 `codex exec -o` 写出的文件，
+ * 所以由执行者（或 GIX 的 review_run）在审核进程结束后补；服务端记下收尾人（finalized_by），审阅页看得到是谁补的。
+ */
 export async function finalizeBatch(ctx: ToolCtx, i: { project: string; task: string; batch: string; raw_output: string }) {
   const { project, task } = await loadTask(ctx.deps.db, i.project, i.task);
-  return runWrite(ctx.deps.db, ctx.actor, { action: "review.finalize", projectId: project.id, requestId: ctx.requestId }, async (w) => {
-    const b = await w.tx.query("select * from review_batch where task_id = $1 and id = $2", [task.id, i.batch]);
-    if (!b.rows[0]) throw notFound(`审核批次 ${i.batch}`, "batch 填 review_finding_add 返回的 batch");
-    if (!b.rows[0].reviewer_session_id || !b.rows[0].reviewer_executor) throw new GixError("bad_input", "只有模型审核批次可以补原始输出", "使用模型审核首条意见返回的 batch");
-    const identityVerified = await verifyReviewer(w, task.id, b.rows[0].reviewer_session_id, b.rows[0].reviewer_executor);
-    const r = await w.tx.query("update review_batch set raw_output = $3, identity_verified = $4, finalized_at = $5 where task_id = $1 and id = $2 and finalized_at is null returning *", [task.id, i.batch, i.raw_output, identityVerified, ctx.deps.now().toISOString()]);
-    if (!r.rows[0]) throw new GixError("conflict", "该审核批次已经收尾，不能覆盖原始输出", "原始输出只允许补一次");
-    w.emit({ action: "review.finalize", projectId: project.id, subjectType: "review_batch", subjectId: i.batch, payload: { task: task.code } });
-    return r.rows[0];
-  });
+  return runWrite(ctx.deps.db, ctx.actor, { action: "review.finalize", projectId: project.id, requestId: ctx.requestId }, async (w) => finalizeInTx(w, project.id, task, i.batch, i.raw_output, ctx.deps.now()));
+}
+
+export async function finalizeInTx(w: WriteScope, projectId: string, task: { id: string; code: string }, batch: string, rawOutput: string, now: Date) {
+  const b = await w.tx.query("select * from review_batch where task_id = $1 and id = $2", [task.id, batch]);
+  if (!b.rows[0]) throw notFound(`审核批次 ${batch}`, "batch 填 review_finding_add 返回的 batch");
+  if (!b.rows[0].reviewer_session_id) throw new GixError("bad_input", "只有模型审核批次可以补原始输出", "使用模型审核首条意见返回的 batch");
+  const r = await w.tx.query(
+    "update review_batch set raw_output = $3, finalized_at = $4, finalized_by = $5 where task_id = $1 and id = $2 and finalized_at is null returning *",
+    [task.id, batch, rawOutput, now.toISOString(), actorText(w.actor)],
+  );
+  if (!r.rows[0]) throw new GixError("conflict", "该审核批次已经收尾，不能覆盖原始输出", "原始输出只允许补一次");
+  w.emit({ action: "review.finalize", projectId, subjectType: "review_batch", subjectId: batch, payload: { task: task.code, by: actorText(w.actor) } });
+  return r.rows[0];
 }
 
 export async function getBatch(ctx: ToolCtx, i: { project: string; task: string; batch: string }) {
   const { task } = await loadTask(ctx.deps.db, i.project, i.task);
-  const r = await ctx.deps.db.query("select id, reviewer_session_id, reviewer_executor, prompt, raw_output, same_as_executor, identity_verified, finalized_at, created_at from review_batch where task_id = $1 and id = $2", [task.id, i.batch]);
+  const r = await ctx.deps.db.query("select id, reviewer_session_id, reviewer_executor, prompt, raw_output, same_as_executor, identity_verified, finalized_at, finalized_by, audit_protocol, protocol_note, created_at from review_batch where task_id = $1 and id = $2", [task.id, i.batch]);
   if (!r.rows[0]) throw notFound(`审核批次 ${i.batch}`, "batch 填 review_finding_add 返回的 batch");
   return r.rows[0];
 }
@@ -180,6 +194,9 @@ export async function recordReportFindings(w: WriteScope, task: { id: string; pr
     let row = ex.rows[0] ? ReviewFinding.parse(ex.rows[0]) : null;
     const existed = !!row;
     if (!row) {
+      // 新的模型审核意见只能由审核者本人 review_finding_add；已有意见（含模型的）照常可在汇报里补结论
+      if (f.by_kind === "model")
+        throw new GixError("bad_input", `round_report 不能代录新的模型审核意见：${f.text.slice(0, 60)}`, "由审核者本人调用 review_finding_add；round_report 只收人工意见，以及已有意见（原文一致）的结论");
       if (!batch) batch = (await w.tx.query(`insert into review_batch(task_id, round_id, created_by, created_at) values ($1,$2,$3,$4) returning id`, [task.id, roundId, actorText(w.actor), now.toISOString()])).rows[0]!.id as string;
       const r = await w.tx.query(`insert into review_finding(task_id, round_id, batch, text, by_kind, by, created_at) values ($1,$2,$3,$4,$5,$6,$7) returning *`, [task.id, roundId, batch, f.text, f.by_kind, f.by, now.toISOString()]);
       row = ReviewFinding.parse(r.rows[0]);

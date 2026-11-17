@@ -330,8 +330,14 @@ export const ReviewBatch = z.object({
   prompt: Nullable(z.string()),
   raw_output: Nullable(z.string()),
   same_as_executor: z.boolean(),
+  /** true = 审核者由 GIX 自己拉起（review_run）；调用方自报的会话号只算已登记，保持 false */
   identity_verified: z.boolean(),
   finalized_at: Nullable(Ts),
+  /** 谁补的原始输出（执行者 / system:review-run） */
+  finalized_by: Nullable(z.string()),
+  audit_protocol: z.boolean(),
+  /** 0904：按旧协议建、退出收尾门的批次写明原因 */
+  protocol_note: Nullable(z.string()),
   created_by: z.string(),
   created_at: Ts,
 });

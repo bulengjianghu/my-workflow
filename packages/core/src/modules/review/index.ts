@@ -6,7 +6,7 @@ import { addFinding, concludeFinding, finalizeBatch, getBatch } from "./service.
 
 export const reviewFindingAdd = defineTool({
   name: "review_finding_add",
-  description: "记一条审核意见（换模型审核或人提的），原文照录；模型审核要由审核者自己调用并带会话、执行端、提示词和原始输出。同一轮的后续意见带第一条返回的 batch。未下结论的意见会挡住合入门；每条都要用 review_finding_conclude 下结论。",
+  description: "记一条审核意见（换模型审核或人提的），原文照录。模型审核由审核者本人调用：带 sessionId（审核者自己的会话号，记为审核者身份）、reviewer_executor、prompt，原始输出可同时给 raw_output。同一轮的后续意见带第一条返回的 batch。未下结论的意见会挡住合入门；每条都要用 review_finding_conclude 下结论。",
   input: z.object({
     project: z.string(),
     task: z.string(),
@@ -14,10 +14,9 @@ export const reviewFindingAdd = defineTool({
     by_kind: z.enum(["model", "human"]).describe("换模型审核 / 人"),
     by: z.string().max(200).optional().describe("审核者（模型名或人名）；不给记调用方"),
     batch: z.uuid().optional().describe("同一轮审核的后续意见带第一条返回的 batch（审核轮次按批次算）；不给 = 新开一轮"),
-    reviewer_session_id: z.string().min(1).max(200).optional().describe("审核者自己的会话 id；与当前执行段相同会在审核轮次中标注"),
-    reviewer_executor: z.string().regex(/^[a-z0-9_-]+$/).max(100).optional().describe("审核者执行端，如 codex / claude_code"),
+    reviewer_executor: z.string().regex(/^[a-z0-9_-]+$/).max(100).optional().describe("审核者执行端（自报），如 codex / claude_code；模型审核新开一轮时必填"),
     prompt: z.string().min(1).max(40000).optional().describe("本轮审核提示词原文；只在新建审核轮次时传"),
-    raw_output: z.string().min(1).max(100000).optional().describe("审核者原始输出；可在首条意见时传，或审核完成后用 review_batch_finalize 补一次完整输出"),
+    raw_output: z.string().min(1).max(100000).optional().describe("审核者原始输出；可在首条意见时传，或审核进程结束后由执行者用 review_batch_finalize 补一次完整输出"),
   }),
   http: { method: "POST", path: "/api/review/findings" },
   async handler(ctx, i) {
@@ -28,7 +27,7 @@ export const reviewFindingAdd = defineTool({
 
 export const reviewBatchFinalize = defineTool({
   name: "review_batch_finalize",
-  description: "审核者完成模型审核后，向自己的审核批次补一次完整原始输出；已经收尾的批次不能覆盖。",
+  description: "模型审核进程结束后，把审核者的完整原始输出（如 codex exec -o 写出的文件）补进这一轮，只补一次、不能覆盖；通常由执行者调用，GIX 记下收尾人。没收尾的模型审核批次挡合入门。",
   input: z.object({ project: z.string(), task: z.string(), batch: z.uuid(), raw_output: z.string().min(1).max(100000) }),
   http: { method: "POST", path: "/api/review/batches/finalize" },
   async handler(ctx, i) {
