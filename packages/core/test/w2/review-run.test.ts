@@ -3,7 +3,7 @@ import { invokeTool } from "../../src/tools/invoke.ts";
 import { createTestEnv, type TestEnv } from "../../src/testing/index.ts";
 import { resetW2Hooks } from "../../src/modules/evidence/hooks.ts";
 import { gateCheckTool } from "../../src/modules/gate/index.ts";
-import { reviewConfig, reviewDone, reviewFindingAdd, reviewFindingConclude, reviewRun, reviewRunStatus } from "../../src/modules/review/index.ts";
+import { reviewAllow, reviewConfig, reviewDone, reviewFindingAdd, reviewFindingConclude, reviewRun, reviewRunStatus } from "../../src/modules/review/index.ts";
 import { familyOf, reviewRunByToken } from "../../src/modules/review/run.ts";
 import type { Actor } from "../../src/domain/actor.ts";
 import type { ToolCtx } from "../../src/context.ts";
@@ -216,6 +216,31 @@ describe("交叉审核拉起（review_run）", () => {
     const r3 = await callRaw(reviewRun, { project: "h5player", task: "B-304", sessionId: "exec-304" }, mcpAgent);
     expect(r3).toMatchObject({ ok: false, code: "review_round_limit" });
     expect((r3 as { hint: string }).hint).toContain(r2.data.card);
+    expect((r3 as { hint: string }).hint).toContain("gix3 review allow h5player");
+  });
+
+  it("人放行再审一轮（gix#10010 / L-35）：只给人、必填原因、留痕；放行后第 3 轮能拉起、提示词写上限 3；再满了又报上限", async () => {
+    await setup("B-319", 319, { session: "exec-319", executor: "claude_code", model: "claude-opus-5-5" });
+    env.deps.ports.reviewer.script(reviewer("B-319", []));
+    await run("B-319", "exec-319");
+    await run("B-319", "exec-319");
+    const r3 = await callRaw(reviewRun, { project: "h5player", task: "B-319", sessionId: "exec-319" }, mcpAgent);
+    expect(r3).toMatchObject({ ok: false, code: "review_round_limit" });
+    // 智能体不能放行；原因必填
+    expect((await callRaw(reviewAllow, { project: "h5player", task: "B-319", reason: "x" }, mcpAgent)).ok).toBe(false);
+    expect((await callRaw(reviewAllow, { project: "h5player", task: "B-319", reason: "" }, human)).ok).toBe(false);
+    const a = await call(reviewAllow, { project: "h5player", task: "B-319", reason: "方向改了，新代码没审过" }, human);
+    expect(a.data).toMatchObject({ limit: 3, rounds_done: 2, allowances: 1 });
+    const ev = await env.db.query("select actor, payload from event where action = 'review.allow' order by id desc limit 1");
+    expect(ev.rows[0]).toMatchObject({ actor: "human:qingkong", payload: { reason: "方向改了，新代码没审过", limit: 3, rounds_done: 2 } });
+    env.deps.ports.reviewer.script(reviewer("B-319", ["[高] 新代码的问题"]));
+    const r = await run("B-319", "exec-319");
+    expect(r.data).toMatchObject({ status: "done", n: 3, limit: 3, open: 1 });
+    expect(r.data.card).toMatch(/^K-\d+$/); // 第 3 轮是新上限的最后一轮，还有没结论的 → 等你卡
+    expect(env.deps.ports.reviewer.calls.at(-1)!.prompt).toContain("第 3 轮，最多 3 轮");
+    expect(r.next.text).toContain("已满 3 轮");
+    const r4 = await callRaw(reviewRun, { project: "h5player", task: "B-319", sessionId: "exec-319" }, mcpAgent);
+    expect(r4).toMatchObject({ ok: false, code: "review_round_limit" });
   });
 
   it("审核者与执行者同一种 → 拒；认不出执行者又没指定 → 拒；项目可改默认审核者（只给人）", async () => {

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { defineModule, defineTool } from "../../tools/define.ts";
 import type { Next } from "../../tools/result.ts";
 import { addFinding, concludeFinding, finalizeBatch, getBatch } from "./service.ts";
-import { awaitReview, listReviews, MAX_REVIEW_ROUNDS, recordReceipt, setReviewDefaults, startReview, type ReviewRunView } from "./run.ts";
+import { allowReview, awaitReview, listReviews, MAX_REVIEW_ROUNDS, recordReceipt, setReviewDefaults, startReview, type ReviewRunView } from "./run.ts";
 
 /** 审核意见：review_finding_add / review_finding_conclude（W2）。 */
 
@@ -77,8 +77,8 @@ const reviewNext = (v: ReviewRunView): Next => {
     case "aborted":
       return { text: `${v.run} 没审成（${v.error ?? v.status}）；不算一轮，修好环境后重调 review_run`, waiting_on: "agent" };
     case "done":
-      if (v.card) return { text: `${v.run} 第 ${v.n} 轮：${v.findings} 条意见，${v.open} 条没结论；已满 ${MAX_REVIEW_ROUNDS} 轮，出了 ${v.card} 等人决定`, waiting_on: "human", command: `gix3 card ${v.card}` };
-      if (v.open) return { text: `${v.run} 第 ${v.n} 轮：${v.findings} 条阻塞意见，逐条修、用 review_finding_conclude 下结论${(v.n ?? 0) < MAX_REVIEW_ROUNDS ? "，修完再调 review_run 审第 2 轮" : ""}`, waiting_on: "agent" };
+      if (v.card) return { text: `${v.run} 第 ${v.n} 轮：${v.findings} 条意见，${v.open} 条没结论；已满 ${v.limit} 轮，出了 ${v.card} 等人决定`, waiting_on: "human", command: `gix3 card ${v.card}` };
+      if (v.open) return { text: `${v.run} 第 ${v.n} 轮：${v.findings} 条阻塞意见，逐条修、用 review_finding_conclude 下结论${(v.n ?? 0) < v.limit ? `，修完再调 review_run 审第 ${(v.n ?? 0) + 1} 轮` : ""}`, waiting_on: "agent" };
       return { text: `${v.run} 第 ${v.n} 轮：${v.findings ? "意见都已下结论" : "没有阻塞问题"}；可以 gate_check`, waiting_on: "agent" };
   }
 };
@@ -88,7 +88,7 @@ export const reviewRun = defineTool({
   description: [
     "门前交叉审核（L-25）：GIX 自己拉起和执行者不同的模型做只读审核，你不用手动拉起、也不转述。",
     "GIX 按调用方会话的执行记录判执行者是哪种模型（Claude 执行→Codex 审，Codex 执行→Opus 审，GLM 执行→Codex 审；项目可改），在合入请求头提交的临时副本里无界面拉起审核者，带好令牌、审核会话号和只抓阻塞问题的提示词；",
-    `审核者经 gix3 自己记意见，结束后 GIX 补原话（身份由 GIX 确认）。只算审完的，最多 ${MAX_REVIEW_ROUNDS} 轮；第 ${MAX_REVIEW_ROUNDS} 轮后还有没结论的意见会出等你卡。`,
+    `审核者经 gix3 自己记意见，结束后 GIX 补原话（身份由 GIX 确认）。只算审完的，默认最多 ${MAX_REVIEW_ROUNDS} 轮（人可 gix3 review allow 放行多审一轮）；到上限后还有没结论的意见会出等你卡。`,
     "默认立即返回审核号（后台在审）；给 wait_seconds 等结果。带 sessionId（执行者自己的会话号）。",
   ].join("\n"),
   input: z
@@ -149,4 +149,17 @@ export const reviewConfig = defineTool({
   },
 });
 
-export const module = defineModule({ name: "review", owner: "W2", tools: [reviewFindingAdd, reviewFindingConclude, reviewBatchFinalize, reviewBatchGet, reviewRun, reviewRunStatus, reviewDone, reviewConfig] });
+export const reviewAllow = defineTool({
+  name: "review_allow",
+  description: `人放行本任务再审一轮交叉审核（默认最多 ${MAX_REVIEW_ROUNDS} 轮，每放行一次多一轮）；必填原因，如「方向改了，新代码没审过」。只给人（gix#10010 / L-35）。`,
+  input: z.object({ project: z.string(), task: z.string(), reason: z.string().min(1).max(500) }).strict(),
+  actors: ["human"],
+  expose: { mcp: false },
+  http: { method: "POST", path: "/api/review/allow" },
+  async handler(ctx, i) {
+    const d = await allowReview(ctx, i);
+    return { data: d, next: { text: `已放行：${d.task} 交叉审核上限 ${d.limit} 轮（已审完 ${d.rounds_done} 轮）；执行者可再调 review_run`, waiting_on: "agent" } };
+  },
+});
+
+export const module = defineModule({ name: "review", owner: "W2", tools: [reviewFindingAdd, reviewFindingConclude, reviewBatchFinalize, reviewBatchGet, reviewRun, reviewRunStatus, reviewDone, reviewConfig, reviewAllow] });

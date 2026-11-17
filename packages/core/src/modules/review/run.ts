@@ -24,6 +24,12 @@ import { finalizeInTx } from "./service.ts";
 
 export const REVIEW_RUN_ACTOR: Actor = { kind: "system", id: "review-run" };
 export const MAX_REVIEW_ROUNDS = 2;
+
+/** 本任务交叉审核轮数上限 = 2 + 人放行次数（gix#10010 / L-35） */
+export async function roundLimit(q: Queryable, taskId: string): Promise<number> {
+  const r = await q.query<{ n: number }>("select count(*)::int as n from review_allowance where task_id = $1", [taskId]);
+  return MAX_REVIEW_ROUNDS + (r.rows[0]?.n ?? 0);
+}
 export const reviewRunCode = (id: string): string => `RV-${id.slice(0, 8)}`;
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 
@@ -97,10 +103,10 @@ async function previousFindings(q: Queryable, taskId: string): Promise<string> {
     .join("\n");
 }
 
-export function buildPrompt(o: { project: Project; task: Task; n: number; sessionId: string; mrIid: number; commit: string; previous: string }): string {
+export function buildPrompt(o: { project: Project; task: Task; n: number; sessionId: string; mrIid: number; commit: string; previous: string; max?: number }): string {
   const ref = `${o.project.key}${o.task.code.startsWith("#") ? o.task.code : `#${o.task.code}`}`;
   return [
-    `你是 GIX 拉起的交叉审核者（第 ${o.n} 轮，最多 ${MAX_REVIEW_ROUNDS} 轮）。只读审核：不改任何文件、不提交、不推送。`,
+    `你是 GIX 拉起的交叉审核者（第 ${o.n} 轮，最多 ${o.max ?? MAX_REVIEW_ROUNDS} 轮）。只读审核：不改任何文件、不提交、不推送。`,
     `任务：${ref}「${o.task.title}」`,
     `审核会话号：${o.sessionId} —— 你每次调用 gix3 工具都必须带 sessionId: "${o.sessionId}"，GIX 据此认出你是这次拉起的审核者。`,
     `当前目录是合入请求 !${o.mrIid} 头提交 ${o.commit} 的临时副本。改动：git diff ${o.project.default_branch}...HEAD（本机没有这个分支时用 origin/${o.project.default_branch}）。`,
@@ -121,6 +127,8 @@ export interface ReviewRunView {
   run: string;
   run_id: string;
   n: number | null;
+  /** 本任务轮数上限（2 + 人放行次数） */
+  limit: number;
   reviewer: ReviewerKind;
   executor_family: ReviewerKind | null;
   session_id: string;
@@ -151,6 +159,7 @@ async function viewOf(q: Queryable, row: ReviewRunRow): Promise<ReviewRunView> {
     run: reviewRunCode(row.id),
     run_id: row.id,
     n: row.n,
+    limit: await roundLimit(q, row.task_id),
     reviewer: row.reviewer,
     executor_family: row.executor_family,
     session_id: row.session_id,
@@ -221,16 +230,18 @@ export async function startReview(ctx: ToolCtx, i: StartReviewInput): Promise<Re
       [task.id],
     );
     const rounds = done.rows[0]!.n;
-    if (rounds >= MAX_REVIEW_ROUNDS)
+    const limit = await roundLimit(w.tx, task.id);
+    const allowCmd = `gix3 review allow ${project.key} ${task.code.startsWith("#") ? task.code : `#${task.code}`} --reason "…"`;
+    if (rounds >= limit)
       throw new GixError(
         "review_round_limit",
-        `${task.code} 已经自动交叉审核了 ${rounds} 轮，不再自动拉起`,
-        done.rows[0]!.card ? `等人回答 ${done.rows[0]!.card}（还有没解决的阻塞意见怎么办）` : "剩下的意见逐条下结论；还要再审请人决定",
+        `${task.code} 已经自动交叉审核了 ${rounds} 轮（上限 ${limit}），不再自动拉起`,
+        (done.rows[0]!.card ? `等人回答 ${done.rows[0]!.card}（还有没解决的阻塞意见怎么办）；` : "剩下的意见逐条下结论；") + `还要再审一轮请人放行：${allowCmd}`,
       );
     const n = rounds + 1;
     const id = (await w.tx.query<{ id: string }>("select gen_random_uuid() as id")).rows[0]!.id;
     const sessionId = `review-${id.slice(0, 8)}`;
-    const prompt = buildPrompt({ project, task, n, sessionId, mrIid, commit: head, previous: n > 1 ? await previousFindings(w.tx, task.id) : "" });
+    const prompt = buildPrompt({ project, task, n, sessionId, mrIid, commit: head, previous: n > 1 ? await previousFindings(w.tx, task.id) : "", max: limit });
     const r = await w.tx.query<ReviewRunRow>(
       `insert into review_run(id, project_id, task_id, n, reviewer, executor_family, session_id, mr_iid, commit_sha, prompt, token_sha256, status, requested_by, created_at)
        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'running',$12,$13) returning *`,
@@ -291,20 +302,21 @@ async function execute(ctx0: ToolCtx, project: Project, task: Task, row: ReviewR
             : null;
       const status: ReviewRunStatus = error ? "failed" : "done";
       let cardId: string | null = null;
-      if (status === "done" && (row.n ?? 0) >= MAX_REVIEW_ROUNDS && open > 0) {
+      const limit = await roundLimit(w.tx, task.id);
+      if (status === "done" && (row.n ?? 0) >= limit && open > 0) {
         const card = await createAsk(
           w,
           ctx.deps,
           task.id,
           {
-            question: `${task.code} 自动交叉审核已满 ${MAX_REVIEW_ROUNDS} 轮，还有 ${open} 条阻塞意见没下结论，怎么办？`,
-            context: `第 ${row.n} 轮审核者：${row.reviewer}（会话 ${row.session_id}，提交 ${row.commit_sha.slice(0, 8)}）。GIX 不再自动拉起第 ${MAX_REVIEW_ROUNDS + 1} 轮。`,
+            question: `${task.code} 自动交叉审核已满 ${limit} 轮，还有 ${open} 条阻塞意见没下结论，怎么办？`,
+            context: `第 ${row.n} 轮审核者：${row.reviewer}（会话 ${row.session_id}，提交 ${row.commit_sha.slice(0, 8)}）。GIX 不再自动拉起第 ${limit + 1} 轮（人可 gix3 review allow 放行）。`,
             options: [
               { id: "fix", label: "执行者接着修，逐条下结论（残余记遗留）" },
               { id: "human", label: "我来看这些意见" },
               { id: "hold", label: "先放着" },
             ],
-            why_human: `自动交叉审核已到 ${MAX_REVIEW_ROUNDS} 轮上限，阻塞意见仍未解决`,
+            why_human: `自动交叉审核已到 ${limit} 轮上限，阻塞意见仍未解决`,
             mode: "blocking",
           },
           actorText(REVIEW_RUN_ACTOR),
@@ -373,4 +385,21 @@ export async function setReviewDefaults(ctx: ToolCtx, i: { project: string; defa
     w.emit({ action: "review.defaults", projectId: p.rows[0]!.id, subjectType: "project", subjectId: p.rows[0]!.id, payload: { defaults: merged } });
   });
   return merged;
+}
+
+/**
+ * gix#10010 / L-35：人放行本任务再审一轮（轮数上限 +1）。只给人；必填原因；记事件 review.allow。
+ * 典型场景：两轮用完后方向改了、代码大改，需要对新代码再做交叉审核。
+ */
+export async function allowReview(ctx: ToolCtx, i: { project: string; task: string; reason: string }): Promise<{ task: string; limit: number; rounds_done: number; allowances: number }> {
+  const { project, task } = await loadTask(ctx.deps.db, i.project, i.task);
+  if (["done", "dropped", "shelved"].includes(task.status)) throw new GixError("task_closed", `${task.code} 已是「${task.status}」`, "关了的任务不再审核");
+  return runWrite(ctx.deps.db, ctx.actor, { action: "review.allow", projectId: project.id, requestId: ctx.requestId }, async (w) => {
+    await lockTask(w.tx, task.id);
+    await w.tx.query("insert into review_allowance(project_id, task_id, reason, granted_by, created_at) values ($1,$2,$3,$4,$5)", [project.id, task.id, i.reason, actorText(ctx.actor), ctx.deps.now().toISOString()]);
+    const limit = await roundLimit(w.tx, task.id);
+    const done = (await w.tx.query<{ n: number }>("select count(*)::int as n from review_run where task_id = $1 and status = 'done'", [task.id])).rows[0]!.n;
+    w.emit({ action: "review.allow", projectId: project.id, subjectType: "task", subjectId: task.id, payload: { task_id: task.id, reason: i.reason, limit, rounds_done: done } });
+    return { task: task.code, limit, rounds_done: done, allowances: limit - MAX_REVIEW_ROUNDS };
+  });
 }

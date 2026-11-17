@@ -151,7 +151,7 @@ token / 耗时由 Claude Code 的 GIX hook 自动报（按 `session_id` 记到�
 - **门前自动交叉审核（默认做法）**：合入请求建好、自己的检查过了之后、`gate_check` 之前，调 `review_run { project, task, sessionId, wait_seconds: 600 }`（或让人跑 `gix3 review run <项目> <任务>`）。GIX 按你会话的执行记录判你是哪种模型，拉起不同的审核者（Claude 执行→Codex 审，Codex 执行→Opus 审，GLM 执行→Codex 审；项目可用 `review_config` 改，只给人），在合入请求头提交的临时副本里只读审核、只抓阻塞问题；审核者拿 GIX 给这一次专发的令牌连 gix3（身份由令牌证明，只能看任务、记意见、交完成回执），自己记意见、最后交完成回执 `review_done`；结束后 GIX 补原话（任务页显示「GIX 拉起的审核者」）。你不拉起、不转述。
   - 返回 `running` 就用 `review_run_status { project, task, run: "RV-…", wait_seconds }` 等；`failed` / `aborted`（审核者账户不可用、没交完成回执、回执条数和实际记下的对不上等）不算一轮，把 `error` 告诉人，修好再调。
   - 合入门会看交叉审核：还在审、最近一次没审成、上一轮提了意见而你推了修复还没审下一轮，都会报 `review_run` 缺项。
-  - 有意见：逐条修、提交、下结论（见下），再调一次 `review_run` 审第 2 轮（GIX 会把上一轮意见和你的结论带给审核者）。**最多 2 轮**：第 2 轮后还有没结论的意见，GIX 出等你卡，按 `gix-decide` 摆给人；第 3 次调会报 `review_round_limit`。
+  - 有意见：逐条修、提交、下结论（见下），再调一次 `review_run` 审第 2 轮（GIX 会把上一轮意见和你的结论带给审核者）。**最多 2 轮**：第 2 轮后还有没结论的意见，GIX 出等你卡，按 `gix-decide` 摆给人；第 3 次调会报 `review_round_limit`。两轮用完后方向又改了、代码大改，新代码需要再审时，告诉人：只有人能放行再审一轮（`gix3 review allow <项目> <任务> --reason "…"`），放行后再调 `review_run`；不要自己想办法绕过。
   - 指定审核者用 `reviewer: "codex" | "claude" | "glm"`；不能和你同一种（报 `bad_input`）。
 - **手动拉起（兜底：服务拉不起审核者，或人要指定别的审核方式）**：
   - **执行者**先起一个审核会话号 `review-<任务号>-<年月日时分>`（如 `review-10006-202611171530`），写进审核提示词，再拉起审核者。Codex：`"${GIX3_HOME:-$HOME/.gix3}/bin/gix3-codex" exec -s read-only --json -o "<临时目录>/gix-review-<任务号>-<时间>.md" "<提示词>"`（包装命令每次启动从令牌文件读 `GIX3_TOKEN`；输出文件按任务号和时间命名，几轮不会互相覆盖）。
