@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { entities } from "@gix3/core";
 type RunSpec = entities.RunSpec;
-import { LocalRunner } from "../src/adapters/local-runner.ts";
+import { LocalRunner, schedClass } from "../src/adapters/local-runner.ts";
 import { HUMAN, startW3, type W3App } from "./w3-helpers.ts";
 
 /**
@@ -63,6 +63,17 @@ const req = (spec: RunSpec, o: { commit?: string; testFiles?: string[] } = {}) =
   workRoot: path.join(root, "work"),
 });
 
+describe("调度等级（R-D10）", () => {
+  it("PRI 归类：≤4 后台、<31 受限、≥31 正常", () => {
+    expect([schedClass("4"), schedClass("20"), schedClass("31"), schedClass("46"), schedClass(null)]).toEqual(["background", "throttled", "normal", "normal", null]);
+  });
+  it("launchd 模板用 Interactive，不再是 Background", () => {
+    const t = readFileSync(new URL("../../../deploy/launchd/com.iptco.gix3.server.plist.tmpl", import.meta.url), "utf8");
+    expect(t).toMatch(/<key>ProcessType<\/key><string>Interactive<\/string>/);
+    expect(t).not.toMatch(/<string>Background<\/string>/);
+  });
+});
+
 describe("LocalRunner", () => {
   it("通过：在被验提交的干净 worktree 里跑（不受开发者未提交改动影响），软链被忽略的缓存，记版本 / 哈希 / junit，跑完删 worktree", async () => {
     const before = g(dev, "status", "--porcelain");
@@ -73,6 +84,9 @@ describe("LocalRunner", () => {
     expect(r.steps.find((s) => s.phase === "run")!.stdout).toBe("ok\n");
     expect(r.env.node).toMatch(/^v\d+/);
     expect(r.env.git).toMatch(/git version/);
+    // R-D10：记下命令实际拿到的调度等级（测试进程本身是终端等级）
+    expect(r.env.sched_pri).toMatch(/^\d+$/);
+    expect(r.env.sched_class).toBe(schedClass(r.env.sched_pri));
     expect(r.test_files[0]).toMatchObject({ path: "test/a.test.mjs", sha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
     expect(r.linked).toEqual([{ path: "node_modules", target: expect.stringContaining("node_modules"), mtime: expect.any(String) }]);
     expect(r.junit?.xml).toContain("testcase");

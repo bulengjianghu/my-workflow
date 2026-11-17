@@ -22,7 +22,20 @@ const tail = (s: string, n = 300) => {
   return t.length > n ? `…${t.slice(-n)}` : t;
 };
 
+/** R-D10：调度等级不是正常（同终端）时在原因后面注明，时间敏感的结果要打折看；不改结果 */
+export function schedNote(rec: Pick<RunnerRecord, "env">): string {
+  const c = rec.env.sched_class;
+  if (!c || c === "normal") return "";
+  return `（runner 调度等级 ${c}，PRI ${rec.env.sched_pri ?? "?"}：时间敏感的用例可能因此变慢 / 抖动）`;
+}
+
 export function judgeRunner(rec: RunnerRecord): RunnerJudge {
+  const j = judgeRunner0(rec);
+  const note = schedNote(rec);
+  return note ? { ...j, reason: `${j.reason}${note}` } : j;
+}
+
+function judgeRunner0(rec: RunnerRecord): RunnerJudge {
   if (rec.env_error) return { outcome: "env_error", reason: `前提不满足：${rec.env_error}`, step: null };
   const setupBad = rec.steps.find((s) => s.phase === "setup" && (s.spawn_error || s.timed_out || s.exit_code !== 0));
   if (setupBad)

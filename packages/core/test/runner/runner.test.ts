@@ -65,6 +65,13 @@ describe("判定（只看退出码与前提）", () => {
     expect(judgeRunner(base([st("run", { exit_code: 1 })])).outcome).toBe("fail");
     expect(judgeRunner(base([st("run", { exit_code: null, timed_out: true })])).outcome).toBe("fail");
   });
+  it("调度等级不是正常时在原因里注明，不改结果（R-D10）", () => {
+    const bg = { ...base([st("run", { exit_code: 1 })]), env: { sched_pri: "4", sched_class: "background" } };
+    expect(judgeRunner(bg)).toMatchObject({ outcome: "fail", reason: expect.stringContaining("调度等级 background，PRI 4") });
+    const ok = { ...base([st("run", {})]), env: { sched_pri: "31", sched_class: "normal" } };
+    expect(judgeRunner(ok).reason).not.toMatch(/调度等级/);
+  });
+
   it("前提不满足、准备步骤失败 / 超时、命令不存在（127）、进程没起来 → 环境异常", () => {
     expect(judgeRunner(base([], "缺命令：pnpm")).outcome).toBe("env_error");
     expect(judgeRunner(base([st("setup", { exit_code: 1 })])).outcome).toBe("env_error");

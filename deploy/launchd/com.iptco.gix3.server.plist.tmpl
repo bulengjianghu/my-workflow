@@ -15,7 +15,8 @@
   <!-- 不管怎么退出都拉起；最快 5 秒拉一次，避免启动即崩时狂拉 -->
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>5</integer>
-  <key>ProcessType</key><string>Background</string>
+  <!-- Interactive：调度等级同终端（PRI 31）。Background 会被限 CPU、合并定时器（PRI 4），本机 runner 起的测试子进程继承后时序用例误判失败（决策 R-D10） -->
+  <key>ProcessType</key><string>Interactive</string>
   <key>ExitTimeOut</key><integer>20</integer>
   <!-- pino 日志写 stdout -->
   <key>StandardOutPath</key><string>@@HOME_DIR@@/logs/server.log</string>

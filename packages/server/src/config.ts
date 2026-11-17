@@ -25,6 +25,8 @@ export const ConfigFile = z.object({
   gitlab: z
     .object({
       host: z.string().default("gitlab.iptco.me"),
+      /** API 根地址，默认 https://<host>/api/v4；只给本机验证 / 演示指向假 GitLab 用 */
+      baseUrl: z.string().url().optional(),
       /** 不写则由 W2 适配器按 `glab config get token --host <host>` 取 */
       token: z.string().optional(),
     })

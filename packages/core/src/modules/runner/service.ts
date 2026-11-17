@@ -343,6 +343,7 @@ async function execute(ctx0: ToolCtx, project: Project, task: Task, check0: Chec
           setup: spec.setup ?? [],
           steps: steps.map((s) => ({ phase: s.phase, command: s.command, exit_code: s.exit_code, timed_out: s.timed_out, duration_ms: s.duration_ms, stdout_ref: s.stdout_ref, stderr_ref: s.stderr_ref })),
           worktree_clean: rec.worktree.clean_before,
+          sched: { pri: rec.env.sched_pri ?? null, nice: rec.env.sched_nice ?? null, class: rec.env.sched_class ?? null },
           worktree_head: rec.worktree.head,
           dirty_after: rec.worktree.dirty_after,
           linked: rec.linked,

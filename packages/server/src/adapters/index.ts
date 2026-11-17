@@ -16,7 +16,7 @@ import { unimplementedPorts } from "./unimplemented.ts";
 export function createPorts(config: ResolvedConfig): Ports {
   return {
     ...unimplementedPorts(),
-    gitlab: new GitLabHttp({ host: config.gitlab.host, token: config.gitlab.token }),
+    gitlab: new GitLabHttp({ host: config.gitlab.host, token: config.gitlab.token, baseUrl: config.gitlab.baseUrl }),
     remote: new RemoteMediactl({ exportRoot: path.join(config.home, "remote-export") }),
     localSmoke: new LocalSmokeFile(),
     gitLocal: new GitLocalCli(),

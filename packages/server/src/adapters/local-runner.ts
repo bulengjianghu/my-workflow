@@ -60,6 +60,13 @@ function withRepoLock<T>(repo: string, fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
+/** 按 macOS 调度优先级归类（R-D10）：≤4 后台（darwin_bg，限 CPU、合并定时器）；<31 受限（launchd Standard 等）；≥31 正常（同终端） */
+export function schedClass(pri: string | null | undefined): string | null {
+  const n = Number(pri);
+  if (!pri || !Number.isFinite(n)) return null;
+  return n <= 4 ? "background" : n < 31 ? "throttled" : "normal";
+}
+
 export interface LocalRunnerOptions {
   /** 每条命令默认超时（秒） */
   defaultTimeoutSec?: number;
@@ -234,14 +241,17 @@ export class LocalRunner implements RunnerPort {
       const bins = (spec.requires?.bins ?? []).map((b) => `command -v ${b} >/dev/null 2>&1 || { echo "缺命令：${b}" >&2; exit 127; }`).join("\n");
       const probeScript =
         `${init ? `{\n${init}} || { echo "shell_init 失败" >&2; exit 125; }\n` : ""}${bins}\n` +
-        ["node --version", "npm --version", "pnpm --version", "git --version", "uname -sr"].map((c) => `printf '%s=%s\\n' '${c.split(" ")[0]}' "$(${c} 2>/dev/null | head -1)"`).join("\n");
+        ["node --version", "npm --version", "pnpm --version", "git --version", "uname -sr"].map((c) => `printf '%s=%s\\n' '${c.split(" ")[0]}' "$(${c} 2>/dev/null | head -1)"`).join("\n") +
+        // R-D10：命令实际拿到的调度等级（macOS PRI：4 = 后台 darwin_bg，31 = 终端 / 前台）
+        `\nprintf 'sched_pri=%s\\n' "$(ps -o pri= -p $$ 2>/dev/null | tr -d ' ')"\nprintf 'sched_nice=%s\\n' "$(ps -o nice= -p $$ 2>/dev/null | tr -d ' ')"`;
       const probe = await this.step("probe", "（环境探测）", probeScript, wt, env, PROBE_TIMEOUT);
       rec.steps.push(probe);
       for (const line of probe.stdout.split("\n")) {
-        const m = /^(node|npm|pnpm|git|uname)=(.*)$/.exec(line.trim());
+        const m = /^(node|npm|pnpm|git|uname|sched_pri|sched_nice)=(.*)$/.exec(line.trim());
         if (m) rec.env[m[1] === "uname" ? "os" : m[1]!] = m[2]!.trim() || null;
       }
       rec.env.platform = `${process.platform}-${process.arch}`;
+      rec.env.sched_class = schedClass(rec.env.sched_pri);
       if (probe.spawn_error) return done(`bash 起不来：${probe.spawn_error}`);
       if (probe.timed_out) return done("环境探测超时（shell_init 卡住？）");
       if (probe.exit_code !== 0) return done(`环境不满足：${probe.stderr.trim().split("\n").slice(-3).join("；") || `探测退出码 ${probe.exit_code}`}`);

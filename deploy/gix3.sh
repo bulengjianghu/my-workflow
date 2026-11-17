@@ -232,6 +232,7 @@ cmd_install() {
   launchctl bootstrap "$DOMAIN" "$PLIST"
   wait_health || die "服务 30 秒内没有健康，看 $0 logs"
   say "服务 $LABEL 已启动：$(health_url)"
+  sched_check
   mcp_add
   say "同步技能 …"; install_skills
   say "执行记录钩子 …"; hooks_install
@@ -249,6 +250,17 @@ cmd_restart() {
   launchctl kickstart -k "$DOMAIN/$LABEL" || die "服务没装：先 install"
   wait_health && say "已重启：$(health_url)" || die "重启后 30 秒内没有健康，看 $0 logs"
 }
+# R-D10：服务（及本机 runner 子进程）的调度等级；PRI 4 = 后台，会让时序测试误判
+sched_check() {
+  local pid pri pt
+  pid="$(launchctl print "$DOMAIN/$LABEL" 2>/dev/null | awk '/^\tpid = /{print $3; exit}')"
+  pt="$(plutil -extract ProcessType raw "$PLIST" 2>/dev/null || echo '?')"
+  [[ -n "$pid" ]] || { say "调度等级：服务没在跑"; return 0; }
+  pri="$(ps -o pri= -p "$pid" 2>/dev/null | tr -d ' ')"
+  if [[ "${pri:-0}" -le 4 ]]; then say "! 调度等级：ProcessType=$pt，PRI ${pri:-?}（后台）——本机 runner 的时序测试会被拖慢；重跑 install 换成 Interactive"
+  else say "调度等级：ProcessType=$pt，PRI $pri"; fi
+}
+
 cmd_status() {
   local ok=0 st pid h name
   if launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
@@ -260,6 +272,7 @@ cmd_status() {
     say "服务 $LABEL：未安装"; ok=1
   fi
   if h="$(curl -sf --noproxy '*' --max-time 2 "$(health_url)")"; then say "health：$h"; else say "health：不通（$(health_url)）"; ok=1; fi
+  sched_check
   if [[ -x "$HOME_DIR/bin/gix3" ]]; then
     NODE="$(resolve_node)"
     say "已登记项目（key / GitLab 路径 / 默认分支 / 本机仓库）："
