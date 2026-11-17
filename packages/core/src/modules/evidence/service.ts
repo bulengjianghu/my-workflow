@@ -15,6 +15,7 @@ import { judgeL3, L3_SCHEMA } from "./judge-l3.ts";
 import { judgeRemote } from "./judge-remote.ts";
 import { evidenceExists, getCheck, getCheckById, getRegistration, insertEvidence, latestRegistration, listChecks, loadTask, regCode, toCheck, type CheckRow, type EvidenceInsert } from "./repo.ts";
 import { getProject } from "../../repo/project.ts";
+import { forgeOf } from "../../forge/index.ts";
 
 /** 一条取到的证据（工具返回给智能体的摘要） */
 export interface FetchedItem {
@@ -76,7 +77,7 @@ export interface CiInput {
 const JUNIT_PATH = "reports/junit.xml";
 
 async function resolvePipeline(ctx: ToolCtx, project: Project, task: Task, i: CiInput): Promise<GlPipeline> {
-  const gl = ctx.deps.ports.gitlab;
+  const gl = forgeOf(ctx.deps, project);
   const path = project.gitlab_path;
   if (i.job_id) {
     const job = await gl.getJob(path, i.job_id);
@@ -102,7 +103,7 @@ async function resolvePipeline(ctx: ToolCtx, project: Project, task: Task, i: Ci
 /** 测试指纹：判据涉及的测试文件在某提交上的 content_sha256 列表的哈希；一个都取不到返回 null */
 export async function testFingerprintAt(ctx: ToolCtx, project: Project, files: string[], sha: string) {
   const metas = await Promise.all(
-    [...files].sort().map(async (f) => ({ path: f, content_sha256: (await ctx.deps.ports.gitlab.getFileMeta(project.gitlab_path, f, sha))?.content_sha256 ?? null })),
+    [...files].sort().map(async (f) => ({ path: f, content_sha256: (await forgeOf(ctx.deps, project).getFileMeta(project.gitlab_path, f, sha))?.content_sha256 ?? null })),
   );
   if (metas.every((m) => m.content_sha256 === null)) return null;
   return { fingerprint: stableHash(metas.map((m) => `${m.path}:${m.content_sha256 ?? "-"}`)), files: metas };
@@ -132,7 +133,7 @@ export async function noteTestChanged(w: WriteScope, project: Project, task: Tas
 }
 
 export async function fetchCi(ctx: ToolCtx, project: Project, task: Task, i: CiInput, opts: { skipIfExists?: boolean } = {}): Promise<FetchResult> {
-  const gl = ctx.deps.ports.gitlab;
+  const gl = forgeOf(ctx.deps, project);
   const path = project.gitlab_path;
   const checks = i.check ? [await getCheck(ctx.deps.db, task.id, i.check)] : (await listChecks(ctx.deps.db, task.id)).filter((c) => c.category === "unit");
   if (checks.length === 0) throw new GixError("bad_input", "本任务没有单测类检查项", "CI 证据只用于单测类检查项；先用 checks_upsert 加单测检查项（判据写测试名），或指定 check");
@@ -421,10 +422,10 @@ export async function recordManual(ctx: ToolCtx, project: Project, task: Task, i
   if (ctx.actor.kind === "agent" && !i.quote)
     throw new GixError("forbidden", "人工勾选只能由人做", "人用 CLI / 客户端勾选；或人在对话里明确回答后，智能体带上人的原话（quote）代为登记（G7）");
   let commit = i.commit ?? null;
-  if (!commit && i.mr_iid) commit = (await ctx.deps.ports.gitlab.getMr(project.gitlab_path, i.mr_iid))?.sha ?? null;
+  if (!commit && i.mr_iid) commit = (await forgeOf(ctx.deps, project).getMr(project.gitlab_path, i.mr_iid))?.sha ?? null;
   if (!commit) {
     const m = await latestTaskMr(ctx.deps.db, task.id);
-    if (m?.mr_iid) commit = (await ctx.deps.ports.gitlab.getMr(project.gitlab_path, m.mr_iid))?.sha ?? m.head_sha;
+    if (m?.mr_iid) commit = (await forgeOf(ctx.deps, project).getMr(project.gitlab_path, m.mr_iid))?.sha ?? m.head_sha;
   }
   if (!commit) throw new GixError("bad_input", "不知道勾选的是哪个版本", "给 commit 或 mr_iid");
   const res = emptyResult();

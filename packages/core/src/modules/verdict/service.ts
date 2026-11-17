@@ -6,6 +6,7 @@ import { PortError } from "../../ports/index.ts";
 import type { WriteScope } from "../../write/run-write.ts";
 import { stableHash } from "../evidence/hash.ts";
 import type { CheckRow } from "../evidence/repo.ts";
+import { forgeOf } from "../../forge/index.ts";
 
 /**
  * 六状态判定：检查项 × 对象版本（MR 头提交 / 包指纹）→ 通过 / 未通过 / 缺证据 / 证据不完整 / 环境异常 / 冲突，带依据的 evidence id。
@@ -241,7 +242,7 @@ export async function resolveSubject(
   if (!o.head_sha && mrIid) {
     // R-D12：GitLab 不通时不卡死，用 task_mr 记下的头提交（check_status 只读，不做本机存在核对）
     try {
-      const mr = await deps.ports.gitlab.getMr(project.gitlab_path, mrIid);
+      const mr = await forgeOf(deps, project).getMr(project.gitlab_path, mrIid);
       if (mr) head = mr.sha;
     } catch (e) {
       if (!(e instanceof PortError)) throw e;

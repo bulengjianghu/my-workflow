@@ -9,6 +9,7 @@ import { createCard } from "../card/create.ts";
 import { insertLead } from "../lead/index.ts";
 import { createTaskFromIssue } from "../task/create.ts";
 import { resolveCard, resolveLead, resolveProject, resolveTask, taskRef, type CardRow, type TaskRow } from "../task/repo.ts";
+import { forgeOf } from "../../forge/index.ts";
 
 /**
  * 立项（K1，X2 / X9）：只给还没有 issue 的线索用。
@@ -96,7 +97,7 @@ async function leadsOf(w: WriteScope, project: Project, codes: string[], ownCard
 
 async function createIssueNow(deps: ServiceDeps, project: Project, d: Draft, leads: Lead[]) {
   try {
-    return await deps.ports.gitlab.createIssue(project.gitlab_path, { title: d.title, description: issueBody(d, leads), labels: ["gix", d.kind === "defect" ? "bug" : "feature"] });
+    return await forgeOf(deps, project).createIssue(project.gitlab_path, { title: d.title, description: issueBody(d, leads), labels: ["gix", d.kind === "defect" ? "bug" : "feature"] });
   } catch (e) {
     if (e instanceof PortError) throw new GixError("port_error", `GitLab 建 issue 失败：${e.message}`, "任务要按 issue 建：GitLab 恢复可达（内网 / NO_PROXY）后再确认 / 重试");
     throw e;
@@ -146,7 +147,7 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i: IntakeInp
 
   // 线索其实有 issue：直接成任务（立项卡只用于没 issue 的线索）
   if (i.issue.mode === "link") {
-    const iss = await deps.ports.gitlab.getIssue(project.gitlab_path, i.issue.main).catch((e) => {
+    const iss = await forgeOf(deps, project).getIssue(project.gitlab_path, i.issue.main).catch((e) => {
       if (e instanceof PortError) throw new GixError("port_error", `读不到 GitLab issue #${i.issue.mode === "link" ? i.issue.main : ""}：${e.message}`, "GitLab 恢复可达后重试");
       throw e;
     });

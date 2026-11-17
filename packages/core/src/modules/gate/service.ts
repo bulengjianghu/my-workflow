@@ -21,6 +21,7 @@ import { lintForTask, readExplainFile } from "../explain/service.ts";
 import { lintSummary, type LintResult } from "../explain/lint.ts";
 import { publishGate, reviewPageUrl, writePending, type GitlabSync } from "./gitlab.ts";
 import { headNote, resolveMrHead } from "./head.ts";
+import { forgeOf } from "../../forge/index.ts";
 
 /** 合入门（G8）与绕过核对。 */
 
@@ -127,7 +128,7 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
   let changedPaths: string[] = [];
   let changesFrom: "gitlab" | "local" = "gitlab";
   try {
-    const ch = await deps.ports.gitlab.getMrChanges(project.gitlab_path, i.mr_iid).catch(async (e) => {
+    const ch = await forgeOf(deps, project).getMrChanges(project.gitlab_path, i.mr_iid).catch(async (e) => {
       // R-D12：GitLab 不通且头提交已回退到本机存在的提交 → 改动文件按本机 git diff <目标分支>...<头提交> 算
       if (!headSource || !project.local_repo_path) throw e;
       changesFrom = "local";
@@ -143,7 +144,7 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
   let diffStat: { files: number; lines: number | null } | null = null;
   if (!structural.length && changesFrom === "gitlab")
     try {
-      diffStat = await deps.ports.gitlab.getMrDiffStat(project.gitlab_path, i.mr_iid);
+      diffStat = await forgeOf(deps, project).getMrDiffStat(project.gitlab_path, i.mr_iid);
     } catch {
       diffStat = null;
     }
@@ -308,7 +309,7 @@ export interface BypassScanInput {
 export async function scanBypass(deps: ServiceDeps, actor: Actor, i: BypassScanInput) {
   const project = await getProject(deps.db, i.project);
   const since = i.since ?? new Date(deps.now().getTime() - 7 * 24 * 3600 * 1000).toISOString();
-  const mrs = await deps.ports.gitlab.listMergedMrs(project.gitlab_path, { since, targetBranch: i.target_branch });
+  const mrs = await forgeOf(deps, project).listMergedMrs(project.gitlab_path, { since, targetBranch: i.target_branch });
   const bypassed: Array<{ mr_iid: number; sha: string; card: string; task: string | null }> = [];
   let ok = 0;
   let known = 0;

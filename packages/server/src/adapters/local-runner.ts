@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import type { RunnerPort, RunnerRecord, RunnerRequest, RunnerStep } from "@gix3/core";
+import { withRepoLock } from "./repo-lock.ts";
 
 /**
  * 本机 runner 真实现（决策 R-D2 / R-D5 / R-D8）：
@@ -48,17 +49,6 @@ function git(args: string[], timeout = GIT_TIMEOUT): Promise<GitOut> {
   });
 }
 
-/** 同一仓库的 worktree 增删串行（git 的 worktree 元数据有锁） */
-const repoLocks = new Map<string, Promise<unknown>>();
-function withRepoLock<T>(repo: string, fn: () => Promise<T>): Promise<T> {
-  const prev = repoLocks.get(repo) ?? Promise.resolve();
-  const next = prev.then(fn, fn);
-  repoLocks.set(
-    repo,
-    next.catch(() => undefined),
-  );
-  return next;
-}
 
 /** 按 macOS 调度优先级归类（R-D10）：≤4 后台（darwin_bg，限 CPU、合并定时器）；<31 受限（launchd Standard 等）；≥31 正常（同终端） */
 export function schedClass(pri: string | null | undefined): string | null {

@@ -3,6 +3,7 @@ import type { ServiceDeps } from "../../context.ts";
 import type { Queryable } from "../../db/pool.ts";
 import { glossaryOf } from "./glossary.ts";
 import { lintExplain, type LintResult } from "./lint.ts";
+import { forgeById } from "../../forge/index.ts";
 
 /** 图解核对的任务上下文（K3）：检查项编号、名词表、改动规模。 */
 
@@ -11,14 +12,14 @@ export const activeCheckCodes = async (q: Queryable, taskId: string): Promise<st
 
 /** 任务当前开着的 MR 的改动规模；没有 MR 或取不到返回 null（不核篇幅下限，门判时再按实际改动核） */
 export async function openMrChanges(deps: ServiceDeps, taskId: string): Promise<{ files: number; lines: number | null } | null> {
-  const r = await deps.db.query<{ mr_iid: number; gitlab_path: string }>(
-    `select m.mr_iid, p.gitlab_path from task_mr m join project p on p.id = m.project_id where m.task_id = $1 and m.state = 'opened' order by m.mr_iid desc limit 1`,
+  const r = await deps.db.query<{ mr_iid: number; gitlab_path: string; project_id: string }>(
+    `select m.mr_iid, p.gitlab_path, m.project_id from task_mr m join project p on p.id = m.project_id where m.task_id = $1 and m.state = 'opened' order by m.mr_iid desc limit 1`,
     [taskId],
   );
   const m = r.rows[0];
   if (!m) return null;
   try {
-    return await deps.ports.gitlab.getMrDiffStat(m.gitlab_path, m.mr_iid);
+    return await (await forgeById(deps, m.project_id)).getMrDiffStat(m.gitlab_path, m.mr_iid);
   } catch {
     return null;
   }

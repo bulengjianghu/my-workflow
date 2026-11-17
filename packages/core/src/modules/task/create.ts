@@ -7,6 +7,7 @@ import { PortError } from "../../ports/index.ts";
 import { GixError, notFound } from "../../tools/result.ts";
 import type { WriteScope } from "../../write/run-write.ts";
 import { lockTask, resolveIssueRef, taskRef, TaskRow } from "./repo.ts";
+import { forgeOf } from "../../forge/index.ts";
 
 /**
  * 任务 = GitLab issue（K1，X9）。已有 issue 直接建任务（不出立项卡）；线索没 issue 时立项卡确认后先建 issue 再走这里。
@@ -33,11 +34,11 @@ export async function syncIssueNote(w: WriteScope, deps: ServiceDeps, project: P
   try {
     let id = task.issue_note_id;
     if (id) {
-      const n = await deps.ports.gitlab.updateIssueNote(project.gitlab_path, task.issue_iid, Number(id), body);
+      const n = await forgeOf(deps, project).updateIssueNote(project.gitlab_path, task.issue_iid, Number(id), body);
       if (!n) id = null;
     }
     if (!id) {
-      const n = await deps.ports.gitlab.addIssueNote(project.gitlab_path, task.issue_iid, body);
+      const n = await forgeOf(deps, project).addIssueNote(project.gitlab_path, task.issue_iid, body);
       id = String(n.id);
       await w.tx.query("update task set issue_note_id = $2 where id = $1", [task.id, id]);
     }
@@ -107,7 +108,7 @@ export async function ensureTaskForIssue(w: WriteScope, deps: ServiceDeps, ref: 
   if (ex.rows[0]) return { task: TaskRow.parse(ex.rows[0]), project: ir.project, created: false };
   let issue: GlIssue | null;
   try {
-    issue = await deps.ports.gitlab.getIssue(ir.project.gitlab_path, ir.iid);
+    issue = await forgeOf(deps, ir.project).getIssue(ir.project.gitlab_path, ir.iid);
   } catch (e) {
     if (e instanceof PortError) throw new GixError("port_error", `读不到 GitLab issue ${ir.project.key}#${ir.iid}：${e.message}`, "GitLab 恢复可达（内网 / NO_PROXY）后重试；任务要按 issue 建，读不到 issue 就建不了");
     throw e;

@@ -5,6 +5,7 @@ import { setTaskStatus } from "../../repo/task.ts";
 import { runWrite } from "../../write/run-write.ts";
 import { listChecks } from "../evidence/repo.ts";
 import { judgeCheck, latestPackageFp, type CheckVerdict } from "../verdict/service.ts";
+import { forgeById } from "../../forge/index.ts";
 
 /**
  * 任务的「合入前」「任务验收」两道关口按 W2 六状态判（W1 遗留 3，W3 接线）。task_get 与 release_status 共用。
@@ -43,8 +44,8 @@ export const summarize = (vs: CheckVerdict[]): GateSummary => {
 /** 任务的判定对象：优先已合入的 MR，其次最近登记的；头提交优先问 GitLab */
 export async function taskSubject(q: Queryable, deps: ServiceDeps, taskId: string, opts: { packageFp?: string | null } = {}): Promise<GateSubject> {
   const m = (
-    await q.query<{ mr_iid: number; head_sha: string | null; state: string; gitlab_path: string }>(
-      `select m.mr_iid, m.head_sha, m.state, p.gitlab_path from task_mr m join project p on p.id = m.project_id
+    await q.query<{ mr_iid: number; head_sha: string | null; state: string; gitlab_path: string; project_id: string }>(
+      `select m.mr_iid, m.head_sha, m.state, p.gitlab_path, m.project_id from task_mr m join project p on p.id = m.project_id
         where m.task_id = $1 order by (m.state = 'merged') desc, m.updated_at desc, m.mr_iid desc limit 1`,
       [taskId],
     )
@@ -53,7 +54,7 @@ export async function taskSubject(q: Queryable, deps: ServiceDeps, taskId: strin
   let state = m?.state ?? null;
   if (m) {
     try {
-      const mr = await deps.ports.gitlab.getMr(m.gitlab_path, m.mr_iid);
+      const mr = await (await forgeById(deps, m.project_id)).getMr(m.gitlab_path, m.mr_iid);
       if (mr) [head, state] = [mr.sha, mr.state];
     } catch {
       /* 端口不可用：用 task_mr 记的头提交 */

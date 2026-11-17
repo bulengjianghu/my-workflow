@@ -33,11 +33,12 @@ const GATE_LABEL: Record<string, string> = {
 /** GitLab issue 原文（实时取；取不到用库里存的标题） */
 
 import { headNote, type HeadSource } from "../gate/head.ts";
+import { forgeOf } from "../../forge/index.ts";
 const RUN_OUTCOME: Record<string, string> = { pass: "通过", fail: "未通过", env_error: "环境异常", incomplete: "证据不完整" };
 export async function issueOf(deps: ServiceDeps, project: Project, t: TaskRow) {
   if (!t.issue_iid) return { iid: null, url: null, title: t.title, description: null, labels: [], assignees: [], state: null, fetched: false };
   try {
-    const i = await deps.ports.gitlab.getIssue(project.gitlab_path, t.issue_iid);
+    const i = await forgeOf(deps, project).getIssue(project.gitlab_path, t.issue_iid);
     if (i) return { iid: i.iid, url: i.web_url || t.issue_url, title: i.title, description: i.description, labels: i.labels, assignees: i.assignees ?? [], state: i.state, fetched: true };
   } catch {
     /* 降级 */
@@ -231,7 +232,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   let changes: { files: Array<{ path: string; in_scope: boolean | null }>; fetched: boolean } = { files: [], fetched: false };
   if (mr) {
     try {
-      const paths = await deps.ports.gitlab.getMrChanges(p.gitlab_path, mr.mr_iid);
+      const paths = await forgeOf(deps, p).getMrChanges(p.gitlab_path, mr.mr_iid);
       if (paths) changes = { fetched: true, files: paths.map((f) => ({ path: f, in_scope: plan ? plan.impact_paths.some((g) => pathHits(g, f)) : null })) };
     } catch {
       /* 降级：不显示改动文件 */

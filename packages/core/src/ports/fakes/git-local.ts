@@ -1,4 +1,5 @@
-import type { GitLocalPort, LocalBranch, LocalCommit, LocalCommitFiles } from "../git-local.ts";
+import { createHash } from "node:crypto";
+import type { GitLocalPort, LocalBranch, LocalCommit, LocalCommitFiles, LocalMergeResult } from "../git-local.ts";
 
 interface RepoState {
   branches: LocalBranch[];
@@ -10,6 +11,13 @@ interface RepoState {
   blame: Map<string, LocalCommit>;
   /** ref → 提交（带改动文件） */
   log: Map<string, LocalCommitFiles[]>;
+  /** `${ref}:${file}` → 内容 */
+  files: Map<string, string>;
+  /** `${ancestor}..${ref}` 是祖先 */
+  ancestors: Set<string>;
+  /** 下一次 mergeInto 的结果（不给 = 成功：合入提交 = 源 sha 的哈希，目标分支 refs 改指它） */
+  nextMerge: LocalMergeResult | null;
+  merges: Array<{ sourceSha: string; targetBranch: string; message: string }>;
 }
 
 /** 内存假本机仓库：按 repoPath 分别灌状态。 */
@@ -18,7 +26,7 @@ export class FakeGitLocal implements GitLocalPort {
 
   repo(path: string): RepoState {
     let r = this.repos.get(path);
-    if (!r) this.repos.set(path, (r = { branches: [], refs: new Map(), between: new Map(), changed: new Map(), blame: new Map(), log: new Map() }));
+    if (!r) this.repos.set(path, (r = { branches: [], refs: new Map(), between: new Map(), changed: new Map(), blame: new Map(), log: new Map(), files: new Map(), ancestors: new Set(), nextMerge: null, merges: [] }));
     return r;
   }
 
@@ -39,5 +47,31 @@ export class FakeGitLocal implements GitLocalPort {
   }
   async blameLine(repoPath: string, file: string, line: number, ref?: string) {
     return this.repo(repoPath).blame.get(`${ref ?? "HEAD"}:${file}:${line}`) ?? null;
+  }
+  async fileAt(repoPath: string, ref: string, file: string) {
+    const t = this.repo(repoPath).files.get(`${ref}:${file}`);
+    return t === undefined ? null : new TextEncoder().encode(t);
+  }
+  async diffStat(repoPath: string, base: string, ref: string) {
+    const f = this.repo(repoPath).changed.get(`${base}..${ref}`) ?? [];
+    return { files: f.length, lines: f.length * 10 };
+  }
+  async isAncestor(repoPath: string, ancestor: string, ref: string) {
+    return ancestor === ref || this.repo(repoPath).ancestors.has(`${ancestor}..${ref}`);
+  }
+  async mergeInto(repoPath: string, o: { sourceSha: string; targetBranch: string; message: string }): Promise<LocalMergeResult> {
+    const r = this.repo(repoPath);
+    r.merges.push(o);
+    if (r.nextMerge) {
+      const x = r.nextMerge;
+      r.nextMerge = null;
+      return x;
+    }
+    const before = r.refs.get(`refs/heads/${o.targetBranch}`) ?? r.refs.get(o.targetBranch) ?? "0".repeat(40);
+    const merge = createHash("sha1").update(`${before}+${o.sourceSha}`).digest("hex");
+    r.refs.set(`refs/heads/${o.targetBranch}`, merge);
+    r.refs.set(o.targetBranch, merge);
+    r.ancestors.add(`${o.sourceSha}..${merge}`);
+    return { ok: true, merge_sha: merge, target_before: before, mode: "ref_update", worktree: null, commits: [o.sourceSha] };
   }
 }

@@ -8,6 +8,7 @@ import { scanBypass } from "../gate/service.ts";
 import { listChecks } from "../evidence/repo.ts";
 import { testFilesOf } from "../evidence/service.ts";
 import { advanceMergedTasks } from "../release/acceptance.ts";
+import { forgeOf } from "../../forge/index.ts";
 
 /**
  * 在途对账（G10）：只生成提醒（reminder 表），不进待确认（绕过合入门由 W2 出绕过卡，这里只挂提醒）。
@@ -47,7 +48,7 @@ async function syncMrs(deps: ServiceDeps, p: ProjectT): Promise<{ merged: number
   const errors: string[] = [];
   for (const m of open.rows) {
     try {
-      const mr = await deps.ports.gitlab.getMr(p.gitlab_path, m.mr_iid);
+      const mr = await forgeOf(deps, p).getMr(p.gitlab_path, m.mr_iid);
       if (!mr || mr.state === "opened") continue;
       await runWrite(deps.db, SYSTEM, { action: `mr.${mr.state}`, projectId: p.id }, async (w) => {
         await w.tx.query("update task_mr set state = $3, head_sha = $4, merged_at = $5, updated_at = now() where project_id = $1 and mr_iid = $2", [p.id, m.mr_iid, mr.state, mr.sha, mr.merged_at]);

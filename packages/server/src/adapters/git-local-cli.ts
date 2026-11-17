@@ -1,6 +1,10 @@
 import { execFile } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { promisify } from "node:util";
-import { PortError, type GitLocalPort, type LocalBranch, type LocalCommit, type LocalCommitFiles } from "@gix3/core";
+import { PortError, type GitLocalPort, type LocalBranch, type LocalCommit, type LocalCommitFiles, type LocalMergeResult } from "@gix3/core";
+import { withRepoLock } from "./repo-lock.ts";
 
 const run = promisify(execFile);
 
@@ -72,6 +76,114 @@ export class GitLocalCli implements GitLocalPort {
   async logSince(repoPath: string, ref: string, since: string): Promise<LocalCommitFiles[]> {
     const out = await this.git(repoPath, ["log", `--since=${since}`, "--name-only", "--format=%x1e%H%x1f%aI%x1f%s", ref]);
     return this.parseLog(out);
+  }
+
+  /** 不抛：返回退出码、stdout、stderr（合入要看冲突） */
+  private raw(cwd: string, args: string[], timeoutMs?: number): Promise<{ ok: boolean; code: number | null; stdout: string; stderr: string }> {
+    return new Promise((resolve) => {
+      execFile(
+        this.opts.git ?? "git",
+        ["-C", cwd, ...args],
+        { timeout: timeoutMs ?? this.opts.timeoutMs ?? 15000, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" } },
+        (err, stdout, stderr) => {
+          const code = err ? (typeof (err as { code?: unknown }).code === "number" ? (err as { code: number }).code : null) : 0;
+          resolve({ ok: !err, code, stdout: String(stdout), stderr: String(stderr || (err && !stderr ? err.message : "")) });
+        },
+      );
+    });
+  }
+
+  async fileAt(repoPath: string, ref: string, file: string): Promise<Uint8Array | null> {
+    return new Promise((resolve) => {
+      execFile(
+        this.opts.git ?? "git",
+        ["-C", repoPath, "show", `${ref}:${file}`],
+        { timeout: this.opts.timeoutMs ?? 15000, maxBuffer: 64 * 1024 * 1024, encoding: "buffer", env: { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" } },
+        (err, stdout) => resolve(err ? null : new Uint8Array(stdout as Buffer)),
+      );
+    });
+  }
+
+  async diffStat(repoPath: string, base: string, ref: string): Promise<{ files: number; lines: number }> {
+    const out = await this.git(repoPath, ["diff", "--numstat", `${base}...${ref}`]);
+    let files = 0;
+    let lines = 0;
+    for (const l of out.split("\n").filter(Boolean)) {
+      const [a, d] = l.split("\t");
+      files++;
+      lines += (Number(a) || 0) + (Number(d) || 0);
+    }
+    return { files, lines };
+  }
+
+  async isAncestor(repoPath: string, ancestor: string, ref: string): Promise<boolean> {
+    const r = await this.raw(repoPath, ["merge-base", "--is-ancestor", ancestor, ref]);
+    if (r.code === 0) return true;
+    if (r.code === 1) return false;
+    throw new PortError("gitLocal", `git merge-base 失败（${repoPath}）：${r.stderr.trim().split("\n")[0]}`);
+  }
+
+  /** 目标分支检出在哪个 worktree（没检出返回 null） */
+  private async worktreeOf(repoPath: string, branch: string): Promise<string | null> {
+    const out = await this.git(repoPath, ["worktree", "list", "--porcelain"]);
+    let cur: string | null = null;
+    for (const l of out.split("\n")) {
+      if (l.startsWith("worktree ")) cur = l.slice(9);
+      else if (l === `branch refs/heads/${branch}` && cur) return cur;
+    }
+    return null;
+  }
+
+  async mergeInto(repoPath: string, o: { sourceSha: string; targetBranch: string; message: string }): Promise<LocalMergeResult> {
+    return withRepoLock(repoPath, async () => {
+      const ref = `refs/heads/${o.targetBranch}`;
+      const before = await this.revParse(repoPath, ref);
+      if (!before) throw new PortError("gitLocal", `本机仓库 ${repoPath} 没有目标分支 ${o.targetBranch}`);
+      if (await this.isAncestor(repoPath, o.sourceSha, before))
+        return { ok: false, reason: "up_to_date", message: `${o.sourceSha.slice(0, 8)} 已经在 ${o.targetBranch} 里` };
+      const commits = (await this.commitsBetween(repoPath, before, o.sourceSha)).map((c) => c.sha);
+      const wtTarget = await this.worktreeOf(repoPath, o.targetBranch);
+      if (wtTarget) {
+        const st = await this.raw(wtTarget, ["status", "--porcelain", "--untracked-files=no"]);
+        if (!st.ok || st.stdout.trim())
+          return { ok: false, reason: "target_dirty", message: `${o.targetBranch} 检出在 ${wtTarget}，那里有未提交的改动，不能合入`, files: st.stdout.split("\n").map((x) => x.slice(3).trim()).filter(Boolean) };
+      }
+      // 临时 worktree 里做合入提交（不动任何人的工作目录）
+      const tmp = await mkdtemp(path.join(os.tmpdir(), "gix3-merge-"));
+      const add = await this.raw(repoPath, ["-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", tmp, before], 60000);
+      if (!add.ok) {
+        await rm(tmp, { recursive: true, force: true });
+        throw new PortError("gitLocal", `建临时 worktree 失败：${add.stderr.trim().split("\n").pop()}`);
+      }
+      try {
+        const m = await this.raw(tmp, ["-c", "core.hooksPath=/dev/null", "merge", "--no-ff", "--no-verify", "-m", o.message, o.sourceSha], 120000);
+        if (!m.ok) {
+          const conf = await this.raw(tmp, ["diff", "--name-only", "--diff-filter=U"]);
+          await this.raw(tmp, ["merge", "--abort"]);
+          const files = conf.stdout.split("\n").map((x) => x.trim()).filter(Boolean);
+          if (files.length) return { ok: false, reason: "conflict", message: `合进 ${o.targetBranch} 有冲突：${files.join("、")}`, files };
+          throw new PortError("gitLocal", `git merge 失败：${(m.stderr || m.stdout).trim().split("\n").slice(-2).join(" ")}`);
+        }
+        const mergeSha = (await this.git(tmp, ["rev-parse", "HEAD"])).trim();
+        if (wtTarget) {
+          // 目标分支检出着：只在那里快进（它干净，且仍指向 before）
+          const nowHead = await this.revParse(repoPath, ref);
+          if (nowHead !== before) return { ok: false, reason: "target_moved", message: `合入过程中 ${o.targetBranch} 从 ${before.slice(0, 8)} 变成了 ${nowHead?.slice(0, 8)}` };
+          const ff = await this.raw(wtTarget, ["-c", "core.hooksPath=/dev/null", "merge", "--ff-only", mergeSha], 120000);
+          if (!ff.ok) throw new PortError("gitLocal", `在 ${wtTarget} 快进到合入提交失败：${ff.stderr.trim().split("\n").pop()}`);
+          return { ok: true, merge_sha: mergeSha, target_before: before, mode: "worktree_ff", worktree: wtTarget, commits };
+        }
+        const upd = await this.raw(repoPath, ["update-ref", "-m", `gix3: ${o.message}`, ref, mergeSha, before]);
+        if (!upd.ok) return { ok: false, reason: "target_moved", message: `${o.targetBranch} 在合入过程中被改了：${upd.stderr.trim().split("\n").pop()}` };
+        return { ok: true, merge_sha: mergeSha, target_before: before, mode: "ref_update", worktree: null, commits };
+      } finally {
+        const r = await this.raw(repoPath, ["worktree", "remove", "--force", tmp], 60000);
+        if (!r.ok) {
+          await rm(tmp, { recursive: true, force: true });
+          await this.raw(repoPath, ["worktree", "prune"]);
+        }
+      }
+    });
   }
 
   async blameLine(repoPath: string, file: string, line: number, ref?: string): Promise<LocalCommit | null> {

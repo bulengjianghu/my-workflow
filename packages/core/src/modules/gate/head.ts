@@ -2,6 +2,7 @@ import type { ServiceDeps } from "../../context.ts";
 import type { Project } from "../../domain/entities.ts";
 import { PortError } from "../../ports/index.ts";
 import { GixError, notFound } from "../../tools/result.ts";
+import { forgeOf } from "../../forge/index.ts";
 
 /**
  * MR 头提交（决策 R-D12）：先问 GitLab；GitLab 不通（PortError：403 / 断网 / 超时）时退回 GIX 自己记下的头提交——
@@ -35,7 +36,7 @@ export const headNote = (s: HeadSource | null | undefined): string =>
 export async function resolveMrHead(deps: ServiceDeps, project: Project, mrIid: number): Promise<MrHead> {
   let err: PortError;
   try {
-    const mr = await deps.ports.gitlab.getMr(project.gitlab_path, mrIid);
+    const mr = await forgeOf(deps, project).getMr(project.gitlab_path, mrIid);
     if (!mr) throw notFound(`MR !${mrIid}`, "核对 MR 编号");
     return { sha: mr.sha.toLowerCase(), state: mr.state, source: { source: "gitlab" } };
   } catch (e) {

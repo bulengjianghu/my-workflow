@@ -19,6 +19,10 @@ export const Project = z.object({
   gitlab_path: z.string(),
   default_branch: z.string(),
   local_repo_path: Nullable(z.string()),
+  /** 托管端（决策 LF-D1）：gitlab = GitLab；local = issue / 合入请求存本机库、合入在本机仓库做 */
+  forge: z.enum(["gitlab", "local"]).default("gitlab"),
+  /** 显式禁止改成本地托管（必须连内网走 GitLab，如 media-platform） */
+  local_forbidden: z.boolean().default(false),
   created_at: Ts,
   updated_at: Ts,
 });

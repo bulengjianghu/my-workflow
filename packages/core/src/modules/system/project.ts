@@ -8,8 +8,9 @@ import { runWrite } from "../../write/run-write.ts";
  * 与 server/src/ops.ts（装机脚本）共用 repo/project.ts 的 upsertProject。
  */
 
-const view = (p: { key: string; name: string; gitlab_path: string; default_branch: string; local_repo_path: string | null }) => ({
+const view = (p: { key: string; name: string; gitlab_path: string; default_branch: string; local_repo_path: string | null; forge?: string; local_forbidden?: boolean }) => ({
   key: p.key, name: p.name, gitlab_path: p.gitlab_path, default_branch: p.default_branch, local_repo_path: p.local_repo_path,
+  forge: p.forge ?? "gitlab", local_forbidden: p.local_forbidden ?? false,
 });
 
 export const projectRegister = defineTool({
@@ -21,6 +22,8 @@ export const projectRegister = defineTool({
     name: z.string().optional(),
     default_branch: z.string().optional().describe("默认 main"),
     local_repo_path: z.string().nullable().optional().describe("本机仓库绝对路径"),
+    forge: z.enum(["gitlab", "local"]).optional().describe("托管端：gitlab（默认）/ local（issue、合入请求存本机，合入在本机仓库做；不连内网也能走流程）"),
+    local_forbidden: z.boolean().optional().describe("true = 禁止改成本地托管（必须走 GitLab 的项目）"),
   }),
   actors: ["human", "system"],
   expose: { mcp: false },
@@ -34,6 +37,8 @@ export const projectRegister = defineTool({
         gitlab_path: i.gitlab_path,
         default_branch: i.default_branch ?? cur?.default_branch ?? "main",
         local_repo_path: i.local_repo_path === undefined ? (cur?.local_repo_path ?? null) : i.local_repo_path,
+        forge: i.forge,
+        local_forbidden: i.local_forbidden,
       }),
     );
     return { data: { ...view(p), created: !cur }, next: { text: `项目 ${p.key} 已${cur ? "更新" : "登记"}`, waiting_on: "none" } };

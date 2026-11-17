@@ -3,6 +3,7 @@ import type { Project } from "../../domain/entities.ts";
 import type { GlCommitState } from "../../ports/gitlab.ts";
 import { runWrite } from "../../write/run-write.ts";
 import { taskPageUrl } from "../task/create.ts";
+import { forgeOf } from "../../forge/index.ts";
 
 /**
  * 合入门回写 GitLab（K3，X8 / 拍板 4：GIX 服务端暂不部署，CI runner 连不到 GIX）：
@@ -61,7 +62,7 @@ export interface GitlabSync {
 /** 写 pending（判定中）；不抛 */
 export async function writePending(deps: ServiceDeps, project: Project, head: string, url: string): Promise<{ ok: boolean; error?: string }> {
   try {
-    await deps.ports.gitlab.setCommitStatus(project.gitlab_path, head, { name: GATE_STATUS_NAME, state: "pending", description: "GIX 正在判定合入门", target_url: url });
+    await forgeOf(deps, project).setCommitStatus(project.gitlab_path, head, { name: GATE_STATUS_NAME, state: "pending", description: "GIX 正在判定合入门", target_url: url });
     return { ok: true };
   } catch (e) {
     return { ok: false, error: (e as Error).message };
@@ -74,7 +75,7 @@ export async function publishGate(
   project: Project,
   o: { taskId: string; decisionId: string; mrIid: number; head: string; pass: boolean; version: string; missing: GateMissingLike[]; url: string; pending?: { ok: boolean; error?: string } },
 ): Promise<GitlabSync> {
-  const gl = deps.ports.gitlab;
+  const gl = forgeOf(deps, project);
   const at = deps.now().toISOString();
   const state: GlCommitState = o.pass ? "success" : "failed";
   const sync: GitlabSync = { at, status: { ok: true, state, sha: o.head }, note: { ok: true, id: null }, ...(o.pending ? { pending: o.pending } : {}) };

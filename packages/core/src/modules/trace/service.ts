@@ -12,6 +12,7 @@ import type { CardHandler } from "../card/decide.ts";
 import { pathHits } from "../rule/match.ts";
 import { applyRuleChange, upsertScenario, type RuleChange } from "../rule/service.ts";
 import { lockTask, taskById, type CardRow, type TaskRow } from "../task/repo.ts";
+import { forgeOf } from "../../forge/index.ts";
 
 /** 溯源与漏网回流（G11）：trace(file, line) → blame → 提交 → MR → 当时的任务 → 当时的检查项；归因四类。 */
 
@@ -35,7 +36,7 @@ async function blame(deps: ServiceDeps, project: Project, file: string, line: nu
     const c = await deps.ports.gitLocal.blameLine(project.local_repo_path, file, line, ref);
     if (c) return { commit: c, via: "local" };
   }
-  const ranges = await deps.ports.gitlab.blame(project.gitlab_path, file, ref, { start: line, end: line });
+  const ranges = await forgeOf(deps, project).blame(project.gitlab_path, file, ref, { start: line, end: line });
   const r = ranges.find((x) => x.start <= line && x.end >= line) ?? ranges[0];
   return { commit: r ? { sha: r.commit.id, title: r.commit.title, authoredAt: r.commit.authored_date } : null, via: "gitlab" };
 }
@@ -49,7 +50,7 @@ export async function walkTrace(q: Queryable, deps: ServiceDeps, project: Projec
     return { chain, commit: null, mr: null as GlMr | null, origin: null as TaskRow | null, checks: [] as OriginCheck[] };
   }
   chain.push({ kind: "commit", text: `${b.commit.sha.slice(0, 8)} ${b.commit.title}`, sha: b.commit.sha, title: b.commit.title, authored_at: b.commit.authoredAt, via: b.via });
-  const mrs = await deps.ports.gitlab.listMrsForCommit(project.gitlab_path, b.commit.sha);
+  const mrs = await forgeOf(deps, project).listMrsForCommit(project.gitlab_path, b.commit.sha);
   const mr = mrs.find((m) => m.state === "merged") ?? mrs[0] ?? null;
   if (!mr) {
     chain.push({ kind: "stop", text: "这个提交没有对应的合入请求（直接推到默认分支，或 GIX 之前的历史）" });
