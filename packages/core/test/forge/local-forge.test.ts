@@ -6,6 +6,8 @@ import { forgeOf, LocalForge, localWorkGuide } from "../../src/forge/index.ts";
 import { invokeTool } from "../../src/tools/invoke.ts";
 import { mrOpen, mrMerge } from "../../src/modules/forge/index.ts";
 import { evidenceFetch } from "../../src/modules/evidence/index.ts";
+import { taskOpen } from "../../src/modules/task/index.ts";
+import { roundReport, taskClaim } from "../../src/modules/round/index.ts";
 import type { Actor } from "../../src/domain/actor.ts";
 
 /** 本地托管端（决策 LF-D1…LF-D6）：按项目选端口、本地 issue / 合入请求 / 备注 / 提交状态、托管端设置的约束、本地没有 CI。 */
@@ -91,5 +93,28 @@ describe("LocalForge", () => {
     expect(await invokeTool(mrMerge, env.ctx(human), { project: "gix", mr_iid: iid })).toMatchObject({ ok: false, code: "gate_not_passed" });
     // CI 取证：本地托管直接说没有 CI
     expect(await invokeTool(evidenceFetch, env.ctx(agent), { project: "gix", task: `#${issue.iid}`, source: "ci" })).toMatchObject({ ok: false, code: "no_ci" });
+  });
+
+  it("task_open / task_claim / round_report 用本地 issue：评论写到本地、合入请求登记到任务", async () => {
+    const gix = await getProject(env.db, "gix");
+    const f = forgeOf(env.deps, gix);
+    const iss = await f.createIssue("x", { title: "已有本地 issue", description: "正文", labels: ["bug"] });
+    const o = await invokeTool(taskOpen, env.ctx(human), { project: "gix", task: `gix#${iss.iid}` });
+    expect(o).toMatchObject({ ok: true });
+    const t = (await env.db.query("select kind, issue_url, issue_note_id from task where project_id = $1 and issue_iid = $2", [gix.id, iss.iid])).rows[0];
+    expect(t).toMatchObject({ kind: "defect", issue_url: iss.web_url });
+    const note = (await env.db.query("select body from local_note where target = 'issue' and target_iid = $1", [iss.iid])).rows[0];
+    expect(note.body).toContain("GIX 任务页");
+    expect(await invokeTool(taskOpen, env.ctx(human), { project: "gix", task: "gix#4040" })).toMatchObject({ ok: false, code: "not_found" });
+    const c = await invokeTool(taskClaim, env.ctx(agent), { task: `gix#${iss.iid}`, sessionId: "sess-lf" });
+    expect(c).toMatchObject({ ok: true, data: { package: { forge: { kind: "local", branch: `gix/${iss.iid}` }, issue: { url: iss.web_url, fetched: true } } } });
+    const g = env.deps.ports.gitLocal.repo(REPO);
+    g.refs.set("refs/heads/gix/rr", sha("c"));
+    g.between.set(`refs/heads/feat/gix3..${sha("c")}`, [{ sha: sha("c"), title: "改", authoredAt: "2026-11-17T00:00:00Z" }]);
+    const mr = await invokeTool(mrOpen, env.ctx(agent), { project: "gix", task: `gix#${iss.iid}`, source_branch: "gix/rr" });
+    const mrIid = (mr as { data: { mr_iid: number } }).data.mr_iid;
+    const r = await invokeTool(roundReport, env.ctx(agent), { project: "gix", task: `gix#${iss.iid}`, sessionId: "sess-lf", done: "改完", mr_iid: mrIid });
+    expect(r).toMatchObject({ ok: true });
+    expect((await env.db.query("select t.issue_iid from task_mr m join task t on t.id = m.task_id where m.mr_iid = $1", [mrIid])).rows[0]).toEqual({ issue_iid: iss.iid });
   });
 });
