@@ -196,7 +196,7 @@ GIX 只认它自己读到的原始记录；你写「通过 / 5/5」不算数。
 
 不连内网也能走完：issue、合入请求存在 GIX 本机库，合入在本机仓库做。任务包 `package.forge` 给了分支、worktree 和规矩，照做，第 1、2 步换成：
 
-1. 在**自己的** worktree 和分支里改（`package.forge.setup`，如 `git -C <仓库> worktree add <gix-wt/gix-10001> -b gix/10001 feat/gix3`），提交即可，**不推送**。不要切换 / 改动默认分支或别的任务的分支——多个智能体同时在做同一项目的不同任务。
+1. 在**自己的** worktree 和分支里改（`package.forge.setup`，如 `git -C <仓库> worktree add <gix-wt/gix-10001> -b gix/10001 main`），提交即可，**不推送**。不要切换 / 改动默认分支或别的任务的分支——多个智能体同时在做同一项目的不同任务。
 2. 建合入请求：`mr_open { project, task, source_branch }`，它同时登记合入请求 ↔ 任务（不用再带 `mr_iid` 汇报）；之后再提交不用重新登记，头提交跟着分支走。分支已挂在别的任务上 → `conflict`，换分支名。
 3. **没有 CI**：单测类检查项必须登记 `run`（命令同 CI 里跑的），再 `check_run`；`evidence_fetch source=ci` 会报 `no_ci`。
 4. 门绿后照样不合入：告诉人在审阅页点「合入（本机仓库）」或运行 `gix3 mr merge <项目> <mr_iid>`（`next.text` 里有）。合入报冲突时，人会找你：在自己分支里把默认分支合进来解决冲突，提交后重跑 `gate_check`。
