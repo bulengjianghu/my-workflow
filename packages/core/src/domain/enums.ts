@@ -55,6 +55,9 @@ export const EvidenceSource = z.enum(["ci", "remote", "local_smoke", "manual", "
 export const EvidenceLevel = z.enum(["independent", "sealed", "runner", "self_report"]);
 /** 本机 runner 一次执行的状态：等人同意（有副作用）/ 人不同意 / 在跑 / 跑完 / 中断（服务重启等） */
 export const RunnerRunStatus = z.enum(["awaiting_consent", "declined", "running", "done", "aborted"]);
+/** gix#10006 / L-25 交叉审核拉起 */
+export const ReviewRunStatus = z.enum(["running", "done", "failed", "aborted"]);
+export const ReviewerKindEnum = z.enum(["codex", "claude", "glm"]);
 /** 证据结果：通过 / 不通过 / 不完整 / 环境异常 */
 export const EvidenceOutcome = z.enum(["pass", "fail", "incomplete", "env_error"]);
 /** 判定对象：提交（MR 头提交） / 包（包指纹） */
@@ -99,6 +102,7 @@ export type RuleSourceKind = z.infer<typeof RuleSourceKind>;
 export type EvidenceSource = z.infer<typeof EvidenceSource>;
 export type EvidenceLevel = z.infer<typeof EvidenceLevel>;
 export type RunnerRunStatus = z.infer<typeof RunnerRunStatus>;
+export type ReviewRunStatus = z.infer<typeof ReviewRunStatus>;
 export type EvidenceOutcome = z.infer<typeof EvidenceOutcome>;
 export type VerdictSubjectKind = z.infer<typeof VerdictSubjectKind>;
 export type VerdictState = z.infer<typeof VerdictState>;
@@ -142,6 +146,8 @@ export const ENUM_COLUMNS: Record<string, z.ZodEnum> = {
   "evidence.level": EvidenceLevel,
   "evidence.outcome": EvidenceOutcome,
   "runner_run.status": RunnerRunStatus,
+  "review_run.status": ReviewRunStatus,
+  "review_run.reviewer": ReviewerKindEnum,
   "verdict.subject_kind": VerdictSubjectKind,
   "verdict.state": VerdictState,
   "review_finding.by_kind": FindingBy,

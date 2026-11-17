@@ -1,10 +1,11 @@
 import path from "node:path";
 import type { Ports } from "@gix3/core";
-import type { ResolvedConfig } from "../config.ts";
+import { expandHome, type ResolvedConfig } from "../config.ts";
 import { GitLabHttp } from "./gitlab-http.ts";
 import { GitLocalCli } from "./git-local-cli.ts";
 import { LocalSmokeFile } from "./local-smoke-file.ts";
 import { LocalRunner } from "./local-runner.ts";
+import { LocalReviewer } from "./local-reviewer.ts";
 import { RemoteMediactl } from "./remote-mediactl.ts";
 import { unimplementedPorts } from "./unimplemented.ts";
 
@@ -21,5 +22,15 @@ export function createPorts(config: ResolvedConfig): Ports {
     localSmoke: new LocalSmokeFile(),
     gitLocal: new GitLocalCli(),
     runner: new LocalRunner(),
+    reviewer: new LocalReviewer({
+      mcpUrl: `http://127.0.0.1:${config.port}/mcp`,
+      token: config.token,
+      timeoutSec: config.review.timeoutMinutes * 60,
+      codexBin: config.review.codexBin,
+      claudeBin: config.review.claudeBin,
+      codexModel: config.review.codexModel,
+      claudeModel: config.review.claudeModel,
+      glm: { ...config.review.glm, apiKeyFile: config.review.glm.apiKeyFile ? expandHome(config.review.glm.apiKeyFile) : null },
+    }),
   };
 }

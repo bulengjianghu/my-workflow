@@ -1,7 +1,7 @@
 ---
 name: gix-claim
 description: '做 / 继续做一个 GIX 任务（任务 = GitLab issue，编号写 项目#iid）：task_claim 领任务包 → 自己定做法 → 期间按需报节点、发问、交方案档案与图解、增改检查项、记审核意见、取证 → 建合入请求并登记 → 让合入门变绿（不合入，人在 GitLab 点）。用户说「做 media-platform#104」「做 #104」「继续做 #104」「继续做 media-platform#104」「接手 / 开始做 GIX 任务」「有哪些 GIX 任务 / 领一个」「做 5.2.8 版本级检查」时使用。'
-version: 4.2.0
+version: 4.3.0
 ---
 
 # gix-claim：领任务包 → 自己做 → 必须上报的都报 → 让门变绿
@@ -67,6 +67,7 @@ GIX 只记账和判定，不派活、不规定做法。你领任务包，自己�
 | 要验什么定了 / 变了 | `checks_upsert`（第 5 节） | 随时增改；规则要求项 GIX 自动补、删不掉 |
 | 你自己判断必须找人 | `ask_human`（第 6 节） | 只在必须时；其余自己定、写进方案档案和汇报的 `decisions` |
 | 人在对话里直接拍了板 / 给了要求 | `milestone`，`name` 如「人定：事件名」，`note` 写人的**原话**；汇报时进 `decisions` | 不要只留在对话里 |
+| 门前交叉审核 | `review_run`（第 7 节）：GIX 拉起另一种模型只读审核，最多 2 轮 | 你不拉起、不转述；每条意见都下结论 |
 | 有审核意见（人提的 / 换模型审的） | 审核者自己调 `review_finding_add`，执行者再调 `review_finding_conclude` | 审核者身份、提示词、原始输出与每条意见都要留在 GIX；每条都要有结论 |
 | 有证据了 | `evidence_fetch` 或 `round_report.evidence`（第 8 节） | 只给「去哪取」，不写结果 |
 | 合入请求建好 / 推了新提交 | `round_report` 带 `mr_iid`、`mr_url`、`source_branch`、`head_sha`、`changed_paths`（第 9 节） | 不登记的合入请求合入门不认 |
@@ -145,13 +146,17 @@ token / 耗时由 Claude Code 的 GIX hook 自动报（按 `session_id` 记到�
 - **`proceeding`**：你先按建议做、人可以改（必须给 `suggestion`）；用在建议大概率被接受、改起来便宜时。人后来选了别的，就按人的改，再报一版方案。
 - 返回 `card`（K-n）。人在对话里就按 `gix-decide` 把卡摆给人；人不在：blocking 的先 `round_report` 汇报、结束这一段，等回答（`updates` / `card_get` 看原话）；proceeding 的接着做。
 
-## 7. 审核意见（审核者自己落账）
+## 7. 审核意见（门前交叉审核，审核者自己落账）
 
-- 要换模型审核时，用**和写代码的不是同一个模型**的独立会话审；审核者经 `gix3` MCP 自己记意见，执行者不转述。分工：
+- **门前自动交叉审核（默认做法）**：合入请求建好、自己的检查过了之后、`gate_check` 之前，调 `review_run { project, task, sessionId, wait_seconds: 600 }`（或让人跑 `gix3 review run <项目> <任务>`）。GIX 按你会话的执行记录判你是哪种模型，拉起不同的审核者（Claude 执行→Codex 审，Codex 执行→Opus 审，GLM 执行→Codex 审；项目可用 `review_config` 改，只给人），在合入请求头提交的临时副本里只读审核、只抓阻塞问题；审核者带 GIX 发的会话号自己记意见，结束后 GIX 补原话（任务页显示「GIX 拉起的审核者」）。你不拉起、不转述。
+  - 返回 `running` 就用 `review_run_status { project, task, run: "RV-…", wait_seconds }` 等；`failed` / `aborted`（如审核者账户不可用）不算一轮，把 `error` 告诉人，修好环境再调。
+  - 有意见：逐条修、提交、下结论（见下），再调一次 `review_run` 审第 2 轮（GIX 会把上一轮意见和你的结论带给审核者）。**最多 2 轮**：第 2 轮后还有没结论的意见，GIX 出等你卡，按 `gix-decide` 摆给人；第 3 次调会报 `review_round_limit`。
+  - 指定审核者用 `reviewer: "codex" | "claude" | "glm"`；不能和你同一种（报 `bad_input`）。
+- **手动拉起（兜底：服务拉不起审核者，或人要指定别的审核方式）**：
   - **执行者**先起一个审核会话号 `review-<任务号>-<年月日时分>`（如 `review-10006-202611171530`），写进审核提示词，再拉起审核者。Codex：`"${GIX3_HOME:-$HOME/.gix3}/bin/gix3-codex" exec -s read-only --json -o "<临时目录>/gix-review-<任务号>-<时间>.md" "<提示词>"`（包装命令每次启动从令牌文件读 `GIX3_TOKEN`；输出文件按任务号和时间命名，几轮不会互相覆盖）。
   - **审核者**每次调 gix3 都带 `sessionId: "<提示词里给的审核会话号>"`（GIX 把它记成审核者身份 `agent:<会话号>`）。新开一轮：`review_finding_add { project, task, text, by_kind: "model", by: "<模型名>", reviewer_executor: "codex", prompt: "<提示词原文>", sessionId }`；返回 `batch` 后，同轮后续意见只带 `batch`、`text`、`sessionId`。
-  - **执行者**在审核进程结束后，把 `-o` 文件内容原样用 `review_batch_finalize { project, task, batch, raw_output, sessionId: <执行者自己的> }` 补进这一轮（只补一次，GIX 记下收尾人）。没补原始输出的模型审核批次挡门。
-  - GIX 不拿自报的会话号当核验：任务页写「已登记（审核者自报会话号）」；审核者会话号与本任务任何一段执行会话相同会标「同会话」。
+  - **执行者**在审核结束后，把 `-o` 文件内容原样用 `review_batch_finalize { project, task, batch, raw_output, sessionId: <执行者自己的> }` 补进这一轮（只补一次，GIX 记下收尾人）。没补原始输出的模型审核批次挡门。
+  - 手动拉起的审核者会话号是自报的：任务页写「已登记（审核者自报会话号）」；与本任务任何一段执行会话相同会标「同会话」。
 - 执行者逐条调用 `review_finding_conclude { project, finding, conclusion: fixed（带 fix_commit）| wont_fix（带 detail 理由）| out_of_scope（带 lead，或不带由 GIX 自动录线索）}`。`round_report.review_findings` 只收人提的意见，以及已有意见（原文一致）的结论；新的模型意见会被拒收。查看原始提示词和输出用 `review_batch_get { project, task, batch }`。
 - 报节点「换模型复审」，`note` 写谁审、几条、怎么处理的。没结论的意见挡门。
 

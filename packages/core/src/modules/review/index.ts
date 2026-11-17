@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { defineModule, defineTool } from "../../tools/define.ts";
+import type { Next } from "../../tools/result.ts";
 import { addFinding, concludeFinding, finalizeBatch, getBatch } from "./service.ts";
+import { awaitReview, listReviews, MAX_REVIEW_ROUNDS, setReviewDefaults, startReview, type ReviewRunView } from "./run.ts";
 
 /** 审核意见：review_finding_add / review_finding_conclude（W2）。 */
 
@@ -63,4 +65,78 @@ export const reviewFindingConclude = defineTool({
   },
 });
 
-export const module = defineModule({ name: "review", owner: "W2", tools: [reviewFindingAdd, reviewFindingConclude, reviewBatchFinalize, reviewBatchGet] });
+
+const Reviewer = z.enum(["codex", "claude", "glm"]);
+const WAIT_MAX = 900;
+
+const reviewNext = (v: ReviewRunView): Next => {
+  switch (v.status) {
+    case "running":
+      return { text: `${v.run}：GIX 已拉起 ${v.reviewer} 审第 ${v.n} 轮（提交 ${v.commit.slice(0, 8)}）；用 review_run_status run=${v.run} wait_seconds=… 等它结束`, waiting_on: "evidence" };
+    case "failed":
+    case "aborted":
+      return { text: `${v.run} 没审成（${v.error ?? v.status}）；不算一轮，修好环境后重调 review_run`, waiting_on: "agent" };
+    case "done":
+      if (v.card) return { text: `${v.run} 第 ${v.n} 轮：${v.findings} 条意见，${v.open} 条没结论；已满 ${MAX_REVIEW_ROUNDS} 轮，出了 ${v.card} 等人决定`, waiting_on: "human", command: `gix3 card ${v.card}` };
+      if (v.open) return { text: `${v.run} 第 ${v.n} 轮：${v.findings} 条阻塞意见，逐条修、用 review_finding_conclude 下结论${(v.n ?? 0) < MAX_REVIEW_ROUNDS ? "，修完再调 review_run 审第 2 轮" : ""}`, waiting_on: "agent" };
+      return { text: `${v.run} 第 ${v.n} 轮：${v.findings ? "意见都已下结论" : "没有阻塞问题"}；可以 gate_check`, waiting_on: "agent" };
+  }
+};
+
+export const reviewRun = defineTool({
+  name: "review_run",
+  description: [
+    "门前交叉审核（L-25）：GIX 自己拉起和执行者不同的模型做只读审核，你不用手动拉起、也不转述。",
+    "GIX 按调用方会话的执行记录判执行者是哪种模型（Claude 执行→Codex 审，Codex 执行→Opus 审，GLM 执行→Codex 审；项目可改），在合入请求头提交的临时副本里无界面拉起审核者，带好令牌、审核会话号和只抓阻塞问题的提示词；",
+    `审核者经 gix3 自己记意见，结束后 GIX 补原话（身份由 GIX 确认）。只算审完的，最多 ${MAX_REVIEW_ROUNDS} 轮；第 ${MAX_REVIEW_ROUNDS} 轮后还有没结论的意见会出等你卡。`,
+    "默认立即返回审核号（后台在审）；给 wait_seconds 等结果。带 sessionId（执行者自己的会话号）。",
+  ].join("\n"),
+  input: z
+    .object({
+      project: z.string(),
+      task: z.string().describe("任务：项目#issue号 / #号"),
+      reviewer: Reviewer.optional().describe("指定审核者种类；不给按执行者种类和项目默认表选；不能和执行者同一种"),
+      mr_iid: z.number().int().positive().optional().describe("审哪个合入请求的头提交；不给用任务登记的"),
+      wait_seconds: z.number().int().min(0).max(WAIT_MAX).optional(),
+    })
+    .strict(),
+  http: { method: "POST", path: "/api/review/runs" },
+  async handler(ctx, i) {
+    let v = await startReview(ctx, i);
+    if (i.wait_seconds) {
+      await awaitReview(v.run_id, i.wait_seconds * 1000);
+      v = (await listReviews(ctx, { project: i.project, task: i.task, run: v.run }))[0]!;
+    }
+    return { data: v, next: reviewNext(v) };
+  },
+});
+
+export const reviewRunStatus = defineTool({
+  name: "review_run_status",
+  description: "看交叉审核：给 run（RV-…）看那一次（可带 wait_seconds 等它结束），否则列本任务最近几次：审核者、第几轮、意见数、没结论的条数、等你卡。",
+  input: z
+    .object({ project: z.string(), task: z.string(), run: z.string().optional(), wait_seconds: z.number().int().min(0).max(WAIT_MAX).optional() })
+    .strict(),
+  readOnly: true,
+  async handler(ctx, i) {
+    if (i.run && i.wait_seconds) {
+      const [v] = await listReviews(ctx, { project: i.project, task: i.task, run: i.run });
+      if (v?.status === "running") await awaitReview(v.run_id, i.wait_seconds * 1000);
+    }
+    const runs = await listReviews(ctx, i);
+    return { data: { runs }, next: runs[0] ? reviewNext(runs[0]) : { text: "还没有交叉审核：调 review_run", waiting_on: "agent" } };
+  },
+});
+
+export const reviewConfig = defineTool({
+  name: "review_config",
+  description: "人改项目的默认审核者（执行者种类 → 审核者种类，如 { claude: \"codex\", codex: \"claude\", glm: \"codex\" }）；没写的沿用默认表。",
+  input: z.object({ project: z.string(), defaults: z.object({ claude: Reviewer.optional(), codex: Reviewer.optional(), glm: Reviewer.optional() }).strict() }).strict(),
+  actors: ["human"],
+  async handler(ctx, i) {
+    const d = await setReviewDefaults(ctx, i);
+    return { data: { project: i.project, defaults: d }, next: { text: "已改项目默认审核者", waiting_on: "none" } };
+  },
+});
+
+export const module = defineModule({ name: "review", owner: "W2", tools: [reviewFindingAdd, reviewFindingConclude, reviewBatchFinalize, reviewBatchGet, reviewRun, reviewRunStatus, reviewConfig] });

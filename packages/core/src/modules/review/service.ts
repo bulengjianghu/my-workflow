@@ -29,8 +29,14 @@ const ANONYMOUS = "anonymous";
 
 /**
  * gix#10006 第 3 轮：审核者会话 = 调用方身份（10003 起入参 sessionId → actor agent:<id>），不再查 trail_session。
- * 这仍是调用方自报的会话号，只算「已登记」，identity_verified 保持 false（不当成核验通过）。
+ * 自报的会话号只算「已登记」（identity_verified = false）；会话号是 GIX 拉起审核者时发的（review_run）才算 GIX 确认。
  */
+/** GIX 拉起的审核会话（review_run，L-25）：身份由 GIX 确认，提示词 / 执行端取这次拉起的 */
+async function launchedRun(q: Queryable, taskId: string, sessionId: string): Promise<{ prompt: string; reviewer: string } | null> {
+  const r = await q.query<{ prompt: string; reviewer: string }>(`select prompt, reviewer from review_run where task_id = $1 and session_id = $2`, [taskId, sessionId]);
+  return r.rows[0] ?? null;
+}
+
 export function reviewerSessionOf(ctx: ToolCtx): string {
   if (ctx.actor.kind !== "agent" || !ctx.actor.id || ctx.actor.id === ANONYMOUS)
     throw new GixError("bad_input", "模型审核要带审核者自己的会话号", "审核者调用 review_finding_add 时带 sessionId（审核者自己的会话号，不是执行者的）");
@@ -50,9 +56,13 @@ export async function addFinding(ctx: ToolCtx, i: AddInput) {
     } else {
       const model = i.by_kind === "model";
       const reviewerSession = model ? reviewerSessionOf(ctx) : null;
-      if (model && (!i.reviewer_executor || !i.prompt))
+      // 会话号是 GIX 拉起审核者时发的 → 身份由 GIX 确认；否则调用方自报，只算「已登记」
+      const launched = reviewerSession ? await launchedRun(w.tx, task.id, reviewerSession) : null;
+      const prompt = i.prompt ?? launched?.prompt;
+      const reviewerExecutor = i.reviewer_executor ?? launched?.reviewer;
+      if (model && (!reviewerExecutor || !prompt))
         throw new GixError("bad_input", "模型审核必须记录审核者执行端和提示词", "新建模型审核轮次时带 reviewer_executor、prompt（和 sessionId）；原始输出可同时带 raw_output，或审核结束后由执行者用 review_batch_finalize 补");
-      const identityVerified = false; // 调用方自报的会话号只算「已登记」
+      const identityVerified = !!launched;
       // 审核者会话号与本任务任何一段执行的会话号相同 → 同会话审核（只标注，不拒）
       const same = reviewerSession
         ? await w.tx.query("select 1 from round where task_id = $1 and session_id = $2 limit 1", [task.id, reviewerSession])
@@ -61,7 +71,7 @@ export async function addFinding(ctx: ToolCtx, i: AddInput) {
       const b = await w.tx.query(
         `insert into review_batch(task_id, round_id, reviewer_session_id, reviewer_executor, prompt, raw_output, same_as_executor, identity_verified, finalized_at, finalized_by, audit_protocol, created_by, created_at)
          values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true,$11,$12) returning id`,
-        [task.id, round.rows[0]?.id ?? null, reviewerSession, i.reviewer_executor ?? null, i.prompt ?? null, i.raw_output ?? null, sameAsExecutor, identityVerified, i.raw_output ? ctx.deps.now().toISOString() : null, i.raw_output ? actorText(ctx.actor) : null, actorText(ctx.actor), ctx.deps.now().toISOString()],
+        [task.id, round.rows[0]?.id ?? null, reviewerSession, reviewerExecutor ?? null, prompt ?? null, i.raw_output ?? null, sameAsExecutor, identityVerified, i.raw_output ? ctx.deps.now().toISOString() : null, i.raw_output ? actorText(ctx.actor) : null, actorText(ctx.actor), ctx.deps.now().toISOString()],
       );
       batch = b.rows[0]!.id as string;
     }

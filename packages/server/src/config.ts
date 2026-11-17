@@ -51,6 +51,23 @@ export const ConfigFile = z.object({
       remoteRunCny: z.number().nonnegative().nullable().default(null),
     })
     .optional(),
+  /** gix#10006 / L-25 交叉审核拉起：超时、各审核者用的模型与命令；GLM 走 Claude Code 改地址，密钥放文件 */
+  review: z
+    .object({
+      timeoutMinutes: z.number().positive().default(20),
+      codexBin: z.string().default("codex"),
+      claudeBin: z.string().default("claude"),
+      codexModel: z.string().nullable().default(null),
+      claudeModel: z.string().default("opus"),
+      glm: z
+        .object({
+          baseUrl: z.string().url().default("https://open.bigmodel.cn/api/anthropic"),
+          apiKeyFile: z.string().nullable().default(null),
+          model: z.string().nullable().default(null),
+        })
+        .default({ baseUrl: "https://open.bigmodel.cn/api/anthropic", apiKeyFile: null, model: null }),
+    })
+    .default({ timeoutMinutes: 20, codexBin: "codex", claudeBin: "claude", codexModel: null, claudeModel: "opus", glm: { baseUrl: "https://open.bigmodel.cn/api/anthropic", apiKeyFile: null, model: null } }),
   logLevel: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
 });
 export type ConfigFile = z.infer<typeof ConfigFile>;

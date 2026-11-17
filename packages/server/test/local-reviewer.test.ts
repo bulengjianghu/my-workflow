@@ -1,0 +1,115 @@
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { beforeAll, describe, expect, it } from "vitest";
+import { LocalReviewer } from "../src/adapters/local-reviewer.ts";
+
+/**
+ * gix#10006 / L-25：交叉审核拉起的真实现。用假 codex / claude 可执行文件（记下收到的命令行、环境、所在目录），
+ * 在临时 git 仓库上跑；不起真模型、不碰 ~/.codex。
+ */
+
+let dir: string;
+let repo: string;
+let commit: string;
+const sh = (cwd: string, ...a: string[]) => execFileSync("git", ["-C", cwd, ...a], { encoding: "utf8" }).trim();
+
+/** 假命令：把 argv / 关键环境 / 所在目录 / HEAD 写进 $FAKE_LOG，再按种类给出回复 */
+function fakeBin(name: string, body: string): string {
+  const p = path.join(dir, "bin", name);
+  writeFileSync(
+    p,
+    `#!/bin/bash
+node -e 'const fs=require("fs");fs.writeFileSync(process.env.FAKE_LOG, JSON.stringify({argv:process.argv.slice(1),cwd:process.cwd(),token:process.env.GIX3_TOKEN,no_proxy:process.env.NO_PROXY,base:process.env.ANTHROPIC_BASE_URL||null,auth:process.env.ANTHROPIC_AUTH_TOKEN||null,head:require("child_process").execSync("git rev-parse HEAD").toString().trim()}))' -- "$@"
+${body}
+`,
+  );
+  chmodSync(p, 0o755);
+  return p;
+}
+
+beforeAll(() => {
+  dir = mkdtempSync(path.join(tmpdir(), "gix3-reviewer-"));
+  repo = path.join(dir, "repo");
+  execFileSync("mkdir", ["-p", repo, path.join(dir, "bin"), path.join(dir, "work")]);
+  sh(repo, "init", "-q", "-b", "main");
+  writeFileSync(path.join(repo, "a.txt"), "1\n");
+  sh(repo, "add", "a.txt");
+  sh(repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "init");
+  commit = sh(repo, "rev-parse", "HEAD");
+});
+
+const req = (reviewer: "codex" | "claude" | "glm", runId: string) => ({ runId, reviewer, sessionId: `review-${runId}`, repoPath: repo, commit, prompt: "审核提示词", workRoot: path.join(dir, "work") });
+
+describe("交叉审核拉起（本机真实现）", () => {
+  it("codex：在提交的临时副本里只读拉起，MCP 指到本服务、带令牌与 NO_PROXY，读 -o 文件；跑完删副本", async () => {
+    const log = path.join(dir, "codex.json");
+    process.env.FAKE_LOG = log;
+    const bin = fakeBin("codex", `out=""; while [ $# -gt 0 ]; do [ "$1" = "-o" ] && out="$2"; shift; done; printf '两条阻塞问题' > "$out"`);
+    const r = await new LocalReviewer({ mcpUrl: "http://127.0.0.1:7399/mcp", token: "tok-x", codexBin: bin }).review(req("codex", "aaaa1111"));
+    expect(r).toMatchObject({ env_error: null, exit_code: 0, timed_out: false, output: "两条阻塞问题", worktree: { created: true, removed: true } });
+    const got = JSON.parse(readFileSync(log, "utf8"));
+    expect(got.argv.slice(0, 4)).toEqual(["exec", "-s", "read-only", "--json"]);
+    expect(got.argv).toContain('mcp_servers.gix3.url="http://127.0.0.1:7399/mcp"');
+    expect(got.argv).toContain('mcp_servers.gix3.bearer_token_env_var="GIX3_TOKEN"');
+    expect(got.argv.at(-1)).toBe("审核提示词");
+    expect(got).toMatchObject({ token: "tok-x", head: commit });
+    expect(got.no_proxy.split(",").slice(0, 2)).toEqual(["127.0.0.1", "localhost"]);
+    expect(path.basename(got.cwd)).toBe("aaaa1111");
+    expect(r.command.join(" ")).not.toContain("tok-x");
+    expect(r.command).toContain("<提示词>");
+    expect(existsSync(path.join(dir, "work", "aaaa1111"))).toBe(false);
+    expect(sh(repo, "worktree", "list")).not.toContain("aaaa1111");
+  });
+
+  it("claude：只放行只读工具与记意见，MCP 配置文件跑完即删；glm 改地址和密钥；没配密钥 → 环境异常", async () => {
+    const log = path.join(dir, "claude.json");
+    process.env.FAKE_LOG = log;
+    const bin = fakeBin("claude", `cfg=""; while [ $# -gt 0 ]; do [ "$1" = "--mcp-config" ] && cfg="$2"; shift; done; cp "$cfg" "$FAKE_LOG.mcp"; echo '{"type":"result","result":"没有阻塞问题","is_error":false}'`);
+    const inherited = process.env.ANTHROPIC_BASE_URL;
+    process.env.ANTHROPIC_BASE_URL = "https://open.bigmodel.cn/api/anthropic"; // 服务环境里留着智谱地址
+    const rv = new LocalReviewer({ mcpUrl: "http://127.0.0.1:7399/mcp", token: "tok-y", claudeBin: bin, glm: { baseUrl: "https://glm.example/api/anthropic", apiKeyFile: null, model: "glm-x" } });
+    const r = await rv.review(req("claude", "bbbb2222"));
+    if (inherited === undefined) delete process.env.ANTHROPIC_BASE_URL;
+    else process.env.ANTHROPIC_BASE_URL = inherited;
+    expect(r).toMatchObject({ env_error: null, exit_code: 0, output: "没有阻塞问题", worktree: { removed: true } });
+    const got = JSON.parse(readFileSync(log, "utf8"));
+    const at = (k: string) => got.argv[got.argv.indexOf(k) + 1];
+    expect(at("--allowedTools").split(",")).toEqual(expect.arrayContaining(["Read", "mcp__gix3__review_finding_add", "mcp__gix3__task_get"]));
+    expect(at("--allowedTools")).not.toMatch(/Edit|Write/);
+    expect(at("--disallowedTools")).toBe("Edit,Write,NotebookEdit");
+    expect(at("--model")).toBe("opus");
+    expect(got.argv).toContain("--strict-mcp-config");
+    expect(JSON.parse(readFileSync(`${log}.mcp`, "utf8"))).toEqual({ mcpServers: { gix3: { type: "http", url: "http://127.0.0.1:7399/mcp", headers: { Authorization: "Bearer tok-y" } } } });
+    expect(readdirSync(path.join(dir, "work")).filter((f) => f.startsWith("bbbb2222"))).toEqual([]);
+    expect(got.base).toBe(null); // claude 审核者不会被带去智谱
+
+    const noKey = await rv.review(req("glm", "cccc3333"));
+    expect(noKey.env_error).toContain("密钥");
+    expect(noKey.worktree.removed).toBe(true);
+
+    const keyFile = path.join(dir, "glm.key");
+    writeFileSync(keyFile, "glm-secret\n");
+    const g = await new LocalReviewer({ mcpUrl: "http://127.0.0.1:7399/mcp", token: "tok-y", claudeBin: bin, glm: { baseUrl: "https://glm.example/api/anthropic", apiKeyFile: keyFile, model: "glm-x" } }).review(req("glm", "dddd4444"));
+    expect(g.env_error).toBe(null);
+    const gg = JSON.parse(readFileSync(log, "utf8"));
+    expect(gg).toMatchObject({ base: "https://glm.example/api/anthropic", auth: "glm-secret" });
+    expect(gg.argv[gg.argv.indexOf("--model") + 1]).toBe("glm-x");
+  });
+
+  it("超时杀整组、记 timed_out；命令不存在 → 环境异常；提交不在本机 → 环境异常", async () => {
+    process.env.FAKE_LOG = path.join(dir, "slow.json");
+    const slow = fakeBin("slow", "sleep 30");
+    const t0 = Date.now();
+    const r = await new LocalReviewer({ mcpUrl: "x", token: "t", codexBin: slow, timeoutSec: 1 }).review(req("codex", "eeee5555"));
+    expect(r.timed_out).toBe(true);
+    expect(Date.now() - t0).toBeLessThan(15000);
+    expect(r.worktree.removed).toBe(true);
+
+    const missing = await new LocalReviewer({ mcpUrl: "x", token: "t", codexBin: path.join(dir, "bin", "nope") }).review(req("codex", "ffff6666"));
+    expect(missing.env_error).toContain("找不到命令");
+    const noCommit = await new LocalReviewer({ mcpUrl: "x", token: "t" }).review({ ...req("codex", "gggg7777"), commit: "0".repeat(40) });
+    expect(noCommit.env_error).toContain("没有提交");
+  }, 30000);
+});

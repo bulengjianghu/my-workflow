@@ -4,8 +4,9 @@ import { FakeGitLocal } from "./git-local.ts";
 import { FakeLocalSmoke } from "./local-smoke.ts";
 import { FakeRemote } from "./remote.ts";
 import { FakeRunner } from "./runner.ts";
+import { FakeReviewer } from "./reviewer.ts";
 
-export { FakeGitLab, FakeGitLocal, FakeLocalSmoke, FakeRemote, FakeRunner };
+export { FakeGitLab, FakeGitLocal, FakeLocalSmoke, FakeRemote, FakeRunner, FakeReviewer };
 
 export interface FakePorts extends Ports {
   gitlab: FakeGitLab;
@@ -13,6 +14,7 @@ export interface FakePorts extends Ports {
   localSmoke: FakeLocalSmoke;
   gitLocal: FakeGitLocal;
   runner: FakeRunner;
+  reviewer: FakeReviewer;
 }
 
 export const createFakePorts = (): FakePorts => ({
@@ -21,4 +23,5 @@ export const createFakePorts = (): FakePorts => ({
   localSmoke: new FakeLocalSmoke(),
   gitLocal: new FakeGitLocal(),
   runner: new FakeRunner(),
+  reviewer: new FakeReviewer(),
 });
