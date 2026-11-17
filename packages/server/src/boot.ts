@@ -88,3 +88,25 @@ export function installExitReasonLog(log: (level: number, msg: string) => void, 
     process.off("exit", onExit);
   };
 }
+
+/**
+ * 审核批次 66486bf3【高】：启动尚未完成（等数据库等）时收到 SIGTERM / SIGINT 要能立刻退出——
+ * 只要挂了信号监听，Node 默认「收到即退出」就被取消；优雅关闭处理器要到服务就绪后才挂，
+ * 这段窗口里信号若只写日志不退出，launchctl stop / Ctrl+C 都停不掉等库中的服务。
+ * 服务就绪后由入口卸载本处理器、换成优雅关闭。返回卸载函数。
+ */
+export function installBootSignalExit(log: (level: number, msg: string) => void, o: ExitReasonOptions = {}): () => void {
+  const exit = o.exit ?? ((code: number) => process.exit(code));
+  const on = (sig: string) => () => {
+    log(30, `收到 ${sig}，启动尚未完成，直接退出`);
+    exit(0);
+  };
+  const onSigterm = on("SIGTERM");
+  const onSigint = on("SIGINT");
+  process.on("SIGTERM", onSigterm);
+  process.on("SIGINT", onSigint);
+  return () => {
+    process.off("SIGTERM", onSigterm);
+    process.off("SIGINT", onSigint);
+  };
+}

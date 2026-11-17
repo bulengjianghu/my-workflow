@@ -1,5 +1,5 @@
-import { flushQueue, queueFilePath, readQueue, rewriteQueue, dropQueued, QUEUE_LIMIT } from "../queue.ts";
-import { loadClientConfig, type Envelope } from "../client.ts";
+import { clearQueue, dropQueued, flushQueue, queueDirPath, readQueue, QUEUE_LIMIT } from "../queue.ts";
+import { loadClientConfig } from "../client.ts";
 import { postQueued } from "./call.ts";
 import type { Command } from "./types.ts";
 
@@ -18,10 +18,10 @@ export const queue: Command = {
   async run(args, { out, config }) {
     const cfg = config ?? loadClientConfig(process.env);
     const post = (item: Parameters<typeof postQueued>[1]) => postQueued(cfg, item);
-    const file = queueFilePath();
+    const dir = queueDirPath();
     const [sub, id] = args;
     if (!sub || sub === "list") {
-      const items = readQueue(file);
+      const items = readQueue(dir);
       if (!items.length) {
         out("队列是空的");
         return 0;
@@ -31,8 +31,8 @@ export const queue: Command = {
       return 0;
     }
     if (sub === "flush") {
-      const r = await flushQueue(file, post, out);
-      out(`补发完成：发出 ${r.sent}（其中 GIX 拒收 ${r.rejected}）、剩 ${r.left} 条${r.networkDown ? "（服务不可达，剩余下次再试）" : ""}`);
+      const r = await flushQueue(dir, post, out);
+      out(`补发完成：发出 ${r.sent}（其中 GIX 拒收 ${r.rejected}、结果未知 ${r.unknown}）、剩 ${r.left} 条${r.networkDown ? "（服务不可达，剩余下次再试）" : ""}`);
       return r.networkDown ? 1 : 0;
     }
     if (sub === "drop") {
@@ -40,11 +40,11 @@ export const queue: Command = {
         out(usage);
         return 2;
       }
-      out(dropQueued(file, id) ? `已丢弃 ${id}` : `没有 id=${id} 这条（gix3 queue list 看）`);
+      out(dropQueued(dir, id) ? `已丢弃 ${id}` : `没有 id=${id} 这条（gix3 queue list 看）`);
       return 0;
     }
     if (sub === "clear") {
-      rewriteQueue(file, []);
+      clearQueue(dir);
       out("已清空");
       return 0;
     }

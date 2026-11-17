@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import type { ClientConfig, Envelope } from "../client.ts";
 import { loadClientConfig } from "../client.ts";
-import { enqueue, flushQueue, queueFilePath, readQueue, type QueuedCall } from "../queue.ts";
+import { enqueue, flushQueue, queueDirPath, readQueue, type QueuedCall } from "../queue.ts";
 import type { Command, CommandEnv } from "./types.ts";
 
 /** 工具清单缓存有效期；断线时过期缓存也照用（聊胜于无），服务可达时自动刷新 */
@@ -68,8 +68,15 @@ const kindsOf = (cache: ToolsCacheFile) => {
   return { known, readOnly };
 };
 
-/** 补发一条：身份用入队时记录的 actor（离线期间的操作补发时仍是原身份） */
-export async function postQueued(cfg: ClientConfig, item: QueuedCall): Promise<{ networkFail: boolean; text: string }> {
+/** 连接层被中止（15 秒兜底超时）：服务端可能已执行完，结果未知，不自动重试 */
+export const isTimeoutError = (e: unknown): boolean => {
+  const err = e as { name?: string; code?: string; cause?: { code?: string } };
+  return err?.name === "TimeoutError" || err?.code === "ABORT_ERR" || err?.cause?.code === "ABORT_ERR";
+};
+
+/** 补发一条：身份用入队时记录的 actor（离线期间的操作补发时仍是原身份）。
+ * 只有「确定未到达服务端」的连接层失败才 networkFail（放回重试）；超时 / 非 JSON 响应按「结果未知」呈现后移除。 */
+export async function postQueued(cfg: ClientConfig, item: QueuedCall): Promise<{ networkFail: boolean; unknown?: boolean; text: string }> {
   try {
     const res = await fetch(`${cfg.baseUrl}/api/tools/${item.tool}`, {
       method: "POST",
@@ -77,19 +84,25 @@ export async function postQueued(cfg: ClientConfig, item: QueuedCall): Promise<{
       body: JSON.stringify(item.input),
       signal: AbortSignal.timeout(15000),
     });
-    const e = (await res.json()) as Envelope;
+    let e: Envelope;
+    try {
+      e = (await res.json()) as Envelope;
+    } catch {
+      return { networkFail: false, unknown: true, text: "响应不是 JSON，结果未知（不自动重试，请人工核对）" };
+    }
     return { networkFail: false, text: e.ok ? "已送达" : `GIX 拒收（${e.code}）：${e.message}` };
-  } catch {
+  } catch (err) {
+    if (isTimeoutError(err)) return { networkFail: false, unknown: true, text: "请求超时，结果未知（不自动重试，请人工核对是否已执行）" };
     return { networkFail: true, text: "" };
   }
 }
 
 /** 先补发离线队列（通了才发得动；不通自动跳过），过程走 err 不污染 stdout 的结果 JSON */
 async function flushQuietly(env: CommandEnv, cfg: ClientConfig): Promise<void> {
-  const file = queueFilePath(process.env);
-  if (!readQueue(file).length) return;
+  const dir = queueDirPath(process.env);
+  if (!readQueue(dir).length) return;
   try {
-    const r = await flushQueue(file, (item) => postQueued(cfg, item), (line) => (env.err ?? ((l: string) => console.error(l)))(`离线队列补发 ${line}`));
+    const r = await flushQueue(dir, (item) => postQueued(cfg, item), (line) => (env.err ?? ((l: string) => console.error(l)))(`离线队列补发 ${line}`));
     (env.err ?? ((l: string) => console.error(l)))(`离线队列补发完成：发出 ${r.sent}（拒收 ${r.rejected}）、剩 ${r.left} 条${r.networkDown ? "（服务仍不可达，剩余下次再试）" : ""}`);
   } catch {
     /* 补发失败不挡本次调用 */
@@ -132,17 +145,18 @@ export const call: Command = {
     await flushQuietly(env, cfg);
 
     let envelope: Envelope | null = null;
+    let netErr: unknown = null;
     try {
       envelope = await env.client.call(tool, input);
-    } catch {
-      envelope = null;
+    } catch (e) {
+      netErr = e;
     }
 
     if (envelope) {
       env.out(JSON.stringify(envelope, null, 2));
-      // 服务可达：顺手刷新工具清单缓存，下次断线时判定写操作有依据（静默，失败不影响本次）
+      // 服务可达：按 TTL 刷新工具清单缓存（缺失 / 过期才拉，TTL 内不多跑往返；审核 66486bf3【低】）
       try {
-        await loadToolKinds(cfg, process.env, true);
+        await loadToolKinds(cfg, process.env);
       } catch {
         /* 刷新失败不挡本次 */
       }
@@ -150,10 +164,16 @@ export const call: Command = {
     }
 
     // 服务不可达：判定写操作后入队
-    const cache = await loadToolKinds(cfg, process.env);
     const offline = (code: string, message: string, hint: string) => {
       env.out(JSON.stringify({ ok: false, code, message, hint }));
     };
+    // 超时：请求可能已被服务端处理完，结果未知——不自动入队（重放有重复执行风险；审核 66486bf3【中】）
+    if (isTimeoutError(netErr)) {
+      offline("offline_timeout", `请求超时，${tool} 的结果未知：服务可能已在处理`, `先核对服务端是否已执行（task_get / list 类工具）；确信未执行再强制入队：gix3 call --queue ${tool} '<json>'（自担重复风险）`);
+      return 1;
+    }
+
+    const cache = await loadToolKinds(cfg, process.env);
     if (!cache) {
       if (!forceQueue) {
         offline("offline_unknown_tool", `服务不可达，且本机没有工具清单缓存，判断不了 ${tool} 是不是写操作`, `确认是写操作就加 --queue 强制入队：gix3 call --queue ${tool} '<JSON>'；只读操作等服务恢复再调`);
@@ -177,12 +197,12 @@ export const call: Command = {
       actor: cfg.actor,
       queued_at: new Date().toISOString(),
     };
-    const qerr = enqueue(queueFilePath(process.env), item);
+    const qerr = enqueue(queueDirPath(process.env), item);
     if (qerr) {
       offline("offline_queue_full", `服务不可达，且${qerr}`, "gix3 queue list 看队列、gix3 queue flush 补发后重试");
       return 1;
     }
-    const total = readQueue(queueFilePath(process.env)).length;
+    const total = readQueue(queueDirPath(process.env)).length;
     offline("offline_queued", `服务不可达，写操作 ${tool} 已入离线队列（id=${item.id}，待发 ${total} 条）`, `服务恢复后任意一次 gix3 call 会自动补发；也可手动 gix3 queue flush、gix3 queue list 看队列`);
     return 0;
   },

@@ -140,7 +140,7 @@ describe("gix3 自愈与兜底全链路（L5）", () => {
     expect(r.code).toBe(0);
     const envelope = JSON.parse(r.out) as { ok: boolean; code: string };
     expect(envelope.code).toBe("offline_queued");
-    expect(existsSync(path.join(home, "write-queue.jsonl"))).toBe(true);
+    expect(existsSync(path.join(home, "write-queue.d"))).toBe(true);
 
     await startServer();
     const f = await runCli(["queue", "flush"]);

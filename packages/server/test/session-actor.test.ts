@@ -86,4 +86,22 @@ describe("写调用带 sessionId，记录人不再是 anonymous（L10）", () =>
     const r = await fetch(`${base}/api/tools`);
     expect(r.status).toBe(401);
   });
+
+  it("MCP 工具定义里能看到 sessionId 入参；自带的工具不被覆盖（审核 66486bf3【中】）", async () => {
+    const client = new Client({ name: "e2e", version: "0" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { authorization: `Bearer ${TOKEN}` } } }));
+    try {
+      const { tools } = await client.listTools();
+      const lead = tools.find((t) => t.name === "lead_record");
+      expect(lead).toBeDefined();
+      const props = (lead!.inputSchema as { properties?: Record<string, { type?: string; description?: string }> }).properties ?? {};
+      expect(props.sessionId?.type).toBe("string");
+      expect(props.sessionId?.description ?? "").toContain("会话号");
+      const claim = tools.find((t) => t.name === "task_claim");
+      const claimProps = (claim!.inputSchema as { properties?: Record<string, { description?: string }> }).properties ?? {};
+      expect(claimProps.sessionId?.description ?? "").not.toContain("记账身份记到该会话");
+    } finally {
+      await client.close();
+    }
+  });
 });
