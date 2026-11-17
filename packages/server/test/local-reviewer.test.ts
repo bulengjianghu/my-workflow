@@ -53,6 +53,9 @@ describe("交叉审核拉起（本机真实现）", () => {
     expect(got.argv.slice(0, 4)).toEqual(["exec", "-s", "read-only", "--json"]);
     expect(got.argv).toContain('mcp_servers.gix3.url="http://127.0.0.1:7399/mcp"');
     expect(got.argv).toContain('mcp_servers.gix3.bearer_token_env_var="GIX3_TOKEN"');
+    // gix#10009：记意见和交完成回执都要预先放行，否则审完交不了回执
+    expect(got.argv).toContain('mcp_servers.gix3.tools.review_finding_add.approval_mode="approve"');
+    expect(got.argv).toContain('mcp_servers.gix3.tools.review_done.approval_mode="approve"');
     expect(got.argv.at(-1)).toBe("审核提示词");
     expect(got).toMatchObject({ token: "gix3r_run-token", head: commit }); // 这一次专用的令牌，不是服务主令牌
     expect(got.no_proxy.split(",").slice(0, 2)).toEqual(["127.0.0.1", "localhost"]);
@@ -76,7 +79,7 @@ describe("交叉审核拉起（本机真实现）", () => {
     expect(r).toMatchObject({ env_error: null, exit_code: 0, output: "没有阻塞问题", worktree: { removed: true } });
     const got = JSON.parse(readFileSync(log, "utf8"));
     const at = (k: string) => got.argv[got.argv.indexOf(k) + 1];
-    expect(at("--allowedTools").split(",")).toEqual(expect.arrayContaining(["Read", "mcp__gix3__review_finding_add", "mcp__gix3__task_get"]));
+    expect(at("--allowedTools").split(",")).toEqual(expect.arrayContaining(["Read", "mcp__gix3__review_finding_add", "mcp__gix3__review_done", "mcp__gix3__task_get"]));
     expect(at("--allowedTools")).not.toMatch(/Edit|Write/);
     expect(at("--disallowedTools")).toBe("Edit,Write,NotebookEdit");
     expect(at("--model")).toBe("opus");
