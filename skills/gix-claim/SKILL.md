@@ -1,7 +1,7 @@
 ---
 name: gix-claim
 description: '做 / 继续做一个 GIX 任务（任务 = GitLab issue，编号写 项目#iid）：task_claim 领任务包 → 自己定做法 → 期间按需报节点、发问、交方案档案与图解、增改检查项、记审核意见、取证 → 建合入请求并登记 → 让合入门变绿（不合入，人在 GitLab 点）。用户说「做 media-platform#104」「做 #104」「继续做 #104」「继续做 media-platform#104」「接手 / 开始做 GIX 任务」「有哪些 GIX 任务 / 领一个」「做 5.2.8 版本级检查」时使用。'
-version: 4.3.0
+version: 4.4.0
 ---
 
 # gix-claim：领任务包 → 自己做 → 必须上报的都报 → 让门变绿
@@ -113,6 +113,8 @@ token / 耗时由 Claude Code 的 GIX hook 自动报（按 `session_id` 记到�
 - 带 `code` = 改那一条，不带 = 新增（GIX 分配 C1…）。返回全部检查项与 `rule_added`（GIX 按规则自动补的，`source=rule`：不能删、不能改类别 / 回归场景，判据可改）。
 - 类别：`unit` 自动测试 / `local_smoke` 本机冒烟 / `iphone` / `android` / `manual` 人工看 / `regression` 回归场景（带 `scenario_ref`）。
 - **真机、本机冒烟、回归场景一律 `required_level: "sealed"`**（只认 Remote / 冒烟报告的原始记录）；`when` 默认 `pre_merge`，合入后验收的写 `post_merge`。
+- **判断条件拆成情形 `criteria.cases[]`**（建项时就把「哪种结局被哪个用例证明」写清）：每条 `{ situation: 情形（人话）, expect: 期望, test: 用例名 }`；用例名写法同判据 tests（`<测试文件> › <用例名>`，也认裸用例名）。GIX 建项时就去代码里找用例名，找不到不算对上、只提醒（返回 `cases_unmatched`，先写判据后补测试的正常路径不拦）。
+- **可取证预检（建项当场）**：返回 `probes[]` 逐条说这条的证据从哪来（本机替跑 / CI / 真机 / 冒烟报告 / 人确认）、能不能取到；`status: "block"` = 取不到（本地托管没 CI 的单测没登记 run、项目没登记真机能力等），当场把 `hint` 里怎么办做掉或转等人（`ask_human`）；`"warn"` = 能取但要留意。取不到的项靠后补，门判时还是会挡。
 - `needs_red_first: true` 的项：GIX 要先看到这条测试**在断言上红过**（推测试 → CI 红 → `evidence_fetch` 取到，GIX 锁测试指纹），再看到修复后绿。之后改测试文件不拦，审阅页会标「测试首次失败后被改过」。
 - **执行命令（本机 runner）**：单测 / 本机冒烟项在 CI 上跑不到（MR 流水线不跑这组测试、CI 挂了），或冒烟脚本本来就是本机跑的，就给检查项登记 `run`，之后由 GIX 自己在本机跑、自己出证据：
   ```jsonc
@@ -120,6 +122,7 @@ token / 耗时由 Claude Code 的 GIX hook 自动报（按 `session_id` 记到�
     "run": { "setup": ["pnpm install --frozen-lockfile --offline"],          // 准备：装依赖 / 构建；失败 = 环境异常
              "commands": ["pnpm --filter <包> test -- --run"],              // 仓库根执行；退出码全 0 = 通过
              "timeout_sec": 900,                                             // 每条命令超时（超时 = 未通过）
+             "tap": "out/tests.tap",                                         // 可选：TAP 逐用例报告（node --test / vitest --reporter=tap 的输出重定向成的文件，如 `pnpm test -- --reporter=tap > out/tests.tap`）；junit 同理。跑完 GIX 按它给每条情形单独的通过 / 失败（证据 case_results，任务页接口先就绪）
              "shell_init": "source ~/.nvm/nvm.sh && nvm use 22 >/dev/null",  // 可选：每步前先执行
              "requires": { "bins": ["pnpm"] },                               // 可选：前提（缺 = 环境异常）
              "link": ["<被 git 忽略的缓存目录>"],                            // 可选：从本机工作目录软链进临时工作区

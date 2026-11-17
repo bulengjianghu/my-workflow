@@ -22,6 +22,7 @@ export class FakeRunner implements RunnerPort {
   private open: (() => void) | null = null;
   testFileSha: Record<string, string> = {};
   junitXml: string | null = null;
+  tapContent: string | null = null;
 
   script(fn: (cmd: string, phase: "setup" | "run", req: RunnerRequest) => FakeStepOutcome): this {
     this.fn = fn;
@@ -45,6 +46,7 @@ export class FakeRunner implements RunnerPort {
     this.envError = null;
     this.testFileSha = {};
     this.junitXml = null;
+    this.tapContent = null;
     this.release();
   }
 
@@ -63,6 +65,7 @@ export class FakeRunner implements RunnerPort {
       steps: [],
       test_files: [...new Set([...(req.spec.test_files ?? []), ...req.testFiles])].sort().map((p) => ({ path: p, sha256: this.testFileSha[p] ?? null })),
       junit: req.spec.junit ? { path: req.spec.junit, xml: this.junitXml, truncated: false } : null,
+      tap: req.spec.tap ? { path: req.spec.tap, content: this.tapContent, truncated: false } : null,
       env_error: this.envError,
     };
     if (this.envError) return rec;

@@ -29,7 +29,13 @@ function probes(over: Partial<DoctorProbes> & { files?: Record<string, string>; 
   };
 }
 const PROJECTS: Envelope = { ok: true, data: { projects: [{ key: "h5player", local_repo_path: "/repo/h5player" }] } };
-const client = (env: Envelope): ToolClient => ({ call: async (name: string) => (name === "project_list" && env.ok ? PROJECTS : env) });
+const SELFTEST_OK: Envelope = { ok: true, data: { ok: true, adapters: [{ adapter: "junit 解析", ok: true, detail: "样例产物按预期解析 / 判定" }, { adapter: "TAP 解析", ok: true, detail: "样例产物按预期解析 / 判定" }] } };
+const client = (env: Envelope): ToolClient => ({
+  call: async (name: string) => {
+    if (name === "adapters_selftest") return SELFTEST_OK;
+    return name === "project_list" && env.ok ? PROJECTS : env;
+  },
+});
 async function doctor(p: DoctorProbes, ping: Envelope = { ok: true, data: { pong: true } }) {
   const lines: string[] = [];
   const code = await makeDoctor(() => p).run([], { client: client(ping), out: (l) => lines.push(l) });

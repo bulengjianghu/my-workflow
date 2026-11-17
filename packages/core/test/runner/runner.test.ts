@@ -54,7 +54,7 @@ describe("判定（只看退出码与前提）", () => {
   const base = (steps: RunnerRecord["steps"], envError: string | null = null): RunnerRecord => ({
     commit: sha("a"), started_at: "", finished_at: "", fetch: { needed: false, ok: true, detail: null },
     worktree: { path: "", created: true, head: sha("a"), clean_before: true, dirty_after: [], removed: true },
-    linked: [], env: {}, steps, test_files: [], junit: null, env_error: envError,
+    linked: [], env: {}, steps, test_files: [], junit: null, tap: null, env_error: envError,
   });
   const st = (phase: "setup" | "run", o: Partial<RunnerRecord["steps"][number]>) => ({
     phase, command: "x", exit_code: 0, signal: null, timed_out: false, spawn_error: null, started_at: "", finished_at: "", duration_ms: 1000,
@@ -292,5 +292,58 @@ describe("执行中", () => {
     env.deps.ports.runner.release();
     const s = await call(checkRunStatus, { project: "h5player", task: "B-214", run: a.data.run, wait_seconds: 30 });
     expect(s.data.runs[0]).toMatchObject({ status: "done", outcome: "pass" });
+  });
+});
+
+describe("情形 ↔ 用例（gix-10002）", () => {
+  const CASES = [
+    { situation: "切后台 20 秒回来画面继续走", test: `${TEST_FILE} › 切后台 20 秒回来画面继续走` },
+    { situation: "整份测试全绿时的另一条情形", test: `${TEST_FILE} › 不存在的用例` },
+  ];
+  const TAP = `TAP version 13
+1..1
+ok 1 - ${TEST_FILE} # time=100ms {
+    1..1
+    ok 1 - 切后台 20 秒回来画面继续走 # time=5ms
+}
+`;
+
+  it("跑完出一条情形一个结果：来自 TAP；没有逐用例报告时不出", async () => {
+    const s = await seedTask(env, {
+      task: "B-215",
+      mrIid: 515,
+      checks: [{ code: "C1", category: "unit", criteria: { text: "单测过", cases: CASES, run: { ...RUN, tap: "out/tests.tap" } } }],
+    });
+    await env.db.query(`update project set local_repo_path = '/repo/h5player' where id = $1`, [s.projectId]);
+    await env.deps.ports.gitlab.seedMr(GL_PATH, { iid: 515, sha: sha("g1"), source_branch: "fix/B-215" });
+    env.deps.ports.runner.tapContent = TAP;
+
+    const r = await runAndWait("B-215");
+    expect(r.data).toMatchObject({ status: "done", outcome: "pass" });
+    expect(r.data.summary).toMatch(/2 条情形：1 过；1 条没对上用例/);
+    const ev = (await env.db.query(`select facts from evidence where id = $1`, [r.data.evidence_id])).rows[0];
+    expect(ev.facts.case_source).toBe("tap");
+    expect(ev.facts.case_results).toEqual([
+      expect.objectContaining({ situation: CASES[0]!.situation, status: "passed", case_name: `${TEST_FILE} > 切后台 20 秒回来画面继续走` }),
+      expect.objectContaining({ situation: CASES[1]!.situation, status: "not_found" }),
+    ]);
+    expect(env.deps.ports.runner.calls[0]!.spec.tap).toBe("out/tests.tap");
+
+    // 任务视图把情形和结果带出去（界面没改版前接口先就绪）
+    const v = await call(taskGet, { project: "h5player", task: "B-215" });
+    const c = [...v.data.checks.rule, ...v.data.checks.agent].find((x: { code: string }) => x.code === "C1");
+    expect(c.criteria.cases).toEqual(CASES);
+    expect(c.case_source).toBe("tap");
+    expect(c.case_results[0]).toMatchObject({ status: "passed" });
+
+    // 判据没 cases 的检查项不出 case_results；换 junit 时 source 标 junit
+    const s2 = await setup("B-216", 516, sha("g2"), { run: { ...RUN, junit: "out/junit.xml" } });
+    env.deps.ports.runner.junitXml = junit("assertion");
+    const r2 = await runAndWait("B-216");
+    const ev2 = (await env.db.query(`select facts from evidence where id = $1`, [r2.data.evidence_id])).rows[0];
+    expect(ev2.facts.case_source).toBe("junit");
+    expect(ev2.facts.case_results).toBeUndefined();
+    expect(ev2.facts.cases).toHaveLength(2);
+    void s2;
   });
 });

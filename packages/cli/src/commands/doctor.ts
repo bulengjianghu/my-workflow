@@ -183,6 +183,26 @@ export async function diagnose(p: DoctorProbes, env: CommandEnv): Promise<Item[]
     items.push({ level, name: "能力目录", detail, ...(level === "ok" ? {} : { fix: "deploy/gix3.sh project add <项目> <GitLab 路径> <本机仓库> --cap-dir <指南目录>，或 gix3 capability add <项目> <ci|remote|local_smoke|human> <名称> --summary … --guide <路径>；指南读不到：gix3 capability refresh <项目>" }) });
   }
 
+  // 5d 取证适配器（gix#10002）：用 GIX 内置样例产物空跑各「读报告 / 判证据」的程序，坏了当场报
+  if (c.token && h.status === 200) {
+    const r = await env.client.call("adapters_selftest", {}).catch((e: Error) => ({ ok: false as const, code: "network", message: e.message, hint: "" }));
+    if (!r.ok) items.push({ level: "warn", name: "取证适配器", detail: `调不通（${r.code} ${r.message}）：服务太旧，重装后重跑` , fix: "deploy/gix3.sh install" });
+    else {
+      const d = r.data as { ok?: boolean; adapters?: Array<{ adapter: string; ok: boolean; detail: string }> };
+      const list = Array.isArray(d.adapters) ? d.adapters : null;
+      if (!list) items.push({ level: "warn", name: "取证适配器", detail: "服务没有 adapters_selftest（版本太旧）", fix: "deploy/gix3.sh install 重装（会重启服务，正在跑的智能体要重连 MCP），再重跑 gix3 doctor" });
+      else {
+        const bad = list.filter((x) => !x.ok);
+        items.push({
+          level: bad.length ? "fail" : "ok",
+          name: "取证适配器",
+          detail: bad.length ? `${bad.map((x) => `${x.adapter}：${x.detail}`).join("；")}` : `${list.length} 个按预期（${list.map((x) => x.adapter).join("、")}）`,
+          ...(bad.length ? { fix: "服务代码和库可能不一致：deploy/gix3.sh install 重装（会重启服务，正在跑的智能体要重连 MCP），再重跑 gix3 doctor" } : {}),
+        });
+      }
+    }
+  }
+
   // 6 GitLab
   const host = gitlabHost(p);
   const g = await p.get(`https://${host}/api/v4/version`, 5000);
@@ -255,7 +275,7 @@ export const realProbes = (): DoctorProbes => ({
 
 export const makeDoctor = (probes: () => DoctorProbes): Command => ({
   name: "doctor",
-  summary: "装机诊断（服务、令牌、项目、库版本、MCP、技能、执行记录钩子、能力目录、GitLab、mediactl）",
+  summary: "装机诊断（服务、令牌、项目、库版本、MCP、技能、执行记录钩子、能力目录、取证适配器、GitLab、mediactl）",
   async run(_args, env) {
     const items = await diagnose(probes(), env);
     for (const it of items) {

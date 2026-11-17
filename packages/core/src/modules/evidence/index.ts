@@ -6,6 +6,7 @@ import type { Next } from "../../tools/result.ts";
 import { loadTask } from "./repo.ts";
 import { advanceAfterMerge } from "../release/acceptance.ts";
 import { fetchCi, fetchFromRoundReports, fetchRemote, fetchSmoke, recordManual, registerVerify, type FetchResult } from "./service.ts";
+import { adaptersSelftest } from "./selftest.ts";
 
 /** 证据：evidence_fetch / verify_register（证据三级、复用 G6、测试指纹 G5）（W2）。 */
 
@@ -119,4 +120,4 @@ export const verifyRegister = defineTool({
   },
 });
 
-export const module = defineModule({ name: "evidence", owner: "W2", tools: [evidenceFetch, verifyRegister] });
+export const module = defineModule({ name: "evidence", owner: "W2", tools: [evidenceFetch, verifyRegister, adaptersSelftest] });

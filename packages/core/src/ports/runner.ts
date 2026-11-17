@@ -63,6 +63,8 @@ export interface RunnerRecord {
   steps: RunnerStep[];
   test_files: Array<{ path: string; sha256: string | null }>;
   junit: { path: string; xml: string | null; truncated: boolean } | null;
+  /** TAP 逐用例报告（node --test / vitest --reporter=tap 重定向成的文件；gix#10002） */
+  tap: { path: string; content: string | null; truncated: boolean } | null;
   /** 前提不满足（仓库 / 提交 / worktree / 软链 / shell_init / 缺命令 / 缺环境变量 / 缺文件）：有值即环境异常 */
   env_error: string | null;
 }

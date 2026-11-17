@@ -168,15 +168,29 @@ export const RunSpec = z
     link: z.array(RepoRelPath).max(20).optional().describe("从本机仓库工作目录软链进临时工作区的路径（只许被 git 忽略的缓存 / 构建产物，如 node_modules、.build）；会记进证据"),
     env: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string().max(2000)).optional().describe("额外环境变量"),
     side_effects: z.array(z.string().min(1).max(100)).max(10).optional().describe("副作用标注（如「会出声」）；有标注的命令要人明确同意才跑"),
-    junit: RepoRelPath.optional().describe("junit 报告路径（跑完读来展示用例，不作判定依据）"),
+    junit: RepoRelPath.optional().describe("junit 报告路径（跑完读来展示用例、对情形，不作判定依据）"),
+    tap: RepoRelPath.optional().describe("TAP 逐用例报告路径（node --test / vitest --reporter=tap 重定向成的文件；跑完读来展示用例、对情形，不作判定依据；与 junit 二选一即可）"),
     test_files: z.array(RepoRelPath).max(100).optional().describe("命令涉及的测试文件（记哈希；判据 tests 里的文件自动算上）"),
   })
   .strict();
+
+/**
+ * 情形（gix#10002）：判断条件拆成一条条情形，每条对应一个证明它的用例。
+ * 存在 criteria.cases 里——判据哈希包含它，改情形 = 改判据，旧证据不再算。
+ */
+export const CheckCase = z.object({
+  situation: z.string().min(1).max(500).describe("情形，人话（如「往回拖 10 秒，1 秒内出画面」）"),
+  expect: z.string().max(500).optional().describe("这条情形的期望"),
+  /** 证明这条情形的用例名；写法同判据 tests（`<测试文件> › <用例名>`，也认裸用例名） */
+  test: z.string().max(500).optional(),
+});
+export type CheckCase = z.infer<typeof CheckCase>;
 
 export const Criteria = z.object({
   text: z.string().optional(),
   expect: z.unknown().optional(),
   tests: z.array(z.string()).optional(),
+  cases: z.array(CheckCase).max(50).optional(),
   run: RunSpec.optional(),
 });
 
