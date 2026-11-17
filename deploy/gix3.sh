@@ -1,5 +1,5 @@
 #!/bin/bash
-# gix3 装机：gix3.sh install|restart|status|uninstall|logs [-f]|project add <key> <gitlab_path> <本机仓库> [--branch main] [--cap-dir <目录>]|hooks install|uninstall
+# gix3 装机：gix3.sh install|restart|status|uninstall|logs [-f]|project add <key> <gitlab_path> <本机仓库> [--branch main] [--cap-dir <目录>] [--forge gitlab|local]|hooks install|uninstall
 #
 # install   建数据目录（config.yaml、token、evidence/、explain/、logs/、backup/）→ 同步运行副本 → 跑迁移 →
 #           装 launchd 服务并等 /healthz → 注册 MCP（claude mcp add）→ 同步技能到 ~/.claude/skills（旧同名技能先备份）→
@@ -309,18 +309,22 @@ cmd_project() {
   NODE="$(resolve_node)"; [[ -d "$APP_DIR" ]] || die "先 install"
   if [[ "${1:-}" != "add" ]]; then ops project "$@"; return; fi
   shift
-  local key="${1:-}" gl="${2:-}" repo="${3:-}" branch="" capdir=""
-  [[ -n "$key" && -n "$gl" && -n "$repo" && "$repo" != --* ]] || die "用法：$0 project add <key> <gitlab_path> <本机仓库> [--branch <默认分支>] [--cap-dir <目录>]"
+  local key="${1:-}" gl="${2:-}" repo="${3:-}" branch="" capdir="" forge=""
+  [[ -n "$key" && -n "$gl" && -n "$repo" && "$repo" != --* ]] || die "用法：$0 project add <key> <gitlab_path> <本机仓库> [--branch <默认分支>] [--cap-dir <目录>] [--forge gitlab|local]"
   shift 3
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --branch) branch="${2:-}"; shift 2 ;;
       --cap-dir) capdir="${2:-}"; shift 2 ;;
+      --forge) forge="${2:-}"; [[ "$forge" == gitlab || "$forge" == local ]] || die "--forge 只能是 gitlab 或 local"; shift 2 ;;
       *) die "不认识的参数：$1" ;;
     esac
   done
   [[ -d "$repo" ]] || say "  提醒：本机仓库 $repo 不存在（在途对账 / 本机 blame 用不上）"
-  if [[ -n "$branch" ]]; then ops project "$key" "$gl" --repo "$repo" --branch "$branch"; else ops project "$key" "$gl" --repo "$repo"; fi
+  local extra=()
+  [[ -z "$branch" ]] || extra+=(--branch "$branch")
+  [[ -z "$forge" ]] || extra+=(--forge "$forge")
+  ops project "$key" "$gl" --repo "$repo" ${extra[@]+"${extra[@]}"}
   [[ -z "$capdir" ]] || register_caps "$key" "$capdir"
 }
 

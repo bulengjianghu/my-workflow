@@ -20,10 +20,10 @@ export interface AppOptions {
   reconcileJob?: ReconcileJobOptions | false;
 }
 
-/** 不需要令牌的路径（只监听 127.0.0.1）：健康检查、图解页（浏览器直接打开）、客户端界面（W5，页面自带令牌，另校验 Host） */
+/** 不需要令牌的路径（只监听 127.0.0.1）：健康检查、图解页（浏览器直接打开）、本地托管的 issue / 合入请求页（LF-D7）、客户端界面（W5，页面自带令牌，另校验 Host） */
 const isPublic = (url: string): boolean => {
   const p = url.split("?")[0]!;
-  return p === "/healthz" || p.startsWith("/explain/") || p === "/" || p === "/ui" || p.startsWith("/ui/");
+  return p === "/healthz" || p.startsWith("/explain/") || p.startsWith("/local/") || p === "/" || p === "/ui" || p.startsWith("/ui/");
 };
 
 export async function createApp(o: AppOptions): Promise<FastifyInstance> {

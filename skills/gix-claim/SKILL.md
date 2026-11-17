@@ -1,7 +1,7 @@
 ---
 name: gix-claim
 description: '做 / 继续做一个 GIX 任务（任务 = GitLab issue，编号写 项目#iid）：task_claim 领任务包 → 自己定做法 → 期间按需报节点、发问、交方案档案与图解、增改检查项、记审核意见、取证 → 建合入请求并登记 → 让合入门变绿（不合入，人在 GitLab 点）。用户说「做 media-platform#104」「做 #104」「继续做 #104」「继续做 media-platform#104」「接手 / 开始做 GIX 任务」「有哪些 GIX 任务 / 领一个」「做 5.2.8 版本级检查」时使用。'
-version: 4.1.0
+version: 4.2.0
 ---
 
 # gix-claim：领任务包 → 自己做 → 必须上报的都报 → 让门变绿
@@ -175,6 +175,15 @@ GIX 只认它自己读到的原始记录；你写「通过 / 5/5」不算数。
 3. **登记**：`round_report { project, task, sessionId, done, mr_iid, mr_url, source_branch, head_sha, changed_paths, evidence?, review_findings? }`（字段见 `gix-report`）。这会结束本段；之后还要接着改代码 / 补证据，先 `task_claim` 再干。MR 已登记在别的任务上 → `bad_input`，告诉人（只有人能改挂），不要硬挂。
 4. **让门变绿**：`gate_check { project, mr_iid }`（`mr_not_reported` = 还没登记，回第 3 步）。返回 `result`、`missing[]`（`kind`：`check` 检查项 / `rule` 规则要求 / `review_finding` 没结论的意见 / `dependency` 依赖没合 / `env` 环境异常 / `explain` 图解没交或核对没过），每条带 `hint`。照着补（补证据、修问题、交新一版图解），再 `gate_check`；`evidence_fetch` 取到新证据、`plan_submit` 交新一版时 GIX 也会自动重判（返回 `regate`）。GIX 判完会写 MR 头提交的提交状态 `gix/gate` 和一条 MR 备注（`data.gitlab.status.ok` / `data.gitlab.note.ok` 为 false 表示没写上 GitLab，`next.text` 会说清，把错误告诉人，重跑 `gate_check` 会再写）。
 5. **门绿后不合入**：报节点「门绿」，`round_report` 收尾，告诉人：「门已通过。请打开审阅页 `<data.review_url>` 看结论、图解、检查项和过程，然后在 GitLab 合入请求 !<iid> 上点合入。」合入由人在 GitLab 点；CI 的 `gix-gate` 作业读 GIX 写的提交状态。
+
+### 本地托管项目（`project_list` 里 `forge: "local"`，如 gix）
+
+不连内网也能走完：issue、合入请求存在 GIX 本机库，合入在本机仓库做。任务包 `package.forge` 给了分支、worktree 和规矩，照做，第 1、2 步换成：
+
+1. 在**自己的** worktree 和分支里改（`package.forge.setup`，如 `git -C <仓库> worktree add <gix-wt/gix-10001> -b gix/10001 feat/gix3`），提交即可，**不推送**。不要切换 / 改动默认分支或别的任务的分支——多个智能体同时在做同一项目的不同任务。
+2. 建合入请求：`mr_open { project, task, source_branch }`，它同时登记合入请求 ↔ 任务（不用再带 `mr_iid` 汇报）；之后再提交不用重新登记，头提交跟着分支走。分支已挂在别的任务上 → `conflict`，换分支名。
+3. **没有 CI**：单测类检查项必须登记 `run`（命令同 CI 里跑的），再 `check_run`；`evidence_fetch source=ci` 会报 `no_ci`。
+4. 门绿后照样不合入：告诉人在审阅页点「合入（本机仓库）」或运行 `gix3 mr merge <项目> <mr_iid>`（`next.text` 里有）。合入报冲突时，人会找你：在自己分支里把默认分支合进来解决冲突，提交后重跑 `gate_check`。
 
 ## 10. 实战经验（建议，不是关卡）
 

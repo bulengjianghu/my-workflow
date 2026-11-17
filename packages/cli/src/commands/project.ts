@@ -30,7 +30,8 @@ export const project: Command = {
       if (!env.ok) return out(`失败：${env.code} ${env.message}\n怎么办：${env.hint}`), 1;
       const d = env.data as { projects: Array<{ key: string; gitlab_path: string; default_branch: string; local_repo_path: string | null; forge: string; local_forbidden: boolean }> };
       if (!d.projects.length) return out("还没有登记项目，先 gix3 project add <key> <gitlab_path>"), 0;
-      for (const p of d.projects) out(`${p.key}\t${p.gitlab_path}\t${p.default_branch}\t${p.local_repo_path ?? "-"}\t${p.forge === "local" ? "本地托管" : "GitLab"}${p.local_forbidden ? "（禁止本地）" : ""}`);
+      // GitLab 项目保持原来的四列；本地托管 / 禁止本地的多一列
+      for (const p of d.projects) out(`${p.key}\t${p.gitlab_path}\t${p.default_branch}\t${p.local_repo_path ?? "-"}${p.forge === "local" ? "\t本地托管" : p.local_forbidden ? "\t禁止本地托管" : ""}`);
       return 0;
     }
     return out("用法：gix3 project add <key> <gitlab_path> [...] | gix3 project list"), 1;
