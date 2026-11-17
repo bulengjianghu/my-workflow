@@ -28,16 +28,12 @@ export interface AddInput {
 const ANONYMOUS = "anonymous";
 
 /**
- * gix#10006 第 3 轮：审核者会话 = 调用方身份（10003 起入参 sessionId → actor agent:<id>），不再查 trail_session。
- * 自报的会话号只算「已登记」（identity_verified = false）；会话号是 GIX 拉起审核者时发的（review_run）才算 GIX 确认。
+ * 审核者会话（gix#10006）：
+ * - GIX 拉起的审核者拿这一次专用的令牌调来（ctx.reviewRun）：身份由令牌证明 → identity_verified，提示词 / 执行端取服务端记录；
+ * - 其余调用方：会话号取调用方身份（入参 sessionId → actor agent:<id>），是自报的，只算「已登记」。
  */
-/** GIX 拉起的审核会话（review_run，L-25）：身份由 GIX 确认，提示词 / 执行端取这次拉起的 */
-async function launchedRun(q: Queryable, taskId: string, sessionId: string): Promise<{ prompt: string; reviewer: string } | null> {
-  const r = await q.query<{ prompt: string; reviewer: string }>(`select prompt, reviewer from review_run where task_id = $1 and session_id = $2`, [taskId, sessionId]);
-  return r.rows[0] ?? null;
-}
-
 export function reviewerSessionOf(ctx: ToolCtx): string {
+  if (ctx.reviewRun) return ctx.reviewRun.sessionId;
   if (ctx.actor.kind !== "agent" || !ctx.actor.id || ctx.actor.id === ANONYMOUS)
     throw new GixError("bad_input", "模型审核要带审核者自己的会话号", "审核者调用 review_finding_add 时带 sessionId（审核者自己的会话号，不是执行者的）");
   return ctx.actor.id;
@@ -47,19 +43,30 @@ export async function addFinding(ctx: ToolCtx, i: AddInput) {
   const { project, task } = await loadTask(ctx.deps.db, i.project, i.task);
   return runWrite(ctx.deps.db, ctx.actor, { action: "review.add", projectId: project.id, requestId: ctx.requestId }, async (w) => {
     const round = await w.tx.query(`select id, session_id from round where task_id = $1 order by (ended_at is null) desc, n desc limit 1`, [task.id]);
+    // 审核者令牌只能给它那一次审核的任务记意见，审核结束后令牌作废
+    const launched = ctx.reviewRun
+      ? (await w.tx.query<{ prompt: string; reviewer: string }>(`select prompt, reviewer from review_run where id = $1 and task_id = $2 and status = 'running'`, [ctx.reviewRun.id, task.id])).rows[0]
+      : null;
+    if (ctx.reviewRun && !launched) throw new GixError("forbidden", "这次审核的令牌不能给这个任务记意见（或审核已结束）", "只给拉起你的那个任务记意见");
+    if (ctx.reviewRun && i.by_kind !== "model") throw new GixError("bad_input", "GIX 拉起的审核者只记模型审核意见", "by_kind 填 model");
     let batch = i.batch;
     if (batch) {
-      const b = await w.tx.query("select id from review_batch where task_id = $1 and id = $2", [task.id, batch]);
+      // 追加：锁住这一轮，只许同一审核者、同一种意见、还没收尾时追加（否则意见和原话对不上）
+      const b = await w.tx.query("select id, reviewer_session_id, finalized_at from review_batch where task_id = $1 and id = $2 for update", [task.id, batch]);
       if (!b.rows[0]) throw new GixError("bad_input", `批次 ${batch} 不是这个任务的审核意见批次`, "batch 填同一轮第一条意见返回的 batch；新开一轮不填");
       if (i.reviewer_executor || i.prompt || i.raw_output)
         throw new GixError("bad_input", "同一审核轮次的上下文只在第一条意见保存", "后续意见只传 batch 和 text；新一轮不传 batch");
+      if (b.rows[0].finalized_at) throw new GixError("conflict", "这一轮已经收尾（补过原话），不能再追加意见", "新意见另开一轮：不带 batch");
+      const owner = b.rows[0].reviewer_session_id as string | null;
+      if (owner ? i.by_kind !== "model" || reviewerSessionOf(ctx) !== owner : i.by_kind !== "human")
+        throw new GixError("forbidden", owner ? "只有这一轮的审核者本人能追加模型意见" : "这一轮是人工意见，不能追加模型意见", "带你自己的 sessionId；自己的意见另开一轮");
     } else {
       const model = i.by_kind === "model";
       const reviewerSession = model ? reviewerSessionOf(ctx) : null;
-      // 会话号是 GIX 拉起审核者时发的 → 身份由 GIX 确认；否则调用方自报，只算「已登记」
-      const launched = reviewerSession ? await launchedRun(w.tx, task.id, reviewerSession) : null;
-      const prompt = i.prompt ?? launched?.prompt;
-      const reviewerExecutor = i.reviewer_executor ?? launched?.reviewer;
+      const prompt = launched?.prompt ?? i.prompt;
+      const reviewerExecutor = launched?.reviewer ?? i.reviewer_executor;
+      // GIX 拉起的审核结束后由 GIX 补完整原话；审核者中途给的不算收尾（否则后面的意见追加不进来）
+      const rawOutput = launched ? undefined : i.raw_output;
       if (model && (!reviewerExecutor || !prompt))
         throw new GixError("bad_input", "模型审核必须记录审核者执行端和提示词", "新建模型审核轮次时带 reviewer_executor、prompt（和 sessionId）；原始输出可同时带 raw_output，或审核结束后由执行者用 review_batch_finalize 补");
       const identityVerified = !!launched;
@@ -71,7 +78,7 @@ export async function addFinding(ctx: ToolCtx, i: AddInput) {
       const b = await w.tx.query(
         `insert into review_batch(task_id, round_id, reviewer_session_id, reviewer_executor, prompt, raw_output, same_as_executor, identity_verified, finalized_at, finalized_by, audit_protocol, created_by, created_at)
          values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true,$11,$12) returning id`,
-        [task.id, round.rows[0]?.id ?? null, reviewerSession, reviewerExecutor ?? null, prompt ?? null, i.raw_output ?? null, sameAsExecutor, identityVerified, i.raw_output ? ctx.deps.now().toISOString() : null, i.raw_output ? actorText(ctx.actor) : null, actorText(ctx.actor), ctx.deps.now().toISOString()],
+        [task.id, round.rows[0]?.id ?? null, reviewerSession, reviewerExecutor ?? null, prompt ?? null, rawOutput ?? null, sameAsExecutor, identityVerified, rawOutput ? ctx.deps.now().toISOString() : null, rawOutput ? actorText(ctx.actor) : null, actorText(ctx.actor), ctx.deps.now().toISOString()],
       );
       batch = b.rows[0]!.id as string;
     }

@@ -1,5 +1,5 @@
 import Fastify, { type FastifyInstance } from "fastify";
-import { allTools, installHooks, type AnyToolDef, type ServiceDeps } from "@gix3/core";
+import { allTools, installHooks, reviewRunByToken, type AnyToolDef, type ReviewRunCaller, type ServiceDeps } from "@gix3/core";
 import { bearer, tokenOk } from "./auth.ts";
 import { registerExplainRoutes } from "./routes/explain.ts";
 import { registerLocalForgeRoutes } from "./routes/local-forge.ts";
@@ -26,6 +26,13 @@ const isPublic = (url: string): boolean => {
   return p === "/healthz" || p.startsWith("/explain/") || p.startsWith("/local/") || p === "/" || p === "/ui" || p.startsWith("/ui/");
 };
 
+declare module "fastify" {
+  interface FastifyRequest {
+    /** gix#10006：GIX 拉起的审核者用这一次专用的令牌调来（只放行 POST /mcp） */
+    reviewRun?: ReviewRunCaller;
+  }
+}
+
 export async function createApp(o: AppOptions): Promise<FastifyInstance> {
   const app = Fastify({ logger: { level: o.logLevel ?? "info" }, bodyLimit: 8 * 1024 * 1024 });
   const tools = o.tools ?? allTools();
@@ -34,8 +41,15 @@ export async function createApp(o: AppOptions): Promise<FastifyInstance> {
 
   app.addHook("onRequest", async (req, reply) => {
     if (isPublic(req.url)) return;
-    if (!tokenOk(o.token, bearer(req.headers.authorization)))
-      return reply.code(401).send({ ok: false, code: "unauthorized", message: "缺少或错误的令牌", hint: "带 Authorization: Bearer <~/.gix3/token 的内容>" });
+    const got = bearer(req.headers.authorization);
+    if (tokenOk(o.token, got)) return;
+    // 审核者令牌：只认正在审的那一次，只能走 MCP；身份与可调的工具由服务端定
+    const rr = got && req.method === "POST" && req.url.split("?")[0] === "/mcp" ? await reviewRunByToken(o.deps.db, got) : null;
+    if (rr) {
+      req.reviewRun = rr;
+      return;
+    }
+    return reply.code(401).send({ ok: false, code: "unauthorized", message: "缺少或错误的令牌", hint: "带 Authorization: Bearer <~/.gix3/token 的内容>" });
   });
 
   app.get("/healthz", async (_req, reply) => {

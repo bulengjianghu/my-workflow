@@ -148,15 +148,17 @@ token / 耗时由 Claude Code 的 GIX hook 自动报（按 `session_id` 记到�
 
 ## 7. 审核意见（门前交叉审核，审核者自己落账）
 
-- **门前自动交叉审核（默认做法）**：合入请求建好、自己的检查过了之后、`gate_check` 之前，调 `review_run { project, task, sessionId, wait_seconds: 600 }`（或让人跑 `gix3 review run <项目> <任务>`）。GIX 按你会话的执行记录判你是哪种模型，拉起不同的审核者（Claude 执行→Codex 审，Codex 执行→Opus 审，GLM 执行→Codex 审；项目可用 `review_config` 改，只给人），在合入请求头提交的临时副本里只读审核、只抓阻塞问题；审核者带 GIX 发的会话号自己记意见，结束后 GIX 补原话（任务页显示「GIX 拉起的审核者」）。你不拉起、不转述。
-  - 返回 `running` 就用 `review_run_status { project, task, run: "RV-…", wait_seconds }` 等；`failed` / `aborted`（如审核者账户不可用）不算一轮，把 `error` 告诉人，修好环境再调。
+- **门前自动交叉审核（默认做法）**：合入请求建好、自己的检查过了之后、`gate_check` 之前，调 `review_run { project, task, sessionId, wait_seconds: 600 }`（或让人跑 `gix3 review run <项目> <任务>`）。GIX 按你会话的执行记录判你是哪种模型，拉起不同的审核者（Claude 执行→Codex 审，Codex 执行→Opus 审，GLM 执行→Codex 审；项目可用 `review_config` 改，只给人），在合入请求头提交的临时副本里只读审核、只抓阻塞问题；审核者拿 GIX 给这一次专发的令牌连 gix3（身份由令牌证明，只能看任务、记意见、交完成回执），自己记意见、最后交完成回执 `review_done`；结束后 GIX 补原话（任务页显示「GIX 拉起的审核者」）。你不拉起、不转述。
+  - 返回 `running` 就用 `review_run_status { project, task, run: "RV-…", wait_seconds }` 等；`failed` / `aborted`（审核者账户不可用、没交完成回执、回执条数和实际记下的对不上等）不算一轮，把 `error` 告诉人，修好再调。
+  - 合入门会看交叉审核：还在审、最近一次没审成、上一轮提了意见而你推了修复还没审下一轮，都会报 `review_run` 缺项。
   - 有意见：逐条修、提交、下结论（见下），再调一次 `review_run` 审第 2 轮（GIX 会把上一轮意见和你的结论带给审核者）。**最多 2 轮**：第 2 轮后还有没结论的意见，GIX 出等你卡，按 `gix-decide` 摆给人；第 3 次调会报 `review_round_limit`。
   - 指定审核者用 `reviewer: "codex" | "claude" | "glm"`；不能和你同一种（报 `bad_input`）。
 - **手动拉起（兜底：服务拉不起审核者，或人要指定别的审核方式）**：
   - **执行者**先起一个审核会话号 `review-<任务号>-<年月日时分>`（如 `review-10006-202611171530`），写进审核提示词，再拉起审核者。Codex：`"${GIX3_HOME:-$HOME/.gix3}/bin/gix3-codex" exec -s read-only --json -o "<临时目录>/gix-review-<任务号>-<时间>.md" "<提示词>"`（包装命令每次启动从令牌文件读 `GIX3_TOKEN`；输出文件按任务号和时间命名，几轮不会互相覆盖）。
   - **审核者**每次调 gix3 都带 `sessionId: "<提示词里给的审核会话号>"`（GIX 把它记成审核者身份 `agent:<会话号>`）。新开一轮：`review_finding_add { project, task, text, by_kind: "model", by: "<模型名>", reviewer_executor: "codex", prompt: "<提示词原文>", sessionId }`；返回 `batch` 后，同轮后续意见只带 `batch`、`text`、`sessionId`。
   - **执行者**在审核结束后，把 `-o` 文件内容原样用 `review_batch_finalize { project, task, batch, raw_output, sessionId: <执行者自己的> }` 补进这一轮（只补一次，GIX 记下收尾人）。没补原始输出的模型审核批次挡门。
-  - 手动拉起的审核者会话号是自报的：任务页写「已登记（审核者自报会话号）」；与本任务任何一段执行会话相同会标「同会话」。
+  - 手动拉起的审核者会话号是自报的：任务页写「已登记（审核者自报会话号）」；与本任务任何一段执行会话相同会标「同会话」。同一轮只有那个审核者本人能追加意见，补过原话（收尾）后不能再追加；原话有多条意见时别在第一条就带 `raw_output`，审完再 `review_batch_finalize`。
+  - 本机 `~/.local/bin/codex` 太旧时 ChatGPT 账户会报「model is not supported when using Codex with a ChatGPT account」：改用 ChatGPT 桌面端自带的 `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`，或升级命令行。
 - 执行者逐条调用 `review_finding_conclude { project, finding, conclusion: fixed（带 fix_commit）| wont_fix（带 detail 理由）| out_of_scope（带 lead，或不带由 GIX 自动录线索）}`。`round_report.review_findings` 只收人提的意见，以及已有意见（原文一致）的结论；新的模型意见会被拒收。查看原始提示词和输出用 `review_batch_get { project, task, batch }`。
 - 报节点「换模型复审」，`note` 写谁审、几条、怎么处理的。没结论的意见挡门。
 

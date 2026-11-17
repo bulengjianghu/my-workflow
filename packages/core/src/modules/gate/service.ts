@@ -27,7 +27,7 @@ import { forgeOf, isLocalForge, mergeWhere } from "../../forge/index.ts";
 
 export interface GateMissing {
   /** K1：门只问证据——检查项、规则下限、审核意见、依赖、环境（阶段 / 卡 / 档位 / 验证设计 / 零检查项这些结构性缺项已删） */
-  kind: "check" | "rule" | "review_finding" | "review_batch" | "dependency" | "env" | "explain";
+  kind: "check" | "rule" | "review_finding" | "review_batch" | "review_run" | "dependency" | "env" | "explain";
   ref: string;
   state?: string;
   reason: string;
@@ -192,6 +192,23 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
       where b.task_id = $1 and b.audit_protocol and f.by_kind = 'model' and b.finalized_at is null`,
     [task.id],
   );
+  // gix#10006 / L-25：拉起过交叉审核的任务，要等它审完；最近一次没审成要重审；上一轮有意见、改过之后还没审第 2 轮也要审
+  const lastRun = (
+    await deps.db.query<{ id: string; status: string; n: number | null; commit_sha: string; findings: number | null; error: string | null; done: number }>(
+      `select id, status, n, commit_sha, findings, error, (select count(*)::int from review_run d where d.task_id = $1 and d.status = 'done') as done
+         from review_run where task_id = $1 order by created_at desc limit 1`,
+      [task.id],
+    )
+  ).rows[0];
+  const reviewRunMissing: GateMissing[] = [];
+  if (lastRun) {
+    const code = `RV-${lastRun.id.slice(0, 8)}`;
+    if (lastRun.status === "running") reviewRunMissing.push({ kind: "review_run", ref: code, reason: "交叉审核还在进行", hint: `等它审完：review_run_status run=${code} wait_seconds=…` });
+    else if (lastRun.status !== "done")
+      reviewRunMissing.push({ kind: "review_run", ref: code, reason: `最近一次交叉审核没审成：${lastRun.error ?? lastRun.status}`, hint: "修好环境后重调 review_run（失败的不算一轮）" });
+    else if ((lastRun.findings ?? 0) > 0 && lastRun.done < 2 && head && lastRun.commit_sha !== head)
+      reviewRunMissing.push({ kind: "review_run", ref: code, reason: `第 ${lastRun.n} 轮交叉审核提了意见，改过之后（${head.slice(0, 8)}）还没审第 ${lastRun.done + 1} 轮`, hint: "调 review_run 审下一轮" });
+  }
   // F1-6：依赖「已合入」只认 task_mr.state = 'merged'
   const deps0 = await deps.db.query(
     `select t.code, t.status, exists(select 1 from task_mr m where m.task_id = t.id and m.state = 'merged') as merged
@@ -207,6 +224,7 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
     ...verdicts.filter((v) => v.state !== "pass").map((v) => ({ kind: "check" as const, ref: v.code, state: v.state, reason: v.reason, hint: localCiHint(project, checks, v) ?? v.hint })),
     ...missingRule.map((m) => ({ kind: "rule" as const, ref: m.scenario ? `${m.category} ↺${m.scenario.replace(/^↺/, "")}` : m.category, state: "missing", reason: `项目规则要求：${m.reason}`, hint: RULE_HINT })),
     ...findings.map((f) => ({ kind: "review_finding" as const, ref: f.id, reason: `审核意见未下结论：${f.text.slice(0, 120)}`, hint: "用 review_finding_conclude 下结论（已改 / 不改 + 理由 / 范围外转线索）" })),
+    ...reviewRunMissing,
     ...unfinalizedBatches.rows.map((b) => ({ kind: "review_batch" as const, ref: b.id, reason: "模型审核批次还没补审核者的完整原始输出", hint: "审核进程结束后用 review_batch_finalize 把审核者的原始输出原样补进这一轮（不要改写或摘要）" })),
     ...deps0.rows
       .filter((d) => !d.merged)

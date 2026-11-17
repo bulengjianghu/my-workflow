@@ -2,7 +2,7 @@ import { z } from "zod";
 import { defineModule, defineTool } from "../../tools/define.ts";
 import type { Next } from "../../tools/result.ts";
 import { addFinding, concludeFinding, finalizeBatch, getBatch } from "./service.ts";
-import { awaitReview, listReviews, MAX_REVIEW_ROUNDS, setReviewDefaults, startReview, type ReviewRunView } from "./run.ts";
+import { awaitReview, listReviews, MAX_REVIEW_ROUNDS, recordReceipt, setReviewDefaults, startReview, type ReviewRunView } from "./run.ts";
 
 /** 审核意见：review_finding_add / review_finding_conclude（W2）。 */
 
@@ -128,6 +128,16 @@ export const reviewRunStatus = defineTool({
   },
 });
 
+export const reviewDone = defineTool({
+  name: "review_done",
+  description: "GIX 拉起的审核者在记完全部意见后交完成回执（只交一次）：记了几条、一两句结论。没交回执、或条数和实际记下的对不上，这次审核不算审完、不算一轮。只认这次审核的令牌。",
+  input: z.object({ project: z.string(), task: z.string(), findings: z.number().int().min(0), summary: z.string().min(1).max(2000) }).strict(),
+  async handler(ctx, i) {
+    const r = await recordReceipt(ctx, i);
+    return { data: r, next: { text: "完成回执已收到；结束会话即可，GIX 会补原话并判这一轮", waiting_on: "none" } };
+  },
+});
+
 export const reviewConfig = defineTool({
   name: "review_config",
   description: "人改项目的默认审核者（执行者种类 → 审核者种类，如 { claude: \"codex\", codex: \"claude\", glm: \"codex\" }）；没写的沿用默认表。",
@@ -139,4 +149,4 @@ export const reviewConfig = defineTool({
   },
 });
 
-export const module = defineModule({ name: "review", owner: "W2", tools: [reviewFindingAdd, reviewFindingConclude, reviewBatchFinalize, reviewBatchGet, reviewRun, reviewRunStatus, reviewConfig] });
+export const module = defineModule({ name: "review", owner: "W2", tools: [reviewFindingAdd, reviewFindingConclude, reviewBatchFinalize, reviewBatchGet, reviewRun, reviewRunStatus, reviewDone, reviewConfig] });

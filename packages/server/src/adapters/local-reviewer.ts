@@ -11,7 +11,7 @@ import { withRepoLock } from "./repo-lock.ts";
  *    - codex：`codex exec -s read-only --json -o <文件>`，用 `-c` 把 gix3 MCP 指到本服务（不读、不改 ~/.codex 里的 gix3 配置）；
  *    - claude / glm：`claude -p --strict-mcp-config --mcp-config <0600 临时文件>`，只放行只读工具与 review_finding_add / task_get；
  *      glm 改 ANTHROPIC_BASE_URL 指到智谱的 Anthropic 兼容地址，密钥从配置的密钥文件读；
- *    环境带 GIX3_TOKEN、NO_PROXY=127.0.0.1,localhost；独立进程组，超时先 TERM 再 KILL 整组；
+ *    令牌用这一次审核专用的（GIX3_TOKEN / MCP 配置里的 Bearer），审核者拿不到服务主令牌；环境带 NO_PROXY=127.0.0.1,localhost；独立进程组，超时先 TERM 再 KILL 整组；
  * 3. 读最后的完整回复（codex 的 -o 文件 / claude 输出里的 result）；
  * 4. 无论成败删临时副本和 MCP 配置文件。只记录，不判定。
  */
@@ -37,7 +37,6 @@ export const CLAUDE_DENY_TOOLS = ["Edit", "Write", "NotebookEdit"];
 export interface LocalReviewerOptions {
   /** 本服务的 MCP 地址，如 http://127.0.0.1:7331/mcp */
   mcpUrl: string;
-  token: string;
   timeoutSec?: number;
   codexBin?: string;
   claudeBin?: string;
@@ -94,7 +93,7 @@ export class LocalReviewer implements ReviewerPort {
     if (!add.ok) return done(`建临时副本失败：${add.stderr.trim().split("\n").pop()}`);
     rec.worktree.created = true;
     try {
-      const env: NodeJS.ProcessEnv = { ...process.env, GIX3_TOKEN: this.o.token, NO_PROXY: noProxy(process.env.NO_PROXY), no_proxy: noProxy(process.env.no_proxy) };
+      const env: NodeJS.ProcessEnv = { ...process.env, GIX3_TOKEN: req.token, NO_PROXY: noProxy(process.env.NO_PROXY), no_proxy: noProxy(process.env.no_proxy) };
       let bin: string;
       let args: string[];
       if (req.reviewer === "codex") {
@@ -109,7 +108,7 @@ export class LocalReviewer implements ReviewerPort {
         ];
       } else {
         bin = this.o.claudeBin;
-        writeFileSync(mcpFile, JSON.stringify({ mcpServers: { gix3: { type: "http", url: this.o.mcpUrl, headers: { Authorization: `Bearer ${this.o.token}` } } } }), { mode: 0o600 });
+        writeFileSync(mcpFile, JSON.stringify({ mcpServers: { gix3: { type: "http", url: this.o.mcpUrl, headers: { Authorization: `Bearer ${req.token}` } } } }), { mode: 0o600 });
         let model = this.o.claudeModel;
         // 服务环境里的 ANTHROPIC_BASE_URL 若指向智谱，「claude」审核者实际会是 GLM：去掉，免得审核者和执行者其实同一种
         if (req.reviewer === "claude" && /bigmodel|zhipu/i.test(env.ANTHROPIC_BASE_URL ?? "")) {

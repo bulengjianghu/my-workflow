@@ -1,5 +1,6 @@
+import { createHash, randomBytes } from "node:crypto";
 import path from "node:path";
-import type { ToolCtx } from "../../context.ts";
+import type { ReviewRunCaller, ToolCtx } from "../../context.ts";
 import type { Queryable } from "../../db/pool.ts";
 import { actorText, type Actor } from "../../domain/actor.ts";
 import type { Project, Task } from "../../domain/entities.ts";
@@ -11,6 +12,7 @@ import { createAsk } from "../card/ask.ts";
 import { archiveRaw } from "../evidence/archive.ts";
 import { loadTask } from "../evidence/repo.ts";
 import { resolveMrHead } from "../gate/head.ts";
+import { lockTask } from "../task/repo.ts";
 import { latestTaskMr } from "../verdict/service.ts";
 import { finalizeInTx } from "./service.ts";
 
@@ -23,6 +25,14 @@ import { finalizeInTx } from "./service.ts";
 export const REVIEW_RUN_ACTOR: Actor = { kind: "system", id: "review-run" };
 export const MAX_REVIEW_ROUNDS = 2;
 export const reviewRunCode = (id: string): string => `RV-${id.slice(0, 8)}`;
+const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+
+/** 审核者令牌 → 正在审的那一次（服务端鉴权用）；审完、失败、中断后令牌作废 */
+export async function reviewRunByToken(q: Queryable, token: string): Promise<ReviewRunCaller | null> {
+  if (!token.startsWith("gix3r_")) return null;
+  const r = await q.query<{ id: string; task_id: string; session_id: string }>(`select id, task_id, session_id from review_run where token_sha256 = $1 and status = 'running'`, [sha256(token)]);
+  return r.rows[0] ? { id: r.rows[0].id, taskId: r.rows[0].task_id, sessionId: r.rows[0].session_id } : null;
+}
 
 /** 执行者种类 → 默认审核者（L-25：Claude 执行→Codex，Codex 执行→Opus，GLM 执行→Codex）；项目 review_defaults 可覆盖 */
 export const DEFAULT_REVIEWERS: Record<ReviewerKind, ReviewerKind> = { claude: "codex", codex: "claude", glm: "codex" };
@@ -100,7 +110,8 @@ export function buildPrompt(o: { project: Project; task: Task; n: number; sessio
     o.previous
       ? `上一轮的意见与执行者结论如下。这一轮只核对：这些问题是否真的解决（结论「不改」的理由是否站得住），以及修复带来的新阻塞问题。\n${o.previous}`
       : "",
-    "最后用一段话回复：报了几条、各一句话；没有阻塞问题就只回复「没有阻塞问题」。",
+    `全部意见记完后，必须调一次 gix3 的 review_done { project: "${o.project.key}", task: "${o.task.code}", findings: <你记了几条>, summary: "<一两句结论>" } 交完成回执；没交回执、或条数和实际记的对不上，这次审核不算审完。`,
+    "最后用一段话回复：报了几条、各一句话；没有阻塞问题就回复「没有阻塞问题」。",
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -187,22 +198,6 @@ export async function startReview(ctx: ToolCtx, i: StartReviewInput): Promise<Re
   if (!mrIid) throw new GixError("bad_input", "还没有合入请求，不知道审哪个提交", "先建合入请求并登记（本地托管用 mr_open），再调 review_run");
 
   await reapStale(ctx, task.id);
-  const busy = await ctx.deps.db.query<{ id: string }>(`select id from review_run where task_id = $1 and status = 'running' limit 1`, [task.id]);
-  if (busy.rows[0]) throw new GixError("review_busy", `${reviewRunCode(busy.rows[0].id)} 还在审`, `等它结束：review_run_status run=${reviewRunCode(busy.rows[0].id)} wait_seconds=…`);
-
-  const done = await ctx.deps.db.query<{ n: number; card: string | null }>(
-    `select count(*)::int as n, (select c.code from review_run v join card c on c.id = v.card_id where v.task_id = $1 order by v.created_at desc limit 1) as card
-       from review_run where task_id = $1 and status = 'done'`,
-    [task.id],
-  );
-  const rounds = done.rows[0]!.n;
-  if (rounds >= MAX_REVIEW_ROUNDS)
-    throw new GixError(
-      "review_round_limit",
-      `${task.code} 已经自动交叉审核了 ${rounds} 轮，不再自动拉起`,
-      done.rows[0]!.card ? `等人回答 ${done.rows[0]!.card}（还有没解决的阻塞意见怎么办）` : "剩下的意见逐条下结论；还要再审请人决定",
-    );
-
   const callerSession = ctx.actor.kind === "agent" && ctx.actor.id !== "anonymous" ? ctx.actor.id : null;
   const ex = await executorFamily(ctx.deps.db, task.id, callerSession);
   const pd = await ctx.deps.db.query<{ review_defaults: Partial<Record<ReviewerKind, ReviewerKind>> | null }>("select review_defaults from project where id = $1", [project.id]);
@@ -213,27 +208,44 @@ export async function startReview(ctx: ToolCtx, i: StartReviewInput): Promise<Re
     throw new GixError("bad_input", `审核者（${reviewer}）和执行者是同一种模型（依据：${ex.source}）`, `换一种：默认 ${defaults[ex.family]}；交叉审核要求审核者与执行者的会话和模型都不同`);
 
   const head = (await resolveMrHead(ctx.deps, project, mrIid)).sha;
-  const n = rounds + 1;
   const now = ctx.deps.now().toISOString();
+  const token = `gix3r_${randomBytes(24).toString("base64url")}`;
   const row = await runWrite(ctx.deps.db, ctx.actor, { action: "review.run_start", projectId: project.id, requestId: ctx.requestId }, async (w) => {
+    // 锁住任务再查「在审 / 轮数」：并发调用排队，不会同时起同一轮（库里还有「一个任务只一次在审」的唯一约束兜底）
+    await lockTask(w.tx, task.id);
+    const busy = await w.tx.query<{ id: string }>(`select id from review_run where task_id = $1 and status = 'running' limit 1`, [task.id]);
+    if (busy.rows[0]) throw new GixError("review_busy", `${reviewRunCode(busy.rows[0].id)} 还在审`, `等它结束：review_run_status run=${reviewRunCode(busy.rows[0].id)} wait_seconds=…`);
+    const done = await w.tx.query<{ n: number; card: string | null }>(
+      `select count(*)::int as n, (select c.code from review_run v join card c on c.id = v.card_id where v.task_id = $1 order by v.created_at desc limit 1) as card
+         from review_run where task_id = $1 and status = 'done'`,
+      [task.id],
+    );
+    const rounds = done.rows[0]!.n;
+    if (rounds >= MAX_REVIEW_ROUNDS)
+      throw new GixError(
+        "review_round_limit",
+        `${task.code} 已经自动交叉审核了 ${rounds} 轮，不再自动拉起`,
+        done.rows[0]!.card ? `等人回答 ${done.rows[0]!.card}（还有没解决的阻塞意见怎么办）` : "剩下的意见逐条下结论；还要再审请人决定",
+      );
+    const n = rounds + 1;
     const id = (await w.tx.query<{ id: string }>("select gen_random_uuid() as id")).rows[0]!.id;
     const sessionId = `review-${id.slice(0, 8)}`;
     const prompt = buildPrompt({ project, task, n, sessionId, mrIid, commit: head, previous: n > 1 ? await previousFindings(w.tx, task.id) : "" });
     const r = await w.tx.query<ReviewRunRow>(
-      `insert into review_run(id, project_id, task_id, n, reviewer, executor_family, session_id, mr_iid, commit_sha, prompt, status, requested_by, created_at)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'running',$11,$12) returning *`,
-      [id, project.id, task.id, n, reviewer, ex.family, sessionId, mrIid, head, prompt, actorText(ctx.actor), now],
+      `insert into review_run(id, project_id, task_id, n, reviewer, executor_family, session_id, mr_iid, commit_sha, prompt, token_sha256, status, requested_by, created_at)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'running',$12,$13) returning *`,
+      [id, project.id, task.id, n, reviewer, ex.family, sessionId, mrIid, head, prompt, sha256(token), actorText(ctx.actor), now],
     );
     w.emit({ action: "review.run_start", projectId: project.id, subjectType: "task", subjectId: task.id, payload: { task_id: task.id, run: reviewRunCode(id), n, reviewer, executor_family: ex.family, executor_source: ex.source, commit: head, mr_iid: mrIid } });
     return r.rows[0]!;
   });
 
-  const p = execute(ctx, project, task, row).finally(() => inflight.delete(row.id));
+  const p = execute(ctx, project, task, row, token).finally(() => inflight.delete(row.id));
   inflight.set(row.id, p);
   return viewOf(ctx.deps.db, row);
 }
 
-async function execute(ctx0: ToolCtx, project: Project, task: Task, row: ReviewRunRow): Promise<void> {
+async function execute(ctx0: ToolCtx, project: Project, task: Task, row: ReviewRunRow, token: string): Promise<void> {
   const ctx: ToolCtx = { ...ctx0, actor: REVIEW_RUN_ACTOR, requestId: null };
   let rec: ReviewerRecord;
   try {
@@ -244,6 +256,7 @@ async function execute(ctx0: ToolCtx, project: Project, task: Task, row: ReviewR
       repoPath: project.local_repo_path!,
       commit: row.commit_sha,
       prompt: row.prompt,
+      token,
       workRoot: path.join(ctx.deps.config.dataDir, "review"),
     });
   } catch (e) {
@@ -251,7 +264,7 @@ async function execute(ctx0: ToolCtx, project: Project, task: Task, row: ReviewR
     rec = { started_at: at, finished_at: at, command: [], exit_code: null, timed_out: false, output: "", stdout: "", stderr: "", worktree: { path: "", created: false, removed: true }, env_error: `拉起审核者出错：${(e as Error)?.message ?? String(e)}` };
   }
   try {
-    const ok = !rec.env_error && !rec.timed_out && rec.exit_code === 0;
+    const exited = !rec.env_error && !rec.timed_out && rec.exit_code === 0;
     const raw = rec.output || rec.stdout;
     const arch = archiveRaw(
       ctx.deps.config.dataDir,
@@ -267,8 +280,16 @@ async function execute(ctx0: ToolCtx, project: Project, task: Task, row: ReviewR
         [task.id, row.session_id],
       );
       const { total, open } = cnt.rows[0]!;
-      const status: ReviewRunStatus = ok ? "done" : "failed";
-      const error = ok ? null : (rec.env_error ?? (rec.timed_out ? "审核超时，已停止" : `审核者退出码 ${rec.exit_code}`)) + (rec.stderr ? `：${rec.stderr.trim().split("\n").slice(-3).join(" / ")}` : "");
+      // 退出码 0 只说明进程结束；审完 = 交了完成回执、且回执条数与实际落账一致
+      const rc = (await w.tx.query<{ receipt_at: string | null; receipt_findings: number | null }>(`select receipt_at, receipt_findings from review_run where id = $1`, [row.id])).rows[0]!;
+      const error = !exited
+        ? (rec.env_error ?? (rec.timed_out ? "审核超时，已停止" : `审核者退出码 ${rec.exit_code}`)) + (rec.stderr ? `：${rec.stderr.trim().split("\n").slice(-3).join(" / ")}` : "")
+        : !rc.receipt_at
+          ? "审核者没交完成回执（review_done），不算审完"
+          : rc.receipt_findings !== total
+            ? `完成回执说 ${rc.receipt_findings} 条，实际记下 ${total} 条：有意见没落账，不算审完`
+            : null;
+      const status: ReviewRunStatus = error ? "failed" : "done";
       let cardId: string | null = null;
       if (status === "done" && (row.n ?? 0) >= MAX_REVIEW_ROUNDS && open > 0) {
         const card = await createAsk(
@@ -301,6 +322,22 @@ async function execute(ctx0: ToolCtx, project: Project, task: Task, row: ReviewR
       .query(`update review_run set status = 'aborted', finished_at = $2, error = $3 where id = $1 and status = 'running'`, [row.id, ctx.deps.now().toISOString(), `收尾失败：${(e as Error).message}`.slice(0, 1000)])
       .catch(() => undefined);
   }
+}
+
+/** 审核者交完成回执（只认这一次审核的令牌；只交一次） */
+export async function recordReceipt(ctx: ToolCtx, i: { project: string; task: string; findings: number; summary: string }) {
+  const rr = ctx.reviewRun;
+  if (!rr) throw new GixError("forbidden", "只有 GIX 拉起的审核者能交完成回执", "这一步由审核者在审核结束时调");
+  const { project, task } = await loadTask(ctx.deps.db, i.project, i.task);
+  return runWrite(ctx.deps.db, ctx.actor, { action: "review.done", projectId: project.id, requestId: ctx.requestId }, async (w) => {
+    const r = await w.tx.query(
+      `update review_run set receipt_at = $3, receipt_findings = $4, receipt_summary = $5 where id = $1 and task_id = $2 and status = 'running' and receipt_at is null returning id`,
+      [rr.id, task.id, ctx.deps.now().toISOString(), i.findings, i.summary],
+    );
+    if (!r.rows[0]) throw new GixError("conflict", "这次审核不在进行中、不是这个任务的，或已经交过回执", "回执只交一次");
+    w.emit({ action: "review.done", projectId: project.id, subjectType: "task", subjectId: task.id, payload: { task_id: task.id, run: reviewRunCode(rr.id), findings: i.findings } });
+    return { run: reviewRunCode(rr.id), findings: i.findings };
+  });
 }
 
 export async function awaitReview(runId: string, ms: number): Promise<void> {

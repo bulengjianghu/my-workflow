@@ -15,6 +15,8 @@ export interface ReviewerRequest {
   repoPath: string;
   commit: string;
   prompt: string;
+  /** 这一次审核专用的令牌：审核者拿它连 gix3 MCP（服务端据此认出这次审核）；不是服务主令牌 */
+  token: string;
   /** 临时副本与输出文件的父目录（数据目录下） */
   workRoot: string;
 }

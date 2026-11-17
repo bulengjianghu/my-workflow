@@ -180,9 +180,10 @@ describe("合入门其他拦截项", () => {
     await env.db.query("update round set actor = 'agent:writer', session_id = 'writer' where task_id = $1 and n = 1", [s.taskId]);
     const first = await call(reviewFindingAdd, asReviewer("writer", {
       project: "h5player", task: "B-114", text: "字段缺少边界说明", by_kind: "model", by: "codex",
-      reviewer_executor: "codex", prompt: "审核这次变更", raw_output: "发现一条意见",
+      reviewer_executor: "codex", prompt: "审核这次变更",
     }), mcpAgent);
     await call(reviewFindingAdd, asReviewer("writer", { project: "h5player", task: "B-114", text: "还要补测试", by_kind: "model", by: "codex", batch: first.data.batch }), mcpAgent);
+    await call(reviewBatchFinalize, asReviewer("writer", { project: "h5player", task: "B-114", batch: first.data.batch, raw_output: "发现一条意见" }), mcpAgent);
     const batch = await env.db.query("select reviewer_session_id, reviewer_executor, prompt, raw_output, same_as_executor, identity_verified, finalized_by, created_by from review_batch where id = $1", [first.data.batch]);
     expect(batch.rows[0]).toMatchObject({
       reviewer_session_id: "writer", reviewer_executor: "codex", prompt: "审核这次变更", raw_output: "发现一条意见",

@@ -40,24 +40,24 @@ beforeAll(() => {
   commit = sh(repo, "rev-parse", "HEAD");
 });
 
-const req = (reviewer: "codex" | "claude" | "glm", runId: string) => ({ runId, reviewer, sessionId: `review-${runId}`, repoPath: repo, commit, prompt: "审核提示词", workRoot: path.join(dir, "work") });
+const req = (reviewer: "codex" | "claude" | "glm", runId: string) => ({ runId, reviewer, sessionId: `review-${runId}`, repoPath: repo, commit, prompt: "审核提示词", token: "gix3r_run-token", workRoot: path.join(dir, "work") });
 
 describe("交叉审核拉起（本机真实现）", () => {
   it("codex：在提交的临时副本里只读拉起，MCP 指到本服务、带令牌与 NO_PROXY，读 -o 文件；跑完删副本", async () => {
     const log = path.join(dir, "codex.json");
     process.env.FAKE_LOG = log;
     const bin = fakeBin("codex", `out=""; while [ $# -gt 0 ]; do [ "$1" = "-o" ] && out="$2"; shift; done; printf '两条阻塞问题' > "$out"`);
-    const r = await new LocalReviewer({ mcpUrl: "http://127.0.0.1:7399/mcp", token: "tok-x", codexBin: bin }).review(req("codex", "aaaa1111"));
+    const r = await new LocalReviewer({ mcpUrl: "http://127.0.0.1:7399/mcp", codexBin: bin }).review(req("codex", "aaaa1111"));
     expect(r).toMatchObject({ env_error: null, exit_code: 0, timed_out: false, output: "两条阻塞问题", worktree: { created: true, removed: true } });
     const got = JSON.parse(readFileSync(log, "utf8"));
     expect(got.argv.slice(0, 4)).toEqual(["exec", "-s", "read-only", "--json"]);
     expect(got.argv).toContain('mcp_servers.gix3.url="http://127.0.0.1:7399/mcp"');
     expect(got.argv).toContain('mcp_servers.gix3.bearer_token_env_var="GIX3_TOKEN"');
     expect(got.argv.at(-1)).toBe("审核提示词");
-    expect(got).toMatchObject({ token: "tok-x", head: commit });
+    expect(got).toMatchObject({ token: "gix3r_run-token", head: commit }); // 这一次专用的令牌，不是服务主令牌
     expect(got.no_proxy.split(",").slice(0, 2)).toEqual(["127.0.0.1", "localhost"]);
     expect(path.basename(got.cwd)).toBe("aaaa1111");
-    expect(r.command.join(" ")).not.toContain("tok-x");
+    expect(r.command.join(" ")).not.toContain("gix3r_run-token");
     expect(r.command).toContain("<提示词>");
     expect(existsSync(path.join(dir, "work", "aaaa1111"))).toBe(false);
     expect(sh(repo, "worktree", "list")).not.toContain("aaaa1111");
@@ -69,7 +69,7 @@ describe("交叉审核拉起（本机真实现）", () => {
     const bin = fakeBin("claude", `cfg=""; while [ $# -gt 0 ]; do [ "$1" = "--mcp-config" ] && cfg="$2"; shift; done; cp "$cfg" "$FAKE_LOG.mcp"; echo '{"type":"result","result":"没有阻塞问题","is_error":false}'`);
     const inherited = process.env.ANTHROPIC_BASE_URL;
     process.env.ANTHROPIC_BASE_URL = "https://open.bigmodel.cn/api/anthropic"; // 服务环境里留着智谱地址
-    const rv = new LocalReviewer({ mcpUrl: "http://127.0.0.1:7399/mcp", token: "tok-y", claudeBin: bin, glm: { baseUrl: "https://glm.example/api/anthropic", apiKeyFile: null, model: "glm-x" } });
+    const rv = new LocalReviewer({ mcpUrl: "http://127.0.0.1:7399/mcp", claudeBin: bin, glm: { baseUrl: "https://glm.example/api/anthropic", apiKeyFile: null, model: "glm-x" } });
     const r = await rv.review(req("claude", "bbbb2222"));
     if (inherited === undefined) delete process.env.ANTHROPIC_BASE_URL;
     else process.env.ANTHROPIC_BASE_URL = inherited;
@@ -81,7 +81,7 @@ describe("交叉审核拉起（本机真实现）", () => {
     expect(at("--disallowedTools")).toBe("Edit,Write,NotebookEdit");
     expect(at("--model")).toBe("opus");
     expect(got.argv).toContain("--strict-mcp-config");
-    expect(JSON.parse(readFileSync(`${log}.mcp`, "utf8"))).toEqual({ mcpServers: { gix3: { type: "http", url: "http://127.0.0.1:7399/mcp", headers: { Authorization: "Bearer tok-y" } } } });
+    expect(JSON.parse(readFileSync(`${log}.mcp`, "utf8"))).toEqual({ mcpServers: { gix3: { type: "http", url: "http://127.0.0.1:7399/mcp", headers: { Authorization: "Bearer gix3r_run-token" } } } });
     expect(readdirSync(path.join(dir, "work")).filter((f) => f.startsWith("bbbb2222"))).toEqual([]);
     expect(got.base).toBe(null); // claude 审核者不会被带去智谱
 
@@ -91,7 +91,7 @@ describe("交叉审核拉起（本机真实现）", () => {
 
     const keyFile = path.join(dir, "glm.key");
     writeFileSync(keyFile, "glm-secret\n");
-    const g = await new LocalReviewer({ mcpUrl: "http://127.0.0.1:7399/mcp", token: "tok-y", claudeBin: bin, glm: { baseUrl: "https://glm.example/api/anthropic", apiKeyFile: keyFile, model: "glm-x" } }).review(req("glm", "dddd4444"));
+    const g = await new LocalReviewer({ mcpUrl: "http://127.0.0.1:7399/mcp", claudeBin: bin, glm: { baseUrl: "https://glm.example/api/anthropic", apiKeyFile: keyFile, model: "glm-x" } }).review(req("glm", "dddd4444"));
     expect(g.env_error).toBe(null);
     const gg = JSON.parse(readFileSync(log, "utf8"));
     expect(gg).toMatchObject({ base: "https://glm.example/api/anthropic", auth: "glm-secret" });
@@ -102,14 +102,14 @@ describe("交叉审核拉起（本机真实现）", () => {
     process.env.FAKE_LOG = path.join(dir, "slow.json");
     const slow = fakeBin("slow", "sleep 30");
     const t0 = Date.now();
-    const r = await new LocalReviewer({ mcpUrl: "x", token: "t", codexBin: slow, timeoutSec: 1 }).review(req("codex", "eeee5555"));
+    const r = await new LocalReviewer({ mcpUrl: "x", codexBin: slow, timeoutSec: 1 }).review(req("codex", "eeee5555"));
     expect(r.timed_out).toBe(true);
     expect(Date.now() - t0).toBeLessThan(15000);
     expect(r.worktree.removed).toBe(true);
 
-    const missing = await new LocalReviewer({ mcpUrl: "x", token: "t", codexBin: path.join(dir, "bin", "nope") }).review(req("codex", "ffff6666"));
+    const missing = await new LocalReviewer({ mcpUrl: "x", codexBin: path.join(dir, "bin", "nope") }).review(req("codex", "ffff6666"));
     expect(missing.env_error).toContain("找不到命令");
-    const noCommit = await new LocalReviewer({ mcpUrl: "x", token: "t" }).review({ ...req("codex", "gggg7777"), commit: "0".repeat(40) });
+    const noCommit = await new LocalReviewer({ mcpUrl: "x" }).review({ ...req("codex", "gggg7777"), commit: "0".repeat(40) });
     expect(noCommit.env_error).toContain("没有提交");
   }, 30000);
 });

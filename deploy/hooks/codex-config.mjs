@@ -30,6 +30,21 @@ const fail = (msg) => {
 const original = existsSync(file) ? readFileSync(file, "utf8") : "";
 const lines = original.length ? original.replace(/\r?\n$/, "").split(/\r?\n/) : [];
 
+/**
+ * 表名规范化：`mcp_servers."gix3"`、`mcp_servers . 'gix3'` 和 `mcp_servers.gix3` 是同一张表（TOML 点分键）。
+ * 引号里的内容按字面取；认不出返回 null。
+ */
+function tableName(raw) {
+  const parts = [];
+  const re = /\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([A-Za-z0-9_-]+))\s*(\.|$)/y;
+  let m;
+  while (re.lastIndex < raw.length && (m = re.exec(raw))) {
+    parts.push(m[1] !== undefined ? JSON.parse(`"${m[1]}"`) : (m[2] ?? m[3]));
+    if (m[4] === "") break;
+  }
+  return re.lastIndex >= raw.length || /^\s*$/.test(raw.slice(re.lastIndex)) ? parts.join(".") : null;
+}
+
 /** 去掉行内字符串与注释后的文本（只用来数方括号、认表头）。 */
 const bare = (s) => s.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""').replace(/#.*$/, "");
 
@@ -44,9 +59,11 @@ function split() {
       blocks.at(-1).lines.push(line);
       continue;
     }
-    const m = depth === 0 ? /^\s*\[(\[?)\s*([^\]\[]+?)\s*\]\]?\s*(#.*)?$/.exec(line) : null;
+    const m = depth === 0 ? /^\s*\[(\[?)((?:[^\]"']|"(?:[^"\\]|\\.)*"|'[^']*')+)\]\]?\s*(#.*)?$/.exec(line) : null;
     if (m) {
-      blocks.push({ name: m[1] ? `[[${m[2]}]]` : m[2].replace(/\s*\.\s*/g, "."), lines: [line] });
+      const name = tableName(m[2]);
+      if (name === null) fail(`认不出表头 ${line.trim()}`);
+      blocks.push({ name: m[1] ? `[[${name}]]` : name, lines: [line] });
       continue;
     }
     blocks.at(-1).lines.push(line);
@@ -95,7 +112,9 @@ if (op === "add") {
       b = { name, lines: [`[${name}]`] };
       const prev = blocks[last >= 0 ? last : blocks.length - 1];
       if (prev.lines.length && prev.lines.at(-1).trim() !== "") prev.lines.push("");
-      blocks.splice(last >= 0 ? last + 1 : blocks.length, 0, b);
+      const at = last >= 0 ? last + 1 : blocks.length;
+      if (at < blocks.length) b.lines.push(""); // 插在中间：和后面的段隔一行
+      blocks.splice(at, 0, b);
     }
     for (const [k, v] of Object.entries(keys)) setKey(b, k, v);
   }
@@ -104,8 +123,9 @@ if (op === "add") {
   out = blocks.filter((b) => !ours(b.name));
 }
 
-let text = out.flatMap((b) => b.lines).join("\n").replace(/\n{3,}/g, "\n\n").replace(/^\n+/, "");
-if (text) text += "\n";
+// 没动的段原样拼回（不压缩空行、不去头尾）：只有新加的段自带一行空行分隔
+let text = out.flatMap((b) => b.lines).join("\n");
+if (text && (original === "" || original.endsWith("\n"))) text += "\n";
 if (text === original) {
   process.stdout.write(op === "add" ? "Codex 配置已是最新，没改\n" : "Codex 配置里没有 gix3，没改\n");
   process.exit(0);

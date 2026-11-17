@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ToolCtx } from "../context.ts";
+import { REVIEW_RUN_TOOLS, type ToolCtx } from "../context.ts";
 import { PortError } from "../ports/index.ts";
 import type { AnyToolDef } from "./define.ts";
 import { GixError, type Envelope } from "./result.ts";
@@ -24,6 +24,12 @@ const SESSION_ID_MAX = 120;
  */
 function takeSessionActor(def: AnyToolDef, ctx: ToolCtx, raw: unknown): unknown {
   if (ctx.actor.kind !== "agent" || !raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  // 审核者令牌已定死身份（gix#10006）：入参 sessionId 不能改它，只剥掉
+  if (ctx.reviewRun) {
+    const { sessionId: _s, ...rest } = raw as Record<string, unknown>;
+    const shape = (def.input as unknown as { shape?: Record<string, unknown> }).shape;
+    return shape && "sessionId" in shape ? raw : rest;
+  }
   const shape = (def.input as unknown as { shape?: Record<string, unknown> }).shape;
   if (shape && "sessionId" in shape) return raw;
   const sid = (raw as { sessionId?: unknown }).sessionId;
@@ -36,6 +42,8 @@ function takeSessionActor(def: AnyToolDef, ctx: ToolCtx, raw: unknown): unknown 
 
 /** HTTP 与 MCP 共用的调用入口：校验调用方 → 校验入参 → 执行 → 包信封。 */
 export async function invokeTool(def: AnyToolDef, ctx: ToolCtx, raw: unknown): Promise<Envelope> {
+  if (ctx.reviewRun && !REVIEW_RUN_TOOLS.includes(def.name))
+    return { ok: false, code: "forbidden", message: `审核者令牌不能调 ${def.name}`, hint: `只能调：${REVIEW_RUN_TOOLS.join(" / ")}` };
   if (def.actors && !def.actors.includes(ctx.actor.kind))
     return { ok: false, code: "forbidden", message: `${def.name} 不允许 ${ctx.actor.kind} 调用`, hint: `只允许：${def.actors.join(" / ")}` };
   raw = takeSessionActor(def, ctx, raw);

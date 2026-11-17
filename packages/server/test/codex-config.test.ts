@@ -109,6 +109,20 @@ describe("装机：Codex config.toml 只增改 gix3 需要的键", () => {
     expect(existsSync(path.join(home, ".gix3/bin/gix3-codex"))).toBe(false);
   });
 
+  it("带引号的表头 [mcp_servers.\"gix3\"] 认作同一张表、不重复写；没动的段逐字保留（多行字符串里的连续空行不被压缩）", async () => {
+    const { home, cfg } = setup();
+    const orig = `[profiles.a]\ninstructions = """\n第一段\n\n\n\n第二段\n"""\n\n\n[mcp_servers."gix3"]\nurl = "http://old"\n\n[mcp_servers.'gix3'.tools.task_get]\napproval_mode = "approve"\n[tail]\nx = 1\n`;
+    writeFileSync(cfg, orig);
+    const r = await sh(home, "codex", "install");
+    expect(r.code, r.out).toBe(0);
+    const s = readFileSync(cfg, "utf8");
+    expect(s.startsWith(`[profiles.a]\ninstructions = """\n第一段\n\n\n\n第二段\n"""\n\n\n`)).toBe(true);
+    expect(s.match(/^\[mcp_servers\.("gix3"|gix3)\]$/gm)).toEqual(['[mcp_servers."gix3"]']);
+    expect(s).toContain('[mcp_servers."gix3"]\nurl = "http://127.0.0.1:7399/mcp"\nbearer_token_env_var = "GIX3_TOKEN"');
+    expect(s).toContain(`[mcp_servers.'gix3'.tools.task_get]\napproval_mode = "approve"\n\n[mcp_servers.gix3.tools.review_finding_add]\napproval_mode = "approve"\n\n[tail]\nx = 1\n`);
+    expect((await sh(home, "codex", "install")).out).toContain("没改");
+  });
+
   it("认不出的文件（多行字符串没闭合）→ 不改、install 报错退出，不退回整文件覆盖", async () => {
     const { home, cfg } = setup();
     const broken = 'model = "x"\n[profiles.a]\ninstructions = """\n没闭合\n';
