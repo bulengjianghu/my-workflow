@@ -189,7 +189,7 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
   const findings = await openFindings(deps.db, task.id);
   const unfinalizedBatches = await deps.db.query<{ id: string }>(
     `select distinct b.id from review_batch b join review_finding f on f.batch = b.id
-      where b.task_id = $1 and f.by_kind = 'model' and (not b.identity_verified or b.finalized_at is null)`,
+      where b.task_id = $1 and b.audit_protocol and f.by_kind = 'model' and (not b.identity_verified or b.finalized_at is null)`,
     [task.id],
   );
   // F1-6：依赖「已合入」只认 task_mr.state = 'merged'

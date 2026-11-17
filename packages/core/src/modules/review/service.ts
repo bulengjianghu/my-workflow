@@ -53,8 +53,8 @@ export async function addFinding(ctx: ToolCtx, i: AddInput) {
         : { rows: [] };
       const sameAsExecutor = same.rows.length > 0;
       const b = await w.tx.query(
-        `insert into review_batch(task_id, round_id, reviewer_session_id, reviewer_executor, prompt, raw_output, same_as_executor, identity_verified, finalized_at, created_by, created_at)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id`,
+        `insert into review_batch(task_id, round_id, reviewer_session_id, reviewer_executor, prompt, raw_output, same_as_executor, identity_verified, finalized_at, audit_protocol, created_by, created_at)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,true,$10,$11) returning id`,
         [task.id, round.rows[0]?.id ?? null, i.reviewer_session_id ?? null, i.reviewer_executor ?? null, i.prompt ?? null, i.raw_output ?? null, sameAsExecutor, identityVerified, i.raw_output ? ctx.deps.now().toISOString() : null, actorText(ctx.actor), ctx.deps.now().toISOString()],
       );
       batch = b.rows[0]!.id as string;
