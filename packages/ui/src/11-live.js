@@ -150,6 +150,7 @@ function attention(t){
     else if(a.kind==="wont_fix"){const c=(t.comments||[]).find(x=>x.id===a.finding);out.push({src:"GIX 算的",text:c?`有一条审核意见不改：「${c.t}」· 理由「${a.detail||c.why||"—"}」`:(a.text||"有不改的审核意见")})}
     else if(a.kind==="ask_unanswered"){const as=(S.askList||[]).find(x=>x.id===a.card);out.push({src:"GIX 算的",text:as?`智能体先按建议做的发问你还没回答：「${as.q.replace(/？$/,"")}」${as.hasRec?`（按建议 ${as.opts[as.recIdx].t} 在做）`:""}`:(a.text||"有先按建议做、你还没回答的发问"),link:"去回答 ›",href:"#/waiting/ask-"+a.card})}
     else if(a.kind==="dependency")out.push({src:"GIX 算的",text:a.text||`依赖 ${a.task} 还没合入`});
+    else if(a.kind==="head_unverified")out.unshift({src:"GIX 算的",text:a.text||"头提交未经 GitLab 实时核对"});
     else if(a.kind==="new_commits"&&g.k!=="re")out.push({src:"GIX 算的",text:a.text||"门判后又有新提交，证据要重新判定"});
   });
   return out.slice(0,3);

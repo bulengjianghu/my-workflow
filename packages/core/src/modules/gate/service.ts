@@ -20,6 +20,7 @@ import { latestPlanDoc } from "../plan/service.ts";
 import { lintForTask, readExplainFile } from "../explain/service.ts";
 import { lintSummary, type LintResult } from "../explain/lint.ts";
 import { publishGate, reviewPageUrl, writePending, type GitlabSync } from "./gitlab.ts";
+import { headNote, resolveMrHead } from "./head.ts";
 
 /** 合入门（G8）与绕过核对。 */
 
@@ -87,8 +88,9 @@ const RULE_HINT = "项目规则要求这类检查项：GIX 会自动补成「规
 export async function gateCheck(ctx: ToolCtx, i: GateInput) {
   const { deps } = ctx;
   const project = await getProject(deps.db, i.project);
-  const mr = await deps.ports.gitlab.getMr(project.gitlab_path, i.mr_iid);
-  if (!mr) throw notFound(`MR !${i.mr_iid}`, "核对 MR 编号");
+  // R-D12：GitLab 不通时退回 GIX 记录的头提交（门判结果标明「未经 GitLab 实时核对」）
+  const mr = await resolveMrHead(deps, project, i.mr_iid);
+  const headSource = mr.source.source === "gitlab" ? null : mr.source;
   if (mr.state !== "opened") throw new GixError("bad_input", `MR !${i.mr_iid} 状态是 ${mr.state}，不是待合入`, "合入门只判开着的 MR");
   const task = await taskForMr(deps, project, i.mr_iid, i.task);
   const head = mr.sha;
@@ -123,8 +125,14 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
   // F1-5：规则缺项按 MR 实际改动 ∪ 影响范围算；取不到改动 → 环境异常，不放行
   const structural: GateMissing[] = [];
   let changedPaths: string[] = [];
+  let changesFrom: "gitlab" | "local" = "gitlab";
   try {
-    const ch = await deps.ports.gitlab.getMrChanges(project.gitlab_path, i.mr_iid);
+    const ch = await deps.ports.gitlab.getMrChanges(project.gitlab_path, i.mr_iid).catch(async (e) => {
+      // R-D12：GitLab 不通且头提交已回退到本机存在的提交 → 改动文件按本机 git diff <目标分支>...<头提交> 算
+      if (!headSource || !project.local_repo_path) throw e;
+      changesFrom = "local";
+      return deps.ports.gitLocal.changedFiles(project.local_repo_path, `origin/${project.default_branch || "main"}`, head);
+    });
     if (ch === null) throw new Error(`GitLab 没返回 MR !${i.mr_iid} 的改动`);
     changedPaths = ch;
   } catch (e) {
@@ -133,7 +141,7 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
   // K1（X4）：改动命中的规则下限自动补成「规则要求」检查项，再逐项判
   // K3（X7）：图解核对按最新一版 + MR 实际改动规模再核一次（篇幅下限要实际改动）
   let diffStat: { files: number; lines: number | null } | null = null;
-  if (!structural.length)
+  if (!structural.length && changesFrom === "gitlab")
     try {
       diffStat = await deps.ports.gitlab.getMrDiffStat(project.gitlab_path, i.mr_iid);
     } catch {
@@ -197,9 +205,9 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
     }
     for (const v of verdicts) await persistVerdict(w, v, deps.now());
     const r = await w.tx.query(
-      `insert into gate_decision(project_id, task_id, mr_iid, head_sha, package_fingerprint, result, missing, explain_check, created_by, created_at)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning *`,
-      [project.id, task.id, i.mr_iid, head, usesPackage ? packageFp : null, pass ? "pass" : "fail", JSON.stringify(missing), explain.check ? JSON.stringify(explain.check) : null, actorText(ctx.actor), deps.now().toISOString()],
+      `insert into gate_decision(project_id, task_id, mr_iid, head_sha, package_fingerprint, result, missing, explain_check, created_by, created_at, head_source)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning *`,
+      [project.id, task.id, i.mr_iid, head, usesPackage ? packageFp : null, pass ? "pass" : "fail", JSON.stringify(missing), explain.check ? JSON.stringify(explain.check) : null, actorText(ctx.actor), deps.now().toISOString(), headSource ? JSON.stringify({ ...headSource, changes_from: changesFrom }) : null],
     );
     const d = GateDecision.parse(r.rows[0]);
     w.emit({
@@ -207,10 +215,10 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
       projectId: project.id,
       subjectType: "gate_decision",
       subjectId: d.id,
-      payload: { task: task.code, mr_iid: i.mr_iid, head_sha: head, package_fingerprint: d.package_fingerprint, result: d.result, missing_count: missing.length, missing_kinds: missing.map((m) => m.kind), explain_ok: explain.check?.ok ?? null, changed_paths: changedPaths.length },
+      payload: { task: task.code, mr_iid: i.mr_iid, head_sha: head, package_fingerprint: d.package_fingerprint, result: d.result, missing_count: missing.length, missing_kinds: missing.map((m) => m.kind), explain_ok: explain.check?.ok ?? null, changed_paths: changedPaths.length, head_note: headNote(headSource) || null },
     });
     // F1-6：门判通过只记 gate_decision，不改任务事实；MR 真合入后由对账记 merged（F1-8）
-    await syncIssueNote(w, deps, project, await lockTask(w.tx, task.id), pass ? `门：通过（!${i.mr_iid} @ ${head.slice(0, 8)}），等人看审阅页后在 GitLab 合入` : `门：还不能合（!${i.mr_iid} 缺 ${missing.length} 项），智能体在补`);
+    await syncIssueNote(w, deps, project, await lockTask(w.tx, task.id), `${pass ? `门：通过（!${i.mr_iid} @ ${head.slice(0, 8)}），等人看审阅页后在 GitLab 合入` : `门：还不能合（!${i.mr_iid} 缺 ${missing.length} 项），智能体在补`}${headSource ? `；${headNote(headSource)}` : ""}`);
     return d;
   });
 
@@ -222,6 +230,9 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
     task: task.code,
     rule_added: ruleAdded,
     head_sha: head,
+    /** R-D12：null = GitLab 实时核对；否则头提交来自 GIX 记录（GitLab 不通） */
+    head_source: headSource ? { ...headSource, changes_from: changesFrom } : null,
+    head_note: headNote(headSource) || null,
     package_fingerprint: packageFp,
     version,
     verdicts,

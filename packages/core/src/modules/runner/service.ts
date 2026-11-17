@@ -13,6 +13,7 @@ import { parseJunit } from "../evidence/junit.ts";
 import { getCheck, getCheckById, loadTask, type CheckRow } from "../evidence/repo.ts";
 import { noteTestChanged, testFilesOf, writeEvidence, type FetchedItem } from "../evidence/service.ts";
 import { rejudgeIfJudged } from "../gate/service.ts";
+import { headNote, resolveMrHead, type HeadSource } from "../gate/head.ts";
 import { criteriaHashOf, judgeCheck, latestTaskMr } from "../verdict/service.ts";
 import { judgeRunner } from "./judge.ts";
 
@@ -48,6 +49,7 @@ interface RunRow {
   evidence_id: string | null;
   outcome: EvidenceOutcome | null;
   summary: string | null;
+  head_source: HeadSource | null;
 }
 
 export interface RunView {
@@ -68,6 +70,8 @@ export interface RunView {
   outcome: EvidenceOutcome | null;
   summary: string | null;
   evidence_id: string | null;
+  /** 头提交来源：null = GitLab 实时；否则 GIX 记录回退（R-D12） */
+  head_source: HeadSource | null;
   /** 跑完写证据后该检查项在头提交上的判定 */
   verdict?: FetchedItem["verdict"] | null;
 }
@@ -103,6 +107,7 @@ async function viewOf(ctx: ToolCtx, row: RunRow, checkCode?: string): Promise<Ru
     status: row.status,
     mr_iid: row.mr_iid,
     commit: row.commit_sha,
+    head_source: row.head_source ?? null,
     commands: row.spec.commands,
     side_effects: row.spec.side_effects ?? [],
     consent: row.consent,
@@ -148,9 +153,10 @@ export async function startRun(ctx: ToolCtx, i: StartInput): Promise<{ view: Run
     throw new GixError("bad_input", `项目 ${project.key} 没登记本机仓库`, `人用 gix3.sh project add ${project.key} <gitlab_path> <本机仓库> 登记本机仓库路径后再跑`);
   const mrIid = i.mr_iid ?? (await latestTaskMr(ctx.deps.db, task.id))?.mr_iid ?? null;
   if (!mrIid) throw new GixError("bad_input", "不知道验哪个提交", "先建合入请求并 round_report 登记（或给 mr_iid）；runner 只在 MR 头提交上跑");
-  const mr = await ctx.deps.ports.gitlab.getMr(project.gitlab_path, mrIid);
-  if (!mr) throw notFound(`MR !${mrIid}`, "核对 MR 编号");
-  const head = mr.sha.toLowerCase();
+  // R-D12：GitLab 不通时退回 GIX 记录的头提交（必须在本机仓库里），来源记进执行与证据
+  const mh = await resolveMrHead(ctx.deps, project, mrIid);
+  const head = mh.sha;
+  const headSource: HeadSource | null = mh.source.source === "gitlab" ? null : mh.source;
   const specHash = stableHash(spec);
   const critHash = criteriaHashOf(check);
 
@@ -215,16 +221,16 @@ export async function startRun(ctx: ToolCtx, i: StartInput): Promise<{ view: Run
   const row = await runWrite(ctx.deps.db, ctx.actor, { action: "runner.start", projectId: project.id, requestId: ctx.requestId }, async (w) => {
     const r = reuse
       ? await w.tx.query<RunRow>(
-          `update runner_run set status = 'running', mr_iid = $2, commit_sha = $3, criteria_hash = $4, consent = $5, started_at = $6 where id = $1 and status = 'awaiting_consent' returning *`,
-          [reuse.id, mrIid, head, critHash, JSON.stringify(consent), now],
+          `update runner_run set status = 'running', mr_iid = $2, commit_sha = $3, criteria_hash = $4, consent = $5, started_at = $6, head_source = $7 where id = $1 and status = 'awaiting_consent' returning *`,
+          [reuse.id, mrIid, head, critHash, JSON.stringify(consent), now, headSource ? JSON.stringify(headSource) : null],
         )
       : await w.tx.query<RunRow>(
-          `insert into runner_run(project_id, task_id, check_id, mr_iid, commit_sha, spec, spec_hash, criteria_hash, status, consent, requested_by, created_at, started_at)
-           values ($1,$2,$3,$4,$5,$6,$7,$8,'running',$9,$10,$11,$11) returning *`,
-          [project.id, task.id, check.id, mrIid, head, stableJson(spec), specHash, critHash, consent ? JSON.stringify(consent) : null, by, now],
+          `insert into runner_run(project_id, task_id, check_id, mr_iid, commit_sha, spec, spec_hash, criteria_hash, status, consent, requested_by, created_at, started_at, head_source)
+           values ($1,$2,$3,$4,$5,$6,$7,$8,'running',$9,$10,$11,$11,$12) returning *`,
+          [project.id, task.id, check.id, mrIid, head, stableJson(spec), specHash, critHash, consent ? JSON.stringify(consent) : null, by, now, headSource ? JSON.stringify(headSource) : null],
         );
     if (!r.rows[0]) throw new GixError("conflict", "这次执行已经开始或已结束", "check_run_status 看状态");
-    w.emit({ action: "runner.start", projectId: project.id, subjectType: "check", subjectId: check.id, payload: { task_id: task.id, check: check.code, run: runCode(r.rows[0].id), commit: head, mr_iid: mrIid, requested_by: by, consent } });
+    w.emit({ action: "runner.start", projectId: project.id, subjectType: "check", subjectId: check.id, payload: { task_id: task.id, check: check.code, run: runCode(r.rows[0].id), commit: head, mr_iid: mrIid, requested_by: by, consent, head_source: headSource } });
     return r.rows[0];
   });
 
@@ -336,7 +342,8 @@ async function execute(ctx0: ToolCtx, project: Project, task: Task, check0: Chec
         raw_sha256: bundle.sha256,
         facts: {
           reason: j.reason,
-          summary: `本机 runner ${runCode(row.id)}：${j.reason}`,
+          summary: `本机 runner ${runCode(row.id)}：${j.reason}${headNote(row.head_source) ? `；${headNote(row.head_source)}` : ""}`,
+          head_source: row.head_source ?? { source: "gitlab" },
           run: runCode(row.id),
           mr_iid: row.mr_iid,
           commands: spec.commands,
@@ -364,7 +371,7 @@ async function execute(ctx0: ToolCtx, project: Project, task: Task, check0: Chec
         projectId: project.id,
         subjectType: "check",
         subjectId: check.id,
-        payload: { task_id: task.id, check: check.code, run: runCode(row.id), commit: row.commit_sha, mr_iid: row.mr_iid, outcome: j.outcome, reason: j.reason, evidence_id: ev.evidence_id, exit_code: j.step?.exit_code ?? null },
+        payload: { task_id: task.id, check: check.code, run: runCode(row.id), commit: row.commit_sha, mr_iid: row.mr_iid, outcome: j.outcome, reason: j.reason, evidence_id: ev.evidence_id, exit_code: j.step?.exit_code ?? null, head_note: headNote(row.head_source) || null },
       });
       return ev;
     });

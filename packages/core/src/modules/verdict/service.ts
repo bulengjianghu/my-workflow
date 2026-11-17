@@ -2,6 +2,7 @@ import { Evidence, type Project, type Task } from "../../domain/entities.ts";
 import type { CheckCategory, EvidenceLevel, VerdictState, VerdictSubjectKind } from "../../domain/enums.ts";
 import type { Queryable } from "../../db/pool.ts";
 import type { ServiceDeps } from "../../context.ts";
+import { PortError } from "../../ports/index.ts";
 import type { WriteScope } from "../../write/run-write.ts";
 import { stableHash } from "../evidence/hash.ts";
 import type { CheckRow } from "../evidence/repo.ts";
@@ -238,8 +239,13 @@ export async function resolveSubject(
     if (!head) head = m?.head_sha ?? null;
   }
   if (!o.head_sha && mrIid) {
-    const mr = await deps.ports.gitlab.getMr(project.gitlab_path, mrIid);
-    if (mr) head = mr.sha;
+    // R-D12：GitLab 不通时不卡死，用 task_mr 记下的头提交（check_status 只读，不做本机存在核对）
+    try {
+      const mr = await deps.ports.gitlab.getMr(project.gitlab_path, mrIid);
+      if (mr) head = mr.sha;
+    } catch (e) {
+      if (!(e instanceof PortError)) throw e;
+    }
   }
   const packageFp = o.package_fingerprint ?? (await latestPackageFp(deps.db, task.id));
   return { headSha: head, packageFp, mr_iid: mrIid };

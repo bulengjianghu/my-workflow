@@ -157,6 +157,7 @@ GIX 只认它自己读到的原始记录；你写「通过 / 5/5」不算数。
   - 判定：退出码全 0 = 通过；非 0 或超时 = 未通过；缺命令 / 缺环境 / 准备步骤失败 = 环境异常（不算未通过，修好环境或命令后重跑）。失败也留证据；推新提交后要在新头提交上重跑。
   - 证据级别「本机 runner」，低于 CI：同一提交上 CI 有结论（通过 / 未通过）时以 CI 为准；CI 没跑这组测试（证据不完整）时用 runner 的结论。
   - 标了 `side_effects`（如会出声）：你调 `check_run` 会返回 `awaiting_consent` 和一张发问卡 `K-n`，**不会跑**。按 `gix-decide` 把卡摆给人；人选「同意，现在跑」后，你再调一次同样的 `check_run` 才开跑（一次同意只跑一次）。人选不同意 → `declined`。人也可以自己在终端跑 `gix3 run <项目> <任务> <检查项>`（人自己跑 = 同意）。
+  - GitLab 不通（403 / 外网）时，`check_run` 和 `gate_check` 会退回 GIX 记下的头提交（上次门判核对过的，没有就用 `round_report` 登记的 `head_sha`），要求这个提交在本机仓库里；结果标「头提交未经 GitLab 实时核对」，把这句告诉人，GitLab 恢复后重跑 `gate_check` 核对。所以 `round_report` 要带准 `head_sha`。
   - 返回 `no_run_spec` = 检查项没登记命令；`runner_busy` = 这条正在跑，等它；项目没登记本机仓库时告诉人用 `gix3.sh project add` 补上。
 - 人工看：人在对话里明确说了结论 → `evidence_fetch { project, task, source: "manual", check, outcome: "pass" | "fail", quote: "人的原话", commit: "<MR 头提交>" }` 代登记；人没说就让人在审阅页确认。
 - 看判定：`check_status { project, task, check?, mr_iid? }`，用 GIX 的原话告诉人，不要自己总结成「修好了」。

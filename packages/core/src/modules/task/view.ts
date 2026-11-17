@@ -32,6 +32,7 @@ const GATE_LABEL: Record<string, string> = {
 
 /** GitLab issue 原文（实时取；取不到用库里存的标题） */
 
+import { headNote, type HeadSource } from "../gate/head.ts";
 const RUN_OUTCOME: Record<string, string> = { pass: "通过", fail: "未通过", env_error: "环境异常", incomplete: "证据不完整" };
 export async function issueOf(deps: ServiceDeps, project: Project, t: TaskRow) {
   if (!t.issue_iid) return { iid: null, url: null, title: t.title, description: null, labels: [], assignees: [], state: null, fetched: false };
@@ -137,11 +138,12 @@ export async function reviewRounds(q: Queryable, taskId: string) {
 async function gateOf(q: Queryable, t: TaskRow, head: string | null, mr: { mr_iid: number; state: string } | null) {
   if (t.status === "merged" || t.status === "done") return { state: "merged", label: GATE_LABEL.merged!, mr_iid: mr?.mr_iid ?? null, head_sha: head, judged_head_sha: null, at: null, missing: [] as unknown[] };
   if (!mr || mr.state !== "opened") return { state: "not_yet", label: GATE_LABEL.not_yet!, mr_iid: mr?.mr_iid ?? null, head_sha: head, judged_head_sha: null, at: null, missing: [] as unknown[] };
-  const d = (await q.query("select result, missing, head_sha, created_at from gate_decision where task_id = $1 and mr_iid = $2 order by created_at desc limit 1", [t.id, mr.mr_iid])).rows[0];
+  const d = (await q.query("select result, missing, head_sha, created_at, head_source from gate_decision where task_id = $1 and mr_iid = $2 order by created_at desc limit 1", [t.id, mr.mr_iid])).rows[0];
   if (!d) return { state: "unjudged", label: GATE_LABEL.unjudged!, mr_iid: mr.mr_iid, head_sha: head, judged_head_sha: null, at: null, missing: [] as unknown[] };
   const stale = !!head && d.head_sha !== head;
   const state = stale ? "stale" : d.result;
-  return { state, label: GATE_LABEL[state]!, mr_iid: mr.mr_iid, head_sha: head, judged_head_sha: d.head_sha as string, at: d.created_at as string, missing: d.missing as unknown[] };
+  // R-D12：head_source 非空 = 这次门判的头提交未经 GitLab 实时核对（GitLab 不通时用 GIX 记录回退）
+  return { state, label: GATE_LABEL[state]!, mr_iid: mr.mr_iid, head_sha: head, judged_head_sha: d.head_sha as string, at: d.created_at as string, missing: d.missing as unknown[], head_source: (d.head_source ?? null) as HeadSource | null, head_note: headNote(d.head_source) || null };
 }
 
 /**
@@ -214,7 +216,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   const hits = await ruleHitsFor(q, t.project_id, await taskPaths(q, t.id));
   const reminders = (await q.query("select kind, detail, first_seen from reminder where task_id = $1 and resolved_at is null", [t.id])).rows;
   const segments = (await q.query("select n, actor, claimed_at, expires_at, renewed_at, ended_at, end_kind, report from round where task_id = $1 order by n", [t.id])).rows;
-  const gates = (await q.query("select result, head_sha, mr_iid, missing, created_at from gate_decision where task_id = $1 order by created_at", [t.id])).rows;
+  const gates = (await q.query("select result, head_sha, mr_iid, missing, created_at, head_source from gate_decision where task_id = $1 order by created_at", [t.id])).rows;
   const release = (await q.query("select r.version, r.status from release_task rt join release r on r.id = rt.release_id where rt.task_id = $1 order by r.created_at desc limit 1", [t.id])).rows[0] ?? null;
   const statusEvents = (await q.query("select at, payload from event where subject_type = 'task' and subject_id = $1 and action = 'task.status' order by id", [t.id])).rows;
   // 本机 runner（R-D1 / R-D6）：检查项执行命令的改动、每次执行的结果都进过程时间线
@@ -248,6 +250,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     attention.push({ kind: "ask_unanswered", text: `智能体先按建议做了、你没回答过：${a.question}`, card: a.code, suggestion: a.suggestion });
   for (const d of deps2.filter((x) => !x.merged)) attention.push({ kind: "dependency", text: `依赖 ${d.ref} 还没合入`, task: d.ref });
   if (gate.state === "stale") attention.push({ kind: "new_commits", text: `合入请求在门判后又有新提交（${String(gate.judged_head_sha).slice(0, 8)} → ${String(head).slice(0, 8)}），证据要按新提交重判`, mr_iid: gate.mr_iid });
+  if ("head_note" in gate && gate.head_note) attention.push({ kind: "head_unverified", text: `最近一次门判${gate.head_note}：GitLab 恢复后重跑 gate_check 核对`, head_source: gate.head_source });
   for (const r of reminders) attention.push({ kind: r.kind, text: (r.detail as { text?: string }).text ?? r.kind, since: r.first_seen });
 
   // 过程时间线：节点、发问与回答原话、审核轮次与结论、门的变化、方案各版、合入
@@ -261,9 +264,11 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   for (const r of review.rounds) timeline.push({ at: r.at, kind: "review_round", text: `审核第 ${r.n} 轮（${r.by}）：${r.findings.length} 条意见${r.open ? `，${r.open} 条没结论` : ""}`, n: r.n, by: r.by, by_kind: r.by_kind, findings: r.findings });
   let lastGate: string | null = null;
   for (const g of gates) {
-    if (g.result === lastGate) continue;
-    lastGate = g.result;
-    timeline.push({ at: g.created_at, kind: "gate", text: g.result === "pass" ? `门：通过（${String(g.head_sha).slice(0, 8)}）` : `门：还不能合（缺 ${(g.missing as unknown[]).length} 项）`, result: g.result, mr_iid: g.mr_iid, head_sha: g.head_sha });
+    const key = `${g.result}|${g.head_source ? "rec" : "gl"}`;
+    if (key === lastGate) continue;
+    lastGate = key;
+    const note = headNote(g.head_source);
+    timeline.push({ at: g.created_at, kind: "gate", text: `${g.result === "pass" ? `门：通过（${String(g.head_sha).slice(0, 8)}）` : `门：还不能合（缺 ${(g.missing as unknown[]).length} 项）`}${note ? `；${note}` : ""}`, result: g.result, mr_iid: g.mr_iid, head_sha: g.head_sha, head_source: g.head_source ?? null });
   }
   for (const m of mrs.filter((x) => x.state === "merged" && x.merged_at)) timeline.push({ at: m.merged_at, kind: "merge", text: `合入 !${m.mr_iid}`, mr_iid: m.mr_iid });
   for (const e of statusEvents.filter((x) => ["dropped", "shelved", "open"].includes(String(x.payload.to)))) timeline.push({ at: e.at, kind: "status", text: `${e.payload.to}：${e.payload.reason}`, to: e.payload.to });
@@ -273,7 +278,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
       const run = pl.run as { commands?: string[] } | null;
       timeline.push({ at: e.at, kind: "check_run_set", text: run ? `${pl.check} 执行命令${pl.from ? "改为" : "登记为"}：${(run.commands ?? []).join(" && ")}` : `${pl.check} 去掉了执行命令`, check: pl.check, run, by: e.actor });
     } else if (e.action === "runner.consent_ask") timeline.push({ at: e.at, kind: "runner_consent", text: `${pl.check} 的命令有副作用（${(pl.side_effects as string[] | undefined)?.join("、") ?? ""}），发问 ${pl.card} 等人同意`, check: pl.check, card: pl.card });
-    else timeline.push({ at: e.at, kind: "runner_run", text: `本机 runner ${pl.run} 跑 ${pl.check} @ ${String(pl.commit).slice(0, 8)}：${RUN_OUTCOME[String(pl.outcome)] ?? pl.outcome}（${pl.reason}）`, check: pl.check, run: pl.run, outcome: pl.outcome, evidence_id: pl.evidence_id });
+    else timeline.push({ at: e.at, kind: "runner_run", text: `本机 runner ${pl.run} 跑 ${pl.check} @ ${String(pl.commit).slice(0, 8)}：${RUN_OUTCOME[String(pl.outcome)] ?? pl.outcome}（${pl.reason}）${pl.head_note ? `；${pl.head_note}` : ""}`, check: pl.check, run: pl.run, outcome: pl.outcome, evidence_id: pl.evidence_id });
   }
   timeline.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 
