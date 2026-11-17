@@ -75,6 +75,7 @@ describe("装机：Codex config.toml 只增改 gix3 需要的键", () => {
     expect(s).not.toContain("/old");
     expect(s).toContain('[mcp_servers.gix3.tools.task_get]\napproval_mode = "approve"');
     expect(s).toContain('[mcp_servers.gix3.tools.review_finding_add]\napproval_mode = "approve"');
+    expect(s).toContain('[mcp_servers.gix3.tools.review_done]\napproval_mode = "approve"');
     expect(s.match(/^\[mcp_servers\.gix3\]$/gm)).toHaveLength(1);
     // 备份 = 原文
     const b = backups(home);
@@ -95,7 +96,7 @@ describe("装机：Codex config.toml 只增改 gix3 需要的键", () => {
   it("没有配置文件 → 新建只含 gix3 段；uninstall 删 gix3 段、别的段不动、先备份", async () => {
     const { home, cfg } = setup();
     expect((await sh(home, "codex", "install")).code).toBe(0);
-    expect(readFileSync(cfg, "utf8")).toBe('[mcp_servers.gix3]\nurl = "http://127.0.0.1:7399/mcp"\nbearer_token_env_var = "GIX3_TOKEN"\n\n[mcp_servers.gix3.tools.review_finding_add]\napproval_mode = "approve"\n');
+    expect(readFileSync(cfg, "utf8")).toBe('[mcp_servers.gix3]\nurl = "http://127.0.0.1:7399/mcp"\nbearer_token_env_var = "GIX3_TOKEN"\n\n[mcp_servers.gix3.tools.review_finding_add]\napproval_mode = "approve"\n\n[mcp_servers.gix3.tools.review_done]\napproval_mode = "approve"\n');
 
     writeFileSync(cfg, ORIG);
     const r = await sh(home, "codex", "uninstall");
@@ -119,7 +120,7 @@ describe("装机：Codex config.toml 只增改 gix3 需要的键", () => {
     expect(s.startsWith(`[profiles.a]\ninstructions = """\n第一段\n\n\n\n第二段\n"""\n\n\n`)).toBe(true);
     expect(s.match(/^\[mcp_servers\.("gix3"|gix3)\]$/gm)).toEqual(['[mcp_servers."gix3"]']);
     expect(s).toContain('[mcp_servers."gix3"]\nurl = "http://127.0.0.1:7399/mcp"\nbearer_token_env_var = "GIX3_TOKEN"');
-    expect(s).toContain(`[mcp_servers.'gix3'.tools.task_get]\napproval_mode = "approve"\n\n[mcp_servers.gix3.tools.review_finding_add]\napproval_mode = "approve"\n\n[tail]\nx = 1\n`);
+    expect(s).toContain(`[mcp_servers.'gix3'.tools.task_get]\napproval_mode = "approve"\n\n[mcp_servers.gix3.tools.review_finding_add]\napproval_mode = "approve"\n\n[mcp_servers.gix3.tools.review_done]\napproval_mode = "approve"\n\n[tail]\nx = 1\n`);
     expect((await sh(home, "codex", "install")).out).toContain("没改");
   });
 

@@ -20,7 +20,10 @@ const OUT_MAX = 8 * 1024 * 1024;
 const GIT_TIMEOUT = 60_000;
 const KILL_GRACE = 5_000;
 
-/** claude 审核者只放行的工具：读代码 + 只读 git + 记意见 / 看任务 */
+/** 审核者要写的 gix3 工具：记意见、交完成回执（gix#10009：漏了 review_done，审完交不了回执、不算审完） */
+export const REVIEW_WRITE_TOOLS = ["review_finding_add", "review_done"] as const;
+
+/** claude 审核者只放行的工具：读代码 + 只读 git + 记意见 / 交回执 / 看任务 */
 export const CLAUDE_REVIEW_TOOLS = [
   "Read",
   "Grep",
@@ -29,7 +32,7 @@ export const CLAUDE_REVIEW_TOOLS = [
   "Bash(git log:*)",
   "Bash(git show:*)",
   "Bash(git status:*)",
-  "mcp__gix3__review_finding_add",
+  ...REVIEW_WRITE_TOOLS.map((t) => `mcp__gix3__${t}`),
   "mcp__gix3__task_get",
 ];
 export const CLAUDE_DENY_TOOLS = ["Edit", "Write", "NotebookEdit"];
@@ -102,7 +105,7 @@ export class LocalReviewer implements ReviewerPort {
           "exec", "-s", "read-only", "--json", "--skip-git-repo-check", "-C", wt, "-o", outFile,
           "-c", `mcp_servers.gix3.url=${JSON.stringify(this.o.mcpUrl)}`,
           "-c", `mcp_servers.gix3.bearer_token_env_var="GIX3_TOKEN"`,
-          "-c", `mcp_servers.gix3.tools.review_finding_add.approval_mode="approve"`,
+          ...REVIEW_WRITE_TOOLS.flatMap((t) => ["-c", `mcp_servers.gix3.tools.${t}.approval_mode="approve"`]),
           ...(this.o.codexModel ? ["-m", this.o.codexModel] : []),
           req.prompt,
         ];

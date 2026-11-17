@@ -5,7 +5,7 @@
 //   node codex-config.mjs remove <config.toml> <备份目录>
 //
 // add：只增改需要的键——[mcp_servers.gix3] 的 url / bearer_token_env_var，
-//   [mcp_servers.gix3.tools.review_finding_add] 的 approval_mode；文件里别的段、gix3 段里用户自己加的键
+//   [mcp_servers.gix3.tools.review_finding_add] 与 [mcp_servers.gix3.tools.review_done]（gix#10009）的 approval_mode；文件里别的段、gix3 段里用户自己加的键
 //   和别的 [mcp_servers.gix3.tools.*] 一概原样保留。
 // remove：删掉 [mcp_servers.gix3] 与 [mcp_servers.gix3.*] 全部段（服务已卸，留着无用），别的段不动。
 // 两者改前都先把原文件备份到 <备份目录>/codex-config-<时间>.toml，再写临时文件、改名替换（不会只写一半）。
@@ -15,7 +15,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFil
 import path from "node:path";
 
 const SERVER = "mcp_servers.gix3";
-const APPROVE_TOOLS = ["review_finding_add"];
+const APPROVE_TOOLS = ["review_finding_add", "review_done"];
 
 const [, , op, file, backupDir, url] = process.argv;
 if (!["add", "remove"].includes(op) || !file || !backupDir || (op === "add" && !url)) {
