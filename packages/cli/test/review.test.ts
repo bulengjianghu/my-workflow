@@ -36,4 +36,19 @@ describe("gix3 review", () => {
     expect(l2[1]).toContain("审核超时");
     expect(await run(["review", "gix"], { client: st, out: () => undefined })).toBe(1);
   });
+
+  it("allow：带原因调 review_allow；缺原因给用法；失败给 hint", async () => {
+    const client = scripted([
+      { ok: true, data: { task: "#10007", limit: 3, rounds_done: 2, allowances: 1 } },
+      { ok: false, code: "bad_input", message: "智能体不能放行", hint: "只给人" },
+    ]);
+    const lines: string[] = [];
+    const o = { client, out: (l: string) => lines.push(l) };
+    expect(await run(["review", "allow", "gix", "#10007", "--reason", "方向改了"], o)).toBe(0);
+    expect(client.calls[0]).toEqual(["review_allow", { project: "gix", task: "#10007", reason: "方向改了" }]);
+    expect(lines.at(-1)).toBe("已放行：#10007 交叉审核上限 3 轮（已审完 2 轮），执行者可再调 review_run");
+    expect(await run(["review", "allow", "gix", "#10007"], o)).toBe(1);
+    expect(await run(["review", "allow", "gix", "#10007", "--reason", "x"], o)).toBe(1);
+    expect(lines.at(-1)).toContain("只给人");
+  });
 });

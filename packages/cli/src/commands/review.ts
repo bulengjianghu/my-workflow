@@ -4,9 +4,11 @@ import type { Command } from "./types.ts";
  * gix3 review：门前交叉审核（gix#10006 / L-25）。GIX 拉起和执行者不同的模型做只读审核，最多两轮。
  *   gix3 review run <项目> <任务> [--reviewer codex|claude|glm] [--mr <iid>] [--no-wait]
  *   gix3 review status <项目> <任务> [RV-…]
+ *   gix3 review allow <项目> <任务> --reason "…"   人放行本任务再审一轮（gix#10010 / L-35）
  * 默认等结果（每 60 秒问一次）。
  */
-const USAGE = "用法：gix3 review run <项目> <任务> [--reviewer codex|claude|glm] [--mr <iid>] [--no-wait]\n      gix3 review status <项目> <任务> [RV-…]";
+const USAGE =
+  "用法：gix3 review run <项目> <任务> [--reviewer codex|claude|glm] [--mr <iid>] [--no-wait]\n      gix3 review status <项目> <任务> [RV-…]\n      gix3 review allow <项目> <任务> --reason \"…\"（放行再审一轮）";
 
 interface View {
   run: string;
@@ -31,14 +33,23 @@ const opt = (args: string[], k: string) => (args.indexOf(k) >= 0 ? args[args.ind
 
 export const review: Command = {
   name: "review",
-  summary: "交叉审核：gix3 review run <项目> <任务> [--reviewer codex|claude|glm] [--mr n] [--no-wait] | gix3 review status <项目> <任务> [RV-…]",
+  summary: "交叉审核：gix3 review run <项目> <任务> [--reviewer codex|claude|glm] [--mr n] [--no-wait] | status <项目> <任务> [RV-…] | allow <项目> <任务> --reason \"…\"",
   async run(args, { client, out }) {
-    const pos = args.filter((x, i) => !x.startsWith("--") && !["--reviewer", "--mr"].includes(args[i - 1] ?? ""));
+    const pos = args.filter((x, i) => !x.startsWith("--") && !["--reviewer", "--mr", "--reason"].includes(args[i - 1] ?? ""));
     const [sub, project, task, fourth] = pos;
     const reviewer = opt(args, "--reviewer");
     const mr = opt(args, "--mr") ? Number(opt(args, "--mr")) : undefined;
-    if (!project || !task || !["run", "status"].includes(sub ?? "") || (mr !== undefined && !(mr > 0))) return out(USAGE), 1;
+    if (!project || !task || !["run", "status", "allow"].includes(sub ?? "") || (mr !== undefined && !(mr > 0))) return out(USAGE), 1;
     const fail = (env: { code?: string; message?: string; hint?: string }) => (out(`失败：${env.code} ${env.message}\n怎么办：${env.hint}`), 1);
+    if (sub === "allow") {
+      const reason = opt(args, "--reason");
+      if (!reason) return out(USAGE), 1;
+      const env = await client.call("review_allow", { project, task, reason });
+      if (!env.ok) return fail(env);
+      const d = env.data as { task: string; limit: number; rounds_done: number };
+      out(`已放行：${d.task} 交叉审核上限 ${d.limit} 轮（已审完 ${d.rounds_done} 轮），执行者可再调 review_run`);
+      return 0;
+    }
     if (sub === "status") {
       const env = await client.call("review_run_status", { project, task, ...(fourth ? { run: fourth } : {}) });
       if (!env.ok) return fail(env);
