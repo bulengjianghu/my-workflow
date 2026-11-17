@@ -187,7 +187,7 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
       .map((d) => ({ kind: "dependency" as const, ref: d.code, reason: `依赖 ${d.code} 还没合入（${d.status}，没有已合入的合入请求）`, hint: `先让 ${d.code} 过合入门并合入` })),
   ];
   const pass = missing.length === 0;
-  const usesPackage = checks.some((c) => subjectKindOf(c.category) === "package");
+  const usesPackage = checks.some((c) => subjectKindOf(c) === "package");
   const version = usesPackage && packageFp ? shortFp(packageFp) : shortFp(head);
 
   const decision = await runWrite(deps.db, ctx.actor, { action: "gate.check", projectId: project.id, requestId: ctx.requestId }, async (w) => {

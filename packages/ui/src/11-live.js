@@ -101,6 +101,15 @@ function deferCard(code,project,body,text,apply,o){
 /* ════════ 覆盖：门、状态、留意、队列 ════════ */
 function gate(t){return t._g||{k:"none"}}
 function missing(t){return gate(t).m||[]}
+/* 证据级别标签：在原型四种之外加「本机 runner」（决策 R-D3，低于 CI 的独立证据） */
+function tierTag(k){
+  if(k==="ind")return '<span class="tier ind"><span class="sq"></span>独立</span>';
+  if(k==="seal")return `<span class="tier seal"><span class="sq"></span>工具封存</span>`;
+  if(k==="runner")return '<span class="tier seal" title="GIX 在本机干净工作区跑登记的命令；低于 CI"><span class="sq"></span>本机 runner</span>';
+  if(k==="self")return '<span class="tier self">自述 · 只作参考</span>';
+  if(k==="hum")return '<span class="tier ind"><span class="sq"></span>人工勾选</span>';
+  return '<span class="faint xs">—</span>';
+}
 function outScope(t){if(!t.files)return [];return t.files.filter(f=>f[4]===false&&!isTest(f[0]))}
 function status(t){
   if(t.shelf)return "shelf"; if(t.dropped)return "no";

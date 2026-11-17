@@ -31,6 +31,8 @@ const GATE_LABEL: Record<string, string> = {
 /* ───────── 片段 ───────── */
 
 /** GitLab issue 原文（实时取；取不到用库里存的标题） */
+
+const RUN_OUTCOME: Record<string, string> = { pass: "通过", fail: "未通过", env_error: "环境异常", incomplete: "证据不完整" };
 export async function issueOf(deps: ServiceDeps, project: Project, t: TaskRow) {
   if (!t.issue_iid) return { iid: null, url: null, title: t.title, description: null, labels: [], assignees: [], state: null, fetched: false };
   try {
@@ -215,6 +217,13 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   const gates = (await q.query("select result, head_sha, mr_iid, missing, created_at from gate_decision where task_id = $1 order by created_at", [t.id])).rows;
   const release = (await q.query("select r.version, r.status from release_task rt join release r on r.id = rt.release_id where rt.task_id = $1 order by r.created_at desc limit 1", [t.id])).rows[0] ?? null;
   const statusEvents = (await q.query("select at, payload from event where subject_type = 'task' and subject_id = $1 and action = 'task.status' order by id", [t.id])).rows;
+  // 本机 runner（R-D1 / R-D6）：检查项执行命令的改动、每次执行的结果都进过程时间线
+  const runnerEvents = (
+    await q.query(
+      "select at, action, payload, actor from event where action in ('check.run_set', 'runner.run', 'runner.consent_ask') and payload->>'task_id' = $1 order by id",
+      [t.id],
+    )
+  ).rows;
 
   // 改动文件（合入请求实际改动 vs 方案影响范围）
   let changes: { files: Array<{ path: string; in_scope: boolean | null }>; fetched: boolean } = { files: [], fetched: false };
@@ -258,6 +267,14 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   }
   for (const m of mrs.filter((x) => x.state === "merged" && x.merged_at)) timeline.push({ at: m.merged_at, kind: "merge", text: `合入 !${m.mr_iid}`, mr_iid: m.mr_iid });
   for (const e of statusEvents.filter((x) => ["dropped", "shelved", "open"].includes(String(x.payload.to)))) timeline.push({ at: e.at, kind: "status", text: `${e.payload.to}：${e.payload.reason}`, to: e.payload.to });
+  for (const e of runnerEvents) {
+    const pl = e.payload as Record<string, unknown>;
+    if (e.action === "check.run_set") {
+      const run = pl.run as { commands?: string[] } | null;
+      timeline.push({ at: e.at, kind: "check_run_set", text: run ? `${pl.check} 执行命令${pl.from ? "改为" : "登记为"}：${(run.commands ?? []).join(" && ")}` : `${pl.check} 去掉了执行命令`, check: pl.check, run, by: e.actor });
+    } else if (e.action === "runner.consent_ask") timeline.push({ at: e.at, kind: "runner_consent", text: `${pl.check} 的命令有副作用（${(pl.side_effects as string[] | undefined)?.join("、") ?? ""}），发问 ${pl.card} 等人同意`, check: pl.check, card: pl.card });
+    else timeline.push({ at: e.at, kind: "runner_run", text: `本机 runner ${pl.run} 跑 ${pl.check} @ ${String(pl.commit).slice(0, 8)}：${RUN_OUTCOME[String(pl.outcome)] ?? pl.outcome}（${pl.reason}）`, check: pl.check, run: pl.run, outcome: pl.outcome, evidence_id: pl.evidence_id });
+  }
   timeline.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 
   const first = segments[0]?.claimed_at ?? null;

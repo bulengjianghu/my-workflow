@@ -4,7 +4,7 @@
 
 const LV_VST={pass:"ok",fail:"fail",missing:"miss",incomplete:"part",env_error:"env",conflict:"conf"};
 const LV_STLAB={ok:"通过",fail:"未通过",miss:"缺证据",part:"证据不完整",env:"环境异常",conf:"冲突"};
-const LV_LEVEL={independent:"ind",sealed:"seal",self_report:"self"};
+const LV_LEVEL={independent:"ind",sealed:"seal",runner:"runner",self_report:"self"};
 const LV_SRC={conversation:"对话",meeting:"会议",document:"文档",gitlab_issue:"GitLab issue",customer_feedback:"客户反馈",mr_review:"合入请求审核",during_work:"执行中发现"};
 const LV_SRC_R=Object.fromEntries(Object.entries(LV_SRC).map(([a,b])=>[b,a]));
 const LV_LEADST={pending:"wait",merged:"merged",parked:"shelf",withdrawn:"gone",rejected:"no"};
@@ -55,9 +55,10 @@ function lvEvFrom(e){
   if(e.source==="remote")return `Remote 作业 ${String(e.job_ref||"").replace(/^remote:/,"")}`;
   if(e.source==="local_smoke")return `本机冒烟封存报告 ${String(e.job_ref||"").replace(/^local_smoke:/,"")}`.trim();
   if(e.source==="manual")return "人工确认";
+  if(e.source==="runner")return `本机 runner ${f.run||String(e.job_ref||"").replace(/^runner:/,"")}${e.commit_sha?` @ ${lvShort(e.commit_sha,8)}`:""}`;
   return e.job_ref||e.source||"";
 }
-function lvEvSrcKind(e){return !e?"":e.source==="ci"?"自动测试":e.source==="remote"?"Remote":e.source==="local_smoke"?"本机冒烟":e.source==="manual"?"人工":e.source}
+function lvEvSrcKind(e){return !e?"":e.source==="ci"?"自动测试":e.source==="remote"?"Remote":e.source==="local_smoke"?"本机冒烟":e.source==="manual"?"人工":e.source==="runner"?"本机 runner":e.source}
 function lvEvSummary(e){
   if(!e)return "";const f=e.facts||{};
   if(f.summary)return String(f.summary);

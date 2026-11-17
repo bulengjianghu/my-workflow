@@ -44,7 +44,7 @@ export interface FetchResult {
 const emptyResult = (): FetchResult => ({ fetched: [], locked: [], test_changed: [] });
 
 /** 写一条证据 + 记该检查项在该对象上的判定 */
-async function writeEvidence(ctx: ToolCtx, w: WriteScope, project: Project, task: Task, check: CheckRow, e: EvidenceInsert): Promise<FetchedItem> {
+export async function writeEvidence(ctx: ToolCtx, w: WriteScope, project: Project, task: Task, check: CheckRow, e: EvidenceInsert): Promise<FetchedItem> {
   const ev = await insertEvidence(w, project.id, e, ctx.deps.now(), actorText(ctx.actor));
   const v: CheckVerdict = await judgeCheck(w.tx, check, {
     headSha: e.commit_sha ?? (await latestTaskMr(w.tx, task.id))?.head_sha ?? null,

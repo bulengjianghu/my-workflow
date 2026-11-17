@@ -11,7 +11,12 @@ import type { CheckRow } from "../evidence/repo.ts";
  * 单测、人工看绑提交；真机、本机冒烟、回归场景绑包指纹（决策 W2-D2）。
  */
 
-export const subjectKindOf = (c: CheckCategory): VerdictSubjectKind => (c === "unit" || c === "manual" ? "commit" : "package");
+/** 判定对象：单测、人工看绑提交；真机、冒烟、回归场景绑包指纹。登记了执行命令（criteria.run）的检查项一律绑提交（本机 runner 验的是这个提交的代码，决策 R-D4）。 */
+export const subjectKindOf = (c: Pick<CheckRow, "category" | "criteria">): VerdictSubjectKind =>
+  c.category === "unit" || c.category === "manual" || hasRunSpec(c) ? "commit" : "package";
+
+/** 检查项登记了本机 runner 执行命令 */
+export const hasRunSpec = (c: Pick<CheckRow, "criteria">): boolean => !!c.criteria && typeof c.criteria.run === "object" && c.criteria.run !== null;
 
 export interface Subject {
   headSha: string | null;
@@ -36,12 +41,14 @@ export interface CheckVerdict {
   hint: string;
 }
 
-const RANK: Record<EvidenceLevel, number> = { self_report: 0, sealed: 1, independent: 2 };
+const RANK: Record<EvidenceLevel, number> = { self_report: 0, runner: 1, sealed: 2, independent: 3 };
 /** 真机 / 冒烟 / 回归场景类：工具封存即算数（W2-D4） */
 const SEALED_OK = new Set<CheckCategory>(["iphone", "android", "local_smoke", "regression"]);
 
-export function countsFor(check: Pick<CheckRow, "category" | "required_level">, level: EvidenceLevel): boolean {
+export function countsFor(check: Pick<CheckRow, "category" | "required_level" | "criteria">, level: EvidenceLevel): boolean {
   if (level === "self_report") return false;
+  // R-D3：本机 runner 证据只对登记了执行命令的检查项算数（不论 required_level）；别的检查项上只作参考
+  if (level === "runner") return hasRunSpec(check);
   return RANK[level] >= RANK[check.required_level] || SEALED_OK.has(check.category);
 }
 
@@ -54,12 +61,14 @@ const MISSING_HINT: Record<CheckCategory, string> = {
   regression: "按回归场景跑 Remote（先 verify_register）或 L3 冒烟，再调 evidence_fetch 交出作业号 / 报告路径",
 };
 
+const RUNNER_HINT = "这条检查项登记了执行命令：调 check_run 让 GIX 在本机 runner 里按 MR 头提交跑（你不用自己跑、也不用转述结果）";
+
 function hintOf(state: VerdictState, check: CheckRow, reason: string): string {
   switch (state) {
     case "pass":
       return "";
     case "missing":
-      return MISSING_HINT[check.category];
+      return hasRunSpec(check) ? RUNNER_HINT : MISSING_HINT[check.category];
     case "fail":
       return "证据显示不通过：修复后重新取证（同一判据、同一被测对象）";
     case "incomplete":
@@ -85,8 +94,24 @@ export async function observedTestFp(q: Queryable, checkId: string, headSha: str
   return r.rows[0]?.fp ?? null;
 }
 
+/** 有结论的证据：通过 / 不通过 / 冲突 */
+const decisive = (e: Evidence | undefined): e is Evidence =>
+  !!e && (e.outcome === "pass" || e.outcome === "fail" || (typeof e.facts.conflict === "string" && !!e.facts.conflict));
+
+/**
+ * R-D3：本机 runner 低于其他算数来源——其他来源最新一条有结论就用它；没有（没证据 / 只有不完整、环境异常）时用 runner 最新一条有结论的；
+ * 都没有结论取最新一条。列表按时间倒序。
+ */
+export function pickEvidence(list: Evidence[]): Evidence {
+  const strong = list.filter((e) => e.level !== "runner");
+  const weak = list.filter((e) => e.level === "runner");
+  if (decisive(strong[0])) return strong[0];
+  if (decisive(weak[0])) return weak[0];
+  return list[0]!;
+}
+
 export async function judgeCheck(q: Queryable, check: CheckRow, subj: Subject, opts: { currentTestFp?: string | null } = {}): Promise<CheckVerdict> {
-  const kind = subjectKindOf(check.category);
+  const kind = subjectKindOf(check);
   const ref = kind === "commit" ? subj.headSha : subj.packageFp;
   const base = { check_id: check.id, code: check.code, name: check.name, category: check.category, run_when: check.run_when, subject_kind: kind, subject_ref: ref };
   const out = (state: VerdictState, reason: string, ids: string[] = [], refs: string[] = [], reused = false): CheckVerdict => ({
@@ -131,7 +156,7 @@ export async function judgeCheck(q: Queryable, check: CheckRow, subj: Subject, o
 
   if (counting.length === 0) return out("missing", refs.length ? `只有自述（${refs.length} 条），不算数` : "还没有证据", [], refs);
 
-  const latest = counting[0]!;
+  const latest = pickEvidence(counting);
   let state = mapOutcome(latest);
   let reason = String(latest.facts.reason ?? "") || `${latest.source} 证据：${latest.outcome}`;
   if (typeof latest.facts.conflict === "string" && latest.facts.conflict) reason = latest.facts.conflict;

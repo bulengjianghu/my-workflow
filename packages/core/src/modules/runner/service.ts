@@ -1,0 +1,401 @@
+import path from "node:path";
+import type { ToolCtx } from "../../context.ts";
+import { actorText, type Actor } from "../../domain/actor.ts";
+import { RunSpec, type Project, type Task } from "../../domain/entities.ts";
+import type { EvidenceOutcome, RunnerRunStatus } from "../../domain/enums.ts";
+import type { RunnerRecord } from "../../ports/runner.ts";
+import { GixError, notFound } from "../../tools/result.ts";
+import { runWrite } from "../../write/run-write.ts";
+import { createAsk } from "../card/ask.ts";
+import { archiveRaw } from "../evidence/archive.ts";
+import { stableHash, stableJson } from "../evidence/hash.ts";
+import { parseJunit } from "../evidence/junit.ts";
+import { getCheck, getCheckById, loadTask, type CheckRow } from "../evidence/repo.ts";
+import { noteTestChanged, testFilesOf, writeEvidence, type FetchedItem } from "../evidence/service.ts";
+import { rejudgeIfJudged } from "../gate/service.ts";
+import { criteriaHashOf, judgeCheck, latestTaskMr } from "../verdict/service.ts";
+import { judgeRunner } from "./judge.ts";
+
+/**
+ * 本机 runner（决策 R-D1…R-D9）：只接受「项目 + 任务 + 检查项（+ MR）」，命令只从检查项的 criteria.run 取；
+ * 在本机仓库为 MR 头提交建临时干净 git worktree，交给 RunnerPort 执行；整份记录（失败、重跑也算）由 GIX 自己写成证据。
+ * 调用方经手不了命令和结果。
+ */
+
+export const RUNNER_ACTOR: Actor = { kind: "system", id: "runner" };
+export const runCode = (id: string): string => `RUN-${id.slice(0, 8)}`;
+
+/** 本进程里在跑的执行（服务重启后库里 running 但这里没有的 = 中断） */
+const inflight = new Map<string, Promise<void>>();
+
+interface RunRow {
+  id: string;
+  project_id: string;
+  task_id: string;
+  check_id: string;
+  mr_iid: number | null;
+  commit_sha: string;
+  spec: RunSpec;
+  spec_hash: string;
+  criteria_hash: string;
+  status: RunnerRunStatus;
+  card_id: string | null;
+  consent: Record<string, unknown> | null;
+  requested_by: string;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  evidence_id: string | null;
+  outcome: EvidenceOutcome | null;
+  summary: string | null;
+}
+
+export interface RunView {
+  run: string;
+  run_id: string;
+  check: string;
+  status: RunnerRunStatus;
+  mr_iid: number | null;
+  commit: string;
+  commands: string[];
+  side_effects: string[];
+  consent: Record<string, unknown> | null;
+  card: string | null;
+  requested_by: string;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  outcome: EvidenceOutcome | null;
+  summary: string | null;
+  evidence_id: string | null;
+  /** 跑完写证据后该检查项在头提交上的判定 */
+  verdict?: FetchedItem["verdict"] | null;
+}
+
+/** 检查项上登记的执行命令；没登记 → bad_input */
+export function runSpecOf(check: CheckRow): RunSpec {
+  const raw = check.criteria.run;
+  if (!raw) throw new GixError("no_run_spec", `检查项 ${check.code} 没登记执行命令`, "先用 checks_upsert 给这条检查项加 run（commands / setup / timeout_sec …），再调 check_run");
+  const p = RunSpec.safeParse(raw);
+  if (!p.success) throw new GixError("bad_input", `检查项 ${check.code} 的执行命令格式不对：${p.error.issues[0]?.message ?? ""}`, "用 checks_upsert 重新登记 run");
+  return p.data;
+}
+
+async function cardOf(ctx: ToolCtx, id: string | null) {
+  if (!id) return null;
+  const r = await ctx.deps.db.query(`select id, code, status, answers, decided_by, decided_at, via, quote from card where id = $1`, [id]);
+  return r.rows[0] ?? null;
+}
+
+async function viewOf(ctx: ToolCtx, row: RunRow, checkCode?: string): Promise<RunView> {
+  const card = await cardOf(ctx, row.card_id);
+  const code = checkCode ?? (await getCheckById(ctx.deps.db, row.check_id)).code;
+  let verdict: RunView["verdict"] = undefined;
+  if (row.evidence_id) {
+    // 该检查项在这次执行的提交上「现在」的判定（runner 低于 CI：CI 有结论时以 CI 为准，所以不一定等于这次的结果）
+    const v = await judgeCheck(ctx.deps.db, await getCheckById(ctx.deps.db, row.check_id), { headSha: row.commit_sha, packageFp: null });
+    verdict = { state: v.state, subject_ref: v.subject_ref, reason: v.reason };
+  }
+  return {
+    run: runCode(row.id),
+    run_id: row.id,
+    check: code,
+    status: row.status,
+    mr_iid: row.mr_iid,
+    commit: row.commit_sha,
+    commands: row.spec.commands,
+    side_effects: row.spec.side_effects ?? [],
+    consent: row.consent,
+    card: card?.code ?? null,
+    requested_by: row.requested_by,
+    created_at: row.created_at,
+    started_at: row.started_at,
+    finished_at: row.finished_at,
+    outcome: row.outcome,
+    summary: row.summary,
+    evidence_id: row.evidence_id,
+    ...(verdict !== undefined ? { verdict } : {}),
+  };
+}
+
+/** 库里 running、本进程却没在跑的（服务重启过）→ 记中断 */
+async function reapStale(ctx: ToolCtx, checkId: string): Promise<void> {
+  const r = await ctx.deps.db.query<{ id: string }>(`select id from runner_run where check_id = $1 and status = 'running'`, [checkId]);
+  for (const x of r.rows)
+    if (!inflight.has(x.id))
+      await ctx.deps.db.query(`update runner_run set status = 'aborted', finished_at = $2, summary = coalesce(summary, '执行中断（GIX 服务重启），没有交证据：重新调 check_run') where id = $1 and status = 'running'`, [
+        x.id,
+        ctx.deps.now().toISOString(),
+      ]);
+}
+
+export interface StartInput {
+  project: string;
+  task: string;
+  check: string;
+  mr_iid?: number;
+}
+
+/** R-D7：有副作用的命令要人明确同意。人自己调 = 同意；智能体调 → GIX 出发问卡，人选「同意」后智能体再调一次才跑。 */
+const CONSENT_YES = "yes";
+
+export async function startRun(ctx: ToolCtx, i: StartInput): Promise<{ view: RunView; started: boolean; project: Project; task: Task }> {
+  const { project, task } = await loadTask(ctx.deps.db, i.project, i.task);
+  if (["done", "dropped", "shelved"].includes(task.status)) throw new GixError("task_closed", `${task.code} 已是「${task.status}」`, "关了的任务不再跑");
+  const check = await getCheck(ctx.deps.db, task.id, i.check.trim().toUpperCase());
+  const spec = runSpecOf(check);
+  if (!project.local_repo_path)
+    throw new GixError("bad_input", `项目 ${project.key} 没登记本机仓库`, `人用 gix3.sh project add ${project.key} <gitlab_path> <本机仓库> 登记本机仓库路径后再跑`);
+  const mrIid = i.mr_iid ?? (await latestTaskMr(ctx.deps.db, task.id))?.mr_iid ?? null;
+  if (!mrIid) throw new GixError("bad_input", "不知道验哪个提交", "先建合入请求并 round_report 登记（或给 mr_iid）；runner 只在 MR 头提交上跑");
+  const mr = await ctx.deps.ports.gitlab.getMr(project.gitlab_path, mrIid);
+  if (!mr) throw notFound(`MR !${mrIid}`, "核对 MR 编号");
+  const head = mr.sha.toLowerCase();
+  const specHash = stableHash(spec);
+  const critHash = criteriaHashOf(check);
+
+  await reapStale(ctx, check.id);
+  const busy = await ctx.deps.db.query<{ id: string }>(`select id from runner_run where check_id = $1 and status = 'running' limit 1`, [check.id]);
+  if (busy.rows[0]) throw new GixError("runner_busy", `${check.code} 正在跑（${runCode(busy.rows[0].id)}）`, `等它跑完：check_run_status 带 run=${runCode(busy.rows[0].id)}、wait_seconds`);
+
+  const by = actorText(ctx.actor);
+  let consent: Record<string, unknown> | null = null;
+  let reuse: RunRow | null = null;
+  const effects = spec.side_effects ?? [];
+  if (effects.length) {
+    if (ctx.actor.kind === "human") consent = { by, via: "direct", at: ctx.deps.now().toISOString() };
+    else {
+      const pr = await ctx.deps.db.query<RunRow>(
+        `select * from runner_run where check_id = $1 and status = 'awaiting_consent' and spec_hash = $2 order by created_at desc limit 1`,
+        [check.id, specHash],
+      );
+      const pending = pr.rows[0] ?? null;
+      const card = await cardOf(ctx, pending?.card_id ?? null);
+      if (pending && card?.status === "pending") return { view: await viewOf(ctx, pending, check.code), started: false, project, task };
+      if (pending && card?.status === "confirmed" && card.answers?.q === CONSENT_YES) {
+        consent = { by: card.decided_by, via: card.via, at: card.decided_at, card: card.code, quote: card.quote ?? null };
+        reuse = pending;
+      } else if (pending) {
+        await ctx.deps.db.query(`update runner_run set status = 'declined', finished_at = $2, summary = '人没有同意运行' where id = $1`, [pending.id, ctx.deps.now().toISOString()]);
+        return { view: await viewOf(ctx, { ...pending, status: "declined", summary: "人没有同意运行" }, check.code), started: false, project, task };
+      } else {
+        // 出发问卡等人同意
+        const row = await runWrite(ctx.deps.db, ctx.actor, { action: "runner.consent_ask", projectId: project.id, requestId: ctx.requestId }, async (w) => {
+          const card = await createAsk(
+            w,
+            ctx.deps,
+            task.id,
+            {
+              question: `${check.code} 的命令有副作用（${effects.join("、")}），同意现在在本机跑吗？`,
+              context: [`检查项：${check.code} ${check.name}`, `提交：${head.slice(0, 8)}（!${mrIid} 头提交）`, `命令：${spec.commands.join(" && ")}`, spec.setup?.length ? `准备：${spec.setup.join(" && ")}` : ""].filter(Boolean).join("\n"),
+              options: [
+                { id: CONSENT_YES, label: "同意，现在跑" },
+                { id: "no", label: "不同意" },
+              ],
+              why_human: `命令标了副作用（${effects.join("、")}），GIX 不静默执行`,
+              mode: "blocking",
+            },
+            actorText(RUNNER_ACTOR),
+          );
+          const r = await w.tx.query<RunRow>(
+            `insert into runner_run(project_id, task_id, check_id, mr_iid, commit_sha, spec, spec_hash, criteria_hash, status, card_id, requested_by, created_at)
+             values ($1,$2,$3,$4,$5,$6,$7,$8,'awaiting_consent',$9,$10,$11) returning *`,
+            [project.id, task.id, check.id, mrIid, head, stableJson(spec), specHash, critHash, card.id, by, ctx.deps.now().toISOString()],
+          );
+          await w.tx.query(`update card set payload = payload || $2::jsonb where id = $1`, [card.id, JSON.stringify({ runner_run: r.rows[0]!.id, check: check.code })]);
+          w.emit({ action: "runner.consent_ask", projectId: project.id, subjectType: "check", subjectId: check.id, payload: { task_id: task.id, check: check.code, run: runCode(r.rows[0]!.id), card: card.code, side_effects: effects } });
+          return r.rows[0]!;
+        });
+        return { view: await viewOf(ctx, row, check.code), started: false, project, task };
+      }
+    }
+  }
+
+  const now = ctx.deps.now().toISOString();
+  const row = await runWrite(ctx.deps.db, ctx.actor, { action: "runner.start", projectId: project.id, requestId: ctx.requestId }, async (w) => {
+    const r = reuse
+      ? await w.tx.query<RunRow>(
+          `update runner_run set status = 'running', mr_iid = $2, commit_sha = $3, criteria_hash = $4, consent = $5, started_at = $6 where id = $1 and status = 'awaiting_consent' returning *`,
+          [reuse.id, mrIid, head, critHash, JSON.stringify(consent), now],
+        )
+      : await w.tx.query<RunRow>(
+          `insert into runner_run(project_id, task_id, check_id, mr_iid, commit_sha, spec, spec_hash, criteria_hash, status, consent, requested_by, created_at, started_at)
+           values ($1,$2,$3,$4,$5,$6,$7,$8,'running',$9,$10,$11,$11) returning *`,
+          [project.id, task.id, check.id, mrIid, head, stableJson(spec), specHash, critHash, consent ? JSON.stringify(consent) : null, by, now],
+        );
+    if (!r.rows[0]) throw new GixError("conflict", "这次执行已经开始或已结束", "check_run_status 看状态");
+    w.emit({ action: "runner.start", projectId: project.id, subjectType: "check", subjectId: check.id, payload: { task_id: task.id, check: check.code, run: runCode(r.rows[0].id), commit: head, mr_iid: mrIid, requested_by: by, consent } });
+    return r.rows[0];
+  });
+
+  const p = execute(ctx, project, task, check, row, spec).finally(() => inflight.delete(row.id));
+  inflight.set(row.id, p);
+  return { view: await viewOf(ctx, row, check.code), started: true, project, task };
+}
+
+/** 等某次执行跑完（最多 ms 毫秒）；不在本进程里跑的立即返回 */
+export async function awaitRun(runId: string, ms: number): Promise<void> {
+  const p = inflight.get(runId);
+  if (!p || ms <= 0) return;
+  let t: NodeJS.Timeout | undefined;
+  await Promise.race([p, new Promise<void>((r) => (t = setTimeout(r, ms)))]);
+  if (t) clearTimeout(t);
+}
+
+/** 失败的执行也要一份记录（端口抛错 = 环境异常） */
+function crashRecord(commit: string, at: string, err: unknown): RunnerRecord {
+  return {
+    commit,
+    started_at: at,
+    finished_at: at,
+    fetch: { needed: false, ok: false, detail: null },
+    worktree: { path: "", created: false, head: null, clean_before: null, dirty_after: [], removed: true },
+    linked: [],
+    env: {},
+    steps: [],
+    test_files: [],
+    junit: null,
+    env_error: `runner 自身出错：${(err as Error)?.message ?? String(err)}`,
+  };
+}
+
+async function execute(ctx0: ToolCtx, project: Project, task: Task, check0: CheckRow, row: RunRow, spec: RunSpec): Promise<void> {
+  const ctx: ToolCtx = { ...ctx0, actor: RUNNER_ACTOR, requestId: null };
+  const dataDir = ctx.deps.config.dataDir;
+  let rec: RunnerRecord;
+  try {
+    rec = await ctx.deps.ports.runner.run({
+      runId: row.id,
+      repoPath: project.local_repo_path!,
+      commit: row.commit_sha,
+      mrIid: row.mr_iid,
+      spec,
+      testFiles: testFilesOf(check0),
+      workRoot: path.join(dataDir, "runner"),
+    });
+  } catch (e) {
+    rec = crashRecord(row.commit_sha, ctx.deps.now().toISOString(), e);
+  }
+  try {
+    const j = judgeRunner(rec);
+    // 完整 stdout / stderr、junit 原文各自归档（按内容寻址），一份总记录指向它们
+    const steps = rec.steps.map((s) => {
+      const out = archiveRaw(dataDir, s.stdout);
+      const err = archiveRaw(dataDir, s.stderr);
+      const { stdout: _o, stderr: _e, ...rest } = s;
+      return { ...rest, stdout_ref: out.rawRef, stdout_sha256: out.sha256, stdout_bytes: Buffer.byteLength(s.stdout), stderr_ref: err.rawRef, stderr_sha256: err.sha256, stderr_bytes: Buffer.byteLength(s.stderr) };
+    });
+    const junitArch = rec.junit?.xml ? archiveRaw(dataDir, rec.junit.xml) : null;
+    let cases: Array<{ name: string; status: string; file: string }> = [];
+    if (rec.junit?.xml)
+      try {
+        cases = parseJunit(rec.junit.xml).slice(0, 500).map((c) => ({ name: c.name, status: c.status, file: c.classname }));
+      } catch {
+        cases = [];
+      }
+    const tf = rec.test_files.length ? { fingerprint: stableHash(rec.test_files.map((f) => `${f.path}:${f.sha256 ?? "-"}`)), files: rec.test_files.map((f) => ({ path: f.path, content_sha256: f.sha256 })) } : null;
+    const bundle = archiveRaw(
+      dataDir,
+      stableJson({
+        kind: "runner-record",
+        run: runCode(row.id),
+        check: check0.code,
+        commit: rec.commit,
+        mr_iid: row.mr_iid,
+        spec,
+        requested_by: row.requested_by,
+        consent: row.consent,
+        started_at: rec.started_at,
+        finished_at: rec.finished_at,
+        fetch: rec.fetch,
+        worktree: rec.worktree,
+        linked: rec.linked,
+        env: rec.env,
+        steps,
+        test_files: rec.test_files,
+        junit: rec.junit ? { path: rec.junit.path, ref: junitArch?.rawRef ?? null, sha256: junitArch?.sha256 ?? null, truncated: rec.junit.truncated } : null,
+        env_error: rec.env_error,
+        judge: { outcome: j.outcome, reason: j.reason },
+      }),
+    );
+    const finished = ctx.deps.now().toISOString();
+    const item = await runWrite(ctx.deps.db, ctx.actor, { action: "runner.run", projectId: project.id, requestId: null }, async (w) => {
+      // 判据可能在跑的过程中被改：证据记开跑时的判据哈希；按当前检查项判定（改过就不算，F1-5）
+      const check = await getCheckById(w.tx, check0.id);
+      if (tf && check.test_fingerprint && tf.fingerprint !== check.test_fingerprint) await noteTestChanged(w, project, task, check, tf, row.commit_sha);
+      const ev = await writeEvidence(ctx, w, project, task, check, {
+        check_id: check.id,
+        source: "runner",
+        level: "runner",
+        subject_fingerprint: null,
+        commit_sha: row.commit_sha,
+        criteria_hash: row.criteria_hash,
+        env: { ...rec.env, worktree_clean: rec.worktree.clean_before },
+        outcome: j.outcome,
+        raw_ref: bundle.rawRef,
+        raw_sha256: bundle.sha256,
+        facts: {
+          reason: j.reason,
+          summary: `本机 runner ${runCode(row.id)}：${j.reason}`,
+          run: runCode(row.id),
+          mr_iid: row.mr_iid,
+          commands: spec.commands,
+          setup: spec.setup ?? [],
+          steps: steps.map((s) => ({ phase: s.phase, command: s.command, exit_code: s.exit_code, timed_out: s.timed_out, duration_ms: s.duration_ms, stdout_ref: s.stdout_ref, stderr_ref: s.stderr_ref })),
+          worktree_clean: rec.worktree.clean_before,
+          worktree_head: rec.worktree.head,
+          dirty_after: rec.worktree.dirty_after,
+          linked: rec.linked,
+          env_error: rec.env_error,
+          started_at: rec.started_at,
+          finished_at: rec.finished_at,
+          requested_by: row.requested_by,
+          consent: row.consent,
+          ...(tf ? { test_fingerprint: tf.fingerprint, test_files: tf.files } : {}),
+          cases,
+          junit_ref: junitArch?.rawRef ?? null,
+        },
+        job_ref: `runner:${runCode(row.id)}`,
+      });
+      await w.tx.query(`update runner_run set status = 'done', finished_at = $2, evidence_id = $3, outcome = $4, summary = $5 where id = $1`, [row.id, finished, ev.evidence_id, j.outcome, j.reason]);
+      w.emit({
+        action: "runner.run",
+        projectId: project.id,
+        subjectType: "check",
+        subjectId: check.id,
+        payload: { task_id: task.id, check: check.code, run: runCode(row.id), commit: row.commit_sha, mr_iid: row.mr_iid, outcome: j.outcome, reason: j.reason, evidence_id: ev.evidence_id, exit_code: j.step?.exit_code ?? null },
+      });
+      return ev;
+    });
+    // K3-D8：证据变了，门判过的开着的合入请求自动重判
+    if (item) await rejudgeIfJudged(ctx, task.id);
+  } catch (e) {
+    await ctx.deps.db
+      .query(`update runner_run set status = 'aborted', finished_at = $2, summary = $3 where id = $1 and status = 'running'`, [row.id, ctx.deps.now().toISOString(), `交证据失败：${(e as Error).message}`.slice(0, 1000)])
+      .catch(() => undefined);
+  }
+}
+
+/** 查执行：给 run 查那一次；否则列该检查项（或整个任务）最近的执行 */
+export async function listRuns(ctx: ToolCtx, i: { project: string; task: string; check?: string; run?: string; limit?: number }): Promise<RunView[]> {
+  const { task } = await loadTask(ctx.deps.db, i.project, i.task);
+  if (i.run) {
+    const s = i.run.trim().replace(/^RUN-/i, "").toLowerCase();
+    if (!/^[0-9a-f-]{8,36}$/.test(s)) throw new GixError("bad_input", `执行号格式不对：${i.run}`, "执行号形如 RUN-1a2b3c4d（check_run 返回）");
+    const r = await ctx.deps.db.query<RunRow>(`select * from runner_run where task_id = $1 and id::text like $2`, [task.id, `${s}%`]);
+    if (!r.rows[0]) throw notFound(`执行 ${i.run}`, "用 check_run_status（不带 run）列最近的执行");
+    if (r.rows[0].status === "running" && !inflight.has(r.rows[0].id)) await reapStale(ctx, r.rows[0].check_id);
+    const again = await ctx.deps.db.query<RunRow>(`select * from runner_run where id = $1`, [r.rows[0].id]);
+    return [await viewOf(ctx, again.rows[0]!)];
+  }
+  let checkId: string | null = null;
+  if (i.check) {
+    checkId = (await getCheck(ctx.deps.db, task.id, i.check.trim().toUpperCase())).id;
+    await reapStale(ctx, checkId);
+  }
+  const r = await ctx.deps.db.query<RunRow>(
+    `select * from runner_run where task_id = $1 ${checkId ? "and check_id = $3" : ""} order by created_at desc limit $2`,
+    checkId ? [task.id, i.limit ?? 5, checkId] : [task.id, i.limit ?? 10],
+  );
+  return Promise.all(r.rows.map((x) => viewOf(ctx, x)));
+}

@@ -1,7 +1,7 @@
 ---
 name: gix-verify
 description: 真机 / 回归场景验证的 GIX 侧流程：先 capabilities 取项目的 Remote（或本机冒烟）指南按指南做，跑之前 verify_register 登记，跑完只把登记号、debugId、runId 交给 GIX，让 GIX 按原始记录判定。检查项是 iphone / android / regression 类、缺陷要真机复现、合入门报某真机项缺证据、或版本级检查要跑回归场景时使用。不要转述结果。
-version: 4.0.0
+version: 4.1.0
 ---
 
 # gix-verify：取指南 → 登记 → 按指南跑 → 交作业号
@@ -19,6 +19,7 @@ version: 4.0.0
 - `guide.stale = true` / `guide.error`：指南没取到最新的（用的是旧正文），告诉人一句，照旧正文做。
 - 返回空（项目没登记这类能力）：告诉人「这个项目没登记 Remote 能力，真机项没法自动取证」，请人 `gix3 capability add …` 登记，或在审阅页人工确认；不要自己编跑法。
 - 本机冒烟（`local_smoke`）不走 Remote、不用登记：按指南出报告，`evidence_fetch { project, task, source: "local_smoke", check, path }` 或汇报写 `"smoke:<检查项>:<报告绝对路径>"`。
+- 冒烟脚本不出 `l3-report/v1` 报告（只有退出码）时，不要自己拼报告：给检查项登记 `run`（命令、准备步骤、超时，会出声的标 `side_effects`），再 `check_run` 让 GIX 本机 runner 跑（见 `gix-claim` 第 5、8 节）。
 
 ## 2. 登记：`verify_register`（跑之前）
 

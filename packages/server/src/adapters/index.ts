@@ -4,6 +4,7 @@ import type { ResolvedConfig } from "../config.ts";
 import { GitLabHttp } from "./gitlab-http.ts";
 import { GitLocalCli } from "./git-local-cli.ts";
 import { LocalSmokeFile } from "./local-smoke-file.ts";
+import { LocalRunner } from "./local-runner.ts";
 import { RemoteMediactl } from "./remote-mediactl.ts";
 import { unimplementedPorts } from "./unimplemented.ts";
 
@@ -19,5 +20,6 @@ export function createPorts(config: ResolvedConfig): Ports {
     remote: new RemoteMediactl({ exportRoot: path.join(config.home, "remote-export") }),
     localSmoke: new LocalSmokeFile(),
     gitLocal: new GitLocalCli(),
+    runner: new LocalRunner(),
   };
 }

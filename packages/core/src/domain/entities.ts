@@ -137,10 +137,43 @@ export const RegressionScenario = z.object({
 });
 
 /** 判据：文字 + 机器可读期望（如 Remote 的 expect、单测名列表） */
+/** 仓库根相对路径：不能是绝对路径、不能含 `..` */
+const RepoRelPath = z.string().min(1).max(500).regex(/^(?![\/~])(?!.*(?:^|\/)\.\.(?:\/|$)).+$/, "要仓库根相对路径，不能以 / 或 ~ 开头、不能含 ..");
+const ShellCmd = z.string().min(1).max(4000);
+
+/**
+ * 检查项的执行命令（本机 runner，决策 R-D1）：GIX 在 MR 头提交的临时干净 git worktree 里按顺序跑，按退出码判。
+ * 存在 criteria.run 里，判据哈希包含它——改命令 = 改判据，旧证据不再算。
+ */
+export const RunSpec = z
+  .object({
+    commands: z.array(ShellCmd).min(1).max(20).describe("要跑的命令，工作目录 = 仓库根（bash -c）；按顺序跑，任一退出码非 0 = 未通过（126 / 127 命令不存在 = 环境异常）"),
+    setup: z.array(ShellCmd).max(20).optional().describe("准备步骤（装依赖、构建等），在 commands 前按顺序跑；失败或超时 = 环境异常，不算未通过"),
+    shell_init: z.string().max(2000).optional().describe("每一步前都先执行的 shell 片段（如 `source ~/.nvm/nvm.sh && nvm use 22 >/dev/null`）；它失败 = 环境异常"),
+    timeout_sec: z.number().int().min(1).max(7200).optional().describe("每条 command 的超时（秒，默认 600）；超时 = 未通过"),
+    setup_timeout_sec: z.number().int().min(1).max(7200).optional().describe("每条 setup 的超时（秒，默认 900）；超时 = 环境异常"),
+    requires: z
+      .object({
+        bins: z.array(z.string().regex(/^[\w.+-]+$/)).max(20).optional().describe("必须有的命令（shell_init 之后 command -v 查）"),
+        env: z.array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/)).max(20).optional().describe("必须有的环境变量名"),
+        files: z.array(RepoRelPath).max(50).optional().describe("setup 之后必须存在的文件 / 目录（仓库根相对）"),
+      })
+      .strict()
+      .optional()
+      .describe("前提条件；不满足 = 环境异常"),
+    link: z.array(RepoRelPath).max(20).optional().describe("从本机仓库工作目录软链进临时工作区的路径（只许被 git 忽略的缓存 / 构建产物，如 node_modules、.build）；会记进证据"),
+    env: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string().max(2000)).optional().describe("额外环境变量"),
+    side_effects: z.array(z.string().min(1).max(100)).max(10).optional().describe("副作用标注（如「会出声」）；有标注的命令要人明确同意才跑"),
+    junit: RepoRelPath.optional().describe("junit 报告路径（跑完读来展示用例，不作判定依据）"),
+    test_files: z.array(RepoRelPath).max(100).optional().describe("命令涉及的测试文件（记哈希；判据 tests 里的文件自动算上）"),
+  })
+  .strict();
+
 export const Criteria = z.object({
   text: z.string().optional(),
   expect: z.unknown().optional(),
   tests: z.array(z.string()).optional(),
+  run: RunSpec.optional(),
 });
 
 export const Check = z.object({
@@ -375,6 +408,7 @@ export type MustHave = z.infer<typeof MustHave>;
 export type Rule = z.infer<typeof Rule>;
 export type RegressionScenario = z.infer<typeof RegressionScenario>;
 export type Criteria = z.infer<typeof Criteria>;
+export type RunSpec = z.infer<typeof RunSpec>;
 export type Check = z.infer<typeof Check>;
 export type CardQuestion = z.infer<typeof CardQuestion>;
 export type Card = z.infer<typeof Card>;

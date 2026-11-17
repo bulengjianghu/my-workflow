@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { allocNo } from "../../db/numbering.ts";
-import { Criteria } from "../../domain/entities.ts";
+import { Criteria, RunSpec } from "../../domain/entities.ts";
+import { stableHash, stableJson } from "../evidence/hash.ts";
 import { CheckCategory, RequiredLevel, RunWhen } from "../../domain/enums.ts";
 import { GixError } from "../../tools/result.ts";
 import type { WriteScope } from "../../write/run-write.ts";
@@ -23,8 +24,31 @@ export const CheckInput = z.object({
   criteria: Criteria.describe("判据：text 文字 + expect 机器可读期望（如 Remote expect）+ tests 单测名"),
   needs_red_first: z.boolean().default(false).describe("是否要求改前红"),
   test_draft: z.string().optional().describe("测试草稿（准备 / 操作 / 判断条件），可选"),
+  run: RunSpec.optional().describe(
+    "执行命令（本机 runner）：登记后调 check_run，GIX 在 MR 头提交的临时干净 git worktree 里跑、按退出码出证据（级别「本机 runner」，低于 CI）。" +
+      "只用于 unit / local_smoke。存进判据（criteria.run）：改命令 = 改判据，旧证据不再算；改动进审阅页过程时间线。改检查项时不带 run = 去掉命令。",
+  ),
 });
 export type CheckInput = z.infer<typeof CheckInput>;
+
+/** 本机 runner 只接这两类（R-D1）：真机要设备、人工看要人、回归场景走 Remote / L3 */
+const RUNNER_CATEGORIES = new Set(["unit", "local_smoke"]);
+
+/** 合并 run（顶层）与 criteria.run，校验类别；返回要存的判据 */
+function criteriaWithRun(c: CheckInput): Record<string, unknown> {
+  const crit = { ...(c.criteria as Record<string, unknown>) };
+  if (c.run && crit.run && stableJson(c.run) !== stableJson(crit.run))
+    throw new GixError("bad_input", `检查项「${c.name}」的 run 与 criteria.run 不一致`, "只在一处写执行命令（推荐顶层 run）");
+  const run = c.run ?? (crit.run as CheckInput["run"]);
+  if (run) {
+    if (!RUNNER_CATEGORIES.has(c.category))
+      throw new GixError("bad_input", `检查项「${c.name}」是 ${c.category}，不能登记执行命令`, "执行命令（本机 runner）只用于 unit 单测 / local_smoke 本机冒烟；真机走 Remote，人工看由人勾选");
+    crit.run = run;
+  } else delete crit.run;
+  return crit;
+}
+
+const runHash = (run: unknown): string | null => (run ? stableHash(run).slice(0, 12) : null);
 
 /** 不填 required_level 时按类别默认：工具出的证据（真机 / 本机冒烟 / 回归场景）要工具封存 */
 const SEALED_BY_DEFAULT = new Set(["iphone", "android", "local_smoke", "regression"]);
@@ -112,7 +136,9 @@ export async function upsertChecks(w: WriteScope, task: TaskRow, list: CheckInpu
     out.removed.push(code);
   }
   const seen = new Set<string>();
+  const runChanges: Array<{ check: string; check_id: string; from: string | null; to: string | null; run: unknown }> = [];
   for (const c of list) {
+    const crit = criteriaWithRun(c);
     if (c.category === "regression" && !c.scenario_ref) throw new GixError("bad_input", `检查项「${c.name}」是回归场景，没给 scenario_ref`, "填回归场景编号");
     const sid = await scenarioId(w, task.project_id, c.scenario_ref);
     const scenarioRef = c.scenario_ref ? normScenario(c.scenario_ref) : null;
@@ -125,10 +151,12 @@ export async function upsertChecks(w: WriteScope, task: TaskRow, list: CheckInpu
       if (ex.from_rule_id && (ex.category !== c.category || (ex.scenario_ref ?? null) !== scenarioRef))
         throw new GixError("rule_required", `${c.code} 是项目规则要求的检查项，不能改类别 / 回归场景`, "只能改名字、判据、证据级别、测试草稿；要另加别的检查项就新增一条");
       const fromRule = ex.from_rule_id ?? fromRuleOf(hits, { category: c.category, scenario_ref: scenarioRef });
+      const prevRun = (await w.tx.query(`select criteria->'run' as run from "check" where id = $1`, [ex.id])).rows[0]?.run ?? null;
+      if (runHash(prevRun) !== runHash(crit.run)) runChanges.push({ check: c.code, check_id: ex.id, from: runHash(prevRun), to: runHash(crit.run), run: crit.run ?? null });
       await w.tx.query(
         `update "check" set name=$2, category=$3, scenario_id=$4, run_when=$5, required_level=$6, criteria=$7, needs_red_first=$8, test_draft=$9,
            from_rule_id=$10, source=$11, updated_at=now() where id = $1`,
-        [ex.id, c.name, c.category, sid, c.when, level, JSON.stringify(c.criteria), c.needs_red_first, c.test_draft ?? null, fromRule, fromRule ? "rule" : "agent"],
+        [ex.id, c.name, c.category, sid, c.when, level, JSON.stringify(crit), c.needs_red_first, c.test_draft ?? null, fromRule, fromRule ? "rule" : "agent"],
       );
       out.updated.push(c.code);
     } else {
@@ -140,12 +168,16 @@ export async function upsertChecks(w: WriteScope, task: TaskRow, list: CheckInpu
       const r = await w.tx.query(
         `insert into "check"(task_id, code, name, category, scenario_id, run_when, required_level, criteria, needs_red_first, test_draft, from_rule_id, source)
          values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning id`,
-        [task.id, code, c.name, c.category, sid, c.when, level, JSON.stringify(c.criteria), c.needs_red_first, c.test_draft ?? null, fromRule, fromRule ? "rule" : "agent"],
+        [task.id, code, c.name, c.category, sid, c.when, level, JSON.stringify(crit), c.needs_red_first, c.test_draft ?? null, fromRule, fromRule ? "rule" : "agent"],
       );
+      if (crit.run) runChanges.push({ check: code, check_id: r.rows[0].id, from: null, to: runHash(crit.run), run: crit.run });
       cur.set(code, { id: r.rows[0].id, code, category: c.category, scenario_ref: scenarioRef, from_rule_id: fromRule, source: fromRule ? "rule" : "agent" });
       out.added.push(code);
     }
   }
+  // R-D1：执行命令的增 / 改 / 去掉各记一条事件，进审阅页过程时间线（命令原文在 payload 里）
+  for (const rc of runChanges)
+    w.emit({ action: "check.run_set", projectId: task.project_id, subjectType: "check", subjectId: rc.check_id, payload: { task_id: task.id, task: task.code, check: rc.check, from: rc.from, to: rc.to, run: rc.run } });
   out.rule_added = await ensureRuleChecks(w, task);
   w.emit({ action: "checks.upsert", projectId: task.project_id, subjectType: "task", subjectId: task.id, payload: { task_id: task.id, task: task.code, ...out } });
   return out;

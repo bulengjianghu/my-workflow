@@ -1,7 +1,7 @@
 ---
 name: gix-report
 description: GIX 执行段收尾汇报（round_report，结束这一段）：做了什么、新增决策、还剩什么、合入请求（登记到任务）、证据位置（CI 流水线 / Remote 作业号 / 冒烟报告路径）、审核意见及结论、遗留。建好或更新合入请求后、门绿后、一段告一段落、发了 blocking 发问要等人、要中断或交给别人、会话要结束时使用；非 Claude Code 执行端还要手动 trail_report 报 token / 耗时。
-version: 4.0.0
+version: 4.1.0
 ---
 
 # gix-report：执行段收尾
@@ -41,6 +41,7 @@ GIX 自己按位置去取原始记录判定；你写「通过 / 5/5」不算数�
 | CI | `{ "source": "ci", "mr_iid": 512 }`，或 `pipeline_id` / `job_id`；可加 `"check": "C1"` |
 | Remote（真机 / 回归场景） | `{ "source": "remote", "check": "C3", "registration": "V-1a2b3c4d", "debug_id": "dbg-…", "run_ids": ["run-…"] }`；没有 debugId 但已导出用 `"export_dir"` 代替（登记与跑法见 `gix-verify`） |
 | 本机冒烟 | `{ "source": "local_smoke", "check": "C4", "path": "<冒烟报告绝对路径>" }`（报告怎么出看 `capabilities { project, kind: "local_smoke" }` 的指南） |
+| 本机 runner | 不用写：`check_run` 跑完 GIX 自己记证据；汇报里写执行号（`RUN-…`）只作说明 |
 | 字符串 | `"ci:mr/512"`、`"ci:pipeline/44362"`、`"ci:job/90002"`、`"remote:V-1a2b3c4d:dbg-…:run-1,run-2"`（debugId 不知道写 `-`）、`"smoke:C4:/abs/report.json"` |
 | 版本级检查（`task` 填版本号） | `"remote:V-…:dbg-…:run-1,run-2"`（登记号来自 `verify_register { project, release, check: "V1", … }`）；冒烟 `"smoke:V4:<路径>"` |
 | 人工看 | 不写在这里：人在审阅页确认；人在对话里明确说了结论，用 `evidence_fetch { project, task, source: "manual", check, outcome, quote: "人的原话", commit }` 代登记 |

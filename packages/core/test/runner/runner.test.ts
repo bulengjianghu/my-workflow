@@ -1,0 +1,289 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { invokeTool } from "../../src/tools/invoke.ts";
+import { createTestEnv, type TestEnv } from "../../src/testing/index.ts";
+import { checksUpsert } from "../../src/modules/plan/index.ts";
+import { checkRun, checkRunStatus } from "../../src/modules/runner/index.ts";
+import { checkStatus } from "../../src/modules/verdict/index.ts";
+import { evidenceFetch } from "../../src/modules/evidence/index.ts";
+import { gateCheckTool } from "../../src/modules/gate/index.ts";
+import { cardDecideTool } from "../../src/modules/card/index.ts";
+import { taskGet } from "../../src/modules/task/index.ts";
+import { judgeRunner } from "../../src/modules/runner/judge.ts";
+import type { Actor } from "../../src/domain/actor.ts";
+import type { RunnerRecord } from "../../src/ports/runner.ts";
+import { GL_PATH, junit, seedCi, seedTask, sha, hex64, TEST_FILE } from "../w2/seed.ts";
+
+/** 本机 runner（决策 R-D1…R-D9）：命令登记、执行通过 / 失败 / 超时 / 环境异常、证据绑头提交、新提交使旧证据失效、调用方不能传命令、副作用要人同意。 */
+
+let env: TestEnv;
+beforeAll(async () => {
+  env = await createTestEnv("runner");
+});
+afterAll(async () => env.cleanup());
+afterEach(() => env.deps.ports.runner.reset());
+
+const human: Actor = { kind: "human", id: "qingkong" };
+const agent: Actor = { kind: "agent", id: "sess-runner" };
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const call = async (def: any, input: unknown, actor: Actor = agent): Promise<any> => {
+  const r = await invokeTool(def, env.ctx(actor), input);
+  if (!r.ok) throw Object.assign(new Error(`${r.code}: ${r.message}`), { env: r });
+  return r;
+};
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const callRaw = (def: any, input: unknown, actor: Actor = agent) => invokeTool(def, env.ctx(actor), input);
+
+const RUN = { commands: ["pnpm --filter web test -- --run"], setup: ["pnpm install --frozen-lockfile --offline"], timeout_sec: 300, test_files: [TEST_FILE] };
+
+/** 建任务 + MR + 本机仓库路径 + 一条登记了命令的单测检查项 */
+async function setup(task: string, mrIid: number, head: string, o: { run?: unknown; category?: string; tests?: string[] } = {}) {
+  const s = await seedTask(env, { task, mrIid, checks: [{ code: "C1", category: o.category ?? "unit", criteria: { text: "单测通过", ...(o.tests ? { tests: o.tests } : {}), ...(o.run === null ? {} : { run: o.run ?? RUN }) } }] });
+  await env.db.query(`update project set local_repo_path = '/repo/h5player' where id = $1`, [s.projectId]);
+  env.deps.ports.gitlab.seedMr(GL_PATH, { iid: mrIid, sha: head, source_branch: `fix/${task}` });
+  return s;
+}
+
+/** 每次开跑前把服务时钟拨后一分钟（证据按取到时间排先后，假时钟不走） */
+const tick = () => (env.clock.now = new Date(env.clock.now.getTime() + 60_000));
+const runAndWait = (task: string, actor: Actor = agent, extra: Record<string, unknown> = {}) =>
+  (tick(), call)(checkRun, { project: "h5player", task, check: "C1", wait_seconds: 30, ...extra }, actor);
+
+describe("判定（只看退出码与前提）", () => {
+  const base = (steps: RunnerRecord["steps"], envError: string | null = null): RunnerRecord => ({
+    commit: sha("a"), started_at: "", finished_at: "", fetch: { needed: false, ok: true, detail: null },
+    worktree: { path: "", created: true, head: sha("a"), clean_before: true, dirty_after: [], removed: true },
+    linked: [], env: {}, steps, test_files: [], junit: null, env_error: envError,
+  });
+  const st = (phase: "setup" | "run", o: Partial<RunnerRecord["steps"][number]>) => ({
+    phase, command: "x", exit_code: 0, signal: null, timed_out: false, spawn_error: null, started_at: "", finished_at: "", duration_ms: 1000,
+    stdout: "", stderr: "", stdout_truncated: false, stderr_truncated: false, ...o,
+  });
+  it("退出码 0 通过、非 0 未通过、超时未通过", () => {
+    expect(judgeRunner(base([st("run", {})])).outcome).toBe("pass");
+    expect(judgeRunner(base([st("run", { exit_code: 1 })])).outcome).toBe("fail");
+    expect(judgeRunner(base([st("run", { exit_code: null, timed_out: true })])).outcome).toBe("fail");
+  });
+  it("前提不满足、准备步骤失败 / 超时、命令不存在（127）、进程没起来 → 环境异常", () => {
+    expect(judgeRunner(base([], "缺命令：pnpm")).outcome).toBe("env_error");
+    expect(judgeRunner(base([st("setup", { exit_code: 1 })])).outcome).toBe("env_error");
+    expect(judgeRunner(base([st("setup", { exit_code: null, timed_out: true })])).outcome).toBe("env_error");
+    expect(judgeRunner(base([st("run", { exit_code: 127 })])).outcome).toBe("env_error");
+    expect(judgeRunner(base([st("run", { exit_code: null, spawn_error: "ENOENT" })])).outcome).toBe("env_error");
+  });
+});
+
+describe("命令登记（checks_upsert）", () => {
+  it("run 存进判据、改命令 = 改判据（旧证据不算）、改动进过程时间线；非 unit / local_smoke 不许登记", async () => {
+    await setup("B-201", 501, sha("1"), { run: null });
+    const r1 = await call(checksUpsert, { project: "h5player", task: "B-201", checks: [{ code: "C1", name: "单测", category: "unit", criteria: { text: "单测通过" }, run: RUN }] });
+    const c1 = r1.data.checks.find((c: { code: string }) => c.code === "C1");
+    expect(c1.criteria.run).toMatchObject({ commands: RUN.commands, setup: RUN.setup });
+
+    // 先跑一次拿到通过证据
+    const run1 = await runAndWait("B-201");
+    expect(run1.data).toMatchObject({ status: "done", outcome: "pass" });
+    expect((await call(checkStatus, { project: "h5player", task: "B-201", check: "C1" })).data.checks[0].state).toBe("pass");
+
+    // 改命令 → 判据哈希变 → 旧证据不算
+    await call(checksUpsert, { project: "h5player", task: "B-201", checks: [{ code: "C1", name: "单测", category: "unit", criteria: { text: "单测通过" }, run: { ...RUN, commands: ["pnpm test:unit"] } }] });
+    const st = await call(checkStatus, { project: "h5player", task: "B-201", check: "C1" });
+    expect(st.data.checks[0].state).toBe("missing");
+    expect(st.data.checks[0].hint).toMatch(/check_run/);
+
+    const tl = (await call(taskGet, { project: "h5player", task: "B-201" })).data.process.timeline as Array<{ kind: string; text: string }>;
+    const sets = tl.filter((x) => x.kind === "check_run_set").map((x) => x.text);
+    expect(sets).toEqual(["C1 执行命令登记为：pnpm --filter web test -- --run", "C1 执行命令改为：pnpm test:unit"]);
+    expect(tl.some((x) => x.kind === "runner_run" && /通过/.test(x.text))).toBe(true);
+
+    const bad = await callRaw(checksUpsert, { project: "h5player", task: "B-201", checks: [{ name: "真机", category: "iphone", criteria: { text: "x" }, run: RUN }] });
+    expect(bad).toMatchObject({ ok: false, code: "bad_input" });
+    const badPath = await callRaw(checksUpsert, { project: "h5player", task: "B-201", checks: [{ name: "冒烟", category: "local_smoke", criteria: { text: "x" }, run: { commands: ["x"], link: ["../outside"] } }] });
+    expect(badPath).toMatchObject({ ok: false, code: "bad_input" });
+  });
+});
+
+describe("check_run", () => {
+  it("调用方不能传命令或结果；只用检查项登记的命令；没登记命令 → no_run_spec", async () => {
+    await setup("B-202", 502, sha("2"));
+    for (const extra of [{ commands: ["rm -rf /"] }, { command: "echo hi" }, { outcome: "pass" }, { exit_code: 0 }]) {
+      const r = await callRaw(checkRun, { project: "h5player", task: "B-202", check: "C1", ...extra });
+      expect(r, JSON.stringify(extra)).toMatchObject({ ok: false, code: "bad_input" });
+    }
+    expect(env.deps.ports.runner.calls).toHaveLength(0);
+    await runAndWait("B-202");
+    const req = env.deps.ports.runner.calls[0]!;
+    expect(req).toMatchObject({ repoPath: "/repo/h5player", commit: sha("2"), mrIid: 502 });
+    expect(req.spec.commands).toEqual(RUN.commands);
+    expect(req.testFiles).toEqual([]);
+
+    await setup("B-203", 503, sha("3"), { run: null });
+    expect(await callRaw(checkRun, { project: "h5player", task: "B-203", check: "C1" })).toMatchObject({ ok: false, code: "no_run_spec" });
+  });
+
+  it("通过：证据来源 / 级别 runner、绑 MR 头提交、记命令 / 退出码 / 输出归档 / 版本 / 测试文件哈希；门可以变绿", async () => {
+    await setup("B-204", 504, sha("4"));
+    env.deps.ports.runner.testFileSha = { [TEST_FILE]: hex64("e") };
+    env.deps.ports.runner.script(() => ({ exit_code: 0, stdout: "598 passed\n", stderr: "" }));
+    const r = await runAndWait("B-204");
+    expect(r.data).toMatchObject({ status: "done", outcome: "pass", commit: sha("4"), mr_iid: 504, requested_by: "agent:sess-runner" });
+    expect(r.data.verdict).toMatchObject({ state: "pass", subject_ref: sha("4") });
+    const ev = (await env.db.query(`select * from evidence where id = $1`, [r.data.evidence_id])).rows[0];
+    expect(ev).toMatchObject({ source: "runner", level: "runner", commit_sha: sha("4"), outcome: "pass", job_ref: `runner:${r.data.run}`, created_by: "system:runner" });
+    expect(ev.facts.commands).toEqual(RUN.commands);
+    expect(ev.facts.steps.map((s: { phase: string; exit_code: number }) => [s.phase, s.exit_code])).toEqual([["setup", 0], ["run", 0]]);
+    expect(ev.facts.test_files).toEqual([{ path: TEST_FILE, content_sha256: hex64("e") }]);
+    expect(ev.facts.worktree_clean).toBe(true);
+    expect(ev.env.node).toBe("v22.18.0");
+    expect(ev.raw_ref).toMatch(/^evidence\//);
+    const bundle = JSON.parse(readFileSync(path.join(env.deps.config.dataDir, ev.raw_ref), "utf8"));
+    const stdoutRef = bundle.steps.find((s: { phase: string }) => s.phase === "run").stdout_ref;
+    expect(readFileSync(path.join(env.deps.config.dataDir, stdoutRef), "utf8")).toBe("598 passed\n");
+
+    const g = await call(gateCheckTool, { project: "h5player", mr_iid: 504, auto_fetch: false });
+    expect(g.data.missing.filter((m: { kind: string }) => m.kind === "check")).toEqual([]);
+    expect(g.data.result).toBe("pass");
+  });
+
+  it("失败、超时 → 未通过；重跑也上交（每次一条证据）", async () => {
+    await setup("B-205", 505, sha("5"));
+    env.deps.ports.runner.script((cmd, phase) => (phase === "run" ? { exit_code: 1, stderr: "1 failed" } : { exit_code: 0 }));
+    const r1 = await runAndWait("B-205");
+    expect(r1.data).toMatchObject({ outcome: "fail" });
+    expect(r1.data.verdict.state).toBe("fail");
+    env.deps.ports.runner.script((cmd, phase) => (phase === "run" ? { timed_out: true, exit_code: null } : { exit_code: 0 }));
+    const r2 = await runAndWait("B-205");
+    expect(r2.data).toMatchObject({ outcome: "fail" });
+    expect(r2.data.summary).toMatch(/超时/);
+    env.deps.ports.runner.reset();
+    const r3 = await runAndWait("B-205");
+    expect(r3.data.verdict.state).toBe("pass");
+    const n = await env.db.query(`select count(*)::int as n from evidence e join "check" c on c.id = e.check_id join task t on t.id = c.task_id where t.code = 'B-205' and e.source = 'runner'`);
+    expect(n.rows[0].n).toBe(3);
+    const runs = await call(checkRunStatus, { project: "h5player", task: "B-205", check: "C1" });
+    expect(runs.data.runs.map((x: { outcome: string }) => x.outcome)).toEqual(["pass", "fail", "fail"]);
+  });
+
+  it("环境异常：前提不满足 / 准备步骤失败 / 命令不存在 → env_error，不算未通过", async () => {
+    await setup("B-206", 506, sha("6"));
+    env.deps.ports.runner.failEnv("缺命令：pnpm");
+    expect((await runAndWait("B-206")).data).toMatchObject({ outcome: "env_error" });
+    env.deps.ports.runner.reset();
+    env.deps.ports.runner.script((cmd, phase) => (phase === "setup" ? { exit_code: 1, stderr: "ERR_PNPM_NO_OFFLINE" } : { exit_code: 0 }));
+    const r = await runAndWait("B-206");
+    expect(r.data).toMatchObject({ outcome: "env_error" });
+    expect(r.data.verdict.state).toBe("env_error");
+    env.deps.ports.runner.script(() => ({ exit_code: 127, stderr: "pnpm: command not found" }));
+    expect((await runAndWait("B-206")).data.verdict.state).toBe("env_error");
+  });
+
+  it("推了新提交 → 旧证据不作数；在新头提交上重跑才算", async () => {
+    await setup("B-207", 507, sha("7"));
+    expect((await runAndWait("B-207")).data.verdict.state).toBe("pass");
+    env.deps.ports.gitlab.seedMr(GL_PATH, { iid: 507, sha: sha("8"), source_branch: "fix/B-207" });
+    const st = await call(checkStatus, { project: "h5player", task: "B-207", check: "C1" });
+    expect(st.data.checks[0]).toMatchObject({ state: "missing", subject_ref: sha("8") });
+    const r = await runAndWait("B-207");
+    expect(r.data).toMatchObject({ commit: sha("8") });
+    expect(r.data.verdict).toMatchObject({ state: "pass", subject_ref: sha("8") });
+  });
+
+  it("本机冒烟类检查项也接受 runner 证据（判定对象改为 MR 头提交）", async () => {
+    await setup("B-208", 508, sha("9"), { category: "local_smoke", run: { commands: ["node scripts/player-smoke.mjs"], setup: ["pnpm install --offline", "pnpm build"], link: ["media-wasm/.build"] } });
+    const r = await runAndWait("B-208");
+    expect(r.data.verdict).toMatchObject({ state: "pass", subject_ref: sha("9") });
+    expect(env.deps.ports.runner.calls[0]!.spec.link).toEqual(["media-wasm/.build"]);
+  });
+
+  it("runner 低于 CI：CI 只有不完整（流水线没跑单测）时用 runner 的结论；CI 有结论（未通过）时以 CI 为准", async () => {
+    await setup("B-209", 509, sha("b"));
+    // MR 流水线里没有 test job（media-platform 的情况）→ CI 证据「不完整」
+    env.deps.ports.gitlab.seedPipeline(GL_PATH, { id: 9001, sha: sha("b"), ref: "refs/merge-requests/509/head", status: "success", web_url: "", created_at: "2026-11-16T09:00:00Z" }, [
+      { id: 9101, name: "build", stage: "build", status: "success", pipeline_id: 9001, sha: sha("b"), web_url: "", finished_at: "2026-11-16T09:05:00Z", failure_reason: null },
+    ]);
+    const ci0 = await call(evidenceFetch, { project: "h5player", task: "B-209", source: "ci", check: "C1", mr_iid: 509 });
+    expect(["incomplete", "env_error"]).toContain(ci0.data.fetched[0].outcome);
+    const r = await runAndWait("B-209");
+    expect(r.data.verdict.state).toBe("pass");
+
+    // CI 红在断言上（有结论）→ runner 通过也不算
+    const TESTS = [`${TEST_FILE} › 切后台 20 秒回来画面继续走`];
+    await setup("B-210", 510, sha("c"), { tests: TESTS });
+    seedCi(env, { mrIid: 510, head: sha("c"), pipelineId: 9002, jobId: 9102, junit: junit("assertion"), testFileSha: hex64("a") });
+    const ci = await call(evidenceFetch, { project: "h5player", task: "B-210", source: "ci", check: "C1" });
+    expect(ci.data.fetched[0].outcome).toBe("fail");
+    const r2 = await runAndWait("B-210");
+    expect(r2.data.outcome).toBe("pass");
+    expect(r2.data.verdict.state).toBe("fail");
+    expect(env.deps.ports.runner.calls.at(-1)!.testFiles).toEqual([TEST_FILE]);
+  });
+
+  it("runner 证据只对登记了命令的检查项算数", async () => {
+    const s = await setup("B-211", 511, sha("d"));
+    await runAndWait("B-211");
+    // 人把命令去掉（改判据）后，同提交上手插一条按新判据的 runner 证据也不算
+    await call(checksUpsert, { project: "h5player", task: "B-211", checks: [{ code: "C1", name: "单测", category: "unit", criteria: { text: "单测通过" } }] }, human);
+    const crit = (await env.db.query(`select criteria from "check" where id = $1`, [s.checks.C1])).rows[0].criteria;
+    const { criteriaHashOfRow } = await import("../../src/modules/evidence/api.ts");
+    await env.db.query(
+      `insert into evidence(check_id, source, level, commit_sha, criteria_hash, outcome, created_by) values ($1,'runner','runner',$2,$3,'pass','system:runner')`,
+      [s.checks.C1, sha("d"), criteriaHashOfRow({ ...(await env.db.query(`select * from "check" where id = $1`, [s.checks.C1])).rows[0], criteria: crit })],
+    );
+    const st = await call(checkStatus, { project: "h5player", task: "B-211", check: "C1" });
+    expect(st.data.checks[0].state).toBe("missing");
+  });
+});
+
+describe("副作用（会出声）要人明确同意", () => {
+  const LOUD = { commands: ["node scripts/player-smoke.mjs"], side_effects: ["会出声"] };
+
+  it("智能体调 → 出发问卡、不跑；人选同意后再调才跑，同意记进证据；人选不同意 → declined", async () => {
+    await setup("B-212", 512, sha("e"), { category: "local_smoke", run: LOUD });
+    const a = await call(checkRun, { project: "h5player", task: "B-212", check: "C1" });
+    expect(a.data).toMatchObject({ status: "awaiting_consent", started: false });
+    expect(a.data.card).toMatch(/^K-\d+$/);
+    expect(a.next.waiting_on).toBe("human");
+    expect(env.deps.ports.runner.calls).toHaveLength(0);
+    // 卡没答，再调还是等
+    expect((await call(checkRun, { project: "h5player", task: "B-212", check: "C1" })).data).toMatchObject({ status: "awaiting_consent", card: a.data.card });
+    expect(env.deps.ports.runner.calls).toHaveLength(0);
+
+    await call(cardDecideTool, { project: "h5player", card: a.data.card, decision: "confirm", answers: { q: "yes" }, via: "cli" }, human);
+    const b = await call(checkRun, { project: "h5player", task: "B-212", check: "C1", wait_seconds: 30 });
+    expect(b.data).toMatchObject({ status: "done", outcome: "pass", run: a.data.run });
+    expect(b.data.consent).toMatchObject({ by: "human:qingkong", card: a.data.card, via: "cli" });
+    const ev = (await env.db.query(`select facts from evidence where id = $1`, [b.data.evidence_id])).rows[0];
+    expect(ev.facts.consent).toMatchObject({ card: a.data.card });
+    expect(env.deps.ports.runner.calls).toHaveLength(1);
+
+    // 下一次又要问（同意只用一次）
+    const c = await call(checkRun, { project: "h5player", task: "B-212", check: "C1" });
+    expect(c.data.status).toBe("awaiting_consent");
+    expect(c.data.card).not.toBe(a.data.card);
+    await call(cardDecideTool, { project: "h5player", card: c.data.card, decision: "confirm", answers: { q: "no" }, via: "cli" }, human);
+    const d = await call(checkRun, { project: "h5player", task: "B-212", check: "C1" });
+    expect(d.data.status).toBe("declined");
+    expect(env.deps.ports.runner.calls).toHaveLength(1);
+  });
+
+  it("人自己调（CLI / 界面）= 同意，直接跑", async () => {
+    await setup("B-213", 513, sha("f"), { category: "local_smoke", run: LOUD });
+    const r = await runAndWait("B-213", human);
+    expect(r.data).toMatchObject({ status: "done", outcome: "pass" });
+    expect(r.data.consent).toMatchObject({ by: "human:qingkong", via: "direct" });
+  });
+});
+
+describe("执行中", () => {
+  it("同一检查项在跑时不能再开；check_run_status 等它跑完", async () => {
+    await setup("B-214", 514, sha("0"));
+    env.deps.ports.runner.hold();
+    const a = await call(checkRun, { project: "h5player", task: "B-214", check: "C1" });
+    expect(a.data.status).toBe("running");
+    expect(await callRaw(checkRun, { project: "h5player", task: "B-214", check: "C1" })).toMatchObject({ ok: false, code: "runner_busy" });
+    env.deps.ports.runner.release();
+    const s = await call(checkRunStatus, { project: "h5player", task: "B-214", run: a.data.run, wait_seconds: 30 });
+    expect(s.data.runs[0]).toMatchObject({ status: "done", outcome: "pass" });
+  });
+});

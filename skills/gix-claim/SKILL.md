@@ -1,7 +1,7 @@
 ---
 name: gix-claim
 description: '做 / 继续做一个 GIX 任务（任务 = GitLab issue，编号写 项目#iid）：task_claim 领任务包 → 自己定做法 → 期间按需报节点、发问、交方案档案与图解、增改检查项、记审核意见、取证 → 建合入请求并登记 → 让合入门变绿（不合入，人在 GitLab 点）。用户说「做 media-platform#104」「做 #104」「继续做 #104」「继续做 media-platform#104」「接手 / 开始做 GIX 任务」「有哪些 GIX 任务 / 领一个」「做 5.2.8 版本级检查」时使用。'
-version: 4.0.0
+version: 4.1.0
 ---
 
 # gix-claim：领任务包 → 自己做 → 必须上报的都报 → 让门变绿
@@ -108,6 +108,20 @@ token / 耗时由 Claude Code 的 GIX hook 自动报（按 `session_id` 记到�
 - 类别：`unit` 自动测试 / `local_smoke` 本机冒烟 / `iphone` / `android` / `manual` 人工看 / `regression` 回归场景（带 `scenario_ref`）。
 - **真机、本机冒烟、回归场景一律 `required_level: "sealed"`**（只认 Remote / 冒烟报告的原始记录）；`when` 默认 `pre_merge`，合入后验收的写 `post_merge`。
 - `needs_red_first: true` 的项：GIX 要先看到这条测试**在断言上红过**（推测试 → CI 红 → `evidence_fetch` 取到，GIX 锁测试指纹），再看到修复后绿。之后改测试文件不拦，审阅页会标「测试首次失败后被改过」。
+- **执行命令（本机 runner）**：单测 / 本机冒烟项在 CI 上跑不到（MR 流水线不跑这组测试、CI 挂了），或冒烟脚本本来就是本机跑的，就给检查项登记 `run`，之后由 GIX 自己在本机跑、自己出证据：
+  ```jsonc
+  { "code": "C1", "name": "播放器单测全过", "category": "unit", "criteria": { "text": "web 播放器单测全部通过" },
+    "run": { "setup": ["pnpm install --frozen-lockfile --offline"],          // 准备：装依赖 / 构建；失败 = 环境异常
+             "commands": ["pnpm --filter <包> test -- --run"],              // 仓库根执行；退出码全 0 = 通过
+             "timeout_sec": 900,                                             // 每条命令超时（超时 = 未通过）
+             "shell_init": "source ~/.nvm/nvm.sh && nvm use 22 >/dev/null",  // 可选：每步前先执行
+             "requires": { "bins": ["pnpm"] },                               // 可选：前提（缺 = 环境异常）
+             "link": ["<被 git 忽略的缓存目录>"],                            // 可选：从本机工作目录软链进临时工作区
+             "test_files": ["<测试文件>"],                                    // 可选：记哈希
+             "side_effects": ["会出声"] } }                                  // 有副作用才写：要人同意才跑
+  ```
+  - 命令按项目真实的跑法写（看 `capabilities` 的指南和仓库脚本），不要为 GIX 改测试脚本或输出格式。临时工作区是 MR 头提交的干净检出，**没有** `node_modules`、构建产物：用 `setup` 现装 / 现建；现建太慢的被忽略缓存（如构建目录）才用 `link`（会记进证据，审阅页看得到）。
+  - 只用于 `unit` / `local_smoke`。`run` 存进判据：改命令 = 改检查项，旧证据不再算；增改都进审阅页过程时间线。改检查项时不带 `run` = 去掉命令。
 - 规则不要求、你也觉得不用验的改动（如只改文档）可以零检查项；写清原因（图解「怎么证明的」那一行）。
 
 ## 6. 发问：`ask_human`（只在你自己判断必须找人时）
@@ -139,9 +153,14 @@ GIX 只认它自己读到的原始记录；你写「通过 / 5/5」不算数。
 - CI：`evidence_fetch { project, task, source: "ci", mr_iid }`（或 `pipeline_id` / `job_id`，可加 `check`）。返回 `evidence_not_ready` = 流水线还没跑完，过一会再取。
 - 真机（Remote）：走 `gix-verify`（先 `verify_register` 登记，再按 Remote 指南跑，跑完交登记号 + runId）。
 - 本机冒烟：按本机冒烟指南出报告（GIX 只认 `l3-report/v1` 报告，报告里的构建提交必须等于 MR 头提交；L2 / 自己拼的结果只算自述），然后 `evidence_fetch { project, task, source: "local_smoke", check: "C6", path: "<报告绝对路径>" }`，或汇报里写 `"smoke:C6:<报告绝对路径>"`。
+- **本机 runner**（检查项登记了 `run`）：建好 MR 并 `round_report` 登记后，`check_run { project, task, check: "C1" }`（可加 `mr_iid`）。你不传命令、不交结果：GIX 取 MR 头提交，在本机仓库建临时干净 git worktree（不动你的工作目录），按登记的命令跑、记退出码和完整输出，自己写证据。默认立即返回执行号 `RUN-…`（后台在跑），用 `check_run_status { project, task, run: "RUN-…", wait_seconds: 120 }` 等结果（没跑完就再等一次），也可以 `check_run` 时直接带 `wait_seconds`（≤120 为宜）。
+  - 判定：退出码全 0 = 通过；非 0 或超时 = 未通过；缺命令 / 缺环境 / 准备步骤失败 = 环境异常（不算未通过，修好环境或命令后重跑）。失败也留证据；推新提交后要在新头提交上重跑。
+  - 证据级别「本机 runner」，低于 CI：同一提交上 CI 有结论（通过 / 未通过）时以 CI 为准；CI 没跑这组测试（证据不完整）时用 runner 的结论。
+  - 标了 `side_effects`（如会出声）：你调 `check_run` 会返回 `awaiting_consent` 和一张发问卡 `K-n`，**不会跑**。按 `gix-decide` 把卡摆给人；人选「同意，现在跑」后，你再调一次同样的 `check_run` 才开跑（一次同意只跑一次）。人选不同意 → `declined`。人也可以自己在终端跑 `gix3 run <项目> <任务> <检查项>`（人自己跑 = 同意）。
+  - 返回 `no_run_spec` = 检查项没登记命令；`runner_busy` = 这条正在跑，等它；项目没登记本机仓库时告诉人用 `gix3.sh project add` 补上。
 - 人工看：人在对话里明确说了结论 → `evidence_fetch { project, task, source: "manual", check, outcome: "pass" | "fail", quote: "人的原话", commit: "<MR 头提交>" }` 代登记；人没说就让人在审阅页确认。
 - 看判定：`check_status { project, task, check?, mr_iid? }`，用 GIX 的原话告诉人，不要自己总结成「修好了」。
-- 不要拿旧提交、旧包上的结果当新版本的证据；推了新提交，单测 / 冒烟 / 真机要在新头提交（新包）上重取。
+- 不要拿旧提交、旧包上的结果当新版本的证据；推了新提交，单测 / 冒烟 / 真机要在新头提交（新包）上重取（本机 runner 重新 `check_run`）。
 
 ## 9. 合入请求与合入门
 

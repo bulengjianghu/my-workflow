@@ -14,4 +14,5 @@ export const unimplementedPorts = (): Ports => ({
   remote: notWired("remote"),
   localSmoke: notWired("localSmoke"),
   gitLocal: notWired("gitLocal"),
+  runner: notWired("runner"),
 });
