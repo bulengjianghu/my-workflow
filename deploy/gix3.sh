@@ -176,8 +176,13 @@ bearer_token_env_var = "GIX3_TOKEN"
 EOF
     say "已写入 Codex MCP 配置：$cfg"
   fi
-  launchctl setenv GIX3_TOKEN "$(token)"
-  say "已设置 Codex 的 GIX3_TOKEN；重启 Codex 后生效"
+  cat >"$HOME_DIR/bin/gix3-codex" <<EOF
+#!/bin/bash
+export GIX3_TOKEN="\$(tr -d ' \\n\\r\\t' <"$HOME_DIR/token")"
+exec codex "\$@"
+EOF
+  chmod 755 "$HOME_DIR/bin/gix3-codex"
+  say "已写入 Codex 包装命令：$HOME_DIR/bin/gix3-codex（调用时从令牌文件读取 GIX3_TOKEN）"
 }
 
 # ───── 技能 ─────

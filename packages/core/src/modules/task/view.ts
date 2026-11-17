@@ -122,7 +122,7 @@ export async function milestonesOf(q: Queryable, taskId: string) {
 export async function reviewRounds(q: Queryable, taskId: string) {
   const r = await q.query(
     `select f.id, f.batch, f.text, f.by_kind, f.by, f.conclusion, f.conclusion_detail, f.fix_commit, l.code as lead, f.created_at, f.concluded_at,
-            b.reviewer_session_id, b.reviewer_executor, b.prompt, b.raw_output, b.same_as_executor
+            b.reviewer_session_id, b.reviewer_executor, (b.prompt is not null) as has_prompt, coalesce(length(b.raw_output), 0) as raw_output_length, b.same_as_executor
        from review_finding f left join lead l on l.id = f.lead_id left join review_batch b on b.id = f.batch where f.task_id = $1 order by f.created_at, f.id`,
     [taskId],
   );
@@ -131,7 +131,7 @@ export async function reviewRounds(q: Queryable, taskId: string) {
     let cur = rounds.find((x) => x.batch === f.batch);
     if (!cur) rounds.push((cur = {
       n: rounds.length + 1, batch: f.batch, by_kind: f.by_kind, by: f.by, at: f.created_at, findings: [], open: 0,
-      reviewer: { session_id: f.reviewer_session_id, executor: f.reviewer_executor, prompt: f.prompt, raw_output: f.raw_output, same_as_executor: f.same_as_executor },
+      reviewer: { session_id: f.reviewer_session_id, executor: f.reviewer_executor, has_prompt: f.has_prompt, raw_output_length: f.raw_output_length, same_as_executor: f.same_as_executor },
     }));
     cur.findings.push({ id: f.id, text: f.text, conclusion: f.conclusion, detail: f.conclusion_detail, fix_commit: f.fix_commit, lead: f.lead, at: f.created_at, concluded_at: f.concluded_at });
     if (f.conclusion === "open") cur.open++;

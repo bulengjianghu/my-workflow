@@ -157,7 +157,7 @@ describe("合入门其他拦截项", () => {
   it("未结论审核意见挡门；范围外结论自动录线索", async () => {
     await seedTask(env, { task: "B-111", mrIid: 411, checks: [] });
     env.deps.ports.gitlab.seedMr(GL_PATH, { iid: 411, sha: sha("c") });
-    const f = await call(reviewFindingAdd, { project: "h5player", task: "B-111", text: "foreground.ts 里 20 秒是写死的", by_kind: "model", by: "gpt-5" });
+    const f = await call(reviewFindingAdd, { project: "h5player", task: "B-111", text: "foreground.ts 里 20 秒是写死的", by_kind: "model", by: "gpt-5", reviewer_session_id: "reviewer-b111", reviewer_executor: "codex", prompt: "审核变更", raw_output: "发现一条意见" });
     const g = await call(gateCheckTool, { project: "h5player", mr_iid: 411 });
     expect(g.data.result).toBe("fail");
     expect(g.data.missing[0]).toMatchObject({ kind: "review_finding" });
@@ -182,6 +182,27 @@ describe("合入门其他拦截项", () => {
     const batch = await env.db.query("select reviewer_session_id, reviewer_executor, prompt, raw_output, same_as_executor from review_batch where id = $1", [first.data.batch]);
     expect(batch.rows[0]).toMatchObject({ reviewer_session_id: "writer", reviewer_executor: "codex", prompt: "审核这次变更", raw_output: "发现一条意见", same_as_executor: true });
     await expect(callRaw(reviewFindingAdd, { project: "h5player", task: "B-114", text: "重复写上下文", by_kind: "model", batch: first.data.batch, prompt: "不该重复" })).resolves.toMatchObject({ ok: false, code: "bad_input" });
+  });
+
+  it("模型审核缺少可核验的轮次信息会被拒绝；历史执行会话也会标记", async () => {
+    const s = await seedTask(env, { task: "B-118", checks: [] });
+    await env.db.query("update round set session_id = 'old-writer' where task_id = $1 and n = 1", [s.taskId]);
+    await expect(callRaw(reviewFindingAdd, { project: "h5player", task: "B-118", text: "缺少原始输出", by_kind: "model" })).resolves.toMatchObject({ ok: false, code: "bad_input" });
+    const f = await call(reviewFindingAdd, { project: "h5player", task: "B-118", text: "已标记旧会话", by_kind: "model", reviewer_session_id: "old-writer", reviewer_executor: "codex", prompt: "审核", raw_output: "发现一条" });
+    expect((await env.db.query("select same_as_executor from review_batch where id = $1", [f.data.batch])).rows[0]).toMatchObject({ same_as_executor: true });
+  });
+
+  it("同一次 round_report 的多条新意见属于一个审核轮次", async () => {
+    const s = await seedTask(env, { task: "B-117", checks: [] });
+    const round = (await env.db.query("select id from round where task_id = $1", [s.taskId])).rows[0]!.id;
+    const { recordReportFindings } = await import("../../src/modules/review/service.ts");
+    const w = { tx: env.db, actor: human, emit: () => undefined } as never;
+    await recordReportFindings(w, { id: s.taskId, project_id: s.projectId, code: "B-117" }, round, [
+      { text: "第一条", by_kind: "human", by: "qingkong", conclusion: "open" },
+      { text: "第二条", by_kind: "human", by: "qingkong", conclusion: "open" },
+    ], new Date());
+    const rows = await env.db.query("select distinct batch from review_finding where task_id = $1", [s.taskId]);
+    expect(rows.rows).toHaveLength(1);
   });
 
   it("规则要求自动补成检查项、依赖未合入挡门", async () => {

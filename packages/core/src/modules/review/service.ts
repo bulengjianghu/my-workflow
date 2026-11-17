@@ -36,8 +36,12 @@ export async function addFinding(ctx: ToolCtx, i: AddInput) {
       if (i.reviewer_session_id || i.reviewer_executor || i.prompt || i.raw_output)
         throw new GixError("bad_input", "同一审核轮次的上下文只在第一条意见保存", "后续意见只传 batch 和 text；新一轮不传 batch");
     } else {
-      const executorSessionId = round.rows[0]?.session_id ?? null;
-      const sameAsExecutor = !!i.reviewer_session_id && i.reviewer_session_id === executorSessionId;
+      if (i.by_kind === "model" && (!i.reviewer_session_id || !i.reviewer_executor || !i.prompt || !i.raw_output))
+        throw new GixError("bad_input", "模型审核必须记录审核者会话、执行端、提示词和原始输出", "新建模型审核轮次时带 reviewer_session_id、reviewer_executor、prompt、raw_output");
+      const same = i.reviewer_session_id
+        ? await w.tx.query("select 1 from round where task_id = $1 and session_id = $2 limit 1", [task.id, i.reviewer_session_id])
+        : { rows: [] };
+      const sameAsExecutor = same.rows.length > 0;
       const b = await w.tx.query(
         `insert into review_batch(task_id, round_id, reviewer_session_id, reviewer_executor, prompt, raw_output, same_as_executor, created_by, created_at)
          values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id`,
@@ -138,14 +142,16 @@ export function checkConclusion(f: Pick<ReportFinding, "conclusion" | "fix_commi
  */
 export async function recordReportFindings(w: WriteScope, task: { id: string; project_id: string; code: string }, roundId: string, list: ReportFinding[], now: Date) {
   const out: Array<{ id: string; text: string; conclusion: string; lead: string | null; existed: boolean }> = [];
+  const batch = list.length
+    ? (await w.tx.query(`insert into review_batch(task_id, round_id, created_by, created_at) values ($1,$2,$3,$4) returning id`, [task.id, roundId, actorText(w.actor), now.toISOString()])).rows[0]!.id
+    : null;
   for (const f of list) {
     checkConclusion(f);
     const ex = await w.tx.query(`select * from review_finding where task_id = $1 and text = $2 order by created_at limit 1`, [task.id, f.text]);
     let row = ex.rows[0] ? ReviewFinding.parse(ex.rows[0]) : null;
     const existed = !!row;
     if (!row) {
-      const b = await w.tx.query(`insert into review_batch(task_id, round_id, created_by, created_at) values ($1,$2,$3,$4) returning id`, [task.id, roundId, actorText(w.actor), now.toISOString()]);
-      const r = await w.tx.query(`insert into review_finding(task_id, round_id, batch, text, by_kind, by, created_at) values ($1,$2,$3,$4,$5,$6,$7) returning *`, [task.id, roundId, b.rows[0]!.id, f.text, f.by_kind, f.by, now.toISOString()]);
+      const r = await w.tx.query(`insert into review_finding(task_id, round_id, batch, text, by_kind, by, created_at) values ($1,$2,$3,$4,$5,$6,$7) returning *`, [task.id, roundId, batch, f.text, f.by_kind, f.by, now.toISOString()]);
       row = ReviewFinding.parse(r.rows[0]);
       w.emit({ action: "review.add", projectId: task.project_id, subjectType: "review_finding", subjectId: row.id, payload: { task: task.code, by_kind: row.by_kind, by: row.by, via: "round_report" } });
     }
