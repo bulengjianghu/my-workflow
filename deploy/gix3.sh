@@ -1,5 +1,5 @@
 #!/bin/bash
-# gix3 装机：gix3.sh install|restart|status|uninstall|logs [-f]|project add <key> <gitlab_path> <本机仓库> [--branch main] [--cap-dir <目录>] [--forge gitlab|local]|hooks install|uninstall
+# gix3 装机：gix3.sh install|restart|status|uninstall|logs [-f]|project add <key> <gitlab_path> <本机仓库> [--branch main] [--cap-dir <目录>] [--forge gitlab|local]|hooks install|uninstall|codex install|uninstall
 #
 # install   建数据目录（config.yaml、token、evidence/、explain/、logs/、backup/）→ 同步运行副本 → 跑迁移 →
 #           装 launchd 服务并等 /healthz → 注册 Claude Code MCP、配置 Codex 的 GIX3_TOKEN → 同步技能到 ~/.claude/skills（旧同名技能先备份）→
@@ -14,6 +14,7 @@
 #           --cap-dir 目录里的 ci.md / remote.md / local-smoke.md / human.md 按文件名登记成 ci / remote / local_smoke / human 能力
 #           （名称 = 文件名去 .md，一句话 = 第一行标题去掉「# 能力：」）；要服务在跑。旧写法 project <key> <gitlab_path> [--repo p] [--branch b] 仍可用
 # hooks     只写 / 只撤执行记录钩子（install / uninstall 已包含；单独用于补装或测试）
+# codex     只写 / 只撤 Codex 的 gix3 MCP 配置与 gix3-codex 包装命令（同上）
 #
 # 环境变量（全部可省，默认就是本机正式装法；测试时指向临时目录）：
 #   GIX3_HOME          数据目录，默认 ~/.gix3
@@ -27,6 +28,7 @@
 #   GIX3_NODE          node 22 可执行文件；默认 nvm which 22
 #   GIX3_PROJECT       install 时顺带登记项目，写法 <key>=<gitlab_path>，如 h5player=lsst/lss/frontend/h5player
 #   CLAUDE_SETTINGS    Claude Code 用户设置文件，默认 ~/.claude/settings.json；GIX3_SKIP_HOOKS=1 不碰它
+#   CODEX_HOME         Codex 配置目录，默认 ~/.codex（改其中 config.toml，先备份）；GIX3_SKIP_CODEX=1 不碰它
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"   # gix3/
@@ -47,6 +49,7 @@ DOMAIN="gui/$(id -u)"
 MARKER=".gix3-installed"            # 本脚本装的技能目录里放这个文件，卸载 / 升级时据此认
 REPLACED_OLD=(gix-signal gix-merge)  # 被取代 / 删掉、装时备份后移除的旧技能（gix-merge：K3 合入回到人手上）
 CLAUDE_SETTINGS_FILE="$(expand "${CLAUDE_SETTINGS:-$HOME/.claude/settings.json}")"
+CODEX_CONFIG="$(expand "${CODEX_HOME:-$HOME/.codex}")/config.toml"
 
 say() { printf '%s\n' "$*"; }
 die() { printf '错误：%s\n' "$*" >&2; exit 1; }
@@ -163,49 +166,30 @@ mcp_remove() {
   if (cd "$HOME" && claude mcp remove "$MCP_NAME" --scope "$MCP_SCOPE" >/dev/null 2>&1); then say "已删除 MCP $MCP_NAME"; else say "MCP $MCP_NAME 本来就没注册"; fi
 }
 
-# ───── Codex MCP ─────
+# ───── Codex MCP（gix#10006）─────
+# 只增改 gix3 需要的键，别的段原样保留；改前备份到 <数据目录>/backup/；认不出的文件不改、install 报错停下（不再退回整文件覆盖）。
 codex_mcp_setup() {
-  local cfg="$HOME/.codex/config.toml" tmp stanza
-  mkdir -p "$HOME/.codex"
-  stanza="[mcp_servers.gix3]
-url = \"http://127.0.0.1:$(port)/mcp\"
-bearer_token_env_var = \"GIX3_TOKEN\"
-
-[mcp_servers.gix3.tools.review_finding_add]
-approval_mode = \"approve\"
-
-[mcp_servers.gix3.tools.review_batch_finalize]
-approval_mode = \"approve\""
-  tmp="$(mktemp)"
-  awk -v stanza="$stanza" '
-    /^\[mcp_servers\.gix3([.]|\])/{ if (!wrote) { print stanza; wrote=1 }; skip=1; next }
-    /^\[/{ skip=0 }
-    !skip { print }
-    END { if (!wrote) { if (NR) print ""; print stanza } }
-  ' "$cfg" 2>/dev/null >"$tmp" || printf '%s\n' "$stanza" >"$tmp"
-  mv "$tmp" "$cfg"
-  say "已核对 Codex MCP 配置与审核写入授权：$cfg"
+  if [[ "${GIX3_SKIP_CODEX:-}" == "1" ]]; then say "跳过 Codex 配置（GIX3_SKIP_CODEX=1）"; return 0; fi
+  "$NODE" "$ROOT/deploy/hooks/codex-config.mjs" add "$CODEX_CONFIG" "$HOME_DIR/backup" "http://127.0.0.1:$(port)/mcp" | sed 's/^/  /' \
+    || die "Codex 配置没改（见上面的原因）：$CODEX_CONFIG"
+  mkdir -p "$HOME_DIR/bin"
   cat >"$HOME_DIR/bin/gix3-codex" <<EOF
 #!/bin/bash
+# 每次启动时从令牌文件读 GIX3_TOKEN；连本机服务不走代理
 export GIX3_TOKEN="\$(tr -d ' \\n\\r\\t' <"$HOME_DIR/token")"
+export NO_PROXY="127.0.0.1,localhost\${NO_PROXY:+,\$NO_PROXY}" no_proxy="127.0.0.1,localhost\${no_proxy:+,\$no_proxy}"
 exec codex "\$@"
 EOF
   chmod 755 "$HOME_DIR/bin/gix3-codex"
-  say "已写入 Codex 包装命令：$HOME_DIR/bin/gix3-codex（调用时从令牌文件读取 GIX3_TOKEN）"
+  say "  已写入 Codex 包装命令：$HOME_DIR/bin/gix3-codex（调用时从令牌文件读取 GIX3_TOKEN）"
 }
 
 codex_mcp_remove() {
-  local cfg="$HOME/.codex/config.toml" tmp
-  [[ -f "$cfg" ]] || return 0
-  tmp="$(mktemp)"
-  awk '
-    /^\[mcp_servers\.gix3([.]|\])/{ skip=1; next }
-    /^\[/{ skip=0 }
-    !skip { print }
-  ' "$cfg" >"$tmp"
-  mv "$tmp" "$cfg"
+  if [[ "${GIX3_SKIP_CODEX:-}" == "1" ]]; then say "跳过 Codex 配置（GIX3_SKIP_CODEX=1）"; return 0; fi
   rm -f "$HOME_DIR/bin/gix3-codex"
-  say "已移除 Codex 的 GIX3 MCP 配置与包装命令"
+  [[ -f "$CODEX_CONFIG" ]] || { say "  $CODEX_CONFIG 不存在，没有 Codex 配置要撤"; return 0; }
+  "$NODE" "$ROOT/deploy/hooks/codex-config.mjs" remove "$CODEX_CONFIG" "$HOME_DIR/backup" | sed 's/^/  /' \
+    || say "  Codex 配置没改（见上面的原因）：$CODEX_CONFIG"
 }
 
 # ───── 技能 ─────
@@ -279,7 +263,7 @@ cmd_install() {
   say "服务 $LABEL 已启动：$(health_url)"
   sched_check
   mcp_add
-  codex_mcp_setup
+  say "Codex MCP 配置 …"; codex_mcp_setup
   say "同步技能 …"; install_skills
   say "执行记录钩子 …"; hooks_install
   say "安装完成。新开 Claude Code 会话后生效；自检：$HOME_DIR/bin/gix3 doctor"
@@ -288,7 +272,7 @@ cmd_install() {
 cmd_uninstall() {
   bootout; rm -f "$PLIST"; say "已卸载服务 $LABEL"
   mcp_remove
-  codex_mcp_remove
+  NODE="$(resolve_node)"; say "撤 Codex MCP 配置 …"; codex_mcp_remove
   say "还原技能 …"; uninstall_skills
   NODE="$(resolve_node)"; say "撤执行记录钩子 …"; hooks_uninstall
   say "数据目录 $HOME_DIR 保留（令牌、证据、备份都在）；彻底删除请自己 rm -rf"
@@ -390,5 +374,8 @@ case "${1:-}" in
   hooks)
     NODE="$(resolve_node)"
     case "${2:-}" in install) hooks_install ;; uninstall) hooks_uninstall ;; *) die "用法：$0 hooks install|uninstall" ;; esac ;;
-  *) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+  codex)
+    NODE="$(resolve_node)"
+    case "${2:-}" in install) codex_mcp_setup ;; uninstall) codex_mcp_remove ;; *) die "用法：$0 codex install|uninstall" ;; esac ;;
+  *) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac
