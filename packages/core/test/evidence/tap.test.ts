@@ -33,23 +33,83 @@ not ok 2 - test/other.test.ts # time=10ms
     expect(cs[1]!.failure?.kind).toBe("assertion");
   });
 
-  it("node --test 风格：duration 括号尾巴、无大括号嵌套", () => {
+  it("node --test 风格（真实输出，RV 意见）：# Subtest 声明、子结果先出、父套件结果后出", () => {
     const cs = parseTap(`TAP version 13
-ok 1 - test/a.test.mjs (120ms)
-    ok 2 - 第一层
-        not ok 3 - 深一层 (5ms)
-            ---
-              message: "TypeError: cannot read x"
-            ...
-    not ok 4 - 兄弟层
+# Subtest: a suite
+    # Subtest: a child
+    ok 1 - a child
+      ---
+      duration_ms: 0.21475
+      type: 'test'
+      ...
+    1..1
+ok 1 - a suite
+  ---
+  duration_ms: 0.518375
+  type: 'test'
+  ...
+# Subtest: b top
+not ok 2 - b top
+  ---
+  duration_ms: 0.2715
+  failureType: 'testCodeFailure'
+  error: 'expected 5000 to be 1000'
+  name: 'AssertionError'
+  code: 'ERR_ASSERTION'
+  ...
 `);
-    // 第一层还有子用例：按套件处理不单独算；平铺的「兄弟层」是用例
-    expect(cs.map((c) => [c.name, c.status])).toEqual([
-      ["test/a.test.mjs > 第一层 > 深一层", "failed"],
-      ["test/a.test.mjs > 兄弟层", "failed"],
+    // a suite 有子用例：按套件处理不单独算；套件链、classname 都来自声明栈
+    expect(cs.map((c) => [c.classname, c.name, c.status])).toEqual([
+      ["a suite", "a suite > a child", "passed"],
+      ["b top", "b top", "failed"],
     ]);
-    expect(cs[0]!.failure?.message).toBe("TypeError: cannot read x");
-    expect(cs[0]!.failure?.kind).toBe("runtime");
+    expect(cs[1]!.failure?.message).toBe("expected 5000 to be 1000");
+    expect(cs[1]!.failure?.kind).toBe("assertion");
+    expect(cs[1]!.failure?.type).toBe("AssertionError");
+  });
+
+  it("node --test 多文件：顶层平铺声明（无文件级套件）、连续编号", () => {
+    const cs = parseTap(`TAP version 13
+# Subtest: a suite
+    # Subtest: a child
+    ok 1 - a child
+      ---
+      duration_ms: 0.2
+      type: 'test'
+      ...
+ok 1 - a suite
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+# Subtest: b top
+ok 2 - b top
+  ---
+  duration_ms: 0.3
+  type: 'test'
+  ...
+`);
+    expect(cs.map((c) => [c.classname, c.name, c.status])).toEqual([
+      ["a suite", "a suite > a child", "passed"],
+      ["b top", "b top", "passed"],
+    ]);
+  });
+
+  it("Node 22 真实输出回归（fixtures/node22-tap-sample.tap）：嵌套、断言红、skip、跨文件平铺", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { fileURLToPath } = await import("node:url");
+    const path = await import("node:path");
+    const file = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "node22-tap-sample.tap");
+    const cs = parseTap(readFileSync(file, "utf8"));
+    expect(cs.map((c) => [c.classname, c.name, c.status])).toEqual([
+      ["平铺顶层", "平铺顶层", "passed"],
+      ["外层套件", "外层套件 > 内层通过", "passed"],
+      ["外层套件", "外层套件 > 内层断言红", "failed"],
+      ["外层套件", "外层套件 > 内层跳过", "skipped"],
+    ]);
+    const red = cs[2]!;
+    expect(red.failure?.kind).toBe("assertion");
+    expect(red.failure?.message).toContain("5000");
   });
 
   it("不是 TAP / 空文本 → 0 个用例，不抛错", () => {

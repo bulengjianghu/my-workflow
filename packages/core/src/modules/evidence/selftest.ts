@@ -47,6 +47,22 @@ ok 1 - test/demo.test.ts # time=3942.24ms {
 not ok 2 - test/other.test.ts # time=10ms
 `;
 
+const NODE_TAP_SAMPLE = `TAP version 13
+# Subtest: 套件
+    # Subtest: 子用例
+    ok 1 - 子用例
+      ---
+      duration_ms: 0.2
+      type: 'test'
+      ...
+    1..1
+ok 1 - 套件
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+`;
+
 const L3_SAMPLE = {
   schema: "l3-report/v1",
   runId: "smoke-selftest",
@@ -105,12 +121,19 @@ export function runSelftest(): { ok: boolean; adapters: AdapterResult[] } {
 
   check("TAP 解析", () => {
     const cs = parseTap(TAP_SAMPLE);
-    const eq =
+    let eq =
       expectEq("用例数", cs.length, 4) ??
       expectEq("顶层文件名", [...new Set(cs.map((c) => c.classname))], ["test/demo.test.ts", "test/other.test.ts"]) ??
       expectEq("状态分布", cs.map((c) => c.status), ["passed", "failed", "skipped", "failed"]) ??
       expectEq("describe 链", cs[0]?.name, "test/demo.test.ts > 首屏 1 秒内出画面") ??
       expectEq("失败信息", cs[1]?.failure?.message, "AssertionError: expected 5000 to be 1000");
+    // node --test 真实输出：声明在前、子结果先于父结果（RV 第 1 轮意见）
+    const ns = parseTap(NODE_TAP_SAMPLE);
+    eq =
+      expectEq("node 用例数", ns.length, 1) ??
+      expectEq("node 套件链", ns[0]?.name, "套件 > 子用例") ??
+      expectEq("node classname", ns[0]?.classname, "套件") ??
+      expectEq("node 状态", ns[0]?.status, "passed");
     return eq ?? null;
   });
 
