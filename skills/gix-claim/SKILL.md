@@ -67,7 +67,7 @@ GIX 只记账和判定，不派活、不规定做法。你领任务包，自己�
 | 要验什么定了 / 变了 | `checks_upsert`（第 5 节） | 随时增改；规则要求项 GIX 自动补、删不掉 |
 | 你自己判断必须找人 | `ask_human`（第 6 节） | 只在必须时；其余自己定、写进方案档案和汇报的 `decisions` |
 | 人在对话里直接拍了板 / 给了要求 | `milestone`，`name` 如「人定：事件名」，`note` 写人的**原话**；汇报时进 `decisions` | 不要只留在对话里 |
-| 有审核意见（人提的 / 换模型审的） | `review_finding_add` → `review_finding_conclude`，或写进 `round_report.review_findings`（第 7 节） | 原文照录；每条都要有结论 |
+| 有审核意见（人提的 / 换模型审的） | 审核者自己调 `review_finding_add`，执行者再调 `review_finding_conclude` | 审核者身份、提示词、原始输出与每条意见都要留在 GIX；每条都要有结论 |
 | 有证据了 | `evidence_fetch` 或 `round_report.evidence`（第 8 节） | 只给「去哪取」，不写结果 |
 | 合入请求建好 / 推了新提交 | `round_report` 带 `mr_iid`、`mr_url`、`source_branch`、`head_sha`、`changed_paths`（第 9 节） | 不登记的合入请求合入门不认 |
 | 让门变绿 | `gate_check { project, mr_iid }`（第 9 节） | 门绿就停手，告诉人去审阅页 + GitLab；**不合入** |
@@ -145,10 +145,11 @@ token / 耗时由 Claude Code 的 GIX hook 自动报（按 `session_id` 记到�
 - **`proceeding`**：你先按建议做、人可以改（必须给 `suggestion`）；用在建议大概率被接受、改起来便宜时。人后来选了别的，就按人的改，再报一版方案。
 - 返回 `card`（K-n）。人在对话里就按 `gix-decide` 把卡摆给人；人不在：blocking 的先 `round_report` 汇报、结束这一段，等回答（`updates` / `card_get` 看原话）；proceeding 的接着做。
 
-## 7. 审核意见（口径不变）
+## 7. 审核意见（审核者自己落账）
 
-- 要换模型审核时，用**和写代码的不是同一个模型**的独立子代理或新会话来审（例：实现是 Opus 写的，派 Sonnet / GLM 审），把意见按那个模型名记 `by`。同一会话自己审（包括审自己派出的子代理写的代码）是**自审**：照样记，`by` 写 `self`，不能当换模型审核交差。人提的 `by_kind: "human"`、`by` 写人名。
-- 记：`review_finding_add { project, task, text, by_kind, by, batch? }`（同一轮的后续意见带第一条返回的 `batch`）；下结论：`review_finding_conclude { project, finding, conclusion: fixed（带 fix_commit）| wont_fix（带 detail 理由）| out_of_scope（带 lead，或不带由 GIX 自动录线索）}`。或者一次写进 `round_report.review_findings`（同一次汇报的算一轮）。
+- 要换模型审核时，用**和写代码的不是同一个模型**的独立会话审。Claude Code 执行时，到审核点用 `codex exec` 拉起 Codex；Codex 直接经 `gix3` MCP 记意见，Claude Code 不转述。安装时 `deploy/gix3.sh install` 会登记 Codex MCP 并设置 `GIX3_TOKEN`；重启 Codex 后生效。
+- 审核者第一条意见调用 `review_finding_add { project, task, text, by_kind: "model", by, reviewer_session_id, reviewer_executor: "codex", prompt, raw_output }`。返回 `batch` 后，同轮后续意见只带 `batch` 和自己的 `text`。GIX 会把审核者会话与当前执行段会话比较；相同会标注为同会话审核，不能当独立审核。
+- 执行者逐条调用 `review_finding_conclude { project, finding, conclusion: fixed（带 fix_commit）| wont_fix（带 detail 理由）| out_of_scope（带 lead，或不带由 GIX 自动录线索）}`。`round_report.review_findings` 只用于人工或历史兼容路径，不能代替审核者自己记录的模型审核。
 - 报节点「换模型复审」，`note` 写谁审、几条、怎么处理的。没结论的意见挡门。
 
 ## 8. 证据与取证

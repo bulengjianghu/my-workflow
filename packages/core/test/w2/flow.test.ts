@@ -171,6 +171,19 @@ describe("合入门其他拦截项", () => {
     expect(g2.data).toMatchObject({ result: "pass", version: sha("c").slice(0, 8) });
   });
 
+  it("审核者自己记录的轮次保留提示词、原始输出和同会话标记", async () => {
+    const s = await seedTask(env, { task: "B-114", checks: [] });
+    await env.db.query("update round set actor = 'agent:writer', session_id = 'writer' where task_id = $1 and n = 1", [s.taskId]);
+    const first = await call(reviewFindingAdd, {
+      project: "h5player", task: "B-114", text: "字段缺少边界说明", by_kind: "model", by: "codex",
+      reviewer_session_id: "writer", reviewer_executor: "codex", prompt: "审核这次变更", raw_output: "发现一条意见",
+    });
+    await call(reviewFindingAdd, { project: "h5player", task: "B-114", text: "还要补测试", by_kind: "model", by: "codex", batch: first.data.batch });
+    const batch = await env.db.query("select reviewer_session_id, reviewer_executor, prompt, raw_output, same_as_executor from review_batch where id = $1", [first.data.batch]);
+    expect(batch.rows[0]).toMatchObject({ reviewer_session_id: "writer", reviewer_executor: "codex", prompt: "审核这次变更", raw_output: "发现一条意见", same_as_executor: true });
+    await expect(callRaw(reviewFindingAdd, { project: "h5player", task: "B-114", text: "重复写上下文", by_kind: "model", batch: first.data.batch, prompt: "不该重复" })).resolves.toMatchObject({ ok: false, code: "bad_input" });
+  });
+
   it("规则要求自动补成检查项、依赖未合入挡门", async () => {
     const s = await seedTask(env, { task: "B-112", mrIid: 412, impactPaths: ["src/fhls/foreground.ts"], checks: [] });
     await env.db.query(`insert into rule(project_id, paths, must_have, reason, source_kind, created_by) values ($1, $3, $2, '回前台改动要真机', 'human', 'human:qingkong')`, [

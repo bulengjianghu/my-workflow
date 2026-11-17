@@ -320,6 +320,20 @@ export const ReviewFinding = z.object({
   concluded_at: Nullable(Ts),
 });
 
+/** 一次审核的原始交接记录；意见经 ReviewFinding.batch 关联到这一轮。 */
+export const ReviewBatch = z.object({
+  id: Id,
+  task_id: Id,
+  round_id: Nullable(Id),
+  reviewer_session_id: Nullable(z.string()),
+  reviewer_executor: Nullable(z.string()),
+  prompt: Nullable(z.string()),
+  raw_output: Nullable(z.string()),
+  same_as_executor: z.boolean(),
+  created_by: z.string(),
+  created_at: Ts,
+});
+
 export const GateDecision = z.object({
   id: Id,
   project_id: Id,

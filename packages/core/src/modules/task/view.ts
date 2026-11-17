@@ -121,14 +121,18 @@ export async function milestonesOf(q: Queryable, taskId: string) {
 /** 审核轮次：同一批（batch）的意见算一轮，按第一条的时间排 */
 export async function reviewRounds(q: Queryable, taskId: string) {
   const r = await q.query(
-    `select f.id, f.batch, f.text, f.by_kind, f.by, f.conclusion, f.conclusion_detail, f.fix_commit, l.code as lead, f.created_at, f.concluded_at
-       from review_finding f left join lead l on l.id = f.lead_id where f.task_id = $1 order by f.created_at, f.id`,
+    `select f.id, f.batch, f.text, f.by_kind, f.by, f.conclusion, f.conclusion_detail, f.fix_commit, l.code as lead, f.created_at, f.concluded_at,
+            b.reviewer_session_id, b.reviewer_executor, b.prompt, b.raw_output, b.same_as_executor
+       from review_finding f left join lead l on l.id = f.lead_id left join review_batch b on b.id = f.batch where f.task_id = $1 order by f.created_at, f.id`,
     [taskId],
   );
-  const rounds: Array<{ n: number; batch: string; by_kind: string; by: string; at: string; findings: Array<Record<string, unknown>>; open: number }> = [];
+  const rounds: Array<{ n: number; batch: string; by_kind: string; by: string; at: string; findings: Array<Record<string, unknown>>; open: number; reviewer: Record<string, unknown> }> = [];
   for (const f of r.rows) {
     let cur = rounds.find((x) => x.batch === f.batch);
-    if (!cur) rounds.push((cur = { n: rounds.length + 1, batch: f.batch, by_kind: f.by_kind, by: f.by, at: f.created_at, findings: [], open: 0 }));
+    if (!cur) rounds.push((cur = {
+      n: rounds.length + 1, batch: f.batch, by_kind: f.by_kind, by: f.by, at: f.created_at, findings: [], open: 0,
+      reviewer: { session_id: f.reviewer_session_id, executor: f.reviewer_executor, prompt: f.prompt, raw_output: f.raw_output, same_as_executor: f.same_as_executor },
+    }));
     cur.findings.push({ id: f.id, text: f.text, conclusion: f.conclusion, detail: f.conclusion_detail, fix_commit: f.fix_commit, lead: f.lead, at: f.created_at, concluded_at: f.concluded_at });
     if (f.conclusion === "open") cur.open++;
   }

@@ -6,7 +6,7 @@ import { createTestDb, type TestDb } from "../src/testing/db.ts";
 const TABLES = [
   "project", "counter", "lead", "task", "task_issue", "task_dependency", "task_lead", "task_mr", "milestone",
   "plan_doc", "check", "card", "round", "rule", "regression_scenario",
-  "verify_registration", "evidence", "verdict", "review_finding", "gate_decision",
+  "verify_registration", "evidence", "verdict", "review_batch", "review_finding", "gate_decision",
   "release", "release_task", "release_waiver", "reminder", "trace", "event", "schema_migrations",
 ];
 

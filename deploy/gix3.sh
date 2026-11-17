@@ -2,7 +2,7 @@
 # gix3 装机：gix3.sh install|restart|status|uninstall|logs [-f]|project add <key> <gitlab_path> <本机仓库> [--branch main] [--cap-dir <目录>] [--forge gitlab|local]|hooks install|uninstall
 #
 # install   建数据目录（config.yaml、token、evidence/、explain/、logs/、backup/）→ 同步运行副本 → 跑迁移 →
-#           装 launchd 服务并等 /healthz → 注册 MCP（claude mcp add）→ 同步技能到 ~/.claude/skills（旧同名技能先备份）→
+#           装 launchd 服务并等 /healthz → 注册 Claude Code MCP、配置 Codex 的 GIX3_TOKEN → 同步技能到 ~/.claude/skills（旧同名技能先备份）→
 #           把执行记录钩子写进 ~/.claude/settings.json 的 Stop / SessionEnd（先备份到 <数据目录>/backup/，幂等）。
 #           重复执行 = 升级（配置与令牌已存在时不动）。
 # restart   重启服务（不同步代码；改了代码请重新 install）
@@ -163,6 +163,23 @@ mcp_remove() {
   if (cd "$HOME" && claude mcp remove "$MCP_NAME" --scope "$MCP_SCOPE" >/dev/null 2>&1); then say "已删除 MCP $MCP_NAME"; else say "MCP $MCP_NAME 本来就没注册"; fi
 }
 
+# ───── Codex MCP ─────
+codex_mcp_setup() {
+  local cfg="$HOME/.codex/config.toml"
+  mkdir -p "$HOME/.codex"
+  if [[ ! -f "$cfg" ]] || ! grep -q '^\[mcp_servers\.gix3\]' "$cfg"; then
+    cat >>"$cfg" <<EOF
+
+[mcp_servers.gix3]
+url = "http://127.0.0.1:$(port)/mcp"
+bearer_token_env_var = "GIX3_TOKEN"
+EOF
+    say "已写入 Codex MCP 配置：$cfg"
+  fi
+  launchctl setenv GIX3_TOKEN "$(token)"
+  say "已设置 Codex 的 GIX3_TOKEN；重启 Codex 后生效"
+}
+
 # ───── 技能 ─────
 skill_version() { awk '/^version:/{print $2; exit}' "$1/SKILL.md" 2>/dev/null || true; }
 install_skills() {
@@ -234,6 +251,7 @@ cmd_install() {
   say "服务 $LABEL 已启动：$(health_url)"
   sched_check
   mcp_add
+  codex_mcp_setup
   say "同步技能 …"; install_skills
   say "执行记录钩子 …"; hooks_install
   say "安装完成。新开 Claude Code 会话后生效；自检：$HOME_DIR/bin/gix3 doctor"
