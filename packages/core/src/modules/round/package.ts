@@ -7,6 +7,7 @@ import { taskStateOf } from "../task/state.ts";
 import { asksOf, checkGroups, issueOf, milestonesOf, reviewRounds } from "../task/view.ts";
 import type { RoundRow } from "./service.ts";
 import { capabilitySummaries } from "../capability/service.ts";
+import { localWorkGuide } from "../../forge/index.ts";
 
 /**
  * 任务包（K1，X5）：领取时一次给齐智能体要的上下文——issue 原文、来源线索、最新方案档案、检查项及缺什么、规则要求、
@@ -20,7 +21,7 @@ export const MUST_REPORT = [
   "milestone：做到一个节点就报一下（名字自己起，如「复现完成」「方案 v2」「换模型复审」）",
   "ask_human：只在你自己认为必须找人时发问（blocking 先停下 / proceeding 先按建议做）",
   "round_report：这一段结束时汇报（做了什么、合入请求、证据位置、审核意见及结论）；GIX 按证据位置自己去取",
-  "让合入门变绿：gate_check 看缺什么、补证据；合入由人在 GitLab 点",
+  "让合入门变绿：gate_check 看缺什么、补证据；合入由人做（GitLab 项目在 GitLab 点，本地托管项目见 forge.rules）",
 ];
 
 export async function buildTaskPackage(q: Queryable, deps: ServiceDeps, task: TaskRow, round: RoundRow) {
@@ -54,6 +55,8 @@ export async function buildTaskPackage(q: Queryable, deps: ServiceDeps, task: Ta
     last_segment: last ? { n: last.n, actor: last.actor, end_kind: last.end_kind, abnormal: last.end_kind !== "report", report: last.report, ended_at: last.ended_at } : null,
     /** K2 能力目录摘要（CI / Remote / 本机冒烟 / 人工）；全文用 capabilities 工具取 */
     capabilities: await capabilitySummaries(q, task.project_id, p.key),
+    /** LF-D5：托管端；本地托管项目附分支 / worktree / 建合入请求 / 合入的约定 */
+    forge: localWorkGuide(p, task) ?? { kind: "gitlab" as const },
     must_report: MUST_REPORT,
   };
 }

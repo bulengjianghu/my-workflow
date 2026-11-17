@@ -91,9 +91,12 @@ export const checksUpsert = defineTool({
       [task.id],
     );
     const next = await computeNext(ctx.deps.db, task);
+    // LF-D6：本地托管没有 CI，单测项没登记执行命令就取不到证据——当场说清楚，不等到门判
+    const noRun = p.forge === "local" ? all.rows.filter((c) => c.category === "unit" && c.when === "pre_merge" && !(c.criteria && typeof c.criteria.run === "object" && c.criteria.run)) : [];
+    const warn = noRun.length ? `注意：本项目本地托管、没有 CI，${noRun.map((c) => c.code).join("、")} 没登记执行命令，取不到证据——用 checks_upsert 给它们带 run，再 check_run。` : "";
     return {
-      data: { task: taskRef(p.key, task), ...out, checks: all.rows },
-      next: { ...next, text: `检查项已更新（新增 ${out.added.length}、改 ${out.updated.length}、删 ${out.removed.length}${out.rule_added.length ? `、规则要求自动补 ${out.rule_added.join("、")}` : ""}）。${next.text}` },
+      data: { task: taskRef(p.key, task), ...out, checks: all.rows, ...(noRun.length ? { no_ci_checks: noRun.map((c) => c.code) } : {}) },
+      next: { ...next, text: `检查项已更新（新增 ${out.added.length}、改 ${out.updated.length}、删 ${out.removed.length}${out.rule_added.length ? `、规则要求自动补 ${out.rule_added.join("、")}` : ""}）。${warn}${next.text}` },
     };
   },
 });

@@ -1,3 +1,5 @@
+/* 合入按钮文字（LF-D7）：本地托管项目由 GIX 在本机仓库合入，不跳 GitLab */
+function mergeBtnLabel(t){return t&&t.forge==="local"?"合入（本机仓库）":`去 GitLab 合入 ${ICON.ext}`}
 /* ════════════ 审阅页（Z3：一个任务只有一个详情页） ════════════ */
 const UI={chg:{},chgText:{},chgErr:{},showFailed:{},procQA:{},oldOpen:{},rvOpen:{},cmtAll:{},hlFile:null,hlRow:null};
 const FH={};   /* 图解 iframe 高度缓存（按 src） */
@@ -18,7 +20,7 @@ function actionsHTML(t,from){
   if(g.k==="green"||g.k==="re"){
     const dis=g.k==="re";
     const box=UI.chg[t.key]?`<div class="chgbox"><label class="f" for="chg-${t.key}">要改什么（一句话，记成你的审核意见）</label><textarea class="ta ${UI.chgErr[t.key]?"err":""}" id="chg-${t.key}" data-act="chg-text" data-key="${t.key}" placeholder="比如：降档时给个 2 秒提示" data-autofocus>${esc(UI.chgText[t.key]||"")}</textarea>${UI.chgErr[t.key]?'<span class="errtxt">写一句理由</span>':""}<div class="row"><button class="btn" data-act="chg-cancel" data-key="${t.key}">取消</button><button class="btn primary" data-act="chg-submit" data-key="${t.key}" data-submit>提交</button></div></div>`:"";
-    return `<button class="btn human lg block" data-act="gitlab" data-key="${t.key}" ${dis?'disabled title="等判定完"':""}>去 GitLab 合入 ${ICON.ext}</button>
+    return `<button class="btn human lg block" data-act="gitlab" data-key="${t.key}" ${dis?'disabled title="等判定完"':""}>${mergeBtnLabel(t)}</button>
       ${dis?'<p class="xs faint">等判定完再合；「要改」仍可用</p>':""}
       ${box||`<button class="btn block" data-act="chg-open" data-key="${t.key}">要改</button>`}
       ${dunno}${next}`;
@@ -35,7 +37,7 @@ function actionsHTML(t,from){
 }
 function mbarHTML(t){
   const g=gate(t);
-  if(g.k==="green"||g.k==="re")return `<div class="mbar"><button class="btn" data-act="chg-open" data-key="${t.key}">要改</button><button class="btn human grow" data-act="gitlab" data-key="${t.key}" ${g.k==="re"?"disabled":""}>去 GitLab 合入 ${ICON.ext}</button></div>`;
+  if(g.k==="green"||g.k==="re")return `<div class="mbar"><button class="btn" data-act="chg-open" data-key="${t.key}">要改</button><button class="btn human grow" data-act="gitlab" data-key="${t.key}" ${g.k==="re"?"disabled":""}>${mergeBtnLabel(t)}</button></div>`;
   if(g.k==="red")return `<div class="mbar"><button class="btn grow" data-act="nudge" data-key="${t.key}">复制催办指令</button></div>`;
   if(g.k==="none"&&askOpen(t))return `<div class="mbar"><a class="btn human grow" href="#/waiting/ask-${askOpen(t).id}">它在等你回答 →</a></div>`;
   return "";
@@ -156,7 +158,7 @@ function processHTML(t){
 }
 function stickyHTML(t){
   const g=gate(t);
-  const btn=g.k==="green"?`<button class="btn human sm2" data-act="gitlab" data-key="${t.key}">去 GitLab 合入 ${ICON.ext}</button>`:g.k==="re"?`<button class="btn human sm2" disabled>去 GitLab 合入 ${ICON.ext}</button>`:g.k==="red"?`<button class="btn sm2" data-act="nudge" data-key="${t.key}">复制催办指令</button>`:"";
+  const btn=g.k==="green"?`<button class="btn human sm2" data-act="gitlab" data-key="${t.key}">${mergeBtnLabel(t)}</button>`:g.k==="re"?`<button class="btn human sm2" disabled>${mergeBtnLabel(t)}</button>`:g.k==="red"?`<button class="btn sm2" data-act="nudge" data-key="${t.key}">复制催办指令</button>`:"";
   return `<div class="rvbar" id="rvbar" inert>${tyTag(t.type)}<b class="ref">${esc(t.ref)}</b><span class="tt ellip">${esc(t.title)}</span>${gateTag(g,true)}<span class="gdot ${g.k}"></span><span class="sp"></span>${btn}</div>`;
 }
 function reviewHTML(t,from){

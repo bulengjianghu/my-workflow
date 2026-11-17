@@ -13,15 +13,15 @@ import { runWrite } from "../../write/run-write.ts";
 import { shortFp } from "../evidence/hash.ts";
 import { w2Hooks, type MissingRuleItem } from "../evidence/hooks.ts";
 import { listChecks } from "../evidence/repo.ts";
-import { fetchCi, fetchFromRoundReports, noteTestChanged, testFilesOf, testFingerprintAt, type FetchResult } from "../evidence/service.ts";
+import { fetchCi, fetchFromRoundReports, LOCAL_CI_HINT, noteTestChanged, testFilesOf, testFingerprintAt, type FetchResult } from "../evidence/service.ts";
 import { openFindings } from "../review/service.ts";
-import { criteriaHashOf, judgeCheck, persistVerdict, subjectKindOf, type CheckVerdict } from "../verdict/service.ts";
+import { criteriaHashOf, hasRunSpec, judgeCheck, persistVerdict, subjectKindOf, type CheckVerdict } from "../verdict/service.ts";
 import { latestPlanDoc } from "../plan/service.ts";
 import { lintForTask, readExplainFile } from "../explain/service.ts";
 import { lintSummary, type LintResult } from "../explain/lint.ts";
 import { publishGate, reviewPageUrl, writePending, type GitlabSync } from "./gitlab.ts";
 import { headNote, resolveMrHead } from "./head.ts";
-import { forgeOf } from "../../forge/index.ts";
+import { forgeOf, isLocalForge, mergeWhere } from "../../forge/index.ts";
 
 /** 合入门（G8）与绕过核对。 */
 
@@ -84,6 +84,13 @@ export async function headBoundPackageFp(q: Queryable, taskId: string, head: str
   return e.rows[0]?.subject_fingerprint ?? null;
 }
 
+/** LF-D6：本地托管项目里没登记执行命令的单测项缺证据 → 提示改用本机 runner（不给 CI 的提示） */
+function localCiHint(project: Project, checks: Array<Parameters<typeof hasRunSpec>[0] & { id: string; category: string }>, v: CheckVerdict): string | null {
+  if (!isLocalForge(project) || v.category !== "unit" || v.state !== "missing") return null;
+  const c = checks.find((x) => x.id === v.check_id);
+  return c && !hasRunSpec(c) ? LOCAL_CI_HINT : null;
+}
+
 const RULE_HINT = "项目规则要求这类检查项：GIX 会自动补成「规则要求」检查项，取到证据即可；确实不需要走豁免";
 
 export async function gateCheck(ctx: ToolCtx, i: GateInput) {
@@ -115,7 +122,11 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
       const have = await deps.db.query(`select 1 from evidence where check_id = $1 and commit_sha = $2 and source = 'ci' and criteria_hash = $3 limit 1`, [c.id, head, criteriaHashOf(c)]);
       if (!have.rows.length) stale.push(c);
     }
-    if (stale.length)
+    // LF-D6：本地托管没有 CI，不去取；登记了执行命令的单测项靠本机 runner，没登记的按缺证据判并提示改用 runner
+    if (isLocalForge(project)) {
+      const noRun = stale.filter((c) => !hasRunSpec(c));
+      if (noRun.length) autoErrors.push({ what: "ci", message: `本地托管项目没有 CI：${noRun.map((c) => c.code).join("、")} 没登记执行命令，取不到证据（${LOCAL_CI_HINT}）` });
+    } else if (stale.length)
       try {
         await fetchCi(ctx, project, task, { mr_iid: i.mr_iid });
       } catch (e) {
@@ -188,7 +199,7 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
   const missing: GateMissing[] = [
     ...structural,
     ...(explain.missing ? [explain.missing] : []),
-    ...verdicts.filter((v) => v.state !== "pass").map((v) => ({ kind: "check" as const, ref: v.code, state: v.state, reason: v.reason, hint: v.hint })),
+    ...verdicts.filter((v) => v.state !== "pass").map((v) => ({ kind: "check" as const, ref: v.code, state: v.state, reason: v.reason, hint: localCiHint(project, checks, v) ?? v.hint })),
     ...missingRule.map((m) => ({ kind: "rule" as const, ref: m.scenario ? `${m.category} ↺${m.scenario.replace(/^↺/, "")}` : m.category, state: "missing", reason: `项目规则要求：${m.reason}`, hint: RULE_HINT })),
     ...findings.map((f) => ({ kind: "review_finding" as const, ref: f.id, reason: `审核意见未下结论：${f.text.slice(0, 120)}`, hint: "用 review_finding_conclude 下结论（已改 / 不改 + 理由 / 范围外转线索）" })),
     ...deps0.rows
@@ -219,7 +230,7 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
       payload: { task: task.code, mr_iid: i.mr_iid, head_sha: head, package_fingerprint: d.package_fingerprint, result: d.result, missing_count: missing.length, missing_kinds: missing.map((m) => m.kind), explain_ok: explain.check?.ok ?? null, changed_paths: changedPaths.length, head_note: headNote(headSource) || null },
     });
     // F1-6：门判通过只记 gate_decision，不改任务事实；MR 真合入后由对账记 merged（F1-8）
-    await syncIssueNote(w, deps, project, await lockTask(w.tx, task.id), `${pass ? `门：通过（!${i.mr_iid} @ ${head.slice(0, 8)}），等人看审阅页后在 GitLab 合入` : `门：还不能合（!${i.mr_iid} 缺 ${missing.length} 项），智能体在补`}${headSource ? `；${headNote(headSource)}` : ""}`);
+    await syncIssueNote(w, deps, project, await lockTask(w.tx, task.id), `${pass ? `门：通过（!${i.mr_iid} @ ${head.slice(0, 8)}），等人看审阅页后${mergeWhere(project, i.mr_iid)}` : `门：还不能合（!${i.mr_iid} 缺 ${missing.length} 项），智能体在补`}${headSource ? `；${headNote(headSource)}` : ""}`);
     return d;
   });
 
@@ -242,6 +253,9 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
     gitlab,
     note: { id: gitlab.note.id, error: gitlab.note.error ?? null },
     review_url: url,
+    /** LF-D1：托管端；门绿后人在哪里合入 */
+    forge: project.forge,
+    merge_where: mergeWhere(project, i.mr_iid),
     auto_fetch: auto,
     auto_fetch_errors: autoErrors,
   };

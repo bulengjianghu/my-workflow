@@ -29,3 +29,29 @@ export async function forgeById(deps: ServiceDeps, projectId: string): Promise<G
   if (!r.rows[0]) return deps.ports.gitlab;
   return forgeOf(deps, ProjectSchema.parse(r.rows[0]));
 }
+
+/**
+ * 本地托管项目领任务时给的做法约定（LF-D5：多智能体并发，各任务各用自己的分支和 worktree，不碰别人的、不碰目标分支）。
+ * gitlab 项目返回 null。
+ */
+export function localWorkGuide(project: Project, task: { issue_iid: number | null; no: number }) {
+  if (project.forge !== "local" || !project.local_repo_path) return null;
+  const n = task.issue_iid ?? task.no;
+  const repo = project.local_repo_path.replace(/\/$/, "");
+  const branch = `gix/${n}`;
+  const worktree = `${repo.replace(/\/[^/]+$/, "")}/gix-wt/${project.key}-${n}`;
+  return {
+    kind: "local" as const,
+    repo,
+    target_branch: project.default_branch,
+    branch,
+    worktree,
+    setup: `git -C ${repo} worktree add ${worktree} -b ${branch} ${project.default_branch}`,
+    rules: [
+      `本项目本地托管（不连内网也能走流程）：不推送 GitLab；在自己的 worktree（${worktree}）和分支（${branch}）里改，不要切换 / 改动 ${project.default_branch} 或别的任务的分支`,
+      `提交后 mr_open(project: ${project.key}, task, source_branch: ${branch}) 建本地合入请求，之后再提交不用重新登记`,
+      `没有 CI：单测类检查项要 checks_upsert 带 run（命令），再 check_run 让 GIX 在本机 runner 里跑`,
+      `门绿后由人合入（审阅页点合入或 gix3 mr merge ${project.key} <mr_iid>），合入有冲突时在自己分支里合进 ${project.default_branch} 解决再 gate_check`,
+    ],
+  };
+}

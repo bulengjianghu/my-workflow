@@ -33,7 +33,7 @@ const GATE_LABEL: Record<string, string> = {
 /** GitLab issue 原文（实时取；取不到用库里存的标题） */
 
 import { headNote, type HeadSource } from "../gate/head.ts";
-import { forgeOf } from "../../forge/index.ts";
+import { forgeOf, localBaseUrl } from "../../forge/index.ts";
 const RUN_OUTCOME: Record<string, string> = { pass: "通过", fail: "未通过", env_error: "环境异常", incomplete: "证据不完整" };
 export async function issueOf(deps: ServiceDeps, project: Project, t: TaskRow) {
   if (!t.issue_iid) return { iid: null, url: null, title: t.title, description: null, labels: [], assignees: [], state: null, fetched: false };
@@ -296,7 +296,9 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     status: t.status, ...st,
     page_url: taskPageUrl(deps.config, p.key, t),
     issue: await issueOf(deps, p, t),
-    mr: mr ? { iid: mr.mr_iid, source_branch: mr.source_branch, head_sha: head ?? mr.head_sha, state: mr.state, merged_at: mr.merged_at } : null,
+    /** LF-D1：托管端（local 时 issue / 合入请求链接指向 GIX 本地页面，合入由人在审阅页点或 gix3 mr merge） */
+    forge: p.forge,
+    mr: mr ? { iid: mr.mr_iid, source_branch: mr.source_branch, head_sha: head ?? mr.head_sha, state: mr.state, merged_at: mr.merged_at, web_url: p.forge === "local" ? `${localBaseUrl(deps, p)}/-/merge_requests/${mr.mr_iid}` : null } : null,
     mrs,
     gate: {
       ...gate,

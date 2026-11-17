@@ -182,7 +182,7 @@ function lvTask(v,o){
     checks,ruleMiss,
     files:v.changes&&v.changes.fetched&&(v.changes.files||[]).length?v.changes.files.map(f=>[f.path,f.additions??null,f.deletions??null,f.new_file?"新":null,f.in_scope]):null,
     comments,tl:lvTimeline(v,comments,me,plan&&plan.version),
-    src:leads.length?`线索 ${leads.map(l=>l.code||l).join("、")}`:`GitLab issue ${v.ref}`,links:otherIssues.join("、")||"—",
+    src:leads.length?`线索 ${leads.map(l=>l.code||l).join("、")}`:`${v.forge==="local"?"本地 issue":"GitLab issue"} ${v.ref}`,links:otherIssues.join("、")||"—",
     deps:deps.map(d=>d.key),depsInfo:deps,depBy:[],
     merged:merged?{at:lvMd(mr&&mr.merged_at),by:"—"}:null,done:v.status==="done",
     shelf:v.status==="shelved",dropped:v.status==="dropped",
@@ -191,7 +191,7 @@ function lvTask(v,o){
     model:(sum.cost&&(sum.cost.models||[]).length?sum.cost.models.join("、"):null)||(segs.length?lvWho(segs[segs.length-1].actor,me):"—"),
     rules:((v.checks&&v.checks.rules_hit)||[]).flatMap(r=>r.paths||[]),noRule:!!(v.checks&&v.checks.none_required),
     gateAt:v.gate&&v.gate.at,glFail:v.gate&&v.gate.gitlab&&v.gate.gitlab.ok===false?([v.gate.gitlab.status&&v.gate.gitlab.status.error,v.gate.gitlab.note&&v.gate.gitlab.note.error].filter(Boolean).join("；")||"写入失败"):null,pageUrl:v.page_url,issueUrl:v.issue&&v.issue.url,base,
-    mrUrl:base&&mr?`${base}/-/merge_requests/${mr.iid}`:null,
+    mrUrl:mr&&mr.web_url?mr.web_url:base&&mr?`${base}/-/merge_requests/${mr.iid}`:null,forge:v.forge||"gitlab",
     nextCmd:v.next&&(v.next.claim_command||v.next.command)||null,
     state:v.state,status:v.status,
     _g:g,_v:v};

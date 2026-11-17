@@ -2,6 +2,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { allTools, installHooks, type AnyToolDef, type ServiceDeps } from "@gix3/core";
 import { bearer, tokenOk } from "./auth.ts";
 import { registerExplainRoutes } from "./routes/explain.ts";
+import { registerLocalForgeRoutes } from "./routes/local-forge.ts";
 import { registerMcpRoute } from "./routes/mcp.ts";
 import { registerToolRoutes } from "./routes/tools.ts";
 import { registerUiRoutes } from "./routes/ui.ts";
@@ -49,6 +50,7 @@ export async function createApp(o: AppOptions): Promise<FastifyInstance> {
   registerToolRoutes(app, o.deps, tools);
   registerMcpRoute(app, o.deps, tools);
   registerExplainRoutes(app, o.deps);
+  registerLocalForgeRoutes(app, o.deps);
   registerUiRoutes(app, { token: o.token, actor: o.uiActor });
   if (o.reconcileJob) {
     const job = startReconcileJob(o.deps, o.reconcileJob, app.log);

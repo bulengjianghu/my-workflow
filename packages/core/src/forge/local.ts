@@ -56,6 +56,8 @@ export interface LocalMrRow {
   commits: string[];
   created_by: string;
   created_at: string;
+  remote_iid: number | null;
+  sync_state: "unsynced" | "synced";
 }
 
 export class LocalForge implements GitLabPort {

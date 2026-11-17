@@ -275,7 +275,7 @@ function evHTML(t,c,focusChanged){
   const fp=[c.fp?`测试 ${lvShort(c.fp,6)}`:null,e.subject_fingerprint?`包 ${lvShort(e.subject_fingerprint,6)}`:null].filter(Boolean).join(" · ");
   const raw=/^https?:/.test(e.raw_ref||"")?extA(`打开原始报告（${lvEvFrom(e)}）`,e.raw_ref):e.raw_ref?`<span class="mono xs" style="word-break:break-all">${esc(e.raw_ref)}</span> <span class="faint xs">（GIX 存的原始记录副本）</span>`:'<span class="faint">没有原始报告</span>';
   const cases=Array.isArray(f.cases)&&f.cases.length?`<div class="code out"><div class="code-h"><b>用例</b><span>${esc(e.job_ref||"")}</span></div><div class="code-b">${f.cases.map(k=>`<div class="ln ${k.status==="passed"?"good":"bad"}"><i>${k.status==="passed"?"✓":"✕"}</i>${esc(k.ref)}</div>`).join("")}</div></div>`:"";
-  const tc=c.tc?`<div class="chgd ${focusChanged?"focus":""}" id="ev-changed"><h4>改了什么 <small>第一次失败后${c.tc.commit?" · 提交 "+esc(lvShort(c.tc.commit)):""}</small></h4><p class="sm">${esc((c.tc.files||[]).join("、")||"测试文件")}：测试指纹 <span class="mono">${esc(lvShort(c.tc.old,6))}</span> → <span class="mono">${esc(lvShort(c.tc.new,6))}</span></p>${t.mrUrl?`<p>${extA("在 GitLab 看改动",t.mrUrl+"/diffs")}</p>`:""}</div>`:"";
+  const tc=c.tc?`<div class="chgd ${focusChanged?"focus":""}" id="ev-changed"><h4>改了什么 <small>第一次失败后${c.tc.commit?" · 提交 "+esc(lvShort(c.tc.commit)):""}</small></h4><p class="sm">${esc((c.tc.files||[]).join("、")||"测试文件")}：测试指纹 <span class="mono">${esc(lvShort(c.tc.old,6))}</span> → <span class="mono">${esc(lvShort(c.tc.new,6))}</span></p>${t.mrUrl?`<p>${extA(t.forge==="local"?"看改动文件":"在 GitLab 看改动",t.mrUrl+"/diffs")}</p>`:""}</div>`:"";
   return head+`<div class="dr-b">
     <div class="evrow"><span class="k">来源</span><span>${esc(lvEvSrcKind(e))} · ${esc(lvEvFrom(e))}</span></div>
     <div class="evrow"><span class="k">证据级别</span>${tierTag(c.tier)}</div>
@@ -306,8 +306,18 @@ function explainFull(t){
 }
 function clickGitlab(t){
   const g=gate(t); if(g.k!=="green")return;
+  if(t.forge==="local"){mergeLocal(t);return}
   if(t.mrUrl)window.open(t.mrUrl,"_blank","noopener");
   toast(`${t.mrUrl?"已在新标签页打开":"去 GitLab 打开"} 合入请求 ${t.mr}`,{line2:"在 GitLab 点合入后，GIX 对账同步成「已合入」"});
+}
+/* 本地托管合入（LF-D7）：人点了就让 GIX 在本机仓库合入（mr_merge 再核一遍门与头提交），不用 5 秒撤销——合入后撤不回 */
+function mergeLocal(t){
+  if(S.offline){toast("GIX 服务连不上，合入暂时禁用",{bad:true});return}
+  if(!t.mrIid){toast("这个任务还没有合入请求",{bad:true});return}
+  if(!confirm(`在本机仓库把 ${t.mr} 合进目标分支？合入后不能撤销。`))return;
+  api("mr_merge",{project:t.repo,mr_iid:t.mrIid})
+    .then(j=>{toast(`已合入 ${t.mr}`,{line2:j.next&&j.next.text||""});return reload()})
+    .catch(e=>toast(`合入没成：${e.message}`,{bad:true,line2:e.hint||""}));
 }
 /* 「要改」：记成人的审核意见（review_finding_add）并重判门（gate_check，不重新取证）→ 门变红「等智能体处理你的意见」 */
 function submitChange(key){
