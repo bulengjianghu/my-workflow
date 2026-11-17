@@ -4,6 +4,7 @@ import { runWrite } from "../../write/run-write.ts";
 import { computeNext } from "../task/next.ts";
 import { lockTask, projectById, resolveTask, taskById, taskRef } from "../task/repo.ts";
 import { CheckInput, upsertChecks } from "./checks.ts";
+import { probeChecks } from "./probe.ts";
 import { explainUrl, resolveExplain, taskSlug } from "./explain.ts";
 import { Rejected, submitPlan } from "./service.ts";
 import { openMrChanges } from "../explain/service.ts";
@@ -91,12 +92,27 @@ export const checksUpsert = defineTool({
       [task.id],
     );
     const next = await computeNext(ctx.deps.db, task);
-    // LF-D6：本地托管没有 CI，单测项没登记执行命令就取不到证据——当场说清楚，不等到门判
-    const noRun = p.forge === "local" ? all.rows.filter((c) => c.category === "unit" && c.when === "pre_merge" && !(c.criteria && typeof c.criteria.run === "object" && c.criteria.run)) : [];
-    const warn = noRun.length ? `注意：本项目本地托管、没有 CI，${noRun.map((c) => c.code).join("、")} 没登记执行命令，取不到证据——用 checks_upsert 给它们带 run，再 check_run。` : "";
+    // 可取证预检（gix#10002）：逐条说证据从哪来、能不能取到，取不到当场告警（不拦着记）；情形 ↔ 用例也对一遍
+    const probe = await probeChecks(ctx.deps.db, ctx.deps.ports, p, task.id);
+    const noRun = probe.blocks.filter((c) => probe.probes.find((x) => x.check === c)?.source === "ci");
+    const warn = [
+      ...probe.probes.filter((x) => x.status === "block").map((x) => `${x.check}（${x.source_label}）取不到证据：${x.detail}。怎么办：${x.hint}`),
+      ...probe.probes.filter((x) => x.status === "warn").map((x) => `${x.check} 提醒：${x.detail}${x.hint ? `（${x.hint}）` : ""}`),
+      ...probe.cases_unmatched.map((x) => `${x.check} 情形「${x.situation}」没对上用例：${x.reason}`),
+    ].join(" ");
     return {
-      data: { task: taskRef(p.key, task), ...out, checks: all.rows, ...(noRun.length ? { no_ci_checks: noRun.map((c) => c.code) } : {}) },
-      next: { ...next, text: `检查项已更新（新增 ${out.added.length}、改 ${out.updated.length}、删 ${out.removed.length}${out.rule_added.length ? `、规则要求自动补 ${out.rule_added.join("、")}` : ""}）。${warn}${next.text}` },
+      data: {
+        task: taskRef(p.key, task),
+        ...out,
+        checks: all.rows,
+        probes: probe.probes,
+        ...(probe.cases_unmatched.length ? { cases_unmatched: probe.cases_unmatched } : {}),
+        ...(noRun.length ? { no_ci_checks: noRun } : {}),
+      },
+      next: {
+        ...next,
+        text: `检查项已更新（新增 ${out.added.length}、改 ${out.updated.length}、删 ${out.removed.length}${out.rule_added.length ? `、规则要求自动补 ${out.rule_added.join("、")}` : ""}）。${probe.blocks.length || probe.warns.length || probe.cases_unmatched.length ? `预检：${warn}` : "预检：各条证据都取得到。"}${next.text}`,
+      },
     };
   },
 });

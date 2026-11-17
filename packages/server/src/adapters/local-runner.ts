@@ -162,6 +162,7 @@ export class LocalRunner implements RunnerPort {
       steps: [],
       test_files: [],
       junit: null,
+      tap: null,
       env_error: null,
     };
     const done = (envError?: string) => {
@@ -260,7 +261,7 @@ export class LocalRunner implements RunnerPort {
         if (s.spawn_error || s.timed_out || s.exit_code !== 0) break;
       }
 
-      // 6. junit（展示用）与跑完后的改动
+      // 6. junit / TAP（逐用例展示与情形对应，gix#10002）与跑完后的改动
       if (spec.junit) {
         const jp = path.join(wt, spec.junit);
         try {
@@ -269,6 +270,16 @@ export class LocalRunner implements RunnerPort {
           rec.junit = { path: spec.junit, xml: buf.subarray(0, JUNIT_MAX).toString("utf8"), truncated: st2.size > JUNIT_MAX };
         } catch {
           rec.junit = { path: spec.junit, xml: null, truncated: false };
+        }
+      }
+      if (spec.tap) {
+        const tp = path.join(wt, spec.tap);
+        try {
+          const st4 = statSync(tp);
+          const buf = readFileSync(tp);
+          rec.tap = { path: spec.tap, content: buf.subarray(0, JUNIT_MAX).toString("utf8"), truncated: st4.size > JUNIT_MAX };
+        } catch {
+          rec.tap = { path: spec.tap, content: null, truncated: false };
         }
       }
       const st3 = await git(["-C", wt, "status", "--porcelain", "--untracked-files=no"]);

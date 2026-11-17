@@ -9,7 +9,10 @@ import { runWrite } from "../../write/run-write.ts";
 import { createAsk } from "../card/ask.ts";
 import { archiveRaw } from "../evidence/archive.ts";
 import { stableHash, stableJson } from "../evidence/hash.ts";
-import { parseJunit } from "../evidence/junit.ts";
+import { parseJunit, type JunitCase } from "../evidence/junit.ts";
+import { parseTap } from "../evidence/tap.ts";
+import { caseResultsSummary, mapCaseResults } from "../evidence/cases.ts";
+import { CheckCase } from "../../domain/entities.ts";
 import { getCheck, getCheckById, loadTask, type CheckRow } from "../evidence/repo.ts";
 import { noteTestChanged, testFilesOf, writeEvidence, type FetchedItem } from "../evidence/service.ts";
 import { rejudgeIfJudged } from "../gate/service.ts";
@@ -261,6 +264,7 @@ function crashRecord(commit: string, at: string, err: unknown): RunnerRecord {
     steps: [],
     test_files: [],
     junit: null,
+    tap: null,
     env_error: `runner 自身出错：${(err as Error)?.message ?? String(err)}`,
   };
 }
@@ -292,13 +296,29 @@ async function execute(ctx0: ToolCtx, project: Project, task: Task, check0: Chec
       return { ...rest, stdout_ref: out.rawRef, stdout_sha256: out.sha256, stdout_bytes: Buffer.byteLength(s.stdout), stderr_ref: err.rawRef, stderr_sha256: err.sha256, stderr_bytes: Buffer.byteLength(s.stderr) };
     });
     const junitArch = rec.junit?.xml ? archiveRaw(dataDir, rec.junit.xml) : null;
-    let cases: Array<{ name: string; status: string; file: string }> = [];
+    const tapArch = rec.tap?.content ? archiveRaw(dataDir, rec.tap.content) : null;
+    // 逐用例清单（gix#10002）：junit 优先，其次 TAP（node --test / vitest --reporter=tap 重定向成的文件）。
+    // 只做展示与情形对应，不参与判定（判定仍看退出码，决策 R-D5）。
+    let all: JunitCase[] = [];
+    let caseSource: "junit" | "tap" | null = null;
     if (rec.junit?.xml)
       try {
-        cases = parseJunit(rec.junit.xml).slice(0, 500).map((c) => ({ name: c.name, status: c.status, file: c.classname }));
+        all = parseJunit(rec.junit.xml);
+        caseSource = "junit";
       } catch {
-        cases = [];
+        all = [];
       }
+    if (all.length === 0 && rec.tap?.content)
+      try {
+        all = parseTap(rec.tap.content);
+        caseSource = all.length ? "tap" : null;
+      } catch {
+        all = [];
+      }
+    const cases = all.slice(0, 500).map((c) => ({ name: c.name, status: c.status, file: c.classname }));
+    // 情形 ↔ 用例：判据里的每条情形，到逐用例清单里找它的用例，一条情形一个结果（找不到 = 没对上，不改整体结论）
+    const caseDefs = Array.isArray(check0.criteria.cases) ? CheckCase.array().safeParse(check0.criteria.cases) : null;
+    const caseResults = caseDefs?.success ? mapCaseResults(caseDefs.data, all) : [];
     const tf = rec.test_files.length ? { fingerprint: stableHash(rec.test_files.map((f) => `${f.path}:${f.sha256 ?? "-"}`)), files: rec.test_files.map((f) => ({ path: f.path, content_sha256: f.sha256 })) } : null;
     const bundle = archiveRaw(
       dataDir,
@@ -320,13 +340,14 @@ async function execute(ctx0: ToolCtx, project: Project, task: Task, check0: Chec
         steps,
         test_files: rec.test_files,
         junit: rec.junit ? { path: rec.junit.path, ref: junitArch?.rawRef ?? null, sha256: junitArch?.sha256 ?? null, truncated: rec.junit.truncated } : null,
+        tap: rec.tap ? { path: rec.tap.path, ref: tapArch?.rawRef ?? null, sha256: tapArch?.sha256 ?? null, truncated: rec.tap.truncated } : null,
         env_error: rec.env_error,
         judge: { outcome: j.outcome, reason: j.reason },
       }),
     );
     const finished = ctx.deps.now().toISOString();
-    const item = await runWrite(ctx.deps.db, ctx.actor, { action: "runner.run", projectId: project.id, requestId: null }, async (w) => {
-      // 判据可能在跑的过程中被改：证据记开跑时的判据哈希；按当前检查项判定（改过就不算，F1-5）
+    const sumText = `本机 runner ${runCode(row.id)}：${j.reason}${caseResultsSummary(caseResults) ? `；${caseResultsSummary(caseResults)}` : ""}${headNote(row.head_source) ? `；${headNote(row.head_source)}` : ""}`;
+    const item = await runWrite(ctx.deps.db, ctx.actor, { action: "runner.run", projectId: project.id, requestId: null }, async (w) => {      // 判据可能在跑的过程中被改：证据记开跑时的判据哈希；按当前检查项判定（改过就不算，F1-5）
       const check = await getCheckById(w.tx, check0.id);
       if (tf && check.test_fingerprint && tf.fingerprint !== check.test_fingerprint) await noteTestChanged(w, project, task, check, tf, row.commit_sha);
       const ev = await writeEvidence(ctx, w, project, task, check, {
@@ -342,7 +363,7 @@ async function execute(ctx0: ToolCtx, project: Project, task: Task, check0: Chec
         raw_sha256: bundle.sha256,
         facts: {
           reason: j.reason,
-          summary: `本机 runner ${runCode(row.id)}：${j.reason}${headNote(row.head_source) ? `；${headNote(row.head_source)}` : ""}`,
+          summary: sumText,
           head_source: row.head_source ?? { source: "gitlab" },
           run: runCode(row.id),
           mr_iid: row.mr_iid,
@@ -361,11 +382,14 @@ async function execute(ctx0: ToolCtx, project: Project, task: Task, check0: Chec
           consent: row.consent,
           ...(tf ? { test_fingerprint: tf.fingerprint, test_files: tf.files } : {}),
           cases,
+          ...(caseSource ? { case_source: caseSource } : {}),
+          ...(caseResults.length ? { case_results: caseResults } : {}),
           junit_ref: junitArch?.rawRef ?? null,
+          tap_ref: tapArch?.rawRef ?? null,
         },
         job_ref: `runner:${runCode(row.id)}`,
       });
-      await w.tx.query(`update runner_run set status = 'done', finished_at = $2, evidence_id = $3, outcome = $4, summary = $5 where id = $1`, [row.id, finished, ev.evidence_id, j.outcome, j.reason]);
+      await w.tx.query(`update runner_run set status = 'done', finished_at = $2, evidence_id = $3, outcome = $4, summary = $5 where id = $1`, [row.id, finished, ev.evidence_id, j.outcome, sumText]);
       w.emit({
         action: "runner.run",
         projectId: project.id,

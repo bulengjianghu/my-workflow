@@ -27,6 +27,7 @@ function client(caps: Record<string, Envelope>): ToolClient {
   return {
     call: async (name: string, args?: Record<string, unknown>) => {
       if (name === "project_list") return { ok: true, data: { projects: [{ key: "media-platform", local_repo_path: "/r/mp" }] } };
+      if (name === "adapters_selftest") return { ok: true, data: { ok: true, adapters: [{ adapter: "junit 解析", ok: true, detail: "样例产物按预期解析 / 判定" }, { adapter: "TAP 解析", ok: true, detail: "样例产物按预期解析 / 判定" }] } };
       if (name === "capabilities") return caps[String(args?.project)] ?? { ok: true, data: { capabilities: [] } };
       return { ok: true, data: { pong: true } };
     },

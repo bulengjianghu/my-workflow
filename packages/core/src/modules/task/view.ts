@@ -3,6 +3,7 @@ import { processHeadline, trailCost, trailsOf } from "../trail/service.ts";
 import type { Queryable } from "../../db/pool.ts";
 import type { Project } from "../../domain/entities.ts";
 import { latestPlanDoc, planDocView, planHistory } from "../plan/service.ts";
+import { stableHash } from "../evidence/hash.ts";
 import { CATEGORY_LABEL, pathHits } from "../rule/match.ts";
 import { ruleHitsFor, taskPaths } from "../rule/service.ts";
 import { summarize, taskGateVerdicts } from "../release/acceptance.ts";
@@ -46,7 +47,7 @@ export async function issueOf(deps: ServiceDeps, project: Project, t: TaskRow) {
   return { iid: t.issue_iid, url: t.issue_url, title: t.title, description: null, labels: [], assignees: [], state: null, fetched: false };
 }
 
-/** 检查项 + 当前判定（六状态），按来源分组；含「测试首次失败后被改过」标记 */
+/** 检查项 + 当前判定（六状态），按来源分组；含「测试首次失败后被改过」标记与情形逐用例结果（gix#10002） */
 export async function checkGroups(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   const g = await taskGateVerdicts(q, deps, t.id);
   const rows = (
@@ -59,9 +60,24 @@ export async function checkGroups(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   ).rows;
   const vs = new Map<string, CheckVerdict>([...g.pre_merge, ...g.post_merge].map((v) => [v.check_id, v]));
   const changes = await testChanges(q, t.id);
+  // 情形 ↔ 用例（gix-10002）：每条检查项最近一条按当前判据取的证据里的逐用例清单与情形结果（没有 = null）
+  const evRows = rows.length
+    ? (
+        await q.query<{ check_id: string; criteria_hash: string | null; facts: Record<string, unknown> }>(
+          `select distinct on (check_id) check_id, criteria_hash, facts from evidence where check_id in (${rows.map((_, i) => `$${i + 1}`).join(",")}) order by check_id, fetched_at desc`,
+          rows.map((r) => r.id),
+        )
+      ).rows
+    : [];
+  const evBy = new Map(evRows.map((e) => [e.check_id, e]));
   const list = rows.map((c) => {
     const v = vs.get(c.id);
     const ch = changes.filter((x) => x.check === c.code);
+    const ev = evBy.get(c.id);
+    // 判据哈希的算法与写证据时一致（criteriaHashOf 按 toCheck 后的判据算：expect 缺省补 {}）
+    const crit = { ...(c.criteria as Record<string, unknown>), expect: (c.criteria as Record<string, unknown>).expect ?? {} };
+    const evMatches = ev ? !ev.criteria_hash || ev.criteria_hash === stableHash(crit) : false;
+    const facts = evMatches ? (ev!.facts ?? {}) : {};
     return {
       code: c.code, name: c.name, category: c.category, category_label: CATEGORY_LABEL[c.category as keyof typeof CATEGORY_LABEL], scenario_ref: c.scenario_ref,
       when: c.when, required_level: c.required_level, criteria: c.criteria, needs_red_first: c.needs_red_first, test_draft: c.test_draft,
@@ -69,6 +85,8 @@ export async function checkGroups(q: Queryable, deps: ServiceDeps, t: TaskRow) {
       state: v?.state ?? "missing", reason: v?.reason ?? "", hint: v?.hint ?? "", evidence_ids: v?.evidence_ids ?? [], reused: v?.reused ?? false,
       test_fingerprint: c.test_fingerprint, fingerprint_locked_at: c.fingerprint_locked_at,
       test_changed: ch.length ? ch[ch.length - 1]! : null,
+      case_source: (facts.case_source as string | undefined) ?? null,
+      case_results: (facts.case_results as Array<Record<string, unknown>> | undefined) ?? null,
     };
   });
   return {
