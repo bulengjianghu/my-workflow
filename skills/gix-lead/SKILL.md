@@ -9,6 +9,11 @@ version: 4.0.0
 线索只是「有人提过这件事」的原始记录：**原文 + 来源**。不查代码、不判断范围——那是立项（`gix-intake`）的事。已经有 GitLab issue 的事不用录线索，直接「做 <项目#iid>」或 `gix-intake` 建任务。线索不进待确认，人不用拍板。
 
 工具在 MCP 服务 `gix3`（如 `mcp__gix3__lead_record`）。看不到这些工具 → 请人跑 `gix3 doctor`。
+
+**没有 MCP / 工具调不通时（命令行兜底，L10）**：用 `~/.gix3/bin/gix3 call` 调同一接口、同一入参、同一返回：
+`GIX3_ACTOR="agent:<本会话 id>" ~/.gix3/bin/gix3 call <工具名> '<JSON 入参>'`
+写操作在服务不可达时自动进离线队列：恢复后任意一次 `gix3 call` 会自动补发，也可 `gix3 queue flush` 手动补发、`gix3 queue list` 看队列。**所有写调用都带 `sessionId` 入参**（lead_record / plan_submit / milestone / round_report / checks_upsert / evidence_fetch 等），记录人才不是「来路不明」。
+
 所有返回是 `{ ok, data, next }`；`ok:false` 时按 `hint` 办。**`next.text` 原样告诉人；有 `next.command` 就单独一行贴出来让人复制。**
 
 ## 录一条：`lead_record`
@@ -21,6 +26,7 @@ version: 4.0.0
 | `source_type` | `conversation` 对话 / `meeting` 会议 / `document` 文档 / `gitlab_issue` / `customer_feedback` 客户反馈 / `mr_review` 合入请求审核 / `during_work` 执行中发现 |
 | `source_ref` | 能找回出处的东西：issue 链接、文档路径、会议名 + 日期；对话里录的写 `session:${CLAUDE_SESSION_ID}`；执行某个任务时发现的写 `task:<项目#iid>` |
 | `decided` | 只有人**明说**「就做 / 一定要做」才填 `true`（以后立项卡会跳过）；否则不填 |
+| `sessionId` | 本会话 id（所有写调用都带）：录出来的记录人记到这个会话，方便溯源，不再是「来路不明」 |
 
 示例：
 ```jsonc

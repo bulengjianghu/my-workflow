@@ -1,13 +1,15 @@
 import { capability } from "./capability.ts";
+import { call } from "./call.ts";
 import { card, cards } from "./cards.ts";
 import { decide } from "./decide.ts";
 import { doctor } from "./doctor.ts";
 import { glossary } from "./glossary.ts";
 import { ping } from "./ping.ts";
 import { project } from "./project.ts";
+import { queue } from "./queue.ts";
 import { run } from "./run.ts";
 import { mr } from "./mr.ts";
 import type { Command } from "./types.ts";
 
 /** 全部子命令；新增命令各写一个文件再登记到这里。 */
-export const COMMANDS: readonly Command[] = [ping, cards, card, decide, doctor, project, capability, glossary, run, mr];
+export const COMMANDS: readonly Command[] = [ping, call, queue, cards, card, decide, doctor, project, capability, glossary, run, mr];

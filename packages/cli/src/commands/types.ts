@@ -1,8 +1,12 @@
-import type { ToolClient } from "../client.ts";
+import type { ClientConfig, ToolClient } from "../client.ts";
 
 export interface CommandEnv {
   client: ToolClient;
   out(line: string): void;
+  /** 过程性输出（补发进度等）：缺省 console.error；结果 JSON 走 out，两者分开便于脚本解析 */
+  err?(line: string): void;
+  /** 命令行配置（baseUrl / token / actor）：缺省由 call / queue 自己按环境加载；测试注入用 */
+  config?: ClientConfig;
 }
 
 export interface Command {

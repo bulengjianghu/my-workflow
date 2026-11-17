@@ -15,10 +15,30 @@ export function toErrEnvelope(e: unknown): Envelope<never> & { ok: false } {
   return { ok: false, code: "internal", message: (e as Error)?.message ?? String(e), hint: "服务内部错误，请人看服务日志" };
 }
 
+/** 会话号上限：够长且防滥用；轮次身份同量级 */
+const SESSION_ID_MAX = 120;
+
+/**
+ * L10：agent 调用入参带 sessionId 时，记账身份记到该会话（`agent:<sessionId>`），不再落 anonymous。
+ * schema 自己声明了 sessionId 的工具（round / task）不受影响，handler 照旧拿原入参自己处理。
+ */
+function takeSessionActor(def: AnyToolDef, ctx: ToolCtx, raw: unknown): unknown {
+  if (ctx.actor.kind !== "agent" || !raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const shape = (def.input as unknown as { shape?: Record<string, unknown> }).shape;
+  if (shape && "sessionId" in shape) return raw;
+  const sid = (raw as { sessionId?: unknown }).sessionId;
+  if (typeof sid !== "string" || !sid.trim()) return raw;
+  ctx.actor = { kind: "agent", id: sid.trim().slice(0, SESSION_ID_MAX) };
+  const rest = { ...(raw as Record<string, unknown>) };
+  delete rest.sessionId;
+  return rest;
+}
+
 /** HTTP 与 MCP 共用的调用入口：校验调用方 → 校验入参 → 执行 → 包信封。 */
 export async function invokeTool(def: AnyToolDef, ctx: ToolCtx, raw: unknown): Promise<Envelope> {
   if (def.actors && !def.actors.includes(ctx.actor.kind))
     return { ok: false, code: "forbidden", message: `${def.name} 不允许 ${ctx.actor.kind} 调用`, hint: `只允许：${def.actors.join(" / ")}` };
+  raw = takeSessionActor(def, ctx, raw);
   const parsed = (def.input as z.ZodType).safeParse(raw ?? {});
   if (!parsed.success)
     return { ok: false, code: "bad_input", message: `参数不合契约：${z.prettifyError(parsed.error)}`, hint: `按 ${def.name} 的入参说明改正后重试` };

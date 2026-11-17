@@ -8,6 +8,11 @@ version: 4.2.0
 
 GIX 只记账和判定，不派活、不规定做法。你领任务包，自己决定怎么做；本技能只写两件事：**GIX 的接口怎么用**、**必须交什么 / 交成什么样**。
 工具在 MCP 服务 `gix3`（`mcp__gix3__<工具名>`）；返回 `{ ok, data, next }`，失败按 `hint` 办；**`next.text` 原样告诉人，`next.command` 单独一行贴出来。**
+
+**没有 MCP / 工具调不通时（命令行兜底，L10）**：用 `~/.gix3/bin/gix3 call` 调同一接口、同一入参、同一返回：
+`GIX3_ACTOR="agent:<本会话 id>" ~/.gix3/bin/gix3 call <工具名> '<JSON 入参>'`
+写操作在服务不可达时自动进离线队列：恢复后任意一次 `gix3 call` 会自动补发，也可 `gix3 queue flush` 手动补发、`gix3 queue list` 看队列。**所有写调用都带 `sessionId` 入参**（lead_record / plan_submit / milestone / round_report / checks_upsert / evidence_fetch 等），记录人才不是「来路不明」。
+
 **每个调用都带 `project`**（项目 key，如 `media-platform`；只有一个项目时也带）。
 
 ## 0. 编号与会话号

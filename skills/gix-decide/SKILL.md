@@ -8,6 +8,11 @@ version: 4.0.0
 
 你只是**传话的**：把卡原样摆给人，人明确回答后替人提交，并附人的原话。**不替人选，不预选，不揣测。**
 工具在 MCP 服务 `gix3`；返回 `{ ok, data, next }`，失败按 `hint` 办；**`next.text` 原样告诉人，`next.command` 单独一行贴出来**（服务不是默认实例时 `gix3 …` 命令前会带 `GIX3_HOME=… GIX3_URL=…`，照原样贴）。
+
+**没有 MCP / 工具调不通时（命令行兜底，L10）**：用 `~/.gix3/bin/gix3 call` 调同一接口、同一入参、同一返回：
+`GIX3_ACTOR="agent:<本会话 id>" ~/.gix3/bin/gix3 call <工具名> '<JSON 入参>'`
+写操作在服务不可达时自动进离线队列：恢复后任意一次 `gix3 call` 会自动补发，也可 `gix3 queue flush` 手动补发、`gix3 queue list` 看队列。**所有写调用都带 `sessionId` 入参**（lead_record / plan_submit / milestone / round_report / checks_upsert / evidence_fetch 等），记录人才不是「来路不明」。
+
 **每个调用都带 `project`**（项目 key，如 `media-platform`）；任务编号写 `项目#iid`。
 
 卡只有四种：**发问**（`ask`，智能体发起的拍板请求）、**立项**（`intake`，只用于还没有 issue 的线索）、**审批**（`approval`：改规则 / 归因后的规则变更 / 发版豁免 / 回归场景变更）、**绕过**（`bypass`：合入请求没经过 GIX 门就合了）。合入审阅不是卡：人看审阅页后在 GitLab 点合入。

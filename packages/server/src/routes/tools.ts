@@ -9,6 +9,13 @@ const send = (reply: FastifyReply, env: Envelope) => reply.code(env.ok ? 200 : s
  * （入参 = path 参数 ∪ query ∪ body，后者覆盖前者）。HTTP 请求必须带 x-gix3-actor。
  */
 export function registerToolRoutes(app: FastifyInstance, deps: ServiceDeps, tools: readonly AnyToolDef[]): void {
+  // 工具清单（名称 + 是否只读）：CLI 离线队列判定写操作的真源（L10）
+  app.get("/api/tools", async (_req, reply) =>
+    reply.send({
+      ok: true,
+      data: { tools: tools.filter((t) => t.expose?.http !== false).map((t) => ({ name: t.name, readOnly: !!t.readOnly })) },
+    }),
+  );
   const handle = (def: AnyToolDef, pick: (req: FastifyRequest) => unknown) => async (req: FastifyRequest, reply: FastifyReply) => {
     const actor = actorFromHeaders(req.headers);
     if (!actor)

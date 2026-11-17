@@ -1,0 +1,189 @@
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
+import type { ClientConfig, Envelope } from "../client.ts";
+import { loadClientConfig } from "../client.ts";
+import { enqueue, flushQueue, queueFilePath, readQueue, type QueuedCall } from "../queue.ts";
+import type { Command, CommandEnv } from "./types.ts";
+
+/** 工具清单缓存有效期；断线时过期缓存也照用（聊胜于无），服务可达时自动刷新 */
+const CACHE_TTL_MS = 10 * 60 * 1000;
+
+interface ToolsCacheFile {
+  fetched_at: string;
+  tools: Array<{ name: string; readOnly: boolean }>;
+}
+
+const usage = [
+  "用法：gix3 call [--queue] <工具名> ['<JSON 入参>' | -]",
+  "  入参 - 从 stdin 读；服务不可达时只读工具直接报错，写工具进离线队列（write-queue.jsonl）",
+  "  --queue：清单里查不到的工具也强制入队（没拿到工具清单时的手动兜底）",
+  "示例：gix3 call task_claim '{\"project\":\"gix\",\"task\":\"gix#10003\"}'",
+].join("\n");
+
+function cachePath(env: NodeJS.ProcessEnv = process.env): string {
+  const home = (env.GIX3_HOME ?? "~/.gix3").replace(/^~(?=$|\/)/, homedir());
+  return path.join(home, "cache", "tools.json");
+}
+
+/** 工具清单：服务可达时拉 GET /api/tools 刷新缓存；不可达时用过期缓存。返回 null = 从来没有清单。 */
+async function loadToolKinds(cfg: ClientConfig, env: NodeJS.ProcessEnv, force = false): Promise<ToolsCacheFile | null> {
+  const file = cachePath(env);
+  let cached: ToolsCacheFile | null = null;
+  try {
+    cached = JSON.parse(readFileSync(file, "utf8")) as ToolsCacheFile;
+  } catch {
+    /* 没有缓存 */
+  }
+  if (!force && cached?.fetched_at && Date.now() - Date.parse(cached.fetched_at) < CACHE_TTL_MS) return cached;
+  try {
+    const r = await fetch(`${cfg.baseUrl}/api/tools`, {
+      headers: { authorization: `Bearer ${cfg.token}` },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (r.ok) {
+      const j = (await r.json()) as { ok: boolean; data?: { tools?: ToolsCacheFile["tools"] } };
+      const tools = j.data?.tools;
+      if (Array.isArray(tools)) {
+        cached = { fetched_at: new Date().toISOString(), tools };
+        mkdirSync(path.dirname(file), { recursive: true });
+        writeFileSync(file, JSON.stringify(cached), { mode: 0o600 });
+        return cached;
+      }
+    }
+  } catch {
+    /* 断线：用旧缓存 */
+  }
+  return cached;
+}
+
+const kindsOf = (cache: ToolsCacheFile) => {
+  const known = new Set<string>();
+  const readOnly = new Set<string>();
+  for (const t of cache.tools) {
+    known.add(t.name);
+    if (t.readOnly) readOnly.add(t.name);
+  }
+  return { known, readOnly };
+};
+
+/** 补发一条：身份用入队时记录的 actor（离线期间的操作补发时仍是原身份） */
+export async function postQueued(cfg: ClientConfig, item: QueuedCall): Promise<{ networkFail: boolean; text: string }> {
+  try {
+    const res = await fetch(`${cfg.baseUrl}/api/tools/${item.tool}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${cfg.token}`, "x-gix3-actor": item.actor || cfg.actor },
+      body: JSON.stringify(item.input),
+      signal: AbortSignal.timeout(15000),
+    });
+    const e = (await res.json()) as Envelope;
+    return { networkFail: false, text: e.ok ? "已送达" : `GIX 拒收（${e.code}）：${e.message}` };
+  } catch {
+    return { networkFail: true, text: "" };
+  }
+}
+
+/** 先补发离线队列（通了才发得动；不通自动跳过），过程走 err 不污染 stdout 的结果 JSON */
+async function flushQuietly(env: CommandEnv, cfg: ClientConfig): Promise<void> {
+  const file = queueFilePath(process.env);
+  if (!readQueue(file).length) return;
+  try {
+    const r = await flushQueue(file, (item) => postQueued(cfg, item), (line) => (env.err ?? ((l: string) => console.error(l)))(`离线队列补发 ${line}`));
+    (env.err ?? ((l: string) => console.error(l)))(`离线队列补发完成：发出 ${r.sent}（拒收 ${r.rejected}）、剩 ${r.left} 条${r.networkDown ? "（服务仍不可达，剩余下次再试）" : ""}`);
+  } catch {
+    /* 补发失败不挡本次调用 */
+  }
+}
+
+export const call: Command = {
+  name: "call",
+  summary: "直接调一个工具（没有 MCP 时的兜底）；服务不可达时写操作进离线队列",
+  async run(args, env) {
+    const cfg = env.config ?? loadClientConfig(process.env);
+    let forceQueue = false;
+    const rest = [...args];
+    while (rest[0] === "--queue") {
+      forceQueue = true;
+      rest.shift();
+    }
+    const [tool, jsonArg] = rest;
+    if (!tool) {
+      (env.out)(usage);
+      return 2;
+    }
+    let input: Record<string, unknown> = {};
+    if (jsonArg === "-") {
+      try {
+        input = JSON.parse(readFileSync(0, "utf8") || "{}");
+      } catch (e) {
+        env.out(JSON.stringify({ ok: false, code: "bad_input", message: `stdin 不是合法 JSON：${(e as Error).message}`, hint: "传一段完整的 JSON" }));
+        return 2;
+      }
+    } else if (jsonArg !== undefined) {
+      try {
+        input = JSON.parse(jsonArg);
+      } catch (e) {
+        env.out(JSON.stringify({ ok: false, code: "bad_input", message: `入参不是合法 JSON：${(e as Error).message}`, hint: usage.split("\n")[0] ?? usage }));
+        return 2;
+      }
+    }
+
+    await flushQuietly(env, cfg);
+
+    let envelope: Envelope | null = null;
+    try {
+      envelope = await env.client.call(tool, input);
+    } catch {
+      envelope = null;
+    }
+
+    if (envelope) {
+      env.out(JSON.stringify(envelope, null, 2));
+      // 服务可达：顺手刷新工具清单缓存，下次断线时判定写操作有依据（静默，失败不影响本次）
+      try {
+        await loadToolKinds(cfg, process.env, true);
+      } catch {
+        /* 刷新失败不挡本次 */
+      }
+      return envelope.ok ? 0 : 1;
+    }
+
+    // 服务不可达：判定写操作后入队
+    const cache = await loadToolKinds(cfg, process.env);
+    const offline = (code: string, message: string, hint: string) => {
+      env.out(JSON.stringify({ ok: false, code, message, hint }));
+    };
+    if (!cache) {
+      if (!forceQueue) {
+        offline("offline_unknown_tool", `服务不可达，且本机没有工具清单缓存，判断不了 ${tool} 是不是写操作`, `确认是写操作就加 --queue 强制入队：gix3 call --queue ${tool} '<JSON>'；只读操作等服务恢复再调`);
+        return 1;
+      }
+    } else {
+      const { known, readOnly } = kindsOf(cache);
+      if (!known.has(tool)) {
+        offline("not_found", `工具清单里没有 ${tool}`, "核对工具名（gix3 call 只能调已登记的工具）；确信没写错就加 --queue 强制入队");
+        return 1;
+      }
+      if (readOnly.has(tool)) {
+        offline("offline_read_only", `服务不可达。${tool} 是只读操作，不入队（重放没有意义）`, "等服务恢复再调；需要写操作排队见 gix3 queue");
+        return 1;
+      }
+    }
+    const item: QueuedCall = {
+      id: randomUUID().slice(0, 8),
+      tool,
+      input,
+      actor: cfg.actor,
+      queued_at: new Date().toISOString(),
+    };
+    const qerr = enqueue(queueFilePath(process.env), item);
+    if (qerr) {
+      offline("offline_queue_full", `服务不可达，且${qerr}`, "gix3 queue list 看队列、gix3 queue flush 补发后重试");
+      return 1;
+    }
+    const total = readQueue(queueFilePath(process.env)).length;
+    offline("offline_queued", `服务不可达，写操作 ${tool} 已入离线队列（id=${item.id}，待发 ${total} 条）`, `服务恢复后任意一次 gix3 call 会自动补发；也可手动 gix3 queue flush、gix3 queue list 看队列`);
+    return 0;
+  },
+};
