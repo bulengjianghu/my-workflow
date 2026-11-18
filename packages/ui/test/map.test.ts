@@ -8,7 +8,7 @@ import { SRC_DIR } from "../src/build.ts";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const M: any = (() => {
   const ctx = vm.createContext({});
-  vm.runInContext(`${readFileSync(path.join(SRC_DIR, "10-map.js"), "utf8")}\n;globalThis.__M={lvJudgeDev,lvNeedsAlign,lvCheckMark,lvValTxt,lvTask,lvGate,lvCheck,lvAsk,lvPolicy,lvLead,lvRelease,lvExplainCheck,lvExplainBlock,lvExplainPath,lvRefKey,lvRefTokens,lvShortPath,lvCost,lvTokens,lvTimeline,lvComments,lvDur,lvPlain};`, ctx);
+  vm.runInContext(`${readFileSync(path.join(SRC_DIR, "10-map.js"), "utf8")}\n;globalThis.__M={lvSelfItems,lvJudgeDev,lvNeedsAlign,lvCheckMark,lvValTxt,lvTask,lvGate,lvCheck,lvAsk,lvPolicy,lvLead,lvRelease,lvExplainCheck,lvExplainBlock,lvExplainPath,lvRefKey,lvRefTokens,lvShortPath,lvCost,lvTokens,lvTimeline,lvComments,lvDur,lvPlain};`, ctx);
   return (ctx as { __M: unknown }).__M;
 })();
 
@@ -164,7 +164,7 @@ describe("旧规则门判（Codex r3 F11）", () => {
       mk("503", { state: "stale", stale: true, stale_note: legacyNote, rules_version: null }),
       mk("504", { state: "pass", stale: true, stale_note: legacyNote, rules_version: 1 }),
     ];
-    const ctx = vm.createContext({ S: { askList: [], answers: {}, tasks, pol: {}, polDone: {} }, REVIEW_WAIT: {}, T: () => null });
+    const ctx = vm.createContext({ S: { askList: [], answers: {}, tasks, pol: {}, polDone: {} }, REVIEW_WAIT: {}, T: () => null, lvSelfItems: M.lvSelfItems });
     vm.runInContext(`${fn("gate")}\n${fn("lvLegacyGate")}\n${fn("queue")}\n;globalThis.__q=queue();`, ctx);
     const q = (ctx as { __q: Array<{ id: string; re: boolean }> }).__q;
     expect(q.map((x) => [x.id, x.re])).toEqual([["rv-h5player-501", false], ["rv-h5player-502", true]]);

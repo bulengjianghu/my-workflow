@@ -58,23 +58,30 @@ export interface CreateFromIssueOpts {
   priority?: { level: "high" | "medium" | "low"; reason: string } | null;
   severity?: Severity | null;
   paths?: string[];
-  /** 从哪来：task_open / task_claim / intake（立项卡确认或已有 issue 的立项） */
-  via: "open" | "claim" | "intake";
+  /** 从哪来：task_open / task_claim / intake（立项不出卡直接建）/ card（人确认立项卡后建） */
+  via: "open" | "claim" | "intake" | "card";
 }
 
-/** 按 issue 建任务（同项目同 issue 已有任务就返回它）。必须在写事务里调。 */
+/**
+ * 按 issue 建任务（同项目同 issue 已有任务就返回它，created=false，线索不动——由调用方决定是否并入）。必须在写事务里调。
+ * 先插后查（on conflict do nothing）：没有「查无任务 → 插入」之间的竞争窗口（Codex RV-18c38571 9b9c2398 / RV-4902afc2 1acba243）。
+ */
 export async function createTaskFromIssue(w: WriteScope, deps: ServiceDeps, project: Project, issue: GlIssue, o: CreateFromIssueOpts): Promise<{ task: TaskRow; created: boolean }> {
-  const ex = await w.tx.query("select * from task where project_id = $1 and issue_iid = $2", [project.id, issue.iid]);
-  if (ex.rows[0]) return { task: TaskRow.parse(ex.rows[0]), created: false };
   const kind = o.kind ?? kindFromLabels(issue.labels);
   const r = await w.tx.query(
-    `insert into task(project_id, no, code, kind, title, issue_iid, issue_url, summary, scope, priority, priority_reason, severity, impact_paths, status, created_by)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'open',$14) returning *`,
+    `insert into task(project_id, no, code, kind, title, issue_iid, issue_url, summary, scope, priority, priority_reason, severity, impact_paths, status, created_by, created_via)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'open',$14,$15) on conflict do nothing returning *`,
     [
       project.id, issue.iid, `#${issue.iid}`, kind, issue.title, issue.iid, issue.web_url || null, o.summary ?? null, JSON.stringify(o.scope ?? {}),
-      o.priority?.level ?? null, o.priority?.reason ?? null, o.severity ?? null, o.paths ?? [], actorText(w.actor),
+      o.priority?.level ?? null, o.priority?.reason ?? null, o.severity ?? null, o.paths ?? [], actorText(w.actor), o.via,
     ],
   );
+  // 先查后插之间别的会话建成了同一 issue 的任务（唯一约束冲突）：按已存在返回，交给调用方处理（Codex RV-18c38571 9b9c2398）
+  if (!r.rows[0]) {
+    const again = await w.tx.query("select * from task where project_id = $1 and issue_iid = $2", [project.id, issue.iid]);
+    if (!again.rows[0]) throw new GixError("conflict", `建任务冲突：${project.key}#${issue.iid}`, "稍后重试");
+    return { task: TaskRow.parse(again.rows[0]), created: false };
+  }
   const task = TaskRow.parse(r.rows[0]);
   await w.tx.query("insert into task_issue(task_id, role, issue_iid, issue_url) values ($1, 'main', $2, $3) on conflict do nothing", [task.id, issue.iid, issue.web_url || null]);
   for (const d of o.dependsOn ?? []) {
@@ -83,7 +90,9 @@ export async function createTaskFromIssue(w: WriteScope, deps: ServiceDeps, proj
   }
   for (const l of o.leads ?? []) {
     await w.tx.query("insert into task_lead(task_id, lead_id) values ($1, $2) on conflict do nothing", [task.id, l.id]);
-    await w.tx.query("update lead set status = 'merged', merged_into = $2, updated_at = now() where id = $1", [l.id, task.id]);
+    // 带 pending 条件原子更新：并发下同一线索不会被并进两个任务（Codex RV-efa4919b ba60fbc8）
+    const u = await w.tx.query("update lead set status = 'merged', merged_into = $2, updated_at = now() where id = $1 and status = 'pending'", [l.id, task.id]);
+    if (!u.rowCount) throw new GixError("lead_not_pending", `${l.code} 已不是待立项（可能刚被并入别处）`, "用 lead_get 看它现在的去向");
     w.emit({ action: "lead.merge", projectId: project.id, subjectType: "lead", subjectId: l.id, payload: { lead: l.code, task_id: task.id, task: task.code } });
   }
   w.emit({
@@ -91,7 +100,7 @@ export async function createTaskFromIssue(w: WriteScope, deps: ServiceDeps, proj
     projectId: project.id,
     subjectType: "task",
     subjectId: task.id,
-    payload: { task_id: task.id, task: task.code, ref: taskRef(project.key, task), kind, via: o.via, issue_iid: issue.iid, leads: (o.leads ?? []).map((l) => l.code) },
+    payload: { task_id: task.id, task: task.code, ref: taskRef(project.key, task), kind, via: o.via, issue_iid: issue.iid, leads: (o.leads ?? []).map((l) => l.code), ...(selfMadeOf(task) ? { self_made: true } : {}) },
   });
   await syncIssueNote(w, deps, project, task, "GIX 已接手 · 进行中");
   return { task: await lockTask(w.tx, task.id), created: true };
@@ -117,4 +126,33 @@ export async function ensureTaskForIssue(w: WriteScope, deps: ServiceDeps, ref: 
   if (issue.state === "closed") throw new GixError("bad_input", `issue ${ir.project.key}#${ir.iid} 已关闭`, "关闭的 issue 不建任务；要做先在 GitLab 上重开");
   const out = await createTaskFromIssue(w, deps, ir.project, issue, o);
   return { ...out, project: ir.project };
+}
+
+/* ───────── 智能体自建（gix#10011，K-20 q1 = visible：不硬拦，标出来、人能留着或不做） ───────── */
+
+export const VIA_LABEL: Record<string, string> = { open: "task_open 建", claim: "领 issue 时顺手建", intake: "立项时直接建（没出立项卡）", card: "人确认立项卡后建" };
+
+export interface SelfMade {
+  by: string;
+  /** 建任务的时间（「等你」里算等了多久） */
+  at: string;
+  via: string | null;
+  via_label: string;
+  /** 人看过（留着）；null = 还没看，进「等你」 */
+  ack: { at: string; by: string } | null;
+}
+
+/**
+ * 建任务的是智能体 = 智能体自建。人确认立项卡后建的（created_via = card）不算：
+ * 哪怕是智能体在对话里按人的原话代录确认（card_decide via=chat，事务身份是智能体），任务也是人发起的（Codex RV-efa4919b 5580aeff）。
+ */
+export function selfMadeOf(t: Pick<TaskRow, "created_by" | "created_at" | "created_via" | "self_made_ack_at" | "self_made_ack_by">): SelfMade | null {
+  if (!t.created_by.startsWith("agent:") || t.created_via === "card") return null;
+  return {
+    by: t.created_by,
+    at: String(t.created_at),
+    via: t.created_via ?? null,
+    via_label: t.created_via ? (VIA_LABEL[t.created_via] ?? t.created_via) : "智能体建",
+    ack: t.self_made_ack_at ? { at: String(t.self_made_ack_at), by: t.self_made_ack_by ?? "" } : null,
+  };
 }

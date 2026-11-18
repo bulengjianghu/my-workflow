@@ -33,7 +33,10 @@ export const Lead = z.object({
   no: z.number().int(),
   code: z.string(),
   kind: E.TaskKind,
+  /** 原话（照抄，不改写） */
   text: z.string(),
+  /** 当前结论（gix#10011）：讨论有新结论就覆盖它，原话保留；改前内容在 lead.amend 事件里 */
+  conclusion: Nullable(z.string()).default(null),
   source_type: E.LeadSourceType,
   source_ref: Nullable(z.string()),
   recorder: z.string(),

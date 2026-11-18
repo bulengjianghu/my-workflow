@@ -13,7 +13,7 @@ import type { CheckVerdict } from "../verdict/service.ts";
 import { claimCommand, computeNext } from "./next.ts";
 import { dependencies, issuesOf, projectById, taskRef, type TaskRow } from "./repo.ts";
 import { taskStateOf } from "./state.ts";
-import { taskPageUrl } from "./create.ts";
+import { selfMadeOf, taskPageUrl } from "./create.ts";
 import { defaultWho, isLegacyGate, LEGACY_GATE_NOTE, normalizeGateMissing } from "./gate-legacy.ts";
 
 /**
@@ -354,6 +354,8 @@ export async function taskRow(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   return {
     ref: taskRef(p.key, t), project: p.key, code: t.code, issue_iid: t.issue_iid, title: t.title, kind: t.kind, kind_label: KIND_LABEL[t.kind],
     status: t.status, ...st,
+    /** gix#10011：智能体自建（建任务的是智能体）；ack = null 表示人还没看过（进「等你」） */
+    self_made: selfMadeOf(t),
     now, checks: checks.rows[0], gate: gate ? { result: gate.result, mr_iid: gate.mr_iid, head_sha: gate.head_sha, ...(isLegacyGate(gate) ? { stale: true, stale_note: LEGACY_GATE_NOTE } : {}) } : null,
     waiting_asks: asks.map((a) => ({ code: a.code, mode: a.mode ?? "blocking" })), attention: att, updated_at: t.updated_at,
     next: await computeNext(q, t),
@@ -378,13 +380,15 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   const milestones = await milestonesOf(q, t.id);
   const review = await reviewRounds(q, t.id);
   const deps2 = await dependencies(q, t.id);
-  const leads = (await q.query("select l.code, l.kind, l.text, l.source_type, l.source_ref, l.recorder, l.created_at from task_lead tl join lead l on l.id = tl.lead_id where tl.task_id = $1 order by l.no", [t.id])).rows;
+  const leads = (await q.query("select l.code, l.kind, l.text, l.conclusion, l.source_type, l.source_ref, l.recorder, l.created_at from task_lead tl join lead l on l.id = tl.lead_id where tl.task_id = $1 order by l.no", [t.id])).rows;
   const hits = await ruleHitsFor(q, t.project_id, await taskPaths(q, t.id));
   const reminders = (await q.query("select kind, detail, first_seen from reminder where task_id = $1 and resolved_at is null", [t.id])).rows;
   const segments = (await q.query("select n, actor, claimed_at, expires_at, renewed_at, ended_at, end_kind, report from round where task_id = $1 order by n", [t.id])).rows;
   const gates = (await q.query("select result, head_sha, mr_iid, missing, created_at, head_source, rules_version from gate_decision where task_id = $1 order by created_at", [t.id])).rows;
   const release = (await q.query("select r.version, r.status from release_task rt join release r on r.id = rt.release_id where rt.task_id = $1 order by r.created_at desc limit 1", [t.id])).rows[0] ?? null;
   const statusEvents = (await q.query("select at, payload from event where subject_type = 'task' and subject_id = $1 and action = 'task.status' order by id", [t.id])).rows;
+  // gix#10011：线索并入（范围追加）与智能体自建「留着」进过程时间线
+  const entryEvents = (await q.query("select at, actor, action, payload from event where subject_type = 'task' and subject_id = $1 and action in ('task.scope_append', 'task.self_made_ack') order by id", [t.id])).rows;
   // 本机 runner（R-D1 / R-D6）：检查项执行命令的改动、每次执行的结果都进过程时间线
   const runnerEvents = (
     await q.query(
@@ -452,6 +456,12 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   }
   for (const m of mrs.filter((x) => x.state === "merged" && x.merged_at)) timeline.push({ at: m.merged_at, kind: "merge", text: `合入 !${m.mr_iid}`, mr_iid: m.mr_iid });
   for (const e of statusEvents.filter((x) => ["dropped", "shelved", "open"].includes(String(x.payload.to)))) timeline.push({ at: e.at, kind: "status", text: `${e.payload.to}：${e.payload.reason}`, to: e.payload.to });
+  for (const e of entryEvents) {
+    const pl = e.payload as Record<string, unknown>;
+    if (e.action === "task.scope_append")
+      timeline.push({ at: e.at, kind: "scope_append", text: `并入线索 ${(pl.leads as string[]).join("、")}，范围追加：${(pl.added as string[]).join("；")}`, leads: pl.leads, added: pl.added, by: e.actor });
+    else timeline.push({ at: e.at, kind: "self_made_ack", text: "智能体自建的任务：人看过，留着", by: e.actor });
+  }
   for (const e of runnerEvents) {
     const pl = e.payload as Record<string, unknown>;
     if (e.action === "check.run_set") {
@@ -482,6 +492,8 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
 
   return {
     ref, project: p.key, code: t.code, issue_iid: t.issue_iid, title: t.title, kind: t.kind, kind_label: KIND_LABEL[t.kind],
+    /** gix#10011：智能体自建（建任务的是智能体）；ack = null 表示人还没看过（进「等你」） */
+    self_made: selfMadeOf(t), created_by: t.created_by,
     status: t.status, ...st,
     page_url: taskPageUrl(deps.config, p.key, t),
     issue: await issueOf(deps, p, t),
@@ -558,7 +570,7 @@ export function taskSummary(v: Awaited<ReturnType<typeof taskView>>) {
   const sum = v.process.summary;
   return {
     detail: "summary" as const,
-    ref: v.ref, project: v.project, code: v.code, issue_iid: v.issue_iid, title: v.title, kind: v.kind,
+    ref: v.ref, project: v.project, code: v.code, issue_iid: v.issue_iid, title: v.title, kind: v.kind, self_made: v.self_made,
     status: v.status, state: (v as Record<string, unknown>).state, state_label: (v as Record<string, unknown>).state_label ?? null,
     page_url: v.page_url, issue_url: v.issue.url,
     mr: v.mr ? { iid: v.mr.iid, state: v.mr.state, head_sha: v.mr.head_sha, source_branch: v.mr.source_branch } : null,

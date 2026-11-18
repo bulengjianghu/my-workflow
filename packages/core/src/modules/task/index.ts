@@ -5,7 +5,7 @@ import { GixError } from "../../tools/result.ts";
 import { defineModule, defineTool } from "../../tools/define.ts";
 import { runWrite } from "../../write/run-write.ts";
 import { setTaskStatus } from "../../repo/task.ts";
-import { ensureTaskForIssue, syncIssueNote } from "./create.ts";
+import { ensureTaskForIssue, selfMadeOf, syncIssueNote } from "./create.ts";
 import { computeNext } from "./next.ts";
 import { lockTask, projectById, resolveProject, resolveTask, taskRef, TaskRow } from "./repo.ts";
 import { taskRow, taskSummary, taskView } from "./view.ts";
@@ -79,7 +79,9 @@ export const taskGet = defineTool({
 
 export const taskOpen = defineTool({
   name: "task_open",
-  description: "按已有的 GitLab issue 建任务（不出立项卡）：给 项目#号 / #号 + project / issue 链接。已建过就返回原任务。GitLab 上会留一条评论（GIX 任务页链接 + 状态）。智能体直接 task_claim 也会自动建，不必先调这个。",
+  description:
+    "按已有的 GitLab issue 建任务（不出立项卡）：给 项目#号 / #号 + project / issue 链接。已建过就返回原任务。GitLab 上会留一条评论（GIX 任务页链接 + 状态）。" +
+    "任务只由人发起：智能体只在人让它做某个 issue 时建（task_claim 也会自动建，不必先调这个）；执行中发现的范围外问题录线索（lead_record），不要自己建任务、自己领。智能体建的任务标「智能体自建」，进人的「等你」等人留着或不做。",
   input: z.object({
     project: Proj,
     task: TaskArg,
@@ -96,9 +98,14 @@ export const taskOpen = defineTool({
       return r;
     });
     const ref = taskRef(out.project.key, out.task);
+    const self = out.created ? selfMadeOf(out.task) : null;
     return {
-      data: { task: ref, created: out.created, title: out.task.title, kind: out.task.kind },
-      next: { text: `${out.created ? "已建任务" : "任务已在"} ${ref}；让智能体：做 ${ref}`, waiting_on: "agent", command: `做 ${ref}` },
+      data: { task: ref, created: out.created, title: out.task.title, kind: out.task.kind, self_made: self },
+      next: {
+        text: `${out.created ? "已建任务" : "任务已在"} ${ref}${self ? "（智能体建：标「智能体自建」，进人的「等你」；范围外的问题应录线索，不要自己建任务）" : ""}；让智能体：做 ${ref}`,
+        waiting_on: "agent",
+        command: `做 ${ref}`,
+      },
     };
   },
 });
@@ -125,4 +132,34 @@ export const taskSetStatus = defineTool({
   },
 });
 
-export const module = defineModule({ name: "task", owner: "W1", tools: [taskList, taskGet, taskOpen, taskSetStatus] });
+export const taskSelfMadeAck = defineTool({
+  name: "task_self_made_ack",
+  description: "人处理智能体自建的任务（gix#10011，K-20 q1 = visible）：keep 留着（不再进「等你」，标签保留）/ drop 不做（必填理由，任务改为不做）。只许人调。",
+  input: z.object({ project: Proj, task: TaskArg, decision: z.enum(["keep", "drop"]), reason: z.string().optional().describe("drop 时必填") }),
+  actors: ["human"],
+  expose: { mcp: false },
+  http: { method: "POST", path: "/api/tasks/self-made" },
+  async handler(ctx, i) {
+    const t0 = await resolveTask(ctx.deps.db, i.task, i.project);
+    if (!selfMadeOf(t0)) throw new GixError("bad_input", `${t0.code} 不是智能体建的任务`, "只有智能体自建的任务要在这里处理");
+    if (i.decision === "drop" && !i.reason?.trim()) throw new GixError("bad_input", "不做要写理由", "reason 写一句为什么不做");
+    await runWrite(ctx.deps.db, ctx.actor, { action: "task.self_made_ack", projectId: t0.project_id, requestId: ctx.requestId }, async (w) => {
+      const t = await lockTask(w.tx, t0.id);
+      await w.tx.query("update task set self_made_ack_at = coalesce(self_made_ack_at, now()), self_made_ack_by = coalesce(self_made_ack_by, $2), updated_at = now() where id = $1", [t.id, actorText(ctx.actor)]);
+      if (i.decision === "keep") {
+        w.emit({ action: "task.self_made_ack", projectId: t.project_id, subjectType: "task", subjectId: t.id, payload: { task_id: t.id, task: t.code, decision: "keep" } });
+        return;
+      }
+      if (t.status !== "open") throw new GixError("bad_input", `${t.code} 已不是进行中`, "只有进行中的任务能改成不做");
+      const reason = `智能体自建，人不做：${i.reason!.trim()}`;
+      await setTaskStatus(w, t, "dropped", reason);
+      const p = await projectById(w.tx, t.project_id);
+      await syncIssueNote(w, ctx.deps, p, t, `不做：${reason}`);
+    });
+    const t = await resolveTask(ctx.deps.db, i.task, i.project);
+    const p = await projectById(ctx.deps.db, t.project_id);
+    return { data: { task: taskRef(p.key, t), status: t.status, self_made: selfMadeOf(t) }, next: { text: i.decision === "keep" ? `已留着 ${taskRef(p.key, t)}` : `${taskRef(p.key, t)} 已改为不做`, waiting_on: "none" } };
+  },
+});
+
+export const module = defineModule({ name: "task", owner: "W1", tools: [taskList, taskGet, taskOpen, taskSetStatus, taskSelfMadeAck] });
