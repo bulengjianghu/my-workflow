@@ -7,6 +7,7 @@ import { CheckInput, upsertChecks } from "./checks.ts";
 import { probeChecks } from "./probe.ts";
 import { explainUrl, resolveExplain, taskSlug } from "./explain.ts";
 import { Rejected, submitPlan } from "./service.ts";
+import { Intent } from "./start.ts";
 import { openMrChanges } from "../explain/service.ts";
 import { lintSummary } from "../explain/lint.ts";
 import { rejudgeIfJudged } from "../gate/service.ts";
@@ -24,12 +25,16 @@ export const planSubmit = defineTool({
   name: "plan_submit",
   description:
     "上报 / 更新方案档案（可多次调，每次追加一版，不锁定、不出卡）：正文 markdown（缺陷建议写复现与根因）、影响范围 glob、图解 HTML、放弃的方案、关联的发问卡、一句话结论（不给取图解第一句）。" +
-    "影响范围命中项目规则时，GIX 自动补「规则要求」检查项（返回 rule_added）。合入审阅取最新一版。",
+    "影响范围命中项目规则时，GIX 自动补「规则要求」检查项（返回 rule_added）。合入审阅取最新一版。" +
+    "开始门：phase=start 写「开始档案」（领取后、动手前；中途前提被推翻再写一版）：带 intent 任务模型（每条陈述标来源 + 齐备判断 readiness），body / impact_paths 可省；" +
+    "GIX 同时把当前检查项快照成基线，之后检查项的增删改在审阅页对照基线提示（只提示，不拦门）。readiness=ready 却有 inferred 来源时不拒，返回 hint。",
   input: z.object({
     project: Proj,
     task: TaskArg,
-    body: z.string().min(1).describe("方案正文（markdown）：问题 / 根因或目标 / 改哪里不改哪里"),
-    impact_paths: z.array(z.string()).min(1).describe("影响范围 glob，如 src/fhls/foreground*；合入审阅会把改到范围外的文件标出来"),
+    phase: z.enum(["start", "plan"]).default("plan").describe("start = 开始档案（任务模型 + 检查项基线）；plan = 方案档案（默认）"),
+    intent: Intent.optional().describe("任务模型（phase=start 必填）：{ statements: [{ part: now|goal|out|done|how, text, source: { kind: issue|lead|code|rule|human|inferred, ref? } }], readiness: ready|needs_alignment, reason }"),
+    body: z.string().optional().describe("方案正文（markdown）：问题 / 根因或目标 / 改哪里不改哪里；phase=plan 必填，phase=start 可省（由任务模型生成）"),
+    impact_paths: z.array(z.string()).optional().describe("影响范围 glob，如 src/fhls/foreground*；合入审阅会把改到范围外的文件标出来；phase=plan 至少一条，phase=start 可省"),
     summary: z.string().optional().describe("一句话结论：改了什么、效果；不给取图解第一句"),
     rejected: z.array(Rejected).optional().describe("放弃的方案与原因"),
     asks: z.array(z.string()).optional().describe("这版方案关联的发问卡 K-n（问过人什么）"),
@@ -48,13 +53,19 @@ export const planSubmit = defineTool({
     const task = await taskById(ctx.deps.db, t0.id);
     const p = await projectById(ctx.deps.db, task.project_id);
     const next = await computeNext(ctx.deps.db, task);
+    const start = out.doc.phase === "start";
     const extra =
+      (start ? `这是开始档案（任务模型 ${out.doc.intent!.readiness === "ready" ? "信息齐备" : "需要找人对齐：用 ask_human（blocking）把推断项和取舍摆给人"}；检查项基线 ${out.doc.checks_baseline!.length} 条）。` : "") +
+      (out.hint ? `提示：${out.hint}。` : "") +
       (out.rule_added.length ? `规则要求的检查项已自动补上：${out.rule_added.join("、")}。` : "") +
-      (out.lint ? `图解${lintSummary(out.lint)}${out.lint.ok ? "。" : "：可按 explain_lint.problems 改完再 plan_submit（只提示：不拦执行，也不挡合入门，门判里进 attention）。"}` : "没交图解（只提示，不挡合入门；给人看的审阅页会缺图解）。");
+      (out.lint ? `图解${lintSummary(out.lint)}${out.lint.ok ? "。" : "：可按 explain_lint.problems 改完再 plan_submit（只提示：不拦执行，也不挡合入门，门判里进 attention）。"}` : start ? "" : "没交图解（只提示，不挡合入门；给人看的审阅页会缺图解）。");
     return {
       data: {
         task: taskRef(p.key, task),
         version: out.doc.version,
+        phase: out.doc.phase,
+        ...(start ? { readiness: out.doc.intent!.readiness, checks_baseline: out.doc.checks_baseline } : {}),
+        hint: out.hint,
         summary: out.doc.summary,
         impact_paths: out.doc.impact_paths,
         explain_url: out.doc.explain_path ? explainUrl(ctx.deps.config, p.key, taskSlug(task), out.doc.version) : null,
@@ -63,7 +74,7 @@ export const planSubmit = defineTool({
         rule_added: out.rule_added,
         ...(regate ? { regate } : {}),
       },
-      next: { ...next, text: `方案档案 v${out.doc.version} 已记。${extra}${next.text}` },
+      next: { ...next, text: `${start ? "开始档案" : "方案档案"} v${out.doc.version} 已记。${extra}${next.text}` },
     };
   },
 });

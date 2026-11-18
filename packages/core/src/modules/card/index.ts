@@ -25,6 +25,18 @@ export function waitRank(c: Pick<CardRow, "type" | "payload">): number {
   return 5;
 }
 
+export function intakeBlocks(payload: Record<string, unknown>) {
+  const leads = (payload.leads as Array<Record<string, unknown>> | undefined) ?? [];
+  const draft = (payload.draft as { depends_on?: string[] } | undefined) ?? {};
+  const authorize = (payload.authorize as Record<string, unknown> | undefined) ?? {
+    leads: leads.map((l) => ({ code: l.code, kind: l.kind, text: l.text, source_type: l.source_type, decided: null })),
+    priority: payload.priority ?? null,
+    severity: payload.severity ?? null,
+    depends_on: draft.depends_on ?? [],
+  };
+  return { authorize, intent: (payload.intent as Record<string, unknown> | null | undefined) ?? null };
+}
+
 async function cardView(q: Queryable, c: CardRow, now: Date) {
   const t = c.task_id ? await taskById(q, c.task_id) : null;
   const p = await projectById(q, c.project_id);
@@ -60,6 +72,8 @@ async function cardView(q: Queryable, c: CardRow, now: Date) {
           legacy_type: (c.payload.legacy_type as string | undefined) ?? null,
         }
       : null,
+    /** 立项卡第一层两块（开始门 S3）：authorize 要不要做 + 轻重缓急；intent 任务模型（没带为 null）。旧卡从 payload 里补 authorize */
+    intake: c.type === "intake" ? intakeBlocks(c.payload) : null,
     explain_url: c.explain_url,
     questions: c.questions,
     missing_by_rule: c.missing_by_rule,
