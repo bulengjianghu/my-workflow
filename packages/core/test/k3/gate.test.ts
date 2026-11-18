@@ -7,8 +7,9 @@ import { agent, call, HUMAN, raw, seedIssue, seedProject } from "../w1/helpers.t
 import { sha } from "../w2/seed.ts";
 
 /**
- * K3：合入门「图解」缺项（X7）+ 判完回写 GitLab（X8：提交状态 gix/gate、MR 上同一条 GIX 备注）。
- * 回归用例（会后改造计划）：一条 issue 只靠检查项证据 + 图解核对通过就能让门变绿。
+ * K3：判完回写 GitLab（X8：提交状态 gix/gate、MR 上同一条 GIX 备注）。
+ * 精简改造 B1：图解不再是门缺项，核对结果只在 explain_check / attention 里提示；
+ * 精简改造 D1：GitLab 项目读 MR 头提交整条流水线（失败 → 缺项 pipeline，who=agent；取不到 → env_error，who=gix）。
  */
 
 const FIX = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
@@ -39,29 +40,40 @@ async function setup(iid: number, mrIid: number, head: string, files: string[] =
   return { S, A: agent(S), task: `${P}#${iid}` };
 }
 
-describe("门因图解缺项变红、修好变绿；commit status 与 MR 备注写入并更新", () => {
+const pl = (id: number, head: string, jobs: Array<[string, string, boolean?]>) =>
+  gl().seedPipeline(
+    GL,
+    { id, sha: head, ref: "feat", status: "running", web_url: `https://gitlab.fake/p/${id}`, created_at: "2026-11-18T00:00:00Z", source: "merge_request_event" },
+    jobs.map(([name, st, allow], k) => ({ id: id * 100 + k, name, stage: "test", status: st, pipeline_id: id, sha: head, web_url: "", finished_at: null, allow_failure: allow ?? false })),
+  );
+
+describe("门读 MR 流水线、图解只提示；commit status 与 MR 备注写入并更新", () => {
   const head = sha("a");
-  it("没交图解 → 门红（缺项「图解」）；status=failed、MR 上一条 GIX 备注；判前先写 pending", async () => {
+  it("没交图解不是缺项；头提交流水线有 job 失败 → 门红（缺项 pipeline，who=agent）；status=failed、MR 上一条 GIX 备注；判前先写 pending", async () => {
     await setup(104, 307, head);
+    pl(1, head, [["unit", "failed"], ["lint", "failed", true], ["gix-gate", "running"]]);
     tick();
     const g = await call(env, "gate_check", { project: P, mr_iid: 307 });
     expect(g.data.result).toBe("fail");
-    expect(g.data.missing).toEqual([expect.objectContaining({ kind: "explain", ref: "图解", state: "missing", reason: "还没交方案档案和图解" })]);
+    expect(g.data.missing).toEqual([expect.objectContaining({ kind: "pipeline", ref: `流水线 @${head.slice(0, 8)}`, state: "failed", who: "agent", reason: expect.stringContaining("unit") })]);
+    expect(g.data.missing[0].reason).not.toContain("lint"); // allow_failure 的失败不算
+    expect(g.data.pipeline).toMatchObject({ state: "failed", id: 1, failed_jobs: ["unit"] });
     expect(g.data.explain_check).toBeNull();
+    expect(g.next).toMatchObject({ waiting_on: "agent" });
     // 先 pending（判定中）再 failed
     const writes = gl().calls.filter((c) => c.method === "setCommitStatus").map((c) => (c.args[2] as { state: string }).state);
     expect(writes).toEqual(["pending", "failed"]);
     expect(status(head)).toMatchObject({ name: "gix/gate", state: "failed", target_url: "http://127.0.0.1:7331/ui/#/tasks/media-platform-104" });
-    expect(status(head)!.description).toBe("GIX 门：还不能合，缺 1 项：图解 图解");
+    expect(status(head)!.description).toBe(`GIX 门：还不能合，缺 1 项：流水线 流水线 @${head.slice(0, 8)}`);
     const notes = gl().notesOf(GL, 307);
     expect(notes).toHaveLength(1);
     expect(notes[0]!.body).toContain("**GIX 合入门**：还不能合");
-    expect(notes[0]!.body).toContain("- [图解] 图解（missing）：还没交方案档案和图解");
+    expect(notes[0]!.body).toContain(`- [流水线] 流水线 @${head.slice(0, 8)}（failed）：`);
     expect(notes[0]!.body).toContain("合入审阅页：http://127.0.0.1:7331/ui/#/tasks/media-platform-104");
     expect(g.data.gitlab).toMatchObject({ status: { ok: true, state: "failed" }, note: { ok: true, action: "created" }, pending: { ok: true } });
   });
 
-  it("交了核对没过的图解 → plan_submit 返回问题清单、不拦；门判过的任务自动重判：仍红、同一条备注被改", async () => {
+  it("交了核对没过的图解 → plan_submit 返回问题清单、不拦；门判过的任务自动重判：仍红（只因流水线）、图解只进 attention、同一条备注被改", async () => {
     tick();
     const bad = minimalExplainHtml({ summary: "时移进出时对外发通知，缓冲区不动。" });
     const p = await call(env, "plan_submit", { task: `${P}#104`, body: "在时移切换点发事件", impact_paths: ["src/timeshift/**"], explain_html: bad }, agent("sess-104"));
@@ -69,7 +81,7 @@ describe("门因图解缺项变红、修好变绿；commit status 与 MR 备注�
     expect(p.next.text).toContain("核对没过");
     expect(p.data.regate).toMatchObject({ result: "fail", mr_iid: 307, missing: 1 });
     const last = (await env.db.query("select missing, explain_check from gate_decision where mr_iid = 307 order by created_at desc limit 1")).rows[0];
-    expect(last.missing).toEqual([expect.objectContaining({ kind: "explain", ref: "图解 v1", state: "lint_failed", reason: expect.stringContaining("缓冲区") })]);
+    expect(last.missing).toEqual([expect.objectContaining({ kind: "pipeline", who: "agent" })]);
     expect(last.explain_check).toMatchObject({ ok: false, plan_version: 1, submitted_ok: false, changes: { files: 1, lines: null } });
     expect(gl().notesOf(GL, 307)).toHaveLength(1);
     expect(status(head)!.state).toBe("failed");
@@ -77,11 +89,14 @@ describe("门因图解缺项变红、修好变绿；commit status 与 MR 备注�
     const v = (await call(env, "task_get", { task: `${P}#104` }, HUMAN)).data;
     expect(v.plan.explain_lint).toMatchObject({ ok: false });
     expect(v.gate.explain_check).toMatchObject({ ok: false, source: "gate", plan_version: 1, size: "one_screen" });
-    expect(v.gate.missing).toEqual([expect.objectContaining({ kind: "explain" })]);
+    expect(v.gate.missing).toEqual([expect.objectContaining({ kind: "pipeline" })]);
+    const g = await call(env, "gate_check", { project: P, mr_iid: 307, auto_fetch: false });
+    expect(g.data.attention).toContainEqual(expect.objectContaining({ kind: "explain", ref: "图解 v1", text: expect.stringContaining("缓冲区") }));
   });
 
-  it("修好图解再交一版 → 自动重判变绿：status=success、同一条备注改成通过；task_get 有 explain_check 与 gitlab", async () => {
+  it("流水线重跑通过（gix-gate 自己还在等不算）+ 再交一版图解 → 自动重判变绿：status=success、同一条备注改成通过；task_get 有 explain_check 与 gitlab", async () => {
     tick();
+    pl(2, head, [["unit", "success"], ["gix-gate", "running"]]);
     const good = minimalExplainHtml({ summary: "进入和退出时移时对外发通知。其余不变。", checks: ["C1"] });
     const lint = await call(env, "explain_lint", { task: `${P}#104`, explain_html: good }, agent("sess-104"));
     expect(lint.data).toMatchObject({ ok: true, size: "one_screen", changes: { files: 1 } });
@@ -91,12 +106,12 @@ describe("门因图解缺项变红、修好变绿；commit status 与 MR 备注�
     const notes = gl().notesOf(GL, 307);
     expect(notes).toHaveLength(1);
     expect(notes[0]!.body).toContain("**GIX 合入门**：通过");
-    expect(gl().calls.filter((c) => c.method === "updateMrNote")).toHaveLength(2);
+    expect(gl().calls.filter((c) => c.method === "updateMrNote")).toHaveLength(3);
     const v = (await call(env, "task_get", { task: `${P}#104` }, HUMAN)).data;
     expect(v.gate).toMatchObject({ state: "pass", explain_check: { ok: true, source: "gate", plan_version: 2 }, gitlab: { ok: true, status: { ok: true, state: "success", sha: head }, note: { ok: true, action: "updated" } } });
     expect(v.plan_history.map((x: { explain_check: { ok: boolean } }) => x.explain_check.ok)).toEqual([false, true]);
     const ev = await env.db.query("select action from event where action in ('explain.lint','gate.gitlab_sync','gate.gitlab_failed') order by id");
-    expect(ev.rows.map((r) => r.action)).toEqual(["gate.gitlab_sync", "explain.lint", "gate.gitlab_sync", "explain.lint", "gate.gitlab_sync"]);
+    expect(ev.rows.map((r) => r.action)).toEqual(["gate.gitlab_sync", "explain.lint", "gate.gitlab_sync", "gate.gitlab_sync", "explain.lint", "gate.gitlab_sync"]);
   });
 
   it("人在 GitLab 删了那条备注 → 下次判重写一条；只有一条 GIX 备注", async () => {
@@ -133,8 +148,22 @@ describe("GitLab 写失败不影响判定", () => {
   });
 });
 
+describe("MR 流水线取不到 → 缺项 pipeline env_error（who=gix）", () => {
+  it("listPipelines 抛 PortError → 门红，缺项归 gix，next 等环境", async () => {
+    const head = sha("d");
+    await setup(107, 310, head);
+    gl().failures.set("listPipelines", "GitLab 不通");
+    const g = await call(env, "gate_check", { project: P, mr_iid: 310 });
+    gl().failures.clear();
+    expect(g.data.result).toBe("fail");
+    expect(g.data.missing).toEqual([expect.objectContaining({ kind: "pipeline", state: "env_error", who: "gix" })]);
+    expect(g.data.pipeline).toMatchObject({ state: "unknown", error: expect.stringContaining("GitLab 不通") });
+    expect(g.next).toMatchObject({ waiting_on: "evidence", text: expect.stringContaining("等环境") });
+  });
+});
+
 describe("篇幅下限按 MR 实际改动核；名词表按项目配", () => {
-  it("改了 6 个文件却交一屏版 → 门里「图解」缺项（篇幅太小）；交标准版夹具就不再报下限", async () => {
+  it("改了 6 个文件却交一屏版 → 门里图解核对报篇幅太小，只作提示不挡门；交标准版夹具就不再报下限", async () => {
     const head = sha("c");
     const files = ["a", "b", "c", "d", "e", "f"].map((x) => `src/timeshift/${x}.ts`);
     const { A, task } = await setup(106, 309, head, files);
@@ -142,9 +171,12 @@ describe("篇幅下限按 MR 实际改动核；名词表按项目配", () => {
     const p = await call(env, "plan_submit", { task, body: "x", impact_paths: ["src/timeshift/**"], explain_html: minimalExplainHtml({ checks: ["C1"] }) }, A);
     expect(p.data.explain_lint.problems).toEqual([expect.objectContaining({ kind: "size_floor", detail: expect.stringContaining("改动 6 个文件 / 240 行") })]);
     const g = await call(env, "gate_check", { project: P, mr_iid: 309 });
-    expect(kindsOf(g)).toEqual(["explain"]);
+    expect(kindsOf(g)).toEqual([]);
+    expect(g.data.result).toBe("pass");
+    expect(g.data.pipeline).toMatchObject({ state: "none" }); // 头提交没有流水线：不出缺项
+    expect(g.data.attention).toContainEqual(expect.objectContaining({ kind: "explain" }));
     expect(g.data.explain_check).toMatchObject({ ok: false, changes: { files: 6, lines: 240 }, problems: [expect.objectContaining({ kind: "size_floor" })] });
-    // 标准版夹具（引用 C1–C4）：检查项不在任务里 → 仍红，但不再是篇幅问题
+    // 标准版夹具（引用 C1–C4）：检查项不在任务里 → 核对仍不过，但不再是篇幅问题
     const std = readFileSync(path.join(FIX, "standard-ok.html"), "utf8");
     const p2 = await call(env, "plan_submit", { task, body: "x", impact_paths: ["src/timeshift/**"], explain_html: std }, A);
     expect(p2.data.explain_lint.problems.map((x: { kind: string }) => x.kind)).not.toContain("size_floor");

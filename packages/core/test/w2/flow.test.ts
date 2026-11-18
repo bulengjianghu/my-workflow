@@ -5,7 +5,7 @@ import { invokeTool } from "../../src/tools/invoke.ts";
 import { createTestEnv, type TestEnv } from "../../src/testing/index.ts";
 import { evidenceFetch, verifyRegister } from "../../src/modules/evidence/index.ts";
 import { checkStatus } from "../../src/modules/verdict/index.ts";
-import { gateBypassScan, gateCheckTool } from "../../src/modules/gate/index.ts";
+import { gateBypassScan, gateCheckTool, gateEnforce } from "../../src/modules/gate/index.ts";
 import { reviewBatchFinalize, reviewBatchGet, reviewFindingAdd, reviewFindingConclude } from "../../src/modules/review/index.ts";
 import { resetW2Hooks } from "../../src/modules/evidence/hooks.ts";
 import { fetchAfterReport, parseEvidenceRef } from "../../src/modules/evidence/service.ts";
@@ -229,13 +229,13 @@ describe("合入门其他拦截项", () => {
     expect(out[0]).toMatchObject({ id: f.data.finding, conclusion: "wont_fix", existed: true });
   });
 
-  it("模型审核批次没收尾挡门；执行者补原始输出后放行、记收尾人、不能覆盖；任务视图带审核者信息", async () => {
+  it("模型审核批次没收尾不挡门（精简改造 B2：原始输出有就存、没有不拦）；补原始输出记收尾人、不能覆盖；任务视图带审核者信息", async () => {
     await seedTask(env, { task: "B-119", mrIid: 419, checks: [] });
     env.deps.ports.gitlab.seedMr(GL_PATH, { iid: 419, sha: sha("z") });
     const f = await call(reviewFindingAdd, asReviewer("reviewer-b119", { project: "h5player", task: "B-119", text: "待收尾", by_kind: "model", by: "codex", reviewer_executor: "codex", prompt: "审核" }), mcpAgent);
     const g = await call(gateCheckTool, { project: "h5player", mr_iid: 419 });
-    expect(g.data.missing).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "review_batch", ref: f.data.batch })]));
-    // 执行者（另一个会话）收尾
+    expect(g.data.missing.map((m: { kind: string; who: string }) => [m.kind, m.who])).toEqual([["review_finding", "agent"]]);
+    // 补原始输出（经 CLI / HTTP；另一个会话）
     await call(reviewBatchFinalize, asReviewer("executor-b119", { project: "h5player", task: "B-119", batch: f.data.batch, raw_output: "完整原始输出" }), mcpAgent);
     await expect(callRaw(reviewBatchFinalize, { project: "h5player", task: "B-119", batch: f.data.batch, raw_output: "再补一次" })).resolves.toMatchObject({ ok: false, code: "conflict" });
     const b = await call(reviewBatchGet, { project: "h5player", task: "B-119", batch: f.data.batch });
@@ -270,24 +270,41 @@ describe("合入门其他拦截项", () => {
 });
 
 describe("绕过核对", () => {
-  it("已合入 MR 的头提交没有通过记录 → 出绕过卡（只出一张）；通过后又推提交也算绕过", async () => {
+  it("没设门已强制不扫；设了只扫之后合入、关联 GIX 任务的 MR → 合成一张绕过卡（只出一次）；没关联任务的记未纳管合入；通过后又推提交也算绕过", async () => {
     const s = await seedTask(env, { task: "B-113", mrIid: 413, checks: [] });
+    const s2 = await seedTask(env, { task: "B-131", mrIid: 431, checks: [] });
     const gl = env.deps.ports.gitlab;
     gl.seedMr(GL_PATH, { iid: 413, sha: sha("e") });
     expect((await call(gateCheckTool, { project: "h5player", mr_iid: 413 })).data.result).toBe("pass");
     // 门判通过后又推了一个提交才合入；merge_commit_sha 不参与匹配
     gl.seedMr(GL_PATH, { iid: 413, sha: sha("f"), state: "merged", merged_at: "2026-11-16T08:00:00.000Z", merge_commit_sha: sha("e") });
-    gl.seedMr(GL_PATH, { iid: 414, sha: sha("9"), state: "merged", merged_at: "2026-11-15T08:00:00.000Z" });
+    gl.seedMr(GL_PATH, { iid: 431, sha: sha("8"), state: "merged", merged_at: "2026-11-16T09:00:00.000Z" });
+    gl.seedMr(GL_PATH, { iid: 414, sha: sha("9"), state: "merged", merged_at: "2026-11-15T08:00:00.000Z" }); // 没关联任务
+    gl.seedMr(GL_PATH, { iid: 416, sha: sha("7"), state: "merged", merged_at: "2026-11-01T08:00:00.000Z" }); // 门强制之前
     const bad = await callRaw(gateBypassScan, { project: "h5player" });
     expect(bad).toMatchObject({ ok: false, code: "forbidden" });
-    const r = await call(gateBypassScan, { project: "h5player" }, sys);
-    const mine = r.data.bypassed.filter((b: { mr_iid: number }) => b.mr_iid === 413 || b.mr_iid === 414);
-    expect(mine).toHaveLength(2);
-    const card = await env.db.query(`select type, subject_type, subject_id, task_id, reason_text, status from card where code = $1`, [mine.find((b: { mr_iid: number }) => b.mr_iid === 413).card]);
-    expect(card.rows[0]).toMatchObject({ type: "bypass", subject_type: "merge_request", subject_id: `!413@${sha("f")}`, task_id: s.taskId, status: "pending" });
+    const off = await call(gateBypassScan, { project: "h5player" }, sys);
+    expect(off.data).toMatchObject({ skipped: "not_enforced", scanned: 0, bypassed: [], card: null });
+    // 只有人能设门已强制
+    expect(await callRaw(gateEnforce, { project: "h5player", at: "2026-11-10T00:00:00.000Z" })).toMatchObject({ ok: false, code: "forbidden" });
+    await call(gateEnforce, { project: "h5player", at: "2026-11-10T00:00:00.000Z" }, human);
+    const r = await call(gateBypassScan, { project: "h5player", since: "2026-10-01T00:00:00.000Z" }, sys);
+    expect(r.data.since).toBe("2026-11-10T00:00:00.000Z");
+    expect(r.data.bypassed.map((b: { mr_iid: number }) => b.mr_iid).sort()).toEqual([413, 431]);
+    expect(r.data.unmanaged).toBeGreaterThanOrEqual(1);
+    const card = await env.db.query(`select type, subject_type, subject_id, task_id, reason_text, title, status from card where code = $1`, [r.data.card]);
+    expect(card.rows).toHaveLength(1);
+    expect(card.rows[0]).toMatchObject({ type: "bypass", subject_type: "merge_request", task_id: null, status: "pending", title: "2 个合入请求没过合入门就合入了" });
     expect(card.rows[0].reason_text).toContain("通过后又推了提交");
-    const again = await call(gateBypassScan, { project: "h5player" }, human);
-    expect(again.data.bypassed.filter((b: { mr_iid: number }) => b.mr_iid === 413)).toEqual([]);
+    expect(card.rows[0].reason_text).toContain("B-131");
+    const um = await env.db.query(`select subject_id from event where action = 'gate.unmanaged_merge'`);
+    expect(um.rows.map((x) => x.subject_id)).toContain(`!414@${sha("9")}`);
+    expect(um.rows.map((x) => x.subject_id)).not.toContain(`!416@${sha("7")}`);
+    const again = await call(gateBypassScan, { project: "h5player", since: "2026-10-01T00:00:00.000Z" }, human);
+    expect(again.data).toMatchObject({ bypassed: [], card: null });
+    expect((await env.db.query(`select count(*)::int as n from event where action = 'gate.unmanaged_merge' and subject_id = $1`, [`!414@${sha("9")}`])).rows[0].n).toBe(1);
+    void s;
+    void s2;
   });
 });
 

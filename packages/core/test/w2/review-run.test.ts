@@ -3,14 +3,14 @@ import { invokeTool } from "../../src/tools/invoke.ts";
 import { createTestEnv, type TestEnv } from "../../src/testing/index.ts";
 import { resetW2Hooks } from "../../src/modules/evidence/hooks.ts";
 import { gateCheckTool } from "../../src/modules/gate/index.ts";
-import { reviewAllow, reviewConfig, reviewDone, reviewFindingAdd, reviewFindingConclude, reviewRun, reviewRunStatus } from "../../src/modules/review/index.ts";
-import { familyOf, reviewRunByToken } from "../../src/modules/review/run.ts";
+import { reviewAllow, reviewConfig, reviewDone, reviewFindingAdd, reviewFindingConclude, reviewRun, reviewRunStatus, reviewWaive } from "../../src/modules/review/index.ts";
+import { familyOf } from "../../src/modules/review/run.ts";
 import type { Actor } from "../../src/domain/actor.ts";
 import type { ToolCtx } from "../../src/context.ts";
 import type { ReviewerRequest } from "../../src/ports/reviewer.ts";
 import { GL_PATH, seedTask, sha } from "./seed.ts";
 
-/** gix#10006 / L-25：GIX 拉起交叉审核（假审核者：拿这一次的令牌经工具自己记意见、交回执，模拟审核者经 MCP 落账） */
+/** gix#10006 / L-25：GIX 拉起交叉审核（假审核者：带 GIX 下发的审核会话号经工具自己记意见、交回执，模拟审核者经 MCP 落账；精简改造 B2 起没有专用令牌） */
 
 let env: TestEnv;
 beforeAll(async () => {
@@ -31,11 +31,9 @@ const ok = async (def: Def, input: unknown, ctx: ToolCtx): Promise<any> => {
 const call = (def: Def, input: unknown, actor?: Actor) => ok(def, input, env.ctx(actor));
 const callRaw = (def: Def, input: unknown, actor?: Actor) => invokeTool(def, env.ctx(actor), input);
 
-/** 审核者那边：服务端按令牌认出的上下文（同 server 的 /mcp 鉴权） */
+/** 审核者那边：带提示词里的审核会话号调（同 /mcp 上入参 sessionId → actor agent:<会话号>） */
 async function reviewerCtx(req: ReviewerRequest): Promise<ToolCtx> {
-  const rr = await reviewRunByToken(env.db, req.token);
-  if (!rr) throw new Error("令牌认不出");
-  return { deps: env.deps, actor: { kind: "agent", id: rr.sessionId }, requestId: null, reviewRun: rr };
+  return { deps: env.deps, actor: { kind: "agent", id: req.sessionId }, requestId: null };
 }
 
 async function setup(code: string, mrIid: number, executor: { session: string; executor: string; model: string } | null) {
@@ -74,23 +72,20 @@ describe("交叉审核拉起（review_run）", () => {
     expect(familyOf("other", null)).toBe(null);
   });
 
-  it("Claude 执行 → 默认拉起 Codex；审核者拿这一次的令牌记意见、交回执，身份由令牌证明；结束后 GIX 补原话", async () => {
+  it("Claude 执行 → 默认拉起 Codex；审核者带审核会话号记意见、交回执，意见归到这次审核；结束后 GIX 补原话", async () => {
     const s = await setup("B-301", 301, { session: "exec-301", executor: "claude_code", model: "claude-opus-5-5" });
     env.deps.ports.reviewer.script(reviewer("B-301", ["[高] 少判一个空值", "[中] 测试没覆盖超时"], { output: "两条阻塞问题：…" }));
     const r = await run("B-301", "exec-301");
     expect(r.data).toMatchObject({ status: "done", n: 1, reviewer: "codex", executor_family: "claude", findings: 2, open: 2, card: null, commit: sha("1") });
     const req = env.deps.ports.reviewer.calls.at(-1)!;
     expect(req).toMatchObject({ reviewer: "codex", commit: sha("1"), repoPath: "/repo/h5player", sessionId: r.data.session_id });
-    expect(req.token).toMatch(/^gix3r_/);
-    expect(JSON.stringify(r.data)).not.toContain(req.token); // 令牌不出现在任何返回里
+    expect(req).not.toHaveProperty("token");
     expect(req.prompt).toContain("review_done");
     const b = (await env.db.query("select reviewer_session_id, reviewer_executor, prompt, raw_output, identity_verified, finalized_by from review_batch where task_id = $1 and reviewer_session_id = $2", [s.taskId, r.data.session_id])).rows;
     expect(b).toEqual([{ reviewer_session_id: r.data.session_id, reviewer_executor: "codex", prompt: req.prompt, raw_output: "两条阻塞问题：…", identity_verified: true, finalized_by: "system:review-run" }]);
-    // 审完令牌作废
-    expect(await reviewRunByToken(env.db, req.token)).toBe(null);
   });
 
-  it("冒认：拿主令牌、把公开的会话号当 sessionId 调 → 只算「已登记」，不会被当成 GIX 拉起的审核者", async () => {
+  it("审完后再拿那个会话号调 → 只算「已登记」，不会被当成 GIX 拉起的审核者", async () => {
     await setup("B-306", 306, { session: "exec-306", executor: "claude_code", model: "claude-opus-5-5" });
     env.deps.ports.reviewer.script(reviewer("B-306", []));
     const r = await run("B-306", "exec-306");
@@ -99,7 +94,7 @@ describe("交叉审核拉起（review_run）", () => {
     expect(row).toEqual({ identity_verified: false, prompt: "自己写的提示词" });
   });
 
-  it("审核者令牌：只能调审核用的工具、只能给拉起它的任务记意见；回执只认令牌", async () => {
+  it("审核会话号只关联拉起它的任务；不能冒充人工意见；回执只认正在审的会话号", async () => {
     await setup("B-307", 307, { session: "exec-307", executor: "claude_code", model: "claude-opus-5-5" });
     await setup("B-308", 308, null);
     let probes: Record<string, unknown> = {};
@@ -115,7 +110,7 @@ describe("交叉审核拉起（review_run）", () => {
     });
     const r = await run("B-307", "exec-307");
     expect(r.data.status).toBe("done");
-    expect(probes).toMatchObject({ other_tool: false, other_task: { ok: false, code: "forbidden" }, human_kind: { ok: false, code: "bad_input" } });
+    expect(probes).toMatchObject({ other_tool: false, other_task: { ok: false, code: "bad_input" }, human_kind: { ok: false, code: "bad_input" } });
     await expect(callRaw(reviewDone, { project: "h5player", task: "B-307", findings: 0, summary: "x" }, mcpAgent)).resolves.toMatchObject({ ok: false, code: "forbidden" });
   });
 
@@ -168,36 +163,47 @@ describe("交叉审核拉起（review_run）", () => {
     expect(done.data.runs[0]).toMatchObject({ status: "done", n: 1 });
   });
 
-  it("合入门：在审 / 最近一次没审成 / 上一轮有意见且改过还没再审 → 缺 review_run；审完第 2 轮后不再要", async () => {
+  it("合入门：在审 → 缺 review_run（agent）；最近一次没审成 → 缺 review_run（human，人可 review_waive）；改过之后没再审只提示", async () => {
     await setup("B-312", 312, { session: "exec-312", executor: "claude_code", model: "claude-opus-5-5" });
-    const kinds = async () => (await call(gateCheckTool, { project: "h5player", mr_iid: 312 })).data.missing.map((m: { kind: string }) => m.kind);
+    const gate = async () => (await call(gateCheckTool, { project: "h5player", mr_iid: 312 })).data;
+    const rr = (d: { missing: Array<{ kind: string; who: string }> }) => d.missing.filter((m) => m.kind === "review_run");
     let release!: () => void;
-    const gate = new Promise<void>((r) => (release = r));
+    const hold = new Promise<void>((r) => (release = r));
     env.deps.ports.reviewer.script(async (req) => {
-      await gate;
+      await hold;
       return reviewer("B-312", ["[高] 一条"])(req);
     });
     tick();
     const r1 = await callRaw(reviewRun, { project: "h5player", task: "B-312", sessionId: "exec-312" }, mcpAgent);
-    expect(await kinds()).toContain("review_run"); // 在审
+    expect(rr(await gate())).toMatchObject([{ state: "running", who: "agent" }]); // 在审
     release();
     const v1 = await call(reviewRunStatus, { project: "h5player", task: "B-312", run: (r1 as { data: { run: string } }).data.run, wait_seconds: 5 });
     expect(v1.data.runs[0].status).toBe("done");
+    const g1 = await gate();
+    expect(g1.missing.map((m: { kind: string; who: string }) => [m.kind, m.who])).toContainEqual(["review_finding", "agent"]); // 意见没结论
     const f = (await env.db.query("select f.id from review_finding f join task t on t.id = f.task_id where t.code = 'B-312'")).rows[0]!.id;
     await call(reviewFindingConclude, { project: "h5player", finding: f, conclusion: "fixed", fix_commit: "abc1234" });
-    expect(await kinds()).not.toContain("review_run"); // 同一提交上：意见都下结论了
+    expect(rr(await gate())).toEqual([]);
     env.deps.ports.gitlab.seedMr(GL_PATH, { iid: 312, sha: sha("9") }); // 推了修复
-    expect(await kinds()).toContain("review_run"); // 改过还没审第 2 轮
+    const g2 = await gate();
+    expect(rr(g2)).toEqual([]); // 改过之后没再审：只提示
+    expect(g2.attention).toContainEqual(expect.objectContaining({ kind: "review_run" }));
+    expect(g2.result).toBe("pass");
     env.deps.ports.reviewer.script(() => ({ exit_code: 1 }));
     await run("B-312", "exec-312");
-    expect(await kinds()).toContain("review_run"); // 最近一次没审成
-    env.deps.ports.reviewer.script(reviewer("B-312", []));
-    const r2 = await run("B-312", "exec-312");
-    expect(r2.data).toMatchObject({ status: "done", n: 2 });
-    expect(await kinds()).not.toContain("review_run");
+    expect(rr(await gate())).toMatchObject([{ state: "failed", who: "human" }]); // 最近一次没审成 → 人定
+    // 人决定这次不审（智能体不能）
+    expect((await callRaw(reviewWaive, { project: "h5player", task: "B-312", reason: "x" }, mcpAgent)).ok).toBe(false);
+    await call(reviewWaive, { project: "h5player", task: "B-312", reason: "审核环境坏了，这次不审" }, human);
+    expect(rr(await gate())).toEqual([]);
+    await expect(callRaw(reviewWaive, { project: "h5player", task: "B-312", reason: "再来" }, human)).resolves.toMatchObject({ ok: false, code: "bad_input" });
+    // 审核者原始输出没补也不挡门：人工批次之外的模型批次没收尾
+    await call(reviewFindingAdd, { project: "h5player", task: "B-312", text: "自报审核", by_kind: "model", reviewer_executor: "codex", prompt: "审", sessionId: "rev-x" }, mcpAgent);
+    const g3 = await gate();
+    expect(g3.missing.map((m: { kind: string }) => m.kind)).toEqual(["review_finding"]);
   });
 
-  it("第 2 轮带上一轮意见与结论；第 2 轮后还有没结论的 → 出等你卡；第 3 次 → review_round_limit", async () => {
+  it("第 2 轮带上一轮意见与结论；第 2 轮后还有没结论的 → 出等你卡；第 3 次照常拉起（超出建议轮数只提示）", async () => {
     await setup("B-304", 304, { session: "exec-304", executor: "claude_code", model: "claude-opus-5-5" });
     env.deps.ports.reviewer.script(reviewer("B-304", ["[高] 第一轮问题"]));
     const r1 = await run("B-304", "exec-304");
@@ -209,24 +215,21 @@ describe("交叉审核拉起（review_run）", () => {
     const req2 = env.deps.ports.reviewer.calls.at(-1)!;
     expect(req2.prompt).toContain("[高] 第一轮问题");
     expect(req2.prompt).toContain("执行者结论：fixed（提交 abc1234）");
-    expect(r2.data).toMatchObject({ status: "done", n: 2, open: 1 });
+    expect(r2.data).toMatchObject({ status: "done", n: 2, open: 1, over_limit: false });
     expect(r2.data.card).toMatch(/^K-\d+$/);
     expect(r2.next.waiting_on).toBe("human");
 
-    const r3 = await callRaw(reviewRun, { project: "h5player", task: "B-304", sessionId: "exec-304" }, mcpAgent);
-    expect(r3).toMatchObject({ ok: false, code: "review_round_limit" });
-    expect((r3 as { hint: string }).hint).toContain(r2.data.card);
-    expect((r3 as { hint: string }).hint).toContain("gix3 review allow h5player");
+    env.deps.ports.reviewer.script(reviewer("B-304", ["[中] 第三轮"]));
+    const r3 = await run("B-304", "exec-304");
+    expect(r3.data).toMatchObject({ status: "done", n: 3, limit: 2, over_limit: true, card: null });
+    expect(r3.next.text).toContain("只是提示");
   });
 
-  it("人放行再审一轮（gix#10010 / L-35）：只给人、必填原因、留痕；放行后第 3 轮能拉起、提示词写上限 3；再满了又报上限", async () => {
+  it("人放行（gix#10010 / L-35）：只给人、必填原因、留痕；建议轮数 +1", async () => {
     await setup("B-319", 319, { session: "exec-319", executor: "claude_code", model: "claude-opus-5-5" });
     env.deps.ports.reviewer.script(reviewer("B-319", []));
     await run("B-319", "exec-319");
     await run("B-319", "exec-319");
-    const r3 = await callRaw(reviewRun, { project: "h5player", task: "B-319", sessionId: "exec-319" }, mcpAgent);
-    expect(r3).toMatchObject({ ok: false, code: "review_round_limit" });
-    // 智能体不能放行；原因必填
     expect((await callRaw(reviewAllow, { project: "h5player", task: "B-319", reason: "x" }, mcpAgent)).ok).toBe(false);
     expect((await callRaw(reviewAllow, { project: "h5player", task: "B-319", reason: "" }, human)).ok).toBe(false);
     const a = await call(reviewAllow, { project: "h5player", task: "B-319", reason: "方向改了，新代码没审过" }, human);
@@ -235,12 +238,9 @@ describe("交叉审核拉起（review_run）", () => {
     expect(ev.rows[0]).toMatchObject({ actor: "human:qingkong", payload: { reason: "方向改了，新代码没审过", limit: 3, rounds_done: 2 } });
     env.deps.ports.reviewer.script(reviewer("B-319", ["[高] 新代码的问题"]));
     const r = await run("B-319", "exec-319");
-    expect(r.data).toMatchObject({ status: "done", n: 3, limit: 3, open: 1 });
-    expect(r.data.card).toMatch(/^K-\d+$/); // 第 3 轮是新上限的最后一轮，还有没结论的 → 等你卡
-    expect(env.deps.ports.reviewer.calls.at(-1)!.prompt).toContain("第 3 轮，最多 3 轮");
-    expect(r.next.text).toContain("已满 3 轮");
-    const r4 = await callRaw(reviewRun, { project: "h5player", task: "B-319", sessionId: "exec-319" }, mcpAgent);
-    expect(r4).toMatchObject({ ok: false, code: "review_round_limit" });
+    expect(r.data).toMatchObject({ status: "done", n: 3, limit: 3, open: 1, over_limit: false });
+    expect(r.data.card).toMatch(/^K-\d+$/); // 到建议轮数还有没结论的 → 等你卡
+    expect(env.deps.ports.reviewer.calls.at(-1)!.prompt).toContain("第 3 轮，建议 3 轮内收敛");
   });
 
   it("审核者与执行者同一种 → 拒；认不出执行者又没指定 → 拒；项目可改默认审核者（只给人）", async () => {

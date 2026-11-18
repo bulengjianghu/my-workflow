@@ -44,6 +44,8 @@ export interface GlPipeline {
   created_at: string;
   /** .gitlab-ci.yml 错误（W2 判环境异常用；可缺） */
   yaml_errors?: string | null;
+  /** 触发来源（push / merge_request_event / external …；external = 外部提交状态挂出来的，合入门不算；可缺） */
+  source?: string | null;
 }
 
 export interface GlJob {
@@ -57,6 +59,8 @@ export interface GlJob {
   finished_at: string | null;
   /** 失败原因（script_failure / runner_system_failure …；W2 判环境异常用；可缺） */
   failure_reason?: string | null;
+  /** 允许失败（失败不算流水线失败；合入门读流水线用；可缺） */
+  allow_failure?: boolean;
 }
 
 export interface GlTestCase {

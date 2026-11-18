@@ -129,7 +129,7 @@ export class GitLabHttp implements GitLabPort {
     milestone: i.milestone?.title ?? null,
     assignees: Array.isArray(i.assignees) ? i.assignees.map((a: J) => a.username).filter(Boolean) : [],
   });
-  private pipeline = (p: J): GlPipeline => ({ id: p.id, sha: p.sha, ref: p.ref ?? "", status: p.status, web_url: p.web_url ?? "", created_at: p.created_at ?? "", yaml_errors: p.yaml_errors ?? null });
+  private pipeline = (p: J): GlPipeline => ({ id: p.id, sha: p.sha, ref: p.ref ?? "", status: p.status, web_url: p.web_url ?? "", created_at: p.created_at ?? "", yaml_errors: p.yaml_errors ?? null, source: p.source ?? null });
   private job = (j: J): GlJob => ({
     id: j.id,
     name: j.name,
@@ -140,6 +140,7 @@ export class GitLabHttp implements GitLabPort {
     web_url: j.web_url ?? "",
     finished_at: j.finished_at ?? null,
     failure_reason: j.failure_reason ?? null,
+    allow_failure: j.allow_failure === true,
   });
   private commit = (c: J): GlCommit => ({ id: c.id, short_id: c.short_id ?? String(c.id).slice(0, 8), title: c.title ?? "", message: c.message ?? "", parent_ids: c.parent_ids ?? [], author_name: c.author_name ?? "", authored_date: c.authored_date ?? "" });
 

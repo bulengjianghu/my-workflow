@@ -4,7 +4,7 @@ import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError, typ
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { Logger } from "pino";
 import { z } from "zod";
-import { invokeTool, REVIEW_RUN_TOOLS, type Actor, type AnyToolDef, type ReviewRunCaller, type ServiceDeps } from "@gix3/core";
+import { invokeTool, type Actor, type AnyToolDef, type ServiceDeps } from "@gix3/core";
 import { actorFromHeaders, MCP_FALLBACK_ACTOR } from "../auth.ts";
 
 export const MCP_SERVER_NAME = "gix3";
@@ -26,16 +26,16 @@ function toMcpTool(def: AnyToolDef): Tool {
 }
 
 /** 一次请求一个 MCP Server（无状态 streamable HTTP）；工具调用走 core 的 invokeTool，返回信封 JSON。 */
-function createMcpServer(deps: ServiceDeps, tools: readonly AnyToolDef[], actor: Actor, requestId: string, log: Logger, reviewRun?: ReviewRunCaller): Server {
+function createMcpServer(deps: ServiceDeps, tools: readonly AnyToolDef[], actor: Actor, requestId: string, log: Logger): Server {
   const server = new Server({ name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION }, { capabilities: { tools: {} } });
   // 审核者令牌只看得到、只调得了审核用的几个工具
-  const listed = tools.filter((t) => t.expose?.mcp !== false && (!reviewRun || REVIEW_RUN_TOOLS.includes(t.name)));
+  const listed = tools.filter((t) => t.expose?.mcp !== false);
   const mcpTools = listed.map(toMcpTool);
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: mcpTools }));
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
     const def = listed.find((t) => t.name === req.params.name);
     if (!def) throw new McpError(ErrorCode.MethodNotFound, `没有这个工具：${req.params.name}`);
-    const env = await invokeTool(def, { deps, actor, requestId, ...(reviewRun ? { reviewRun } : {}) }, req.params.arguments ?? {});
+    const env = await invokeTool(def, { deps, actor, requestId }, req.params.arguments ?? {});
     if (!env.ok && env.code === "internal") log.error({ tool: def.name, env }, "MCP 工具内部错误");
     return {
       content: [{ type: "text" as const, text: JSON.stringify(env) }],
@@ -48,9 +48,8 @@ function createMcpServer(deps: ServiceDeps, tools: readonly AnyToolDef[], actor:
 
 export function registerMcpRoute(app: FastifyInstance, deps: ServiceDeps, tools: readonly AnyToolDef[]): void {
   app.post("/mcp", async (req, reply) => {
-    const rr = req.reviewRun;
-    const actor: Actor = rr ? { kind: "agent", id: rr.sessionId } : (actorFromHeaders(req.headers) ?? MCP_FALLBACK_ACTOR);
-    const server = createMcpServer(deps, tools, actor, req.id, req.log as unknown as Logger, rr);
+    const actor: Actor = actorFromHeaders(req.headers) ?? MCP_FALLBACK_ACTOR;
+    const server = createMcpServer(deps, tools, actor, req.id, req.log as unknown as Logger);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     reply.hijack();
     reply.raw.on("close", () => {

@@ -142,6 +142,13 @@ describe("场景一后半：B-17 从推测试到合入门通过", () => {
 
   it("按门判时的头提交合入后，绕过核对不出卡（HTTP 手动触发，人调）", async () => {
     env.deps.ports.gitlab.seedMr(GL_PATH, { iid: 307, sha: HEAD_FIX, state: "merged", merged_at: "2026-11-16T08:30:00.000Z", merge_commit_sha: sha("9") });
+    // 精简改造 B6：人先声明门已强制的时间（HTTP，只给人）
+    const en = await fetch(`${base}/api/gate/enforce`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}`, "x-gix3-actor": "human:qingkong" },
+      body: JSON.stringify({ project: "h5player", at: "2026-11-01T00:00:00.000Z" }),
+    }).then((x) => x.json());
+    expect(en).toMatchObject({ ok: true, data: { gate_enforced_at: "2026-11-01T00:00:00.000Z" } });
     const r = await fetch(`${base}/api/gate/bypass-scan`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}`, "x-gix3-actor": "human:qingkong" },

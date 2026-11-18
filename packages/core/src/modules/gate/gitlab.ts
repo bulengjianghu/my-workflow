@@ -21,7 +21,7 @@ export interface GateMissingLike {
   reason: string;
 }
 
-const KIND_TEXT: Record<string, string> = { check: "检查项", rule: "规则要求", review_finding: "审核意见", dependency: "依赖", env: "环境", explain: "图解" };
+const KIND_TEXT: Record<string, string> = { check: "检查项", rule: "规则要求", review_finding: "审核意见", review_run: "交叉审核", dependency: "依赖", env: "环境", pipeline: "流水线" };
 
 /** 审阅页地址：config.reviewBaseUrl（可配）优先，否则服务地址 */
 export const reviewPageUrl = (deps: ServiceDeps, projectKey: string, t: { code: string; issue_iid: number | null }): string =>
