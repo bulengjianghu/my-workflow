@@ -6,6 +6,7 @@ import { getProject } from "../../repo/project.ts";
 import { GixError, notFound } from "../../tools/result.ts";
 import { runWrite } from "../../write/run-write.ts";
 import { advanceMergedTasks } from "../release/acceptance.ts";
+import { isLegacyGate, LEGACY_GATE_NOTE } from "../task/gate-legacy.ts";
 import { resolveTask, taskRef } from "../task/repo.ts";
 
 /**
@@ -124,7 +125,10 @@ export interface MergeOutcome {
   advanced: Array<{ task: string; moved: string[] }>;
 }
 
-/** 人点合入（LF-D4）：门判必须是这个合入请求最近一次、结果通过、判的头提交 = 分支现在的头提交 */
+/**
+ * 人点合入（LF-D4）：门判必须是这个合入请求最近一次、结果通过、判的头提交 = 分支现在的头提交，
+ * 且是新规则下判的（Codex r3 F11：rules_version 为 null / 低于当前版本的旧绿灯没查流水线等新条件，不能直接合；与任务视图共用 isLegacyGate）
+ */
 export async function mergeLocalMr(ctx: ToolCtx, i: { project: string; mr_iid: number }): Promise<MergeOutcome> {
   const { project, forge, repo } = await localProject(ctx, i.project);
   const db = ctx.deps.db;
@@ -141,12 +145,14 @@ export async function mergeLocalMr(ctx: ToolCtx, i: { project: string; mr_iid: n
     if (["done", "dropped", "shelved"].includes(tm.status)) throw new GixError("task_closed", `${tm.code} 已是「${tm.status}」`, "已完成 / 不做 / 先放着的任务不能合入");
     const head = await forge.liveHead(m);
     const g = (
-      await db.query<{ result: string; head_sha: string; created_at: string }>(
-        "select result, head_sha, created_at from gate_decision where project_id = $1 and mr_iid = $2 order by created_at desc limit 1",
+      await db.query<{ result: string; head_sha: string; created_at: string; missing: unknown; rules_version: number | null }>(
+        "select result, head_sha, created_at, missing, rules_version from gate_decision where project_id = $1 and mr_iid = $2 order by created_at desc limit 1",
         [project.id, m.iid],
       )
     ).rows[0];
     if (!g) throw new GixError("gate_not_passed", `!${m.iid} 还没判过合入门`, `智能体先 gate_check（project: ${project.key}, mr_iid: ${m.iid}）`);
+    if (isLegacyGate(g))
+      throw new GixError("gate_not_passed", `!${m.iid} 最近一次门判是旧规则下判的（${LEGACY_GATE_NOTE}）`, `智能体重跑 gate_check（project: ${project.key}, mr_iid: ${m.iid}），新规则下门绿再合入`);
     if (g.result !== "pass") throw new GixError("gate_not_passed", `!${m.iid} 最近一次合入门是「还不能合」`, "看审阅页缺什么，智能体补齐后重跑 gate_check");
     if (g.head_sha.toLowerCase() !== head)
       throw new GixError("gate_not_passed", `门判通过的是 ${g.head_sha.slice(0, 8)}，分支 ${m.source_branch} 现在是 ${head.slice(0, 8)}（门绿后又有新提交）`, "重跑 gate_check 判新提交，门绿后再合入");

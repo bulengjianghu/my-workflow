@@ -4,6 +4,7 @@ import type { GitLabPort } from "../ports/gitlab.ts";
 import { LocalForge } from "./local.ts";
 
 export { LocalForge, LOCAL_IID_BASE, localBaseUrl, type LocalMrRow } from "./local.ts";
+export { resolveMrPipeline, isMergeResultOf, type MrPipelinePick } from "./mr-pipeline.ts";
 
 /**
  * 按项目选托管端（决策 LF-D1）：project.forge = local → 本地托管；否则 GitLab（原行为）。

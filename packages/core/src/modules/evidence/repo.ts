@@ -65,7 +65,10 @@ export interface EvidenceInsert {
   source: Evidence["source"];
   level: Evidence["level"];
   subject_fingerprint?: string | null;
+  /** 源头 SHA：门绑定的 MR 头提交（门按它匹配证据） */
   commit_sha?: string | null;
+  /** 实际受测 SHA（CI 合并结果流水线 = 临时合并提交；迁移 1005）；不给 = 同 commit_sha */
+  tested_sha?: string | null;
   scenario_hash?: string | null;
   criteria_hash?: string | null;
   env?: Record<string, unknown>;
@@ -78,8 +81,8 @@ export interface EvidenceInsert {
 
 export async function insertEvidence(w: WriteScope, projectId: string, e: EvidenceInsert, now: Date, createdBy: string): Promise<Evidence> {
   const r = await w.tx.query(
-    `insert into evidence(check_id, registration_id, source, level, subject_fingerprint, commit_sha, scenario_hash, criteria_hash, env, outcome, raw_ref, raw_sha256, facts, job_ref, fetched_at, created_by)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) returning *`,
+    `insert into evidence(check_id, registration_id, source, level, subject_fingerprint, commit_sha, scenario_hash, criteria_hash, env, outcome, raw_ref, raw_sha256, facts, job_ref, fetched_at, created_by, tested_sha)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) returning *`,
     [
       e.check_id,
       e.registration_id ?? null,
@@ -97,6 +100,7 @@ export async function insertEvidence(w: WriteScope, projectId: string, e: Eviden
       e.job_ref ?? null,
       now.toISOString(),
       createdBy,
+      e.tested_sha ?? e.commit_sha ?? null,
     ],
   );
   const ev = Evidence.parse(r.rows[0]);

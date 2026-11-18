@@ -509,6 +509,128 @@ describe("副作用常驻授权（精简改造 B3）", () => {
     await call(checkRunStatus, { project: "h5player", task: "B-227", run: b!.data.run, wait_seconds: 30 });
     await call(runnerRevoke, { grant: g.data.grant }, human);
   });
+
+  const pendingCards = async (task: string) =>
+    (await env.db.query(`select c.code from card c join task t on t.id = c.task_id where t.code = $1 and c.status = 'pending' order by c.code`, [task])).rows.map((x: { code: string }) => x.code);
+  const cardStatus = async (code: string) => (await env.db.query(`select status from card where code = $1`, [code])).rows[0].status;
+
+  it("r3 H3：人同意跑 A，分支推进到 B（命令不变）再 check_run → 出新同意卡、不执行；没答的卡遇到新提交 / 改命令也作废重问", async () => {
+    await setup("B-228", 528, sha("a1"), { category: "local_smoke", run: LOUD });
+    const a = await call(checkRun, { project: "h5player", task: "B-228", check: "C1" });
+    expect(a.data).toMatchObject({ status: "awaiting_consent", commit: sha("a1") });
+    await call(cardDecideTool, { project: "h5player", card: a.data.card, decision: "confirm", answers: { q: "yes" }, via: "cli" }, human);
+    env.deps.ports.gitlab.seedMr(GL_PATH, { iid: 528, sha: sha("b1"), source_branch: "fix/B-228" });
+    tick();
+    const b = await call(checkRun, { project: "h5player", task: "B-228", check: "C1" });
+    expect(b.data).toMatchObject({ status: "awaiting_consent", started: false, commit: sha("b1") });
+    expect(b.data.card).not.toBe(a.data.card);
+    expect(b.data.run).not.toBe(a.data.run);
+    expect(env.deps.ports.runner.calls).toHaveLength(0);
+    // 旧同意不再有效：旧执行记 declined 并写明原因；人已答的卡保持原样（历史）
+    const old = (await call(checkRunStatus, { project: "h5player", task: "B-228", run: a.data.run })).data.runs[0];
+    expect(old).toMatchObject({ status: "declined", commit: sha("a1") });
+    expect(old.summary).toMatch(/本次请求已变.*提交/);
+    expect(await cardStatus(a.data.card)).toBe("confirmed");
+    expect(await pendingCards("B-228")).toEqual([b.data.card]);
+
+    // 没答的卡（展示 B）遇到新提交 C → 卡作废、重新出卡
+    env.deps.ports.gitlab.seedMr(GL_PATH, { iid: 528, sha: sha("c1"), source_branch: "fix/B-228" });
+    tick();
+    const c = await call(checkRun, { project: "h5player", task: "B-228", check: "C1" });
+    expect(c.data).toMatchObject({ status: "awaiting_consent", commit: sha("c1") });
+    expect(await cardStatus(b.data.card)).toBe("void");
+    expect(await pendingCards("B-228")).toEqual([c.data.card]);
+
+    // 改命令（提交不变）→ 同样作废重问
+    await call(checksUpsert, { project: "h5player", task: "B-228", checks: [{ code: "C1", name: "冒烟", category: "local_smoke", criteria: { text: "单测通过" }, run: { ...LOUD, commands: ["node scripts/player-smoke.mjs --quiet"] } }] });
+    tick();
+    const d = await call(checkRun, { project: "h5player", task: "B-228", check: "C1" });
+    expect(d.data.status).toBe("awaiting_consent");
+    expect(await cardStatus(c.data.card)).toBe("void");
+    expect(await pendingCards("B-228")).toEqual([d.data.card]);
+    expect(env.deps.ports.runner.calls).toHaveLength(0);
+
+    // 答了最新这张、头提交没变 → 才在卡上展示的提交上跑
+    await call(cardDecideTool, { project: "h5player", card: d.data.card, decision: "confirm", answers: { q: "yes" }, via: "cli" }, human);
+    const e = await call(checkRun, { project: "h5player", task: "B-228", check: "C1", wait_seconds: 30 });
+    expect(e.data).toMatchObject({ status: "done", run: d.data.run, commit: sha("c1"), consent: { card: d.data.card } });
+    expect(env.deps.ports.runner.calls.map((x) => x.commit)).toEqual([sha("c1")]);
+  });
+
+  it("r3 H3：常驻授权不绑提交——等同意的执行是 A，推到 B 后凭授权照样复用、在 B 上跑", async () => {
+    await setup("B-229", 529, sha("a2"), { category: "local_smoke", run: LOUD });
+    const a = await call(checkRun, { project: "h5player", task: "B-229", check: "C1" });
+    env.deps.ports.gitlab.seedMr(GL_PATH, { iid: 529, sha: sha("b2"), source_branch: "fix/B-229" });
+    const g = await call(runnerAllow, { project: "h5player", effect: "出声", task: "B-229", check: "C1", reason: "x" }, human);
+    tick();
+    const r = await call(checkRun, { project: "h5player", task: "B-229", check: "C1", wait_seconds: 30 });
+    expect(r.data).toMatchObject({ status: "done", run: a.data.run, commit: sha("b2"), consent: { via: "standing" } });
+    expect(await cardStatus(a.data.card)).toBe("void");
+    await call(runnerRevoke, { grant: g.data.grant }, human);
+  });
+
+  it("r3 H4：两次并发 check_run（都在事务外读到「无待同意执行」）→ 只留一张卡、一条等待执行；随后常驻授权开跑不留孤儿卡", async () => {
+    await setup("B-230", 530, sha("a3"), { category: "local_smoke", run: LOUD });
+    let b: { data: { status: string; card: string; run: string } } | null = null;
+    const { st, ctx } = racy(PENDING_SELECT, async () => {
+      b = await call(checkRun, { project: "h5player", task: "B-230", check: "C1" });
+    });
+    const r = await invokeTool(checkRun, ctx, { project: "h5player", task: "B-230", check: "C1" });
+    expect(st.raced).toBe(true);
+    expect(b!.data.status).toBe("awaiting_consent");
+    expect(r).toMatchObject({ ok: true, data: { status: "awaiting_consent", card: b!.data.card, run: b!.data.run } });
+    expect(await statuses("B-230")).toEqual(["awaiting_consent"]);
+    expect(await pendingCards("B-230")).toEqual([b!.data.card]);
+
+    // 真并发再来几次：仍然只有这一张卡
+    const many = await Promise.all([1, 2, 3].map(() => call(checkRun, { project: "h5player", task: "B-230", check: "C1" })));
+    expect(new Set(many.map((x) => x.data.card))).toEqual(new Set([b!.data.card]));
+    expect(await statuses("B-230")).toEqual(["awaiting_consent"]);
+
+    const g = await call(runnerAllow, { project: "h5player", effect: "出声", task: "B-230", check: "C1", reason: "x" }, human);
+    tick();
+    const s = await call(checkRun, { project: "h5player", task: "B-230", check: "C1", wait_seconds: 30 });
+    expect(s.data).toMatchObject({ status: "done", run: b!.data.run, consent: { via: "standing" } });
+    expect(await pendingCards("B-230")).toEqual([]);
+    expect(await statuses("B-230")).toEqual(["done"]);
+    await call(runnerRevoke, { grant: g.data.grant }, human);
+  });
+
+  it("r3 H4：旧数据里同一检查项挂着多条等同意执行 → 锁内只留最近一条，其余作废；常驻授权开跑时别的等同意执行也作废", async () => {
+    const s0 = await setup("B-231", 531, sha("a4"), { category: "local_smoke", run: LOUD });
+    const a = await call(checkRun, { project: "h5player", task: "B-231", check: "C1" });
+    // 模拟修复前并发留下的第二条：另一张待答卡 + 一条等同意执行
+    const ask = TOOLS.get("ask_human")!;
+    const extra = await call(ask, { project: "h5player", task: "B-231", sessionId: "sess-runner", why_human: "x", mode: "blocking", question: "旧同意卡" });
+    const cid = (await env.db.query(`select id from card where code = $1`, [extra.data.card])).rows[0].id;
+    await env.db.query(
+      `insert into runner_run(project_id, task_id, check_id, mr_iid, commit_sha, spec, spec_hash, criteria_hash, status, card_id, requested_by, created_at)
+       select project_id, task_id, check_id, mr_iid, commit_sha, spec, spec_hash, criteria_hash, status, $2, requested_by, created_at - interval '1 minute' from runner_run where id::text like $1`,
+      [`${a.data.run.slice(4)}%`, cid],
+    );
+    void s0;
+    expect(await statuses("B-231")).toEqual(["awaiting_consent", "awaiting_consent"]);
+    const b = await call(checkRun, { project: "h5player", task: "B-231", check: "C1" });
+    expect(b.data).toMatchObject({ status: "awaiting_consent", card: a.data.card, run: a.data.run });
+    expect(await cardStatus(extra.data.card)).toBe("void");
+    expect(await statuses("B-231")).toEqual(["declined", "awaiting_consent"]);
+
+    // 再造一条遗留，这次凭常驻授权开跑：复用最近一条，遗留那条连同它的卡作废
+    const extra2 = await call(ask, { project: "h5player", task: "B-231", sessionId: "sess-runner", why_human: "x", mode: "blocking", question: "旧同意卡 2" });
+    const cid2 = (await env.db.query(`select id from card where code = $1`, [extra2.data.card])).rows[0].id;
+    await env.db.query(
+      `insert into runner_run(project_id, task_id, check_id, mr_iid, commit_sha, spec, spec_hash, criteria_hash, status, card_id, requested_by, created_at)
+       select project_id, task_id, check_id, mr_iid, commit_sha, spec, spec_hash, criteria_hash, status, $2, requested_by, created_at - interval '30 seconds' from runner_run where id::text like $1`,
+      [`${a.data.run.slice(4)}%`, cid2],
+    );
+    const g = await call(runnerAllow, { project: "h5player", effect: "出声", task: "B-231", check: "C1", reason: "x" }, human);
+    tick();
+    const r = await call(checkRun, { project: "h5player", task: "B-231", check: "C1", wait_seconds: 30 });
+    expect(r.data).toMatchObject({ status: "done", run: a.data.run, consent: { via: "standing" } });
+    expect(await pendingCards("B-231")).toEqual([]);
+    expect(await statuses("B-231")).toEqual(["declined", "declined", "done"]);
+    await call(runnerRevoke, { grant: g.data.grant }, human);
+  });
 });
 
 describe("执行中", () => {

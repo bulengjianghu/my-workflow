@@ -15,7 +15,7 @@ import { judgeL3, L3_SCHEMA } from "./judge-l3.ts";
 import { judgeRemote } from "./judge-remote.ts";
 import { evidenceExists, getCheck, getCheckById, getRegistration, insertEvidence, latestRegistration, listChecks, loadTask, regCode, toCheck, type CheckRow, type EvidenceInsert } from "./repo.ts";
 import { getProject } from "../../repo/project.ts";
-import { forgeOf, isLocalForge } from "../../forge/index.ts";
+import { forgeOf, isLocalForge, isMergeResultOf, resolveMrPipeline } from "../../forge/index.ts";
 
 /** LF-D6：本地托管项目的「CI」类检查项怎么取证 */
 export const LOCAL_CI_HINT = "本地托管项目没有 CI：给这条检查项登记执行命令（checks_upsert 带 run，命令同 CI 里跑的），再 check_run 让 GIX 在本机 runner 里按合入请求头提交跑，runner 证据算数";
@@ -79,28 +79,53 @@ export interface CiInput {
 
 const JUNIT_PATH = "reports/junit.xml";
 
-async function resolvePipeline(ctx: ToolCtx, project: Project, task: Task, i: CiInput): Promise<GlPipeline> {
+/**
+ * CI 取证用的流水线 + 源头 / 受测 SHA（Codex 审核 r3 H2）：
+ * - 给 mr_iid（或任务登记的 MR）时与合入门共用 resolveMrPipeline：head_pipeline 是普通 MR 流水线或由头提交合出来的合并结果流水线才用，
+ *   否则按头提交 sha 列；证据按源头 SHA（门绑定的头提交）落账，受测 SHA 另存（合并结果 = 临时合并提交）。
+ * - 显式给 pipeline_id / job_id 时：流水线 sha 是 MR 头提交 → 源头即它；是由 MR 头提交合出来的合并结果（父提交里有头提交）→ 源头记 MR 头提交；
+ *   否则源头记流水线自己的 sha（门不会认它，除非它就是头提交）。
+ * bound.head：调用方（合入门）已核定的头提交——源头按它，MR 详情实时返回的 sha 只用来判 head_pipeline 能不能用（两者分开比）。
+ */
+export interface ResolvedCiPipeline {
+  pipeline: GlPipeline;
+  source_sha: string;
+  tested_sha: string;
+  merged_result: boolean;
+  via: "head_pipeline" | "sha" | "explicit";
+}
+
+async function resolvePipeline(ctx: ToolCtx, project: Project, task: Task, i: CiInput, bound: { head?: string } = {}): Promise<ResolvedCiPipeline> {
   const gl = forgeOf(ctx.deps, project);
   const path = project.gitlab_path;
-  if (i.job_id) {
-    const job = await gl.getJob(path, i.job_id);
-    if (!job) throw notFound(`CI job ${i.job_id}`, "核对 job 号（GitLab 流水线页里的 job id）");
-    const pl = (await gl.listPipelines(path, { sha: job.sha })).find((p) => p.id === job.pipeline_id);
-    return pl ?? { id: job.pipeline_id, sha: job.sha, ref: "", status: job.status, web_url: "", created_at: "" };
-  }
-  if (i.pipeline_id) {
-    const pl = (await gl.listPipelines(path, {})).find((p) => p.id === i.pipeline_id);
-    if (!pl) throw notFound(`流水线 ${i.pipeline_id}`, "核对流水线号");
-    return pl;
+  if (i.job_id || i.pipeline_id) {
+    let pl: GlPipeline;
+    if (i.job_id) {
+      const job = await gl.getJob(path, i.job_id);
+      if (!job) throw notFound(`CI job ${i.job_id}`, "核对 job 号（GitLab 流水线页里的 job id）");
+      pl = (await gl.listPipelines(path, { sha: job.sha })).find((p) => p.id === job.pipeline_id) ?? { id: job.pipeline_id, sha: job.sha, ref: "", status: job.status, web_url: "", created_at: "" };
+    } else {
+      const found = (await gl.listPipelines(path, {})).find((p) => p.id === i.pipeline_id);
+      if (!found) throw notFound(`流水线 ${i.pipeline_id}`, "核对流水线号");
+      pl = found;
+    }
+    const plSha = pl.sha.toLowerCase();
+    let head = bound.head?.toLowerCase() ?? null;
+    if (!head) {
+      const mrIid = i.mr_iid ?? (await latestTaskMr(ctx.deps.db, task.id))?.mr_iid;
+      head = mrIid ? ((await gl.getMr(path, mrIid))?.sha.toLowerCase() ?? null) : null;
+    }
+    if (head && plSha !== head && (await isMergeResultOf(gl, path, plSha, head))) return { pipeline: pl, source_sha: head, tested_sha: plSha, merged_result: true, via: "explicit" };
+    return { pipeline: pl, source_sha: plSha, tested_sha: plSha, merged_result: false, via: "explicit" };
   }
   const mrIid = i.mr_iid ?? (await latestTaskMr(ctx.deps.db, task.id))?.mr_iid;
   if (!mrIid) throw new GixError("bad_input", "不知道取哪条流水线", "给 mr_iid / pipeline_id / job_id 之一（或先 round_report 汇报 MR）");
   const mr = await gl.getMr(path, mrIid);
   if (!mr) throw notFound(`MR !${mrIid}`, "核对 MR 编号");
-  // 取 sha 等于 MR 头提交的最新一条，不只看 head_pipeline（调研 §1.3）
-  const pl = (await gl.listPipelines(path, { sha: mr.sha })).sort((a, b) => b.id - a.id)[0];
-  if (!pl) throw new GixError("evidence_not_ready", `MR !${mrIid} 头提交 ${mr.sha.slice(0, 8)} 还没有流水线`, "等 CI 跑起来后再取；GIX 不触发流水线");
-  return pl;
+  const head = (bound.head ?? mr.sha).toLowerCase();
+  const pick = await resolveMrPipeline(gl, path, { head, mrSha: mr.sha, headPipeline: mr.head_pipeline ?? null });
+  if (!pick.pipeline) throw new GixError("evidence_not_ready", `MR !${mrIid} 头提交 ${head.slice(0, 8)} 还没有流水线`, "等 CI 跑起来后再取；GIX 不触发流水线");
+  return { pipeline: pick.pipeline, source_sha: pick.source_sha, tested_sha: pick.tested_sha ?? pick.pipeline.sha.toLowerCase(), merged_result: pick.merged_result, via: pick.via };
 }
 
 /** 测试指纹：判据涉及的测试文件在某提交上的 content_sha256 列表的哈希；一个都取不到返回 null */
@@ -135,14 +160,17 @@ export async function noteTestChanged(w: WriteScope, project: Project, task: Tas
   return true;
 }
 
-export async function fetchCi(ctx: ToolCtx, project: Project, task: Task, i: CiInput, opts: { skipIfExists?: boolean } = {}): Promise<FetchResult> {
+export async function fetchCi(ctx: ToolCtx, project: Project, task: Task, i: CiInput, opts: { skipIfExists?: boolean; head?: string } = {}): Promise<FetchResult> {
   // LF-D6：本地托管没有 CI 流水线，不静默当成「还没跑」，直接说清楚改用本机 runner
   if (isLocalForge(project)) throw new GixError("no_ci", `项目 ${project.key} 是本地托管，没有 CI 流水线`, LOCAL_CI_HINT);
   const gl = forgeOf(ctx.deps, project);
   const path = project.gitlab_path;
   const checks = i.check ? [await getCheck(ctx.deps.db, task.id, i.check)] : (await listChecks(ctx.deps.db, task.id)).filter((c) => c.category === "unit");
   if (checks.length === 0) throw new GixError("bad_input", "本任务没有单测类检查项", "CI 证据只用于单测类检查项；先用 checks_upsert 加单测检查项（判据写测试名），或指定 check");
-  const pipeline = await resolvePipeline(ctx, project, task, i);
+  const resolved = await resolvePipeline(ctx, project, task, i, { head: opts.head });
+  const pipeline = resolved.pipeline;
+  // 证据按源头 SHA 落账（门按它匹配），受测 SHA（合并结果流水线 = 临时合并提交）另存；测试指纹按源头算，与门在头提交上重算的同口径
+  const sourceSha = resolved.source_sha;
   const jobs = await gl.listPipelineJobs(path, pipeline.id);
 
   // 先把外部数据取齐（junit 按 job 取一次并归档），再进写事务
@@ -173,7 +201,7 @@ export async function fetchCi(ctx: ToolCtx, project: Project, task: Task, i: CiI
       judge = judgeJunitForCheck(j?.xml ?? null, pre.job, check.criteria.tests ?? []);
     }
     const files = judge?.files ?? testFilesOf(check);
-    const fp = check.category === "unit" && files.length ? await testFingerprintAt(ctx, project, files, pipeline.sha) : null;
+    const fp = check.category === "unit" && files.length ? await testFingerprintAt(ctx, project, files, sourceSha) : null;
     plan.push({ check, job: pre.job, pre, judge, junit, fp });
   }
 
@@ -187,6 +215,10 @@ export async function fetchCi(ctx: ToolCtx, project: Project, task: Task, i: CiI
         reason,
         pipeline_id: pipeline.id,
         pipeline_status: pipeline.status,
+        pipeline_via: resolved.via,
+        source_sha: sourceSha,
+        tested_sha: resolved.tested_sha,
+        merged_result: resolved.merged_result,
         job_id: p.job?.id ?? null,
         job_status: p.job?.status ?? null,
         failure_reason: p.job?.failure_reason ?? null,
@@ -208,14 +240,14 @@ export async function fetchCi(ctx: ToolCtx, project: Project, task: Task, i: CiI
             projectId: project.id,
             subjectType: "check",
             subjectId: p.check.id,
-            payload: { task_id: task.id, check: p.check.code, fingerprint: p.fp.fingerprint, commit: pipeline.sha, pipeline_id: pipeline.id, files: p.fp.files },
+            payload: { task_id: task.id, check: p.check.code, fingerprint: p.fp.fingerprint, commit: sourceSha, pipeline_id: pipeline.id, files: p.fp.files },
           });
           facts.red_first = true;
           p.check.test_fingerprint = p.fp.fingerprint;
-          res.locked.push({ check: p.check.code, fingerprint: p.fp.fingerprint, commit: pipeline.sha });
+          res.locked.push({ check: p.check.code, fingerprint: p.fp.fingerprint, commit: sourceSha });
         } else if (p.check.test_fingerprint && p.fp.fingerprint !== p.check.test_fingerprint) {
-          if (await noteTestChanged(w, project, task, p.check, p.fp, pipeline.sha))
-            res.test_changed.push({ check: p.check.code, old: p.check.test_fingerprint, new: p.fp.fingerprint, commit: pipeline.sha });
+          if (await noteTestChanged(w, project, task, p.check, p.fp, sourceSha))
+            res.test_changed.push({ check: p.check.code, old: p.check.test_fingerprint, new: p.fp.fingerprint, commit: sourceSha });
         }
       }
       res.fetched.push(
@@ -224,7 +256,8 @@ export async function fetchCi(ctx: ToolCtx, project: Project, task: Task, i: CiI
           source: "ci",
           level: "independent",
           subject_fingerprint: null,
-          commit_sha: pipeline.sha,
+          commit_sha: sourceSha,
+          tested_sha: resolved.tested_sha,
           criteria_hash: criteriaHashOf(p.check),
           env: { pipeline_ref: pipeline.ref || null, job: p.job?.name ?? null },
           outcome,

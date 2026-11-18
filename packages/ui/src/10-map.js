@@ -101,8 +101,15 @@ function lvComments(rounds,me){
 function lvGate(v,checks,comments,me){
   const g=v.gate||{}, att=v.attention||[];
   if(g.state==="merged"||v.status==="merged"||v.status==="done")return att.some(a=>a.kind==="gate_bypass")?{k:"bypass"}:{k:"merged"};
-  if(g.state==="pass")return {k:"green"};
-  if(g.state==="stale")return {k:"re"};
+  // Codex r3 F11：旧规则下的门判（服务端标 stale:true，见 task/gate-legacy.ts）不是「可以合」也不是「新提交重判中」——
+  // 要智能体重跑 gate_check，按红灯处理（不进合入审阅队列、不出合入按钮）；state==="stale" 但没有 stale:true 的才是门判后有新提交
+  const legacy=g.stale===true;
+  if(g.state==="pass"&&!legacy)return {k:"green"};
+  if(g.state==="stale"&&!legacy)return {k:"re"};
+  if(legacy&&g.state!=="fail"){
+    const lm=[{k:"miss",lab:"旧规则门判",text:g.stale_note||"这是旧规则下的门判，重跑 gate_check",hint:"智能体重跑 gate_check",who:"agent"}];
+    return {k:"red",why:"旧规则下判的，要重跑 gate_check",r:"agent",legacy:true,m:lm};
+  }
   if(g.state==="unjudged")return {k:"none",unjudged:true};
   if(g.state!=="fail")return {k:"none"};
   const name=code=>{const c=checks.find(x=>x.id===code);return c?`${c.id} ${c.kind}`:code};
@@ -122,12 +129,13 @@ function lvGate(v,checks,comments,me){
     else if(x.kind==="dependency")m.push({k:"dep",lab:"依赖",text:`依赖 ${x.ref} 还没合入`,dep:lvRefKey(x.ref,v.project)});
     else m.push({k:"miss",lab:x.kind==="env"?"环境异常":"缺项",text:x.reason||x.ref||"",hint:x.hint});
   }
+  if(legacy)m.unshift({k:"miss",lab:"旧规则门判",text:g.stale_note||"这是旧规则下的门判，重跑 gate_check",hint:"智能体重跑 gate_check",who:"agent"});
   const xc=lvExplainCheck(g.explain_check);
   if(xc&&!xc.passed&&!m.some(x=>x.k==="audit"))m.push({k:"audit",lab:"图解核对",text:`图解核对没过（只提示，不拦门）：${xc.why.join(" · ")||"—"}`,go:"explain"});
   if(!m.length)m.push({k:"miss",lab:"还不能合",text:g.label||"还不能合"});
   if(m.some(x=>x.k==="yours"))return {k:"red",why:"等智能体处理你的意见",r:"yours",m};
   if(m.every(x=>x.k==="dep"))return {k:"red",why:"等依赖",r:"dep",m};
-  return {k:"red",why:"智能体在补",r:"agent",m};
+  return {k:"red",why:"智能体在补",r:"agent",m,...(legacy?{legacy:true}:{})};
 }
 
 /* 过程时间线 → 原型 N 节点 */

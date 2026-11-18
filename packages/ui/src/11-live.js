@@ -100,6 +100,8 @@ function deferCard(code,project,body,text,apply,o){
 
 /* ════════ 覆盖：门、状态、留意、队列 ════════ */
 function gate(t){return t._g||{k:"none"}}
+/** 服务端标的旧规则门判（task/view.ts gateOf：rules_version 为 null / 过低时带 stale:true） */
+function lvLegacyGate(t){const g=t&&t._v&&t._v.gate;return !!(g&&g.stale===true)}
 function missing(t){return gate(t).m||[]}
 /* 证据级别标签：在原型四种之外加「本机 runner」（决策 R-D3，低于 CI 的独立证据） */
 function tierTag(k){
@@ -159,7 +161,8 @@ function queue(){
   const it=[];
   (S.askList||[]).forEach(a=>{if(S.answers[a.id])return;const t=T(a.task);if(!t)return;
     it.push({id:"ask-"+a.id,kind:a.mode==="stop"?"ask-stop":"ask-go",grp:a.mode==="stop"?1:3,t,a,waited:a.waited,lab:a.mode==="stop"?"发问 · 停着等你":"发问 · 先按建议做",one:a.q+(a.mode==="go"&&a.hasRec?`（按建议 ${a.opts[a.recIdx].t} 在做）`:""),href:"#/waiting/ask-"+a.id,f:"ask"})});
-  S.tasks.forEach(t=>{const g=gate(t);if((g.k==="green"||g.k==="re")&&!t.merged)it.push({id:"rv-"+t.key,kind:"review",grp:2,t,waited:REVIEW_WAIT[t.num]||0,lab:"合入审阅",one:t.x&&t.x.summary?t.x.summary:t.title,href:`#/tasks/${t.key}?from=waiting`,f:"review",re:g.k==="re"})});
+  // Codex r3 F11：旧规则下的门判（服务端 gate.stale===true）不进合入审阅队列；lvGate 已把它判成红，这里再按服务端标志兜一层
+  S.tasks.forEach(t=>{const g=gate(t);if((g.k==="green"||g.k==="re")&&!t.merged&&!g.legacy&&!lvLegacyGate(t))it.push({id:"rv-"+t.key,kind:"review",grp:2,t,waited:REVIEW_WAIT[t.num]||0,lab:"合入审阅",one:t.x&&t.x.summary?t.x.summary:t.title,href:`#/tasks/${t.key}?from=waiting`,f:"review",re:g.k==="re"})});
   Object.values(S.pol).forEach(p=>{if(S.polDone[p.id])return;const lab={intake:"立项",rule:"审批 · 规则变更",waiver:"审批 · 发版豁免",bypass:"绕过"}[p.kind];
     it.push({id:p.id,kind:p.kind,grp:p.kind==="intake"?4:5,p,waited:p.waited,lab,one:p.one,href:"#/waiting/"+p.id,f:p.kind==="intake"?"intake":"policy"})});
   it.sort((a,b)=>a.grp-b.grp||b.waited-a.waited);

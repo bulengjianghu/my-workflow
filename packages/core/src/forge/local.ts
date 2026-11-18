@@ -244,7 +244,13 @@ export class LocalForge implements GitLabPort {
     const full = await this.deps.ports.gitLocal.revParse(this.repo, sha);
     if (!full) return null;
     const c = (await this.deps.ports.gitLocal.commitsBetween(this.repo, `${full}~1`, full).catch(() => []))[0];
-    return { id: full, short_id: full.slice(0, 8), title: c?.title ?? "", message: c?.title ?? "", parent_ids: [], author_name: "", authored_date: c?.authoredAt ?? "" };
+    // 父提交（合并结果判定用，同 GitLab repository/commits/:sha 的 parent_ids；Codex 审核 r3 G2）：最多看前两个父提交
+    const parents: string[] = [];
+    for (const n of [1, 2]) {
+      const p = await this.deps.ports.gitLocal.revParse(this.repo, `${full}^${n}`).catch(() => null);
+      if (p) parents.push(p);
+    }
+    return { id: full, short_id: full.slice(0, 8), title: c?.title ?? "", message: c?.title ?? "", parent_ids: parents, author_name: "", authored_date: c?.authoredAt ?? "" };
   }
 
   async blame(_p: string, file: string, ref: string, range?: { start: number; end: number }): Promise<GlBlameRange[]> {

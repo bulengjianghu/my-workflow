@@ -6,7 +6,7 @@ import { PortError, type GitLabPort, type GlBlameRange, type GlBridge, type GlCo
  * GitLab 真实现（REST v4，fetch）。决策 M-5：gitlab.iptco.me 外网被 Cloudflare 403，
  * 本文件按官方文档 + 离线快照写成，只用本地假 HTTP 服务测过，**未实测 live**（docs/待办.md）。
  * - 只读 + 写 MR 备注 + 建 issue；不触发流水线。
- * - 返回 HTML 且含 Cloudflare → PortError「环境异常」。404 → null（流水线 / 作业列表除外：404 或分页没取完抛 PortError）。
+ * - 返回 HTML 且含 Cloudflare → PortError「环境异常」。404 → null（流水线 / 作业 / 触发作业 / 已合入 MR 列表与写提交状态除外：404 或分页没取完抛 PortError）。
  * - Node 内置 fetch 不走 HTTP(S)_PROXY，直连即等价于 NO_PROXY=gitlab.iptco.me。
  */
 
@@ -117,7 +117,8 @@ export class GitLabHttp implements GitLabPort {
 
   /**
    * 分页取全（`X-Next-Page` 或 `Link rel="next"`，见 nextPageQuery），最多 maxPages 页。
-   * strict（流水线 / 作业列表，合入门靠它们判流水线状态）：notFound → 404 抛 PortError；truncated → maxPages 页后还有下一页抛 PortError，
+   * strict（流水线 / 作业列表，合入门靠它们判流水线状态；已合入 MR 列表，绕过扫描靠它）：notFound → 任一页 404（含中途缺页）或返回的不是列表抛 PortError；
+   * truncated → maxPages 页后还有下一页抛 PortError，
    * 不把「没读到 / 没读完」当成「没有」（Codex 审核 F1）；其余列表照旧 404 → 已取到的部分。
    */
   private async getAll<T>(path: string, query: Q = {}, maxPages = 20, strict: { notFound?: boolean; truncated?: boolean } = {}): Promise<T[]> {
@@ -130,6 +131,7 @@ export class GitLabHttp implements GitLabPort {
         q = null;
         break;
       }
+      if (strict.notFound && !Array.isArray(r.data)) throw new PortError("gitlab", `GET ${path} 第 ${i + 1} 页返回的不是列表，不按部分结果判`);
       out.push(...((r.data as T[]) ?? []));
       q = nextPageQuery(r.headers, query);
     }
@@ -236,12 +238,17 @@ export class GitLabHttp implements GitLabPort {
     const n = r.data as J;
     return { id: n.id, body: n.body };
   }
-  /** POST statuses/:sha；GitLab 对「同状态再写一次」回 400 Cannot transition status，按已写成功处理 */
+  /**
+   * POST statuses/:sha；GitLab 对「同状态再写一次」回 400 Cannot transition status，按已写成功处理。
+   * 404（项目 / 提交不存在或令牌无权写）与其他非 2xx 一律抛 PortError，不当已写（Codex 审核 r3 H6）。
+   */
   async setCommitStatus(projectPath: string, sha: string, st: GlCommitStatusInput): Promise<void> {
+    const path = `/projects/${this.pid(projectPath)}/statuses/${encodeURIComponent(sha)}`;
     try {
-      await this.req("POST", `/projects/${this.pid(projectPath)}/statuses/${encodeURIComponent(sha)}`, {
+      const r = await this.req("POST", path, {
         body: { state: st.state, name: st.name, description: st.description.slice(0, 255), ...(st.target_url ? { target_url: st.target_url } : {}) },
       });
+      if (!r) throw new PortError("gitlab", `POST ${path} → 404（项目 / 提交不存在或令牌无权写提交状态），提交状态没写上`);
     } catch (e) {
       if (e instanceof PortError && /→ 400/.test(e.message) && /Cannot transition status/i.test(e.message)) return;
       throw e;
@@ -284,7 +291,8 @@ export class GitLabHttp implements GitLabPort {
     const sinceMs = Date.parse(opts.since);
     if (Number.isNaN(sinceMs)) throw new PortError("gitlab", `起点时间不是合法时间：${opts.since}`);
     const since = new Date(sinceMs).toISOString();
-    const ms = await this.getAll<J>(`/projects/${this.pid(projectPath)}/merge_requests`, { state: "merged", updated_after: since, target_branch: opts.targetBranch, order_by: "updated_at", sort: "desc" });
+    // Codex 审核 r3 H5：严格模式——404、中途缺页、页数上限后还有下一页都抛 PortError（不把没读全当「没有新合入」）
+    const ms = await this.getAll<J>(`/projects/${this.pid(projectPath)}/merge_requests`, { state: "merged", updated_after: since, target_branch: opts.targetBranch, order_by: "updated_at", sort: "desc" }, 20, { notFound: true, truncated: true });
     return ms
       .map(this.mr)
       .filter((m) => m.merged_at && Date.parse(m.merged_at) >= sinceMs)

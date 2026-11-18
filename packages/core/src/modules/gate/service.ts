@@ -21,7 +21,7 @@ import { lintForTask, readExplainFile } from "../explain/service.ts";
 import { lintSummary, type LintResult } from "../explain/lint.ts";
 import { publishGate, reviewPageUrl, writePending, type GitlabSync } from "./gitlab.ts";
 import { headNote, resolveMrHead } from "./head.ts";
-import { forgeOf, isLocalForge, mergeWhere } from "../../forge/index.ts";
+import { forgeOf, isLocalForge, mergeWhere, resolveMrPipeline } from "../../forge/index.ts";
 import type { GlPipeline } from "../../ports/index.ts";
 
 /** 合入门（G8）与绕过核对。 */
@@ -149,7 +149,7 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
       if (noRun.length) autoErrors.push({ what: "ci", message: `本地托管项目没有 CI：${noRun.map((c) => c.code).join("、")} 没登记执行命令，取不到证据（${LOCAL_CI_HINT}）` });
     } else if (stale.length)
       try {
-        await fetchCi(ctx, project, task, { mr_iid: i.mr_iid });
+        await fetchCi(ctx, project, task, { mr_iid: i.mr_iid }, { head });
       } catch (e) {
         autoErrors.push({ what: "ci", message: (e as Error).message });
       }
@@ -207,32 +207,7 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
 
   const missingRule: MissingRuleItem[] = await w2Hooks().missingByRule(deps.db, task.id, { changedPaths });
 
-  const findings = await openFindings(deps.db, task.id);
-  // gix#10006 / L-25 + 精简改造 B2：拉起过交叉审核的任务——在审 → 缺项；最近一次没审成 → 缺项归人（人可决定不审）；
-  // 头提交在最近一次审核之后又改了只提示（attention），不拦；审核者原始输出没补不拦；轮数上限不拦
-  const lastRun = (
-    await deps.db.query<{ id: string; status: string; n: number | null; commit_sha: string; error: string | null }>(
-      `select id, status, n, commit_sha, error from review_run where task_id = $1 order by created_at desc limit 1`,
-      [task.id],
-    )
-  ).rows[0];
-  const reviewRunMissing: GateMissing[] = [];
   const attention: GateAttention[] = [];
-  if (lastRun) {
-    const code = `RV-${lastRun.id.slice(0, 8)}`;
-    if (lastRun.status === "running") reviewRunMissing.push({ kind: "review_run", ref: code, state: "running", reason: "交叉审核还在进行", hint: `等它审完：review_run_status run=${code} wait_seconds=…`, who: "agent" });
-    else if (lastRun.status === "failed" || lastRun.status === "aborted")
-      reviewRunMissing.push({
-        kind: "review_run",
-        ref: code,
-        state: lastRun.status,
-        reason: `最近一次交叉审核没审成：${lastRun.error ?? lastRun.status}`,
-        hint: `请人决定：修好环境后重调 review_run 再审（可换审核者）；或人决定这次不审：gix3 call review_waive '{"project":"${project.key}","task":"${task.code}","reason":"…"}'`,
-        who: "human",
-      });
-    else if (lastRun.status === "done" && head && lastRun.commit_sha !== head)
-      attention.push({ kind: "review_run", ref: code, text: `第 ${lastRun.n} 轮交叉审核审的是 ${lastRun.commit_sha.slice(0, 8)}，头提交已是 ${head.slice(0, 8)}（之后又改过）；需要时再调 review_run（只提示，不挡门）` });
-  }
   // F1-6：依赖「已合入」只认 task_mr.state = 'merged'
   const deps0 = await deps.db.query(
     `select t.code, t.status, exists(select 1 from task_mr m where m.task_id = t.id and m.state = 'merged') as merged
@@ -246,24 +221,29 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
 
   // 精简改造 D1：GitLab 项目读 MR 头提交的整条流水线；本地托管没有流水线，不出这一项。
   // Codex 审核 r2 G3：头提交来自回退记录 → 不读流水线，明确缺 pipeline（env_error / gix）；G2：优先用 MR 详情里的 head_pipeline
-  const pipeline = isLocalForge(project) ? null : headSource ? unverifiedHeadPipeline(head, headSource.reason) : await pipelineOf(deps, project, head, { mrSha: mr.sha, headPipeline: mr.head_pipeline ?? null });
+  // r3 G2：判流水线前重读一次 MR 详情（取证可能花了一阵，期间可能又推了提交）：用它实时返回的 sha 与门绑定的头提交分开比，head_pipeline 也取这次的
+  const pipeline = isLocalForge(project) ? null : headSource ? unverifiedHeadPipeline(head, headSource.reason) : await pipelineOf(deps, project, head, { mrIid: i.mr_iid, liveMr: true });
 
-  const missing: GateMissing[] = [
+  // Codex 审核 r3 H1：审核状态与开放意见在落门判的事务里、锁住最新一次审核后一起读（见 reviewMissingInTx），这里先算其余缺项
+  const before: GateMissing[] = [
     ...structural,
     ...(pipeline?.missing ? [pipeline.missing] : []),
     ...verdicts.filter((v) => v.state !== "pass").map((v) => ({ kind: "check" as const, ref: v.code, state: v.state, reason: v.reason, hint: localCiHint(project, checks, v) ?? v.hint, who: checkWho(v.state) })),
     ...missingRule.map((m) => ({ kind: "rule" as const, ref: m.scenario ? `${m.category} ↺${m.scenario.replace(/^↺/, "")}` : m.category, state: "missing", reason: `项目规则要求：${m.reason}`, hint: RULE_HINT, who: "agent" as const })),
-    ...findings.map((f) => ({ kind: "review_finding" as const, ref: f.id, reason: `审核意见未下结论：${f.text.slice(0, 120)}`, hint: "用 review_finding_conclude 下结论（已改 / 不改 + 理由 / 范围外转线索）", who: "agent" as const })),
-    ...reviewRunMissing,
-    ...deps0.rows
-      .filter((d) => !d.merged)
-      .map((d) => ({ kind: "dependency" as const, ref: d.code, reason: `依赖 ${d.code} 还没合入（${d.status}，没有已合入的合入请求）`, hint: `先让 ${d.code} 过合入门并合入`, who: "agent" as const })),
   ];
-  const pass = missing.length === 0;
+  const depMissing: GateMissing[] = deps0.rows
+    .filter((d) => !d.merged)
+    .map((d) => ({ kind: "dependency" as const, ref: d.code, reason: `依赖 ${d.code} 还没合入（${d.status}，没有已合入的合入请求）`, hint: `先让 ${d.code} 过合入门并合入`, who: "agent" as const }));
   const usesPackage = checks.some((c) => subjectKindOf(c) === "package");
   const version = usesPackage && packageFp ? shortFp(packageFp) : shortFp(head);
 
-  const decision = await runWrite(deps.db, ctx.actor, { action: "gate.check", projectId: project.id, requestId: ctx.requestId }, async (w) => {
+  const { decision, missing, pass } = await runWrite(deps.db, ctx.actor, { action: "gate.check", projectId: project.id, requestId: ctx.requestId }, async (w) => {
+    // r3 H1：先锁任务行（与 review_waive / review_run 开审同序：任务 → 审核），再在 reviewMissingInTx 里锁最新一次审核、同一事务读状态与开放意见
+    await lockTask(w.tx, task.id);
+    const review = await reviewMissingInTx(w.tx, project, task, head);
+    attention.unshift(...review.attention);
+    const missing: GateMissing[] = [...before, ...review.findings, ...review.run, ...depMissing];
+    const pass = missing.length === 0;
     for (const c of checks) {
       const fp = curFp.get(c.id);
       if (fp && fp.fingerprint !== c.test_fingerprint) await noteTestChanged(w, project, task, c, fp, head);
@@ -298,7 +278,7 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
     });
     // F1-6：门判通过只记 gate_decision，不改任务事实；MR 真合入后由对账记 merged（F1-8）
     await syncIssueNote(w, deps, project, await lockTask(w.tx, task.id), `${pass ? `门：通过（!${i.mr_iid} @ ${head.slice(0, 8)}），等人看审阅页后${mergeWhere(project, i.mr_iid)}` : `门：还不能合（!${i.mr_iid} 缺 ${missing.length} 项），智能体在补`}${headSource ? `；${headNote(headSource)}` : ""}`);
-    return d;
+    return { decision: d, missing, pass };
   });
 
   // K3（X8）：判完回写 GitLab（commit status gix/gate + MR 上同一条 GIX 备注）；写失败不改判定，记事件
@@ -332,6 +312,42 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
   };
 }
 
+/**
+ * 交叉审核与审核意见的缺项（gix#10006 / L-25 + 精简改造 B2；Codex 审核 r3 H1）。只在落门判的写事务里调：
+ * 先 `for share` 锁住该任务最新一次 review_run——审核者写意见（review_finding_add 关联到 GIX 拉起的审核）、交回执、GIX 收尾
+ * 都先 `for update` 锁这一行，于是它们要么在门判之前整体提交（这里读到新状态和新意见），要么等门判提交后才写；
+ * 锁到之后在同一事务里读审核状态和开放意见，不会出现「旧的空意见列表 + 新的 done 状态」。
+ * 拉起过交叉审核的任务：在审 → 缺项；最近一次没审成 → 缺项归人（人可决定不审）；头提交在最近一次审核之后又改了只提示，不拦。
+ */
+async function reviewMissingInTx(q: Queryable, project: Project, task: Task, head: string): Promise<{ findings: GateMissing[]; run: GateMissing[]; attention: GateAttention[] }> {
+  const lastRun = (
+    await q.query<{ id: string; status: string; n: number | null; commit_sha: string; error: string | null }>(
+      `select id, status, n, commit_sha, error from review_run where task_id = $1 order by created_at desc limit 1 for share`,
+      [task.id],
+    )
+  ).rows[0];
+  const open = await openFindings(q, task.id);
+  const findings = open.map((f) => ({ kind: "review_finding" as const, ref: f.id, reason: `审核意见未下结论：${f.text.slice(0, 120)}`, hint: "用 review_finding_conclude 下结论（已改 / 不改 + 理由 / 范围外转线索）", who: "agent" as const }));
+  const run: GateMissing[] = [];
+  const attention: GateAttention[] = [];
+  if (lastRun) {
+    const code = `RV-${lastRun.id.slice(0, 8)}`;
+    if (lastRun.status === "running") run.push({ kind: "review_run", ref: code, state: "running", reason: "交叉审核还在进行", hint: `等它审完：review_run_status run=${code} wait_seconds=…`, who: "agent" });
+    else if (lastRun.status === "failed" || lastRun.status === "aborted")
+      run.push({
+        kind: "review_run",
+        ref: code,
+        state: lastRun.status,
+        reason: `最近一次交叉审核没审成：${lastRun.error ?? lastRun.status}`,
+        hint: `请人决定：修好环境后重调 review_run 再审（可换审核者）；或人决定这次不审：gix3 call review_waive '{"project":"${project.key}","task":"${task.code}","reason":"…"}'`,
+        who: "human",
+      });
+    else if (lastRun.status === "done" && head && lastRun.commit_sha !== head)
+      attention.push({ kind: "review_run", ref: code, text: `第 ${lastRun.n} 轮交叉审核审的是 ${lastRun.commit_sha.slice(0, 8)}，头提交已是 ${head.slice(0, 8)}（之后又改过）；需要时再调 review_run（只提示，不挡门）` });
+  }
+  return { findings, run, attention };
+}
+
 /** 门里的图解核对结果（K3）：最新方案档案那一版图解按当前检查项 + 实际改动规模重核 */
 export interface ExplainCheck extends LintResult {
   plan_version: number;
@@ -354,7 +370,7 @@ async function explainCheckFor(deps: ServiceDeps, task: Task, changes: { files: 
 }
 
 /** 门判记录里留的流水线：取作业的流水线 id 与找法（与绑定的源头 SHA head_sha 分开） */
-const pipelineRecord = (v: PipelineView) => ({ state: v.state, pipeline_id: v.pipeline_id, via: v.via, pipeline_sha: v.pipeline_sha, web_url: v.web_url });
+const pipelineRecord = (v: PipelineView) => ({ state: v.state, pipeline_id: v.pipeline_id, via: v.via, pipeline_sha: v.pipeline_sha, web_url: v.web_url, ...(v.head_pipeline_skipped ? { head_pipeline_skipped: v.head_pipeline_skipped } : {}) });
 
 /** 检查项缺项归谁：环境异常 → gix；其余（缺证据 / 不通过 / 不完整 / 判据被改）智能体补 */
 const checkWho = (state: string): GateWho => (state === "env_error" ? "gix" : "agent");
@@ -383,6 +399,8 @@ export interface PipelineView {
   web_url: string | null;
   failed_jobs: string[];
   error?: string;
+  /** MR 详情里有 head_pipeline 却没用它的原因（旧头的流水线 / 不是由头提交合出来的；Codex 审核 r3 G2） */
+  head_pipeline_skipped?: string;
 }
 
 /** 门判按流水线判的一项：普通作业、下游触发作业，或触发作业的下游流水线 */
@@ -395,14 +413,28 @@ const classify = (st: string): "passed" | "failed" | "running" | "manual" | "unk
   JOB_PASSED.has(st) ? "passed" : JOB_FAILED.has(st) ? "failed" : JOB_RUNNING.has(st) ? "running" : st === JOB_MANUAL ? "manual" : "unknown";
 
 /**
+ * 被排除的作业（gix-gate、allow_failure）里，哪些的状态能解释流水线自身的非 success 状态（Codex 审核 r3 G1）：
+ * 流水线 failed ← 有被排除作业 failed；canceled / canceling ← 有被排除作业 canceled / canceling；
+ * created / pending / running 等在跑类 ← 有被排除作业仍在跑（典型是 gix-gate 自己在等门）。
+ * 跳过 / 成功的被排除作业解释不了任何非 success；manual、不认识的流水线状态一律解释不了。
+ */
+export function excludedExplaining(pipelineStatus: string, excluded: Array<{ name: string; status: string }>): string[] {
+  const hit = (pred: (st: string) => boolean) => excluded.filter((j) => pred(j.status)).map((j) => j.name);
+  if (pipelineStatus === "failed") return hit((st) => st === "failed");
+  if (pipelineStatus === "canceled" || pipelineStatus === "canceling") return hit((st) => st === "canceled" || st === "canceling");
+  if (JOB_RUNNING.has(pipelineStatus)) return hit((st) => JOB_RUNNING.has(st));
+  return [];
+}
+
+/**
  * 读 MR 头提交的流水线（SL-P1-D4、SL-R1-D1、Codex 审核 r2 G1 / G2）：
- * - 选流水线：MR 详情的头提交 = 门判绑定的头提交、且详情里有非 external 的 head_pipeline → 用它（合并结果流水线挂在临时合并提交上，只能这样找到）；
+ * - 选流水线：见 forge/mr-pipeline.ts resolveMrPipeline（与 CI 自动取证共用）——head_pipeline 的 sha = 头提交，或它是合并结果且父提交里有头提交才用；
  *   否则取头提交上最新一条非 external 流水线（external = 提交状态挂出来的，含 GIX 自己写的 gix/gate）。
  * - 算状态：普通作业 + 下游触发作业（bridge）一起，先去掉 gix-gate 自己和所有 allow_failure 作业（不管什么状态），同名重试只看最新；
  *   触发作业的下游流水线不是 success 时按下游流水线的状态再算一项。其余项——
  *   有 failed / canceled → 失败（agent）；有必需 manual → 阻塞（human，优先于在跑：人不点，后面的作业永远不跑）；
  *   有在跑 / 排队 → 在跑（agent）；有不认识的状态 → 不放行（gix）；全部 success / skipped → 再看流水线自身状态：
- *   流水线自身非 success 时，只有确认被排除的作业（gix-gate、allow_failure）里有没跑完 / 没成功的，才算「是它们拖着」照样过；
+ *   流水线自身非 success 时，只有被排除作业（gix-gate、allow_failure）的状态能解释流水线状态（见 excludedExplaining）才照样过；
  *   否则按流水线自身状态判（在跑 → running / agent；失败 → failed / agent；manual → blocked / human；其余 → unknown / gix），不当作过。
  * 只有成功读到流水线列表且确认没有流水线才是 none、不出缺项（项目没配 CI）；列表读不到 / 读不全由适配层抛错 → env_error（gix）。
  */
@@ -410,25 +442,26 @@ export async function pipelineOf(
   deps: ServiceDeps,
   project: Project,
   head: string,
-  opts: { mrSha?: string | null; headPipeline?: GlPipeline | null } = {},
+  opts: { mrIid?: number; liveMr?: boolean; mrSha?: string | null; headPipeline?: GlPipeline | null } = {},
 ): Promise<{ view: PipelineView; missing: GateMissing | null }> {
   const gl = forgeOf(deps, project);
   const ref = `流水线 @${head.slice(0, 8)}`;
   const nothing = { id: null, pipeline_id: null, via: null, pipeline_sha: null, web_url: null, failed_jobs: [] as string[] };
   try {
-    let pl: GlPipeline | undefined;
-    let via: "head_pipeline" | "sha" = "sha";
-    const hp = opts.headPipeline;
-    if (hp && hp.source !== "external" && opts.mrSha && opts.mrSha.toLowerCase() === head.toLowerCase()) {
-      pl = hp;
-      via = "head_pipeline";
-    } else {
-      const pls = (await gl.listPipelines(project.gitlab_path, { sha: head })).filter((p) => p.source !== "external");
-      pl = pls.sort((a, b) => b.id - a.id)[0];
+    if (opts.liveMr) {
+      if (opts.mrIid === undefined) throw new Error("pipelineOf：liveMr 要给 mrIid");
+      const live = await gl.getMr(project.gitlab_path, opts.mrIid);
+      if (!live) throw new Error(`GitLab 没返回 MR !${opts.mrIid} 的详情`);
+      opts = { ...opts, mrSha: live.sha, headPipeline: live.head_pipeline ?? null };
     }
-    if (!pl) return { view: { ...nothing, state: "none" }, missing: null };
-    const base = { id: pl.id, pipeline_id: pl.id, via, pipeline_sha: pl.sha ?? null, web_url: pl.web_url };
-    const where = via === "head_pipeline" && pl.sha && pl.sha.toLowerCase() !== head.toLowerCase() ? `MR 的流水线 #${pl.id}（合并结果，@${pl.sha.slice(0, 8)}）` : `MR 头提交的流水线 #${pl.id}`;
+    // Codex 审核 r3 G2：head_pipeline 要证明对应当前源头（sha = 头提交，或合并结果的父提交里有头提交），否则按头提交 sha 列
+    const pick = await resolveMrPipeline(gl, project.gitlab_path, { head, mrSha: opts.mrSha ?? null, headPipeline: opts.headPipeline ?? null });
+    const pl = pick.pipeline;
+    const via = pick.via;
+    const skipped = pick.head_pipeline_skipped ? { head_pipeline_skipped: pick.head_pipeline_skipped } : {};
+    if (!pl) return { view: { ...nothing, state: "none", ...skipped }, missing: null };
+    const base = { id: pl.id, pipeline_id: pl.id, via, pipeline_sha: pl.sha ?? null, web_url: pl.web_url, ...skipped };
+    const where = pick.merged_result ? `MR 的流水线 #${pl.id}（合并结果，@${pl.sha.slice(0, 8)}）` : `MR 头提交的流水线 #${pl.id}`;
     const miss = (state: string, reason: string, hint: string, who: GateWho): GateMissing => ({ kind: "pipeline", ref, state, reason: `${where}${reason}`, hint, who });
     if (pl.yaml_errors) {
       const view: PipelineView = { ...base, state: "failed", failed_jobs: [], error: `.gitlab-ci.yml 有错：${pl.yaml_errors}` };
@@ -476,12 +509,12 @@ export async function pipelineOf(
       const view: PipelineView = { ...base, state: "unknown", failed_jobs: [], error: `不认识的作业状态：${unknown.join("、")}` };
       return { view, missing: miss("unknown", ` 有 GIX 不认识的作业状态：${unknown.join("、")}，不放行`, `看 ${pl.web_url}；报给 GIX 维护者补这个状态的判法`, "gix") };
     }
-    // 必需项全过了：流水线自身不是 success 时，要能确认是被排除的作业拖着，否则按流水线自身状态判（Codex 审核 r2 G1）
+    // 必需项全过了：流水线自身不是 success 时，要能确认是被排除的作业拖着，否则按流水线自身状态判（Codex 审核 r2 G1 / r3 G1）
     const plState = classify(pl.status);
     if (plState !== "passed") {
-      const excludedPending = [...jobs, ...bridges].filter((j) => excludedOf(j) && j.status !== "success");
-      if (!excludedPending.length) {
-        const why = items.length ? `必需作业都过了，但流水线自身状态是 ${pl.status}，找不到是哪个作业拖着` : `流水线自身状态是 ${pl.status}，却读不到要判的作业`;
+      const explainedBy = excludedExplaining(pl.status, [...jobs, ...bridges].filter(excludedOf));
+      if (!explainedBy.length) {
+        const why = items.length ? `必需作业都过了，但流水线自身状态是 ${pl.status}，被排除的作业（gix-gate、allow_failure）也解释不了` : `流水线自身状态是 ${pl.status}，却读不到要判的作业`;
         if (plState === "running") return { view: { ...base, state: "running", failed_jobs: [] }, missing: miss("running", ` 还在跑（${why}）`, "等流水线跑完再 gate_check", "agent") };
         if (plState === "failed") return { view: { ...base, state: "failed", failed_jobs: [] }, missing: miss("failed", ` 失败了（${why}）`, `看 ${pl.web_url} 修好后推提交（或在 GitLab 重试），再 gate_check`, "agent") };
         if (plState === "manual") return { view: { ...base, state: "blocked", failed_jobs: [] }, missing: miss("blocked", ` 在等手动操作（${why}）`, `人在 ${pl.web_url} 看要点什么，再 gate_check`, "human") };

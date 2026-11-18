@@ -133,6 +133,8 @@ describe("G2：合并结果流水线按 MR 详情的 head_pipeline 取；门判�
     pl(201, head, "success", [["unit", "success"]]);
     pl(202, merge, "failed", [["unit", "failed"]], "merge_request_event");
     gl().seedMr(GL, { iid: 502, sha: head, head_pipeline: plOf(202, merge, "failed", "merge_request_event") });
+    // r3 G2：合并结果流水线要证明由头提交合出来（临时合并提交的父提交里有头提交）
+    gl().seedCommit(GL, { id: merge, parent_ids: [sha("f"), head] });
     tick();
     const g = await call(env, "gate_check", { project: P, mr_iid: 502, auto_fetch: false });
     expect(g.data.result).toBe("fail");

@@ -133,6 +133,42 @@ describe("门的缺项换算", () => {
   });
 });
 
+describe("旧规则门判（Codex r3 F11）", () => {
+  const gv = (gate: Record<string, unknown>) => view({ gate: { head_sha: "c".repeat(40), missing: [], explain_check: null, ...gate } });
+  const legacyNote = "这是旧规则下的门判，重跑 gate_check";
+  it("旧绿灯（state=stale + stale:true）→ 红，智能体重跑 gate_check，不是「重新判定中」", () => {
+    const t = M.lvTask(gv({ state: "stale", label: "旧规则下判的，要重跑 gate_check", stale: true, stale_note: legacyNote, rules_version: null }), { me: "me" });
+    expect(t._g).toMatchObject({ k: "red", r: "agent", legacy: true });
+    expect(t._g.m).toEqual([expect.objectContaining({ k: "miss", lab: "旧规则门判", text: legacyNote, who: "agent" })]);
+  });
+  it("旧红灯（fail + stale:true）→ 红，缺项前面加重跑提示；门判后有新提交（stale 无 stale:true）仍是「重新判定中」", () => {
+    const t = M.lvTask(gv({ state: "fail", stale: true, stale_note: legacyNote, rules_version: 1, missing: [{ kind: "check", ref: "C1", state: "missing", reason: "没证据", who: "agent" }] }), { me: "me" });
+    expect(t._g).toMatchObject({ k: "red", legacy: true });
+    expect(t._g.m.map((m: { lab: string }) => m.lab)).toEqual(["旧规则门判", "缺证据"]);
+    const re = M.lvTask(gv({ state: "stale", new_commits: true }), { me: "me" });
+    expect(re._g).toEqual({ k: "re" });
+  });
+  it("合入审阅队列：新绿灯、新提交重判进队列，旧规则门判不进", () => {
+    const live = readFileSync(path.join(SRC_DIR, "11-live.js"), "utf8");
+    const fn = (name: string) => {
+      const i = live.indexOf(`function ${name}(`);
+      const j = live.indexOf("\nfunction ", i + 1);
+      return live.slice(i, j);
+    };
+    const mk = (key: string, gate: Record<string, unknown>) => M.lvTask({ ...gv(gate), ref: `h5player#${key}`, issue_iid: Number(key) }, { me: "me" });
+    const tasks = [
+      mk("501", { state: "pass" }),
+      mk("502", { state: "stale", new_commits: true }),
+      mk("503", { state: "stale", stale: true, stale_note: legacyNote, rules_version: null }),
+      mk("504", { state: "pass", stale: true, stale_note: legacyNote, rules_version: 1 }),
+    ];
+    const ctx = vm.createContext({ S: { askList: [], answers: {}, tasks, pol: {}, polDone: {} }, REVIEW_WAIT: {}, T: () => null });
+    vm.runInContext(`${fn("gate")}\n${fn("lvLegacyGate")}\n${fn("queue")}\n;globalThis.__q=queue();`, ctx);
+    const q = (ctx as { __q: Array<{ id: string; re: boolean }> }).__q;
+    expect(q.map((x) => [x.id, x.re])).toEqual([["rv-h5player-501", false], ["rv-h5player-502", true]]);
+  });
+});
+
 describe("卡、线索、发版、图解数据块", () => {
   it("发问卡：停着等 / 先按建议做，建议不预选、带理由", () => {
     const a = M.lvAsk({ code: "K-4", mode: "proceeding", waited_minutes: 75, ask: { question: "360p 还是 480p？", context: "背景", why_human: "体验取舍", options: [{ id: "a", label: "360p" }, { id: "b", label: "480p" }], suggestion: { option: "b", reason: "清楚" } }, explain_url: "http://h/explain/h5player/521/ask/K-4" }, "h5player-521");

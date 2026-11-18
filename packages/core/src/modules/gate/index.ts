@@ -39,7 +39,7 @@ export const gateCheckTool = defineTool({
       next: pass
         ? { text: `${hn}门绿（版本 ${r.version}）：${r.gitlab.status.ok ? `已给头提交写${statusWhere} gix/gate=success` : `${statusWhere}没写上（${r.gitlab.status.error}），重跑 gate_check 再写`}。等人看审阅页 ${r.review_url} 后${r.merge_where}；你不要合入`, waiting_on: "human" }
         : {
-            text: `${hn}门还不能合，缺 ${r.missing.length} 项：${r.missing.map((m) => `${m.ref}${m.state ? ` ${m.state}` : ""}（${WHO_TEXT[m.who]}）`).join("、")}；${r.missing.some((m) => m.who === "agent") ? "你能补的补齐后再 gate_check" : "没有你能补的，等人 / 等环境"}`,
+            text: `${hn}门还不能合，缺 ${r.missing.length} 项：${r.missing.map((m) => `${m.ref}${m.state ? ` ${m.state}` : ""}（${WHO_TEXT[m.who]}）`).join("、")}；${r.missing.some((m) => m.who === "agent") ? "你能补的补齐后再 gate_check" : "没有你能补的，等人 / 等环境"}${r.gitlab.status.ok ? "" : `；另外${statusWhere} gix/gate=failed 没写上（${r.gitlab.status.error}），GitLab 上仍是旧状态，重跑 gate_check 再写`}`,
             waiting_on: r.missing.some((m) => m.who === "agent") ? "agent" : r.missing.some((m) => m.who === "human") ? "human" : "evidence",
           },
     };

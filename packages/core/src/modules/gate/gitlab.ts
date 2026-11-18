@@ -53,11 +53,16 @@ export function mrNoteBody(o: { pass: boolean; head: string; version: string; mi
 
 export interface GitlabSync {
   at: string;
-  status: { ok: boolean; state: GlCommitState; sha: string; error?: string };
-  note: { ok: boolean; id: string | null; action?: "created" | "updated"; error?: string };
+  /** ok = 提交状态确实写上了（适配层对 404 / 非 2xx 抛错；Codex 审核 r3 H6）；没写上时 hint 给重试办法 */
+  status: { ok: boolean; state: GlCommitState; sha: string; error?: string; hint?: string };
+  note: { ok: boolean; id: string | null; action?: "created" | "updated"; error?: string; hint?: string };
   /** 判定开始时写的 pending */
   pending?: { ok: boolean; error?: string };
 }
+
+/** 提交状态没写上时的重试提示（门判本身已落库，不受影响） */
+export const STATUS_RETRY_HINT = `提交状态 ${GATE_STATUS_NAME} 没写上：GitLab 上还是旧状态，CI job gix-gate 读不到这次结果；GitLab 可达 / 令牌有写权限后重跑 gate_check 重写`;
+export const NOTE_RETRY_HINT = "MR 备注没写上：GitLab 可达 / 令牌有权限后重跑 gate_check 重写；判定以审阅页为准";
 
 /** 写 pending（判定中）；不抛 */
 export async function writePending(deps: ServiceDeps, project: Project, head: string, url: string): Promise<{ ok: boolean; error?: string }> {
@@ -82,7 +87,7 @@ export async function publishGate(
   try {
     await gl.setCommitStatus(project.gitlab_path, o.head, { name: GATE_STATUS_NAME, state, description: statusDescription(o.pass, o.missing, o.version), target_url: o.url });
   } catch (e) {
-    sync.status = { ok: false, state, sha: o.head, error: (e as Error).message };
+    sync.status = { ok: false, state, sha: o.head, error: (e as Error).message, hint: STATUS_RETRY_HINT };
   }
   const body = mrNoteBody({ pass: o.pass, head: o.head, version: o.version, missing: o.missing, url: o.url, at });
   const cur = (await deps.db.query<{ gix_note_id: string | null }>("select gix_note_id from task_mr where project_id = $1 and mr_iid = $2", [project.id, o.mrIid])).rows[0]?.gix_note_id ?? null;
@@ -91,7 +96,7 @@ export async function publishGate(
     if (upd) sync.note = { ok: true, id: String(upd.id), action: "updated" };
     else sync.note = { ok: true, id: String((await gl.addMrNote(project.gitlab_path, o.mrIid, body)).id), action: "created" };
   } catch (e) {
-    sync.note = { ok: false, id: cur, error: (e as Error).message };
+    sync.note = { ok: false, id: cur, error: (e as Error).message, hint: NOTE_RETRY_HINT };
   }
   const failed = !sync.status.ok || !sync.note.ok || (sync.pending ? !sync.pending.ok : false);
   await runWrite(deps.db, { kind: "system", id: "gate" }, { action: failed ? "gate.gitlab_failed" : "gate.gitlab_sync", projectId: project.id }, async (w) => {
