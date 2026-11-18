@@ -68,11 +68,11 @@ export async function createTaskFromIssue(w: WriteScope, deps: ServiceDeps, proj
   if (ex.rows[0]) return { task: TaskRow.parse(ex.rows[0]), created: false };
   const kind = o.kind ?? kindFromLabels(issue.labels);
   const r = await w.tx.query(
-    `insert into task(project_id, no, code, kind, title, issue_iid, issue_url, summary, scope, priority, priority_reason, severity, impact_paths, status, created_by)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'open',$14) returning *`,
+    `insert into task(project_id, no, code, kind, title, issue_iid, issue_url, summary, scope, priority, priority_reason, severity, impact_paths, status, created_by, created_via)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'open',$14,$15) returning *`,
     [
       project.id, issue.iid, `#${issue.iid}`, kind, issue.title, issue.iid, issue.web_url || null, o.summary ?? null, JSON.stringify(o.scope ?? {}),
-      o.priority?.level ?? null, o.priority?.reason ?? null, o.severity ?? null, o.paths ?? [], actorText(w.actor),
+      o.priority?.level ?? null, o.priority?.reason ?? null, o.severity ?? null, o.paths ?? [], actorText(w.actor), o.via,
     ],
   );
   const task = TaskRow.parse(r.rows[0]);
@@ -91,7 +91,7 @@ export async function createTaskFromIssue(w: WriteScope, deps: ServiceDeps, proj
     projectId: project.id,
     subjectType: "task",
     subjectId: task.id,
-    payload: { task_id: task.id, task: task.code, ref: taskRef(project.key, task), kind, via: o.via, issue_iid: issue.iid, leads: (o.leads ?? []).map((l) => l.code) },
+    payload: { task_id: task.id, task: task.code, ref: taskRef(project.key, task), kind, via: o.via, issue_iid: issue.iid, leads: (o.leads ?? []).map((l) => l.code), ...(selfMadeOf(task) ? { self_made: true } : {}) },
   });
   await syncIssueNote(w, deps, project, task, "GIX 已接手 · 进行中");
   return { task: await lockTask(w.tx, task.id), created: true };
@@ -117,4 +117,30 @@ export async function ensureTaskForIssue(w: WriteScope, deps: ServiceDeps, ref: 
   if (issue.state === "closed") throw new GixError("bad_input", `issue ${ir.project.key}#${ir.iid} 已关闭`, "关闭的 issue 不建任务；要做先在 GitLab 上重开");
   const out = await createTaskFromIssue(w, deps, ir.project, issue, o);
   return { ...out, project: ir.project };
+}
+
+/* ───────── 智能体自建（gix#10011，K-20 q1 = visible：不硬拦，标出来、人能留着或不做） ───────── */
+
+export const VIA_LABEL: Record<string, string> = { open: "task_open 建", claim: "领 issue 时顺手建", intake: "立项时直接建（没出立项卡）" };
+
+export interface SelfMade {
+  by: string;
+  /** 建任务的时间（「等你」里算等了多久） */
+  at: string;
+  via: string | null;
+  via_label: string;
+  /** 人看过（留着）；null = 还没看，进「等你」 */
+  ack: { at: string; by: string } | null;
+}
+
+/** 建任务的是智能体 = 智能体自建（人在立项卡上确认建的，建的人是人，不算） */
+export function selfMadeOf(t: Pick<TaskRow, "created_by" | "created_at" | "created_via" | "self_made_ack_at" | "self_made_ack_by">): SelfMade | null {
+  if (!t.created_by.startsWith("agent:")) return null;
+  return {
+    by: t.created_by,
+    at: String(t.created_at),
+    via: t.created_via ?? null,
+    via_label: t.created_via ? (VIA_LABEL[t.created_via] ?? t.created_via) : "智能体建",
+    ack: t.self_made_ack_at ? { at: String(t.self_made_ack_at), by: t.self_made_ack_by ?? "" } : null,
+  };
 }

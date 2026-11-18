@@ -28,7 +28,7 @@ export const MUST_REPORT = [
 export async function buildTaskPackage(q: Queryable, deps: ServiceDeps, task: TaskRow, round: RoundRow) {
   const p = await projectById(q, task.project_id);
   const ref = taskRef(p.key, task);
-  const leads = await q.query("select l.code, l.kind, l.text, l.source_type, l.source_ref from task_lead tl join lead l on l.id = tl.lead_id where tl.task_id = $1 order by l.no", [task.id]);
+  const leads = await q.query("select l.code, l.kind, l.text, l.conclusion, l.source_type, l.source_ref from task_lead tl join lead l on l.id = tl.lead_id where tl.task_id = $1 order by l.no", [task.id]);
   const plan = await latestPlanDoc(q, task.id);
   const start = await startOf(q, task.id);
   const groups = await checkGroups(q, deps, task);

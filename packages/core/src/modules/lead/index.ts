@@ -6,9 +6,15 @@ import { LeadSourceType, LeadStatus, TaskKind } from "../../domain/enums.ts";
 import { defineModule, defineTool } from "../../tools/define.ts";
 import { GixError } from "../../tools/result.ts";
 import { runWrite, type WriteScope } from "../../write/run-write.ts";
-import { resolveLead, resolveProject } from "../task/repo.ts";
+import { resolveLead, resolveProject, resolveTask } from "../task/repo.ts";
+import { mergeLeadsIntoTask } from "./merge.ts";
+import { similarLeads, similarTasks, type SimilarLead, type SimilarTask } from "./similar.ts";
 
-/** 线索：只记原文 + 来源，不加工、不查代码；不进待确认。 */
+/**
+ * 线索：原话 + 来源，不加工、不查代码；不进待确认。
+ * gix#10011：录之前查重（相似的待立项线索 / 进行中任务），线索 = 原话 + 当前结论（lead_amend 改结论、lead_get 看历史），
+ * 线索能正式并入进行中的任务（lead_merge）。
+ */
 
 const Proj = z.string().optional().describe("项目 key，如 h5player；只登记一个项目时可省");
 
@@ -17,12 +23,12 @@ const STATUS_LABEL: Record<string, string> = { pending: "待立项", merged: "�
 export async function insertLead(
   w: WriteScope,
   projectId: string,
-  i: { kind: "requirement" | "defect"; text: string; source_type: z.infer<typeof LeadSourceType>; source_ref?: string | null; decided?: boolean },
+  i: { kind: "requirement" | "defect"; text: string; conclusion?: string | null; source_type: z.infer<typeof LeadSourceType>; source_ref?: string | null; decided?: boolean },
 ): Promise<Lead> {
   const { no, code } = await allocNo(w.tx, projectId, "L");
   const r = await w.tx.query(
-    `insert into lead(project_id, no, code, kind, text, source_type, source_ref, recorder, decided) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning *`,
-    [projectId, no, code, i.kind, i.text, i.source_type, i.source_ref ?? null, actorText(w.actor), i.decided ?? false],
+    `insert into lead(project_id, no, code, kind, text, conclusion, source_type, source_ref, recorder, decided) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning *`,
+    [projectId, no, code, i.kind, i.text, i.conclusion ?? null, i.source_type, i.source_ref ?? null, actorText(w.actor), i.decided ?? false],
   );
   const lead = Lead.parse(r.rows[0]);
   w.emit({ action: "lead.record", projectId, subjectType: "lead", subjectId: lead.id, payload: { lead: code, kind: i.kind, source_type: i.source_type, decided: lead.decided } });
@@ -30,39 +36,75 @@ export async function insertLead(
 }
 
 const pendingOnly = (l: Lead, what: string) => {
-  if (l.status !== "pending") throw new GixError("lead_not_pending", `${l.code} 状态是「${STATUS_LABEL[l.status]}」，不能${what}`, "只有待立项的线索能改；已并入的去改任务");
+  if (l.status !== "pending")
+    throw new GixError(
+      "lead_not_pending",
+      `${l.code} 状态是「${STATUS_LABEL[l.status]}」，不能${what}`,
+      l.status === "merged" ? "已并入任务的线索不再改：新结论 / 新范围另录一条线索再 lead_merge 并进那个任务" : "只有待立项的线索能改",
+    );
 };
+
+const similarText = (leads: SimilarLead[], tasks: SimilarTask[]) =>
+  [...leads.map((l) => `${l.code}（${l.conclusion ?? l.text}）`), ...tasks.map((t) => `${t.ref}「${t.title}」（进行中）`)].join("；");
 
 export const leadRecord = defineTool({
   name: "lead_record",
   description:
-    "录一条线索：原文 + 来源，不加工、不查代码。对话里冒出的需求 / 缺陷、会议纪要、客户反馈、审核里范围外的问题都录这里。人明说「就做」时 decided=true（以后立项卡跳过）。",
+    "录一条线索：原话 + 来源，不加工、不查代码（可另带 conclusion 当前结论）。对话里冒出的需求 / 缺陷、会议纪要、客户反馈、审核里范围外的问题都录这里。人明说「就做」时 decided=true（以后立项卡跳过）。" +
+    "录之前 GIX 先查重：本项目相似的待立项线索和进行中的任务列在 similar 里。智能体调用时有相似的就先不记（recorded=false），由你选：同一件事有新结论 → lead_amend 改那条的结论；该并进在做的任务 → lead_merge；确认是新的事 → 带 new: true 再录。人调用照记，也列 similar。",
   input: z.object({
     project: Proj,
     kind: TaskKind.describe("requirement 需求 / defect 缺陷"),
-    text: z.string().min(1).describe("原文，照抄不改写"),
+    text: z.string().min(1).describe("原话，照抄不改写"),
+    conclusion: z.string().min(1).optional().describe("当前结论（讨论已有结论时写；以后有新结论用 lead_amend 覆盖）"),
     source_type: LeadSourceType.describe("来源：conversation 对话 / meeting 会议 / document 文档 / gitlab_issue / customer_feedback 客户反馈 / mr_review 合入请求审核 / during_work 执行中发现"),
     source_ref: z.string().optional().describe("来源链接或会话 id"),
     decided: z.boolean().optional().describe("人已明说要做（立项时跳过立项卡）"),
+    new: z.boolean().optional().describe("看过 similar、确认是新的一件事：照记（智能体有相似候选时必须带才会记）"),
   }),
   http: { method: "POST", path: "/api/leads" },
   async handler(ctx, i) {
     const p = await resolveProject(ctx.deps.db, i.project);
+    const probe = `${i.text}\n${i.conclusion ?? ""}`;
+    const similar = { leads: await similarLeads(ctx.deps.db, p.id, probe), tasks: await similarTasks(ctx.deps.db, p.id, p.key, probe) };
+    const any = similar.leads.length + similar.tasks.length > 0;
+    if (any && ctx.actor.kind === "agent" && !i.new) {
+      const first = similar.leads[0]?.code ?? null;
+      const task = similar.tasks[0]?.ref ?? null;
+      return {
+        data: { recorded: false, code: null as string | null, similar } as Record<string, unknown>,
+        next: {
+          text:
+            `没记：可能已有 ${similarText(similar.leads, similar.tasks)}。先看是不是同一件事：` +
+            `${first ? `同一件事、有新结论 → lead_amend 改 ${first} 的 conclusion；` : ""}` +
+            `${task ? `该并进在做的任务 → lead_merge（task: ${task}）；` : ""}` +
+            "确认是新的事 → 带 new: true 再调 lead_record",
+          waiting_on: "agent",
+        },
+      };
+    }
     const lead = await runWrite(ctx.deps.db, ctx.actor, { action: "lead.record", projectId: p.id, requestId: ctx.requestId }, (w) => insertLead(w, p.id, i));
     return {
-      data: lead,
-      next: { text: `已记 ${lead.code}。要立项时让智能体：在 GIX 上给线索 ${lead.code} 立项`, waiting_on: "none", command: `在 GIX 上给线索 ${lead.code} 立项` },
+      data: { ...lead, recorded: true, similar } as Record<string, unknown>,
+      next: {
+        text: `已记 ${lead.code}${any ? `（相似的：${similarText(similar.leads, similar.tasks)}，立项时可一起并）` : ""}。要立项时让智能体：在 GIX 上给线索 ${lead.code} 立项`,
+        waiting_on: "none",
+        command: `在 GIX 上给线索 ${lead.code} 立项`,
+      },
     };
   },
 });
 
 export const leadAmend = defineTool({
   name: "lead_amend",
-  description: "改一条待立项线索（讨论中补充 / 更正原文、改类型、补来源链接、标「已决定做」）。",
+  description:
+    "改一条待立项线索：讨论有了新结论用 conclusion 覆盖「当前结论」（原话 text 保留，不要把结论写进原话）；也可补充 / 更正原话、改类型、补来源链接、标「已决定做」。" +
+    "改前的内容记在线索历史里（lead_get 看）。和另一条线索结论冲突时改结论，不留两条互相矛盾的；已并入任务的线索不能改。",
   input: z.object({
     project: Proj,
     lead: z.string().describe("线索编号 L-n"),
-    text: z.string().min(1).optional(),
+    conclusion: z.string().min(1).optional().describe("当前结论：覆盖旧结论，原话保留"),
+    text: z.string().min(1).optional().describe("原话（补充 / 更正原话时才改）"),
     kind: TaskKind.optional(),
     source_ref: z.string().optional(),
     decided: z.boolean().optional(),
@@ -72,14 +114,24 @@ export const leadAmend = defineTool({
     pendingOnly(lead, "修改");
     const out = await runWrite(ctx.deps.db, ctx.actor, { action: "lead.amend", projectId: lead.project_id, requestId: ctx.requestId }, async (w) => {
       const r = await w.tx.query(
-        `update lead set text = coalesce($2, text), kind = coalesce($3, kind), source_ref = coalesce($4, source_ref), decided = coalesce($5, decided), updated_at = now()
+        `update lead set text = coalesce($2, text), kind = coalesce($3, kind), source_ref = coalesce($4, source_ref), decided = coalesce($5, decided), conclusion = coalesce($6, conclusion), updated_at = now()
          where id = $1 returning *`,
-        [lead.id, i.text ?? null, i.kind ?? null, i.source_ref ?? null, i.decided ?? null],
+        [lead.id, i.text ?? null, i.kind ?? null, i.source_ref ?? null, i.decided ?? null, i.conclusion ?? null],
       );
-      w.emit({ action: "lead.amend", projectId: lead.project_id, subjectType: "lead", subjectId: lead.id, payload: { lead: lead.code, before: { text: lead.text, kind: lead.kind, decided: lead.decided }, changes: { text: i.text, kind: i.kind, source_ref: i.source_ref, decided: i.decided } } });
+      w.emit({
+        action: "lead.amend",
+        projectId: lead.project_id,
+        subjectType: "lead",
+        subjectId: lead.id,
+        payload: {
+          lead: lead.code,
+          before: { text: lead.text, conclusion: lead.conclusion, kind: lead.kind, source_ref: lead.source_ref, decided: lead.decided },
+          changes: { text: i.text, conclusion: i.conclusion, kind: i.kind, source_ref: i.source_ref, decided: i.decided },
+        },
+      });
       return Lead.parse(r.rows[0]);
     });
-    return { data: out, next: { text: `已改 ${out.code}${out.decided ? "（已决定做：立项时跳过立项卡）" : ""}`, waiting_on: "none" } };
+    return { data: out, next: { text: `已改 ${out.code}${i.conclusion ? "（当前结论已更新，原话保留；改前内容：lead_get 看历史）" : ""}${out.decided ? "（已决定做：立项时跳过立项卡）" : ""}`, waiting_on: "none" } };
   },
 });
 
@@ -150,4 +202,56 @@ export const leadList = defineTool({
   },
 });
 
-export const module = defineModule({ name: "lead", owner: "W1", tools: [leadRecord, leadAmend, leadWithdraw, leadMarkDuplicate, leadList] });
+const HISTORY_ACTIONS = ["lead.record", "lead.amend", "lead.mark_duplicate", "lead.withdraw", "lead.merge"];
+const HISTORY_LABEL: Record<string, string> = { "lead.record": "录入", "lead.amend": "改写", "lead.mark_duplicate": "标可能重复", "lead.withdraw": "撤回", "lead.merge": "并入任务" };
+
+export const leadGet = defineTool({
+  name: "lead_get",
+  description: "看一条线索：原话、当前结论、状态 / 去向，以及历史（录入、每次改写的改前内容和改了什么、标重复、并入、撤回，按时间）。",
+  input: z.object({ project: Proj, lead: z.string().describe("线索编号 L-n") }),
+  readOnly: true,
+  http: { method: "GET", path: "/api/leads/:lead" },
+  async handler(ctx, i) {
+    const lead = await resolveLead(ctx.deps.db, i.lead, i.project);
+    const into = lead.merged_into ? (await ctx.deps.db.query<{ code: string; key: string }>("select t.code, p.key from task t join project p on p.id = t.project_id where t.id = $1", [lead.merged_into])).rows[0] : null;
+    const ev = await ctx.deps.db.query<{ at: string; actor: string; action: string; payload: Record<string, unknown> }>(
+      "select at, actor, action, payload from event where subject_type = 'lead' and subject_id = $1 and action = any($2) order by id",
+      [lead.id, HISTORY_ACTIONS],
+    );
+    const history = ev.rows.map((e) => ({ at: e.at, by: e.actor, action: e.action, label: HISTORY_LABEL[e.action] ?? e.action, before: (e.payload.before as Record<string, unknown> | undefined) ?? null, changes: (e.payload.changes as Record<string, unknown> | undefined) ?? null, payload: e.payload }));
+    return {
+      data: { ...lead, status_label: lead.status === "merged" && into ? `已并入 ${into.code.startsWith("#") ? into.key + into.code : into.code}` : STATUS_LABEL[lead.status], history },
+      next: { text: `${lead.code}：${history.length} 条历史`, waiting_on: "none" },
+    };
+  },
+});
+
+export const leadMerge = defineTool({
+  name: "lead_merge",
+  description:
+    "把待立项线索并入一个进行中的任务（不另立任务）：线索标「已并入」、任务范围「做什么」追加（不给 scope_do 用线索结论或原话首句）、任务页过程时间线留痕、领过这个任务的智能体在 updates 里收到。" +
+    "只并进行中的任务（已合入 / 完成 / 不做 / 先放着报 task_closed）；在立项卡里的线索不能并。正在做的智能体收到后按「重新进入开始门」更新任务模型。",
+  input: z.object({
+    project: Proj,
+    leads: z.array(z.string()).min(1).describe("要并入的线索 L-n"),
+    task: z.string().describe("并进哪个任务：项目#号 / #号"),
+    scope_do: z.array(z.string().min(1)).optional().describe("追加到任务范围「做什么」的条目（人话）；不给按线索生成"),
+  }),
+  http: { method: "POST", path: "/api/leads/merge" },
+  async handler(ctx, i) {
+    const t = await resolveTask(ctx.deps.db, i.task, i.project);
+    const p = (await ctx.deps.db.query("select * from project where id = $1", [t.project_id])).rows[0] as Parameters<typeof mergeLeadsIntoTask>[1];
+    const leads: Lead[] = [];
+    for (const c of i.leads) leads.push(await resolveLead(ctx.deps.db, c, p.key));
+    const out = await runWrite(ctx.deps.db, ctx.actor, { action: "lead.merge", projectId: p.id, requestId: ctx.requestId }, (w) => mergeLeadsIntoTask(w, p, t, leads, i.scope_do));
+    return {
+      data: { task: out.ref, leads: out.leads, added: out.added, scope: out.task.scope, active_round: out.active_round },
+      next: {
+        text: `已把 ${out.leads.join("、")} 并入 ${out.ref}，范围追加 ${out.added.length} 条${out.active_round ? `；正在做的 ${out.active_round.actor}（第 ${out.active_round.n} 段）会在新动静里收到` : "；下次领取的人在任务包里看得到"}`,
+        waiting_on: out.active_round ? "agent" : "none",
+      },
+    };
+  },
+});
+
+export const module = defineModule({ name: "lead", owner: "W1", tools: [leadRecord, leadAmend, leadWithdraw, leadMarkDuplicate, leadList, leadGet, leadMerge] });

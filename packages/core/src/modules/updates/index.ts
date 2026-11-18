@@ -8,7 +8,8 @@ import { REASON_LABEL, type RejectReason, unansweredFor } from "../feedback/serv
  * 人追问的事件带 kind = human_question；另给 questions：我正领着的任务上还没回答的追问（不受 since 影响，答了就不再出现）。
  */
 
-const WATCH = ["card.create", "card.decide", "card.void", "task.status", "task.create", "round.expire", "milestone.add", "plan.submit", "checks.upsert", "check.rule_added", "question.ask", "question.reply"];
+/** gix#10011：task.scope_append（线索并入、范围追加）通知领过这个任务的智能体 */
+const WATCH = ["card.create", "card.decide", "card.void", "task.status", "task.create", "round.expire", "milestone.add", "plan.submit", "checks.upsert", "check.rule_added", "question.ask", "question.reply", "task.scope_append", "task.self_made_ack"];
 const PREFIX = ["evidence.", "gate.", "reminder.", "verdict.", "review.", "release.", "trace."];
 
 const DECISION_LABEL: Record<string, string> = { confirm: "已确认", revise: "要改", shelve: "先放着", reject: "不做 / 驳回" };
@@ -34,6 +35,10 @@ function textOf(e: { action: string; payload: Record<string, unknown>; actor: st
       return `${e.task ?? ""} 人追问 ${p.question}（${e.actor}）：${p.text}`;
     case "question.reply":
       return `${e.task ?? ""} 追问 ${p.question} 已回答（${e.actor}）：${p.text}`;
+    case "task.scope_append":
+      return `${e.task ?? ""} 并入线索 ${((p.leads as string[]) ?? []).join("、")}（${e.actor}），范围追加：${((p.added as string[]) ?? []).join("；")}。正在做的：按「重新进入开始门」更新任务模型`;
+    case "task.self_made_ack":
+      return `${e.task ?? ""} 智能体自建的任务：人看过，留着（${e.actor}）`;
     case "review.reject":
       return `${e.task ?? ""} 被打回（${REASON_LABEL[p.reason as RejectReason] ?? p.reason}，${e.actor}）：${p.text}`;
     default:
