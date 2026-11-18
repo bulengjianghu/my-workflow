@@ -33,6 +33,8 @@ beforeAll(async () => {
     if (p === "/pipelines/9/bridges") return json(404, { message: "404" });
     if (p === "/merge_requests/5")
       return json(200, { iid: 5, state: "opened", sha: "a".repeat(40), source_branch: "f", target_branch: "main", head_pipeline: { id: 7, sha: "b".repeat(40), ref: "refs/merge-requests/5/merge", status: "failed", source: "merge_request_event", web_url: "https://g/p/7" } });
+    // r4 G2：MR 流水线列表
+    if (p === "/merge_requests/5/pipelines") return json(200, [{ id: 7, sha: "b".repeat(40), ref: "refs/merge-requests/5/merge", status: "failed", source: "merge_request_event", web_url: "https://g/p/7" }]);
     if (p === "/merge_requests/6") return json(200, { iid: 6, state: "opened", sha: "c".repeat(40), source_branch: "f", target_branch: "main" });
     if (p === "/merge_requests")
       return json(200, [
@@ -71,6 +73,11 @@ describe("GitLabHttp（Codex 审核 r2）", () => {
   it("G2：MR 详情带 head_pipeline（合并结果流水线）；没有就不带", async () => {
     expect((await client().getMr("web/p", 5))!.head_pipeline).toMatchObject({ id: 7, sha: "b".repeat(40), status: "failed", source: "merge_request_event" });
     expect((await client().getMr("web/p", 6))!.head_pipeline).toBeUndefined();
+  });
+
+  it("r4 G2：MR 流水线列表映射 ref / sha；MR 不存在（404）抛 PortError，不当「不属于」", async () => {
+    expect(await client().listMrPipelines("web/p", 5)).toEqual([expect.objectContaining({ id: 7, ref: "refs/merge-requests/5/merge", sha: "b".repeat(40) })]);
+    await expect(client().listMrPipelines("web/p", 404)).rejects.toBeInstanceOf(PortError);
   });
 
   it("G4：起点带时区偏移 → 发给 GitLab 的 updated_after 是 UTC ISO；合入时间按时间戳过滤", async () => {

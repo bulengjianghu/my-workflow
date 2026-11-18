@@ -631,6 +631,87 @@ describe("副作用常驻授权（精简改造 B3）", () => {
     expect(await statuses("B-231")).toEqual(["declined", "declined", "done"]);
     await call(runnerRevoke, { grant: g.data.grant }, human);
   });
+
+  /** 事务里的连接也挂 hook：withTx 走 db.connect()，在拿到的连接上第一次遇到 match 的查询返回后跑一次 hook（hook 拿到该连接，可在同一事务里查询） */
+  const racyTx = (match: (text: string) => boolean, hook: (client: { query: (t: string, p?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }> }) => Promise<void>) => {
+    const db = env.deps.db;
+    const st = { raced: false };
+    const proxied = new Proxy(db, {
+      get(target, prop, recv) {
+        // 只接管 runWrite / withTx 的 db.connect()；其余（含 pool.query 内部带回调的 connect）原样交给真连接池
+        if (prop !== "connect") {
+          const v = Reflect.get(target, prop, recv);
+          return typeof v === "function" ? v.bind(target) : v;
+        }
+        return async () => {
+          const client = await target.connect();
+          return new Proxy(client, {
+            get(c, p2, r2) {
+              if (p2 !== "query") return Reflect.get(c, p2, r2);
+              return async (text: string, params?: unknown[]) => {
+                const r = await c.query(text, params);
+                if (!st.raced && typeof text === "string" && match(text)) {
+                  st.raced = true;
+                  await hook(c);
+                }
+                return r;
+              };
+            },
+          });
+        };
+      },
+    });
+    return { st, ctx: { ...env.ctx(agent), deps: { ...env.deps, db: proxied } } };
+  };
+  const CHECK_LOCK = (t: string) => t.includes(`from "check"`) && t.includes("for update");
+  const isDeadlock = (r: { ok: boolean; message?: string }) => !r.ok && /deadlock|40P01/i.test(r.message ?? "");
+
+  it("r4 I1：出同意卡（锁检查项 → 建卡）与合入门（锁任务 → 写 verdict）并发不死锁：runner 先锁任务、再锁检查项", async () => {
+    await setup("B-232", 532, sha("a5"), { category: "local_smoke", run: LOUD });
+    // 可控时序：consentTx 拿到检查项行锁那一刻，起一次 gate_check，等它在库里排上我这个事务的锁（真被挡住）再放行。
+    // 修前：consentTx 只锁了检查项，门判先拿到任务锁、写 verdict 时卡在检查项上；consentTx 建卡再锁任务 → 40P01。
+    // 修后：consentTx 在锁检查项前已持任务锁，门判卡在 lockTask 上，等同意卡事务提交后照常判完。
+    let gate: Promise<{ ok: boolean; message?: string; data?: { result: string } }> | null = null;
+    const { st, ctx } = racyTx(CHECK_LOCK, async (c) => {
+      const xid = String((await c.query(`select txid_current()::text as x`)).rows[0]!.x);
+      gate = invokeTool(gateCheckTool, env.ctx(agent), { project: "h5player", mr_iid: 532, auto_fetch: false }) as never;
+      const until = Date.now() + 10_000;
+      for (;;) {
+        const w = await env.db.query(`select 1 from pg_locks where locktype = 'transactionid' and transactionid::text = $1 and not granted limit 1`, [xid]);
+        if (w.rows[0]) break;
+        if (Date.now() > until) throw new Error("门判没有排上同意卡事务的锁（时序没对上）");
+        await new Promise((r) => setTimeout(r, 20));
+      }
+    });
+    const r = await invokeTool(checkRun, ctx, { project: "h5player", task: "B-232", check: "C1" });
+    expect(st.raced).toBe(true);
+    const g = await gate!;
+    expect(isDeadlock(r as never)).toBe(false);
+    expect(isDeadlock(g)).toBe(false);
+    expect(r).toMatchObject({ ok: true, data: { status: "awaiting_consent", started: false } });
+    expect(g).toMatchObject({ ok: true });
+    expect(await statuses("B-232")).toEqual(["awaiting_consent"]);
+    expect(await pendingCards("B-232")).toEqual([(r as { data: { card: string } }).data.card]);
+  });
+
+  it("r4 I1：同一任务上 check_run（出同意卡）与 gate_check 真并发多轮，没有死锁，两边都成功", async () => {
+    await setup("B-233", 533, sha("a6"), { category: "local_smoke", run: LOUD });
+    for (let n = 0; n < 6; n++) {
+      // 每轮先把上一轮的等同意执行与卡作废，让 check_run 每轮都走「建卡」路径（锁任务）
+      await env.db.query(`update card set status = 'void' where status = 'pending' and id in (select r.card_id from runner_run r join task t on t.id = r.task_id where t.code = 'B-233')`);
+      await env.db.query(`update runner_run set status = 'declined', finished_at = now() where status = 'awaiting_consent' and task_id = (select id from task where code = 'B-233')`);
+      const [a, b, c] = await Promise.all([
+        invokeTool(checkRun, env.ctx(agent), { project: "h5player", task: "B-233", check: "C1" }),
+        invokeTool(gateCheckTool, env.ctx(agent), { project: "h5player", mr_iid: 533, auto_fetch: false }),
+        invokeTool(gateCheckTool, env.ctx(agent), { project: "h5player", mr_iid: 533, auto_fetch: false }),
+      ]);
+      for (const x of [a, b, c]) expect(isDeadlock(x as never), JSON.stringify(x).slice(0, 300)).toBe(false);
+      expect(a).toMatchObject({ ok: true, data: { status: "awaiting_consent" } });
+      expect(b).toMatchObject({ ok: true });
+      expect(c).toMatchObject({ ok: true });
+    }
+    expect(env.deps.ports.runner.calls).toHaveLength(0);
+  });
 });
 
 describe("执行中", () => {

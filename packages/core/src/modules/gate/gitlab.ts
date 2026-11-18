@@ -2,6 +2,7 @@ import type { ServiceDeps } from "../../context.ts";
 import type { Project } from "../../domain/entities.ts";
 import type { GlCommitState } from "../../ports/gitlab.ts";
 import { runWrite } from "../../write/run-write.ts";
+import type { Queryable } from "../../db/pool.ts";
 import { taskPageUrl } from "../task/create.ts";
 import { forgeOf } from "../../forge/index.ts";
 
@@ -54,10 +55,16 @@ export function mrNoteBody(o: { pass: boolean; head: string; version: string; mi
 export interface GitlabSync {
   at: string;
   /** ok = 提交状态确实写上了（适配层对 404 / 非 2xx 抛错；Codex 审核 r3 H6）；没写上时 hint 给重试办法 */
-  status: { ok: boolean; state: GlCommitState; sha: string; error?: string; hint?: string };
-  note: { ok: boolean; id: string | null; action?: "created" | "updated"; error?: string; hint?: string };
+  status: { ok: boolean; state: GlCommitState; sha: string; error?: string; hint?: string; skipped?: boolean };
+  /** skipped = 被更新的门判取代、没发（见 superseded） */
+  note: { ok: boolean; id: string | null; action?: "created" | "updated"; error?: string; hint?: string; skipped?: boolean };
   /** 判定开始时写的 pending */
   pending?: { ok: boolean; error?: string };
+  /**
+   * Codex 审核 r4 I2：发布时这条门判已不是该 MR + 头提交上最新的一条 → 跳过没发的部分（状态 / 备注），以更新的门判为准。
+   * at = 在哪一步发现被取代（before_status = 什么都没发；before_note = 状态已写、备注没写——更新的门判随后会按序覆盖状态）
+   */
+  superseded?: { by: string; at: "before_status" | "before_note" };
 }
 
 /** 提交状态没写上时的重试提示（门判本身已落库，不受影响） */
@@ -74,7 +81,27 @@ export async function writePending(deps: ServiceDeps, project: Project, head: st
   }
 }
 
-/** 判完：写 status + 写 / 改 MR 上那条备注，再把结果记到 gate_decision.gitlab_sync（不抛） */
+/** 发布用的 advisory 锁键：同一项目 + MR + 头提交的门判发布串行（Codex 审核 r4 I2） */
+export const publishLockKey = (projectId: string, mrIid: number, head: string) => `gix3:gate_publish:${projectId}:${mrIid}:${head}`;
+
+/** 该 MR + 头提交上比这条门判更新的一条（没有返回 null） */
+async function newerDecision(q: Queryable, decisionId: string, projectId: string, mrIid: number, head: string): Promise<string | null> {
+  const r = await q.query<{ id: string }>(
+    `select g.id from gate_decision g, gate_decision me
+      where me.id = $1 and g.project_id = $2 and g.mr_iid = $3 and g.head_sha = $4 and g.id <> me.id and g.created_at > me.created_at
+      order by g.created_at desc limit 1`,
+    [decisionId, projectId, mrIid, head],
+  );
+  return r.rows[0]?.id ?? null;
+}
+
+/**
+ * 判完：写 status + 写 / 改 MR 上那条备注，再把结果记到 gate_decision.gitlab_sync（不抛）。
+ * Codex 审核 r4 I2：同一项目 + MR + 头提交的发布串行——单独拿一条连接持会话级 advisory 锁（不开事务，网络调用期间不占事务连接），
+ * 锁内写状态前、写备注前各查一次「这条门判是否仍是该 MR + 头提交最新的一条」，不是就跳过没发的部分、回执标 superseded；
+ * 于是较早的绿判要么在较新的红判之前发完（随后被红判按序覆盖），要么被跳过，不会在红判之后写回 GitLab。
+ * 备注号（task_mr.gix_note_id）也在锁内落，免得并发各建一条备注。
+ */
 export async function publishGate(
   deps: ServiceDeps,
   project: Project,
@@ -84,30 +111,52 @@ export async function publishGate(
   const at = deps.now().toISOString();
   const state: GlCommitState = o.pass ? "success" : "failed";
   const sync: GitlabSync = { at, status: { ok: true, state, sha: o.head }, note: { ok: true, id: null }, ...(o.pending ? { pending: o.pending } : {}) };
+  const key = publishLockKey(project.id, o.mrIid, o.head);
+  const client = await deps.db.connect();
   try {
-    await gl.setCommitStatus(project.gitlab_path, o.head, { name: GATE_STATUS_NAME, state, description: statusDescription(o.pass, o.missing, o.version), target_url: o.url });
-  } catch (e) {
-    sync.status = { ok: false, state, sha: o.head, error: (e as Error).message, hint: STATUS_RETRY_HINT };
+    await client.query("select pg_advisory_lock(hashtext($1))", [key]);
+    const newer0 = await newerDecision(client, o.decisionId, project.id, o.mrIid, o.head);
+    if (newer0) {
+      sync.superseded = { by: newer0, at: "before_status" };
+      sync.status = { ok: false, state, sha: o.head, skipped: true };
+      sync.note = { ok: false, id: null, skipped: true };
+    } else {
+      try {
+        await gl.setCommitStatus(project.gitlab_path, o.head, { name: GATE_STATUS_NAME, state, description: statusDescription(o.pass, o.missing, o.version), target_url: o.url });
+      } catch (e) {
+        sync.status = { ok: false, state, sha: o.head, error: (e as Error).message, hint: STATUS_RETRY_HINT };
+      }
+      const newer1 = await newerDecision(client, o.decisionId, project.id, o.mrIid, o.head);
+      if (newer1) {
+        sync.superseded = { by: newer1, at: "before_note" };
+        sync.note = { ok: false, id: null, skipped: true };
+      } else {
+        const body = mrNoteBody({ pass: o.pass, head: o.head, version: o.version, missing: o.missing, url: o.url, at });
+        const cur = (await client.query<{ gix_note_id: string | null }>("select gix_note_id from task_mr where project_id = $1 and mr_iid = $2", [project.id, o.mrIid])).rows[0]?.gix_note_id ?? null;
+        try {
+          const upd = cur ? await gl.updateMrNote(project.gitlab_path, o.mrIid, Number(cur), body) : null;
+          if (upd) sync.note = { ok: true, id: String(upd.id), action: "updated" };
+          else sync.note = { ok: true, id: String((await gl.addMrNote(project.gitlab_path, o.mrIid, body)).id), action: "created" };
+        } catch (e) {
+          sync.note = { ok: false, id: cur, error: (e as Error).message, hint: NOTE_RETRY_HINT };
+        }
+        if (sync.note.ok && sync.note.id) await client.query("update task_mr set gix_note_id = $3, updated_at = now() where project_id = $1 and mr_iid = $2", [project.id, o.mrIid, sync.note.id]);
+      }
+    }
+  } finally {
+    await client.query("select pg_advisory_unlock(hashtext($1))", [key]).catch(() => {});
+    client.release();
   }
-  const body = mrNoteBody({ pass: o.pass, head: o.head, version: o.version, missing: o.missing, url: o.url, at });
-  const cur = (await deps.db.query<{ gix_note_id: string | null }>("select gix_note_id from task_mr where project_id = $1 and mr_iid = $2", [project.id, o.mrIid])).rows[0]?.gix_note_id ?? null;
-  try {
-    const upd = cur ? await gl.updateMrNote(project.gitlab_path, o.mrIid, Number(cur), body) : null;
-    if (upd) sync.note = { ok: true, id: String(upd.id), action: "updated" };
-    else sync.note = { ok: true, id: String((await gl.addMrNote(project.gitlab_path, o.mrIid, body)).id), action: "created" };
-  } catch (e) {
-    sync.note = { ok: false, id: cur, error: (e as Error).message, hint: NOTE_RETRY_HINT };
-  }
-  const failed = !sync.status.ok || !sync.note.ok || (sync.pending ? !sync.pending.ok : false);
-  await runWrite(deps.db, { kind: "system", id: "gate" }, { action: failed ? "gate.gitlab_failed" : "gate.gitlab_sync", projectId: project.id }, async (w) => {
+  const failed = (!sync.status.ok && !sync.status.skipped) || (!sync.note.ok && !sync.note.skipped) || (sync.pending ? !sync.pending.ok : false);
+  const action = failed ? "gate.gitlab_failed" : sync.superseded ? "gate.gitlab_superseded" : "gate.gitlab_sync";
+  await runWrite(deps.db, { kind: "system", id: "gate" }, { action, projectId: project.id }, async (w) => {
     await w.tx.query("update gate_decision set gitlab_sync = $2, mr_note_id = coalesce($3, mr_note_id) where id = $1", [o.decisionId, JSON.stringify(sync), sync.note.id]);
-    if (sync.note.ok && sync.note.id) await w.tx.query("update task_mr set gix_note_id = $3, updated_at = now() where project_id = $1 and mr_iid = $2", [project.id, o.mrIid, sync.note.id]);
     w.emit({
-      action: failed ? "gate.gitlab_failed" : "gate.gitlab_sync",
+      action,
       projectId: project.id,
       subjectType: "gate_decision",
       subjectId: o.decisionId,
-      payload: { task_id: o.taskId, mr_iid: o.mrIid, head_sha: o.head, state, status_error: sync.status.error ?? null, note_error: sync.note.error ?? null, pending_error: sync.pending?.error ?? null, note_action: sync.note.action ?? null },
+      payload: { task_id: o.taskId, mr_iid: o.mrIid, head_sha: o.head, state, status_error: sync.status.error ?? null, note_error: sync.note.error ?? null, pending_error: sync.pending?.error ?? null, note_action: sync.note.action ?? null, superseded: sync.superseded ?? null },
     });
   });
   return sync;

@@ -131,8 +131,9 @@ describe("G2：合并结果流水线按 MR 详情的 head_pipeline 取；门判�
 
   it("MR 详情 sha = 头提交且有 head_pipeline（临时合并提交上、失败）→ 按它判红，即使源头提交上另一条流水线是绿的", async () => {
     pl(201, head, "success", [["unit", "success"]]);
-    pl(202, merge, "failed", [["unit", "failed"]], "merge_request_event");
-    gl().seedMr(GL, { iid: 502, sha: head, head_pipeline: plOf(202, merge, "failed", "merge_request_event") });
+    // r4 G2：合并结果流水线跑在该 MR 的合并引用上
+    gl().seedPipeline(GL, { ...plOf(202, merge, "failed", "merge_request_event"), ref: "refs/merge-requests/502/merge" }, [{ id: 20200, name: "unit", stage: "test", status: "failed", pipeline_id: 202, sha: merge, web_url: "", finished_at: null }]);
+    gl().seedMr(GL, { iid: 502, sha: head, head_pipeline: { ...plOf(202, merge, "failed", "merge_request_event"), ref: "refs/merge-requests/502/merge" } });
     // r3 G2：合并结果流水线要证明由头提交合出来（临时合并提交的父提交里有头提交）
     gl().seedCommit(GL, { id: merge, parent_ids: [sha("f"), head] });
     tick();

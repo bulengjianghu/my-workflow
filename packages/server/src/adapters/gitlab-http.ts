@@ -239,8 +239,9 @@ export class GitLabHttp implements GitLabPort {
     return { id: n.id, body: n.body };
   }
   /**
-   * POST statuses/:sha；GitLab 对「同状态再写一次」回 400 Cannot transition status，按已写成功处理。
-   * 404（项目 / 提交不存在或令牌无权写）与其他非 2xx 一律抛 PortError，不当已写（Codex 审核 r3 H6）。
+   * POST statuses/:sha。404（项目 / 提交不存在或令牌无权写）与其他非 2xx 一律抛 PortError，不当已写（Codex 审核 r3 H6）。
+   * 400 Cannot transition status：GitLab 拒绝这次状态转换——同状态重写会这样，从终态转到别的状态也可能这样（如 success → failed）。
+   * 不再一律当成功（Codex 审核 r4 H6）：回读该提交上同名状态的最新一条，已是目标状态才算写上，否则抛 PortError。
    */
   async setCommitStatus(projectPath: string, sha: string, st: GlCommitStatusInput): Promise<void> {
     const path = `/projects/${this.pid(projectPath)}/statuses/${encodeURIComponent(sha)}`;
@@ -250,9 +251,18 @@ export class GitLabHttp implements GitLabPort {
       });
       if (!r) throw new PortError("gitlab", `POST ${path} → 404（项目 / 提交不存在或令牌无权写提交状态），提交状态没写上`);
     } catch (e) {
-      if (e instanceof PortError && /→ 400/.test(e.message) && /Cannot transition status/i.test(e.message)) return;
-      throw e;
+      if (!(e instanceof PortError && /→ 400/.test(e.message) && /Cannot transition status/i.test(e.message))) throw e;
+      const cur = await this.latestCommitStatus(projectPath, sha, st.name);
+      if (cur === st.state) return;
+      throw new PortError("gitlab", `POST ${path} 被 GitLab 拒绝（Cannot transition status）：回读同名状态 ${st.name} 是 ${cur ?? "没有"}，不是要写的 ${st.state}，提交状态没写上`, { cause: e });
     }
+  }
+  /** 回读提交上某个名字的状态（GET repository/commits/:sha/statuses?name=…，按 id 取最新一条）；404 / 读不全抛 PortError（r4 H6） */
+  private async latestCommitStatus(projectPath: string, sha: string, name: string): Promise<string | null> {
+    const path = `/projects/${this.pid(projectPath)}/repository/commits/${encodeURIComponent(sha)}/statuses`;
+    const rows = await this.getAll<J>(path, { name }, 5, { notFound: true, truncated: true });
+    const mine = rows.filter((s) => s.name === name).sort((a, b) => Number(b.id) - Number(a.id));
+    return mine[0] ? String(mine[0].status) : null;
   }
   /** MR 改动：先 diffs（分页），取不到退回 changes */
   private async mrDiffs(projectPath: string, iid: number): Promise<J[] | null> {
@@ -301,6 +311,11 @@ export class GitLabHttp implements GitLabPort {
   /** 404 一律抛；按 sha 取时（合入门 / 取证看头提交）没取完也抛；不带 sha 的全项目列表只取最近 3 页（按流水线号找） */
   async listPipelines(projectPath: string, opts: { sha?: string; ref?: string }) {
     const ps = await this.getAll<J>(`/projects/${this.pid(projectPath)}/pipelines`, { sha: opts.sha, ref: opts.ref, order_by: "id", sort: "desc" }, 3, { notFound: true, truncated: !!opts.sha });
+    return ps.map(this.pipeline);
+  }
+  /** MR 的流水线（Codex 审核 r4 G2：确认 head_pipeline 属于该 MR）：404 / 没取完抛，不把没读到当「不属于」 */
+  async listMrPipelines(projectPath: string, iid: number) {
+    const ps = await this.getAll<J>(`/projects/${this.pid(projectPath)}/merge_requests/${iid}/pipelines`, {}, 5, { notFound: true, truncated: true });
     return ps.map(this.pipeline);
   }
   async listPipelineJobs(projectPath: string, pipelineId: number) {

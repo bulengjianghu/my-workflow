@@ -214,6 +214,9 @@ export class LocalForge implements GitLabPort {
   async listPipelines(): Promise<GlPipeline[]> {
     return [];
   }
+  async listMrPipelines(): Promise<GlPipeline[]> {
+    return [];
+  }
   async listPipelineJobs(): Promise<GlJob[]> {
     return [];
   }

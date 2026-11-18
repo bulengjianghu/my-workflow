@@ -8,6 +8,7 @@ import { GixError, notFound } from "../../tools/result.ts";
 import { runWrite, type WriteScope } from "../../write/run-write.ts";
 import type { Queryable } from "../../db/pool.ts";
 import { createAsk } from "../card/ask.ts";
+import { lockTask } from "../task/repo.ts";
 import { archiveRaw } from "../evidence/archive.ts";
 import { stableHash, stableJson } from "../evidence/hash.ts";
 import { parseJunit, type JunitCase } from "../evidence/junit.ts";
@@ -259,6 +260,16 @@ async function expirePending(w: WriteScope, ctx: ToolCtx, project: Project, task
   if (v.rows[0]) w.emit({ action: "card.void", projectId: project.id, subjectType: "card", subjectId: row.card_id, payload: { card: v.rows[0].code, task_id: task.id, run: runCode(row.id), why } });
 }
 
+/**
+ * r4 I1：runner 写事务的锁顺序统一为「先任务行（lockTask，与 gate_check / createAsk / plan 同一把锁）、再检查项行」。
+ * 门判先锁任务、再插 verdict（外键对检查项要 KEY SHARE）；若这里先 FOR UPDATE 检查项、建卡 / 插 runner_run 时再碰任务，
+ * 两边交叉持锁会死锁（40P01）。同一检查项的开跑 / 出卡仍由检查项行锁串行化（任务锁已把同任务的都串行了，检查项锁留作显式语义）。
+ */
+async function lockTaskThenCheck(w: WriteScope, taskId: string, checkId: string): Promise<void> {
+  await lockTask(w.tx, taskId);
+  await w.tx.query(`select id from "check" where id = $1 for update`, [checkId]);
+}
+
 interface ConsentTxInput {
   project: Project;
   task: Task;
@@ -276,7 +287,7 @@ interface ConsentTxInput {
 type ConsentDecision = { kind: "wait" | "declined" | "moved"; row: RunRow } | { kind: "consented"; row: RunRow; consent: Record<string, unknown> };
 
 /**
- * 智能体调、没被常驻授权覆盖时的同意流程（r3 H3 / H4），整段在检查项行锁里：
+ * 智能体调、没被常驻授权覆盖时的同意流程（r3 H3 / H4），整段在任务行锁 + 检查项行锁里（先任务后检查项，r4 I1）：
  * - 已有等同意执行：卡没答且绑定一致 → 复用（返回同一张卡）；人答了同意且绑定一致 → 拿去开跑；
  *   绑定（MR / 头提交 / 命令）变了 → 作废旧的（没答的卡一并作废）、重新出卡；人没同意 → declined
  * - 没有 → 出发问卡 + 建一条等同意执行
@@ -285,7 +296,7 @@ type ConsentDecision = { kind: "wait" | "declined" | "moved"; row: RunRow } | { 
 async function consentTx(ctx: ToolCtx, a: ConsentTxInput): Promise<ConsentDecision> {
   const { project, task, check, spec, specHash, critHash, mrIid, head, by, effects } = a;
   return runWrite(ctx.deps.db, ctx.actor, { action: "runner.consent_ask", projectId: project.id, requestId: ctx.requestId }, async (w) => {
-    await w.tx.query(`select id from "check" where id = $1 for update`, [check.id]);
+    await lockTaskThenCheck(w, task.id, check.id);
     if (a.seen) {
       // r2 G5：看到的那条已被别处启动 / 跑完 → 原样返回当前状态（被作废 / 拒绝的不算，按锁内现状继续）
       const cur = await w.tx.query<RunRow>(`select * from runner_run where id = $1`, [a.seen]);
@@ -359,12 +370,12 @@ interface StartTxInput {
   consent: Record<string, unknown> | null;
 }
 
-/** 开跑事务：锁检查项行串行化同一检查项的开跑，事务内复核「没有在跑的」「要复用的那条仍在等同意」「常驻授权仍有效」 */
+/** 开跑事务：先锁任务行、再锁检查项行（r4 I1）串行化同一检查项的开跑，事务内复核「没有在跑的」「要复用的那条仍在等同意」「常驻授权仍有效」 */
 async function startTx(ctx: ToolCtx, a: StartTxInput): Promise<RunRow> {
   const { project, task, check, spec, specHash, critHash, mrIid, head, headSource, by, now, effects, reuse } = a;
   let consent = a.consent;
   return runWrite(ctx.deps.db, ctx.actor, { action: "runner.start", projectId: project.id, requestId: ctx.requestId }, async (w) => {
-    await w.tx.query(`select id from "check" where id = $1 for update`, [check.id]);
+    await lockTaskThenCheck(w, task.id, check.id);
     if (reuse) {
       const cur = await w.tx.query<RunRow>(`select * from runner_run where id = $1`, [reuse.id]);
       if (cur.rows[0]?.status !== "awaiting_consent") throw new AlreadyMoved(reuse.id);

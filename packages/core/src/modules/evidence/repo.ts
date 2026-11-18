@@ -114,11 +114,20 @@ export async function insertEvidence(w: WriteScope, projectId: string, e: Eviden
   return ev;
 }
 
-/** 同一作业已取过（给 criteriaHash 时还要是按同一判据取的；判据变了要重取，F1-4） */
+/** CI 作业的终态（自动取证复用记录时，记录写入时作业要已是终态；Codex 审核 r4 I6） */
+export const CI_JOB_TERMINAL = ["success", "failed", "canceled", "skipped"] as const;
+
+/**
+ * 同一作业已取过、且取证已完成（给 criteriaHash 时还要是按同一判据取的；判据变了要重取，F1-4）。
+ * Codex 审核 r4 I6：只认已完成的记录——outcome 不是 incomplete；CI 记录还要写入时作业已是终态（facts.job_status）。
+ * 作业运行中写下的 incomplete 记录不挡后续自动取证（作业跑完再判门会重取）。
+ */
 export async function evidenceExists(q: Queryable, checkId: string, jobRef: string, criteriaHash?: string): Promise<boolean> {
-  const r = criteriaHash
-    ? await q.query(`select 1 from evidence where check_id = $1 and job_ref = $2 and criteria_hash = $3 limit 1`, [checkId, jobRef, criteriaHash])
-    : await q.query(`select 1 from evidence where check_id = $1 and job_ref = $2 limit 1`, [checkId, jobRef]);
+  const r = await q.query(
+    `select 1 from evidence where check_id = $1 and job_ref = $2 and ($3::text is null or criteria_hash = $3)
+        and outcome <> 'incomplete' and (source <> 'ci' or facts->>'job_status' = any($4::text[])) limit 1`,
+    [checkId, jobRef, criteriaHash ?? null, [...CI_JOB_TERMINAL]],
+  );
   return r.rows.length > 0;
 }
 

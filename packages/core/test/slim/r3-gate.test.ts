@@ -43,6 +43,8 @@ async function setup(iid: number, mrIid: number, head: string, o: { unit?: boole
 }
 
 const plOf = (id: number, at: string, status: string, source = "push"): GlPipeline => ({ id, sha: at, ref: "feat", status, web_url: `https://gitlab.fake/p/${id}`, created_at: "2026-11-18T00:00:00Z", source });
+/** r4 G2：合并结果流水线跑在该 MR 的合并引用上 */
+const mergedOf = (id: number, at: string, status: string, mrIid: number): GlPipeline => ({ ...plOf(id, at, status, "merge_request_event"), ref: `refs/merge-requests/${mrIid}/merge` });
 const pl = (id: number, at: string, status: string, jobs: Array<[string, string, boolean?]>, source?: string) =>
   gl().seedPipeline(
     GL,
@@ -115,8 +117,8 @@ describe("G2：head_pipeline 必须证明对应当前源头", () => {
     const M = sha("d");
     await setup(603, 603, A);
     pl(403, A, "success", [["unit", "success"]]);
-    pl(404, M, "failed", [["unit", "failed"]], "merge_request_event");
-    gl().seedMr(GL, { iid: 603, sha: A, head_pipeline: plOf(404, M, "failed", "merge_request_event") });
+    gl().seedPipeline(GL, mergedOf(404, M, "failed", 603), [{ id: 40400, name: "unit", stage: "test", status: "failed", pipeline_id: 404, sha: M, web_url: "", finished_at: null }]);
+    gl().seedMr(GL, { iid: 603, sha: A, head_pipeline: mergedOf(404, M, "failed", 603) });
     gl().seedCommit(GL, { id: M, parent_ids: [sha("e"), sha("9")] });
     tick();
     let g = await call(env, "gate_check", { project: P, mr_iid: 603, auto_fetch: false });
@@ -159,13 +161,13 @@ describe("H2：只有合并结果流水线时，单测证据按源头 SHA 落账
     const A = sha("2");
     const M = sha("3");
     await setup(605, 605, A, { unit: true });
-    gl().seedPipeline(GL, plOf(501, M, "success", "merge_request_event"), [
+    gl().seedPipeline(GL, mergedOf(501, M, "success", 605), [
       { id: 50101, name: "test", stage: "test", status: "success", pipeline_id: 501, sha: M, web_url: "", finished_at: "2026-11-18T00:05:00Z", failure_reason: null },
     ]);
     gl().seedArtifact(GL, 50101, "reports/junit.xml", junit("pass"));
     gl().seedFile(GL, A, TEST_FILE, "f".repeat(64));
     gl().seedCommit(GL, { id: M, parent_ids: [sha("8"), A] });
-    gl().seedMr(GL, { iid: 605, sha: A, head_pipeline: plOf(501, M, "success", "merge_request_event") });
+    gl().seedMr(GL, { iid: 605, sha: A, head_pipeline: mergedOf(501, M, "success", 605) });
     tick();
     const g = await call(env, "gate_check", { project: P, mr_iid: 605 });
     expect(g.data.auto_fetch_errors).toEqual([]);
@@ -181,7 +183,7 @@ describe("H2：只有合并结果流水线时，单测证据按源头 SHA 落账
     const M = sha("5");
     const X = sha("0");
     await setup(606, 606, A, { unit: true });
-    gl().seedPipeline(GL, plOf(502, M, "success", "merge_request_event"), [
+    gl().seedPipeline(GL, mergedOf(502, M, "success", 606), [
       { id: 50201, name: "test", stage: "test", status: "success", pipeline_id: 502, sha: M, web_url: "", finished_at: null, failure_reason: null },
     ]);
     gl().seedArtifact(GL, 50201, "reports/junit.xml", junit("pass"));

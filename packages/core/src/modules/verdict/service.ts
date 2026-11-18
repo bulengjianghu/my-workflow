@@ -23,6 +23,12 @@ export const hasRunSpec = (c: Pick<CheckRow, "criteria">): boolean => !!c.criter
 export interface Subject {
   headSha: string | null;
   packageFp: string | null;
+  /**
+   * Codex 审核 r4 H2：本次合入门选中的流水线的受测 SHA（普通流水线 = 头提交；合并结果流水线 = 临时合并提交）。
+   * 给了（含 null）时，source = ci 的证据只有 tested_sha 等于它才算数；null = 这次没选出流水线，CI 证据一律不算。
+   * 不给（undefined）= 不按流水线核（取证后即时判定、check_status 等不经门的地方）。其他来源不受影响。
+   */
+  ciTestedSha?: string | null;
 }
 
 export interface CheckVerdict {
@@ -133,12 +139,24 @@ export async function judgeCheck(q: Queryable, check: CheckRow, subj: Subject, o
 
   // F1-4：只认按当前判据取的证据（判据哈希 = 当前检查项判据），判据一改旧证据就不算
   const crit = criteriaHashOf(check);
+  // r4 H2：门判时 CI 证据要对上本次选中流水线的受测 SHA（目标分支推进使合并结果从 M1 变 M2，M1 上的证据不算）
+  const ciWant = subj.ciTestedSha === undefined ? undefined : subj.ciTestedSha === null ? null : subj.ciTestedSha.toLowerCase();
+  const ciOff: Array<{ tested: string | null }> = [];
+  const ciMatches = (row: Record<string, unknown>): boolean => {
+    if (ciWant === undefined || row.source !== "ci") return true;
+    const tested = String(row.tested_sha ?? row.commit_sha ?? "").toLowerCase() || null;
+    if (ciWant !== null && tested === ciWant) return true;
+    ciOff.push({ tested });
+    return false;
+  };
   const own = (
     await q.query(
       `select * from evidence where check_id = $1 and ${kind === "commit" ? "commit_sha" : "subject_fingerprint"} = $2 and criteria_hash = $3 order by fetched_at desc, id desc`,
       [check.id, ref, crit],
     )
-  ).rows.map((r) => Evidence.parse(r));
+  ).rows
+    .filter(ciMatches)
+    .map((r) => Evidence.parse(r));
   const refs = own.filter((e) => !countsFor(check, e.level)).map((e) => e.id);
   let counting = own.filter((e) => countsFor(check, e.level));
   let reused = false;
@@ -152,11 +170,24 @@ export async function judgeCheck(q: Queryable, check: CheckRow, subj: Subject, o
         order by e.fetched_at desc limit 5`,
       [check.id, check.category, ref, crit],
     );
-    counting = r.rows.map((x) => Evidence.parse(x)).filter((e) => countsFor(check, e.level));
+    counting = r.rows.filter(ciMatches).map((x) => Evidence.parse(x)).filter((e) => countsFor(check, e.level));
     reused = counting.length > 0;
   }
 
-  if (counting.length === 0) return out("missing", refs.length ? `只有自述（${refs.length} 条），不算数` : "还没有证据", [], refs);
+  if (counting.length === 0) {
+    if (ciOff.length) {
+      const was = ciOff[0]!.tested ? `测的是 ${ciOff[0]!.tested.slice(0, 8)}` : "没记受测提交";
+      return out(
+        "missing",
+        ciWant === null
+          ? `这次门判没选出 MR 流水线，CI 证据（${ciOff.length} 条）对不上，不算数`
+          : `CI 证据（${ciOff.length} 条）${was}，不是本次门判选中流水线的受测提交 ${ciWant!.slice(0, 8)}（目标分支推进 / 流水线换了），要按这条流水线重新取证`,
+        [],
+        refs,
+      );
+    }
+    return out("missing", refs.length ? `只有自述（${refs.length} 条），不算数` : "还没有证据", [], refs);
+  }
 
   const latest = pickEvidence(counting);
   let state = mapOutcome(latest);

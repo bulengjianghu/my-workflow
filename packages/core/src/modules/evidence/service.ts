@@ -13,9 +13,9 @@ import { stableHash, stableJson } from "./hash.ts";
 import { judgeJunitForCheck, judgePipeline, type CiCheckJudge } from "./judge-ci.ts";
 import { judgeL3, L3_SCHEMA } from "./judge-l3.ts";
 import { judgeRemote } from "./judge-remote.ts";
-import { evidenceExists, getCheck, getCheckById, getRegistration, insertEvidence, latestRegistration, listChecks, loadTask, regCode, toCheck, type CheckRow, type EvidenceInsert } from "./repo.ts";
+import { CI_JOB_TERMINAL, evidenceExists, getCheck, getCheckById, getRegistration, insertEvidence, latestRegistration, listChecks, loadTask, regCode, toCheck, type CheckRow, type EvidenceInsert } from "./repo.ts";
 import { getProject } from "../../repo/project.ts";
-import { forgeOf, isLocalForge, isMergeResultOf, resolveMrPipeline } from "../../forge/index.ts";
+import { forgeOf, isLocalForge, mergeResultMismatch, resolveMrPipeline, type MrPipelinePick } from "../../forge/index.ts";
 
 /** LF-D6：本地托管项目的「CI」类检查项怎么取证 */
 export const LOCAL_CI_HINT = "本地托管项目没有 CI：给这条检查项登记执行命令（checks_upsert 带 run，命令同 CI 里跑的），再 check_run 让 GIX 在本机 runner 里按合入请求头提交跑，runner 证据算数";
@@ -86,6 +86,7 @@ const JUNIT_PATH = "reports/junit.xml";
  * - 显式给 pipeline_id / job_id 时：流水线 sha 是 MR 头提交 → 源头即它；是由 MR 头提交合出来的合并结果（父提交里有头提交）→ 源头记 MR 头提交；
  *   否则源头记流水线自己的 sha（门不会认它，除非它就是头提交）。
  * bound.head：调用方（合入门）已核定的头提交——源头按它，MR 详情实时返回的 sha 只用来判 head_pipeline 能不能用（两者分开比）。
+ * bound.pick：合入门这次已选好的流水线（r4 H2）——不给 pipeline_id / job_id 时直接用它，不再自己选，保证取证与门判是同一条。
  */
 export interface ResolvedCiPipeline {
   pipeline: GlPipeline;
@@ -95,7 +96,7 @@ export interface ResolvedCiPipeline {
   via: "head_pipeline" | "sha" | "explicit";
 }
 
-async function resolvePipeline(ctx: ToolCtx, project: Project, task: Task, i: CiInput, bound: { head?: string } = {}): Promise<ResolvedCiPipeline> {
+async function resolvePipeline(ctx: ToolCtx, project: Project, task: Task, i: CiInput, bound: { head?: string; pick?: MrPipelinePick } = {}): Promise<ResolvedCiPipeline> {
   const gl = forgeOf(ctx.deps, project);
   const path = project.gitlab_path;
   if (i.job_id || i.pipeline_id) {
@@ -110,20 +111,25 @@ async function resolvePipeline(ctx: ToolCtx, project: Project, task: Task, i: Ci
       pl = found;
     }
     const plSha = pl.sha.toLowerCase();
+    const mrIid = i.mr_iid ?? (await latestTaskMr(ctx.deps.db, task.id))?.mr_iid ?? null;
     let head = bound.head?.toLowerCase() ?? null;
-    if (!head) {
-      const mrIid = i.mr_iid ?? (await latestTaskMr(ctx.deps.db, task.id))?.mr_iid;
-      head = mrIid ? ((await gl.getMr(path, mrIid))?.sha.toLowerCase() ?? null) : null;
-    }
-    if (head && plSha !== head && (await isMergeResultOf(gl, path, plSha, head))) return { pipeline: pl, source_sha: head, tested_sha: plSha, merged_result: true, via: "explicit" };
+    if (!head) head = mrIid ? ((await gl.getMr(path, mrIid))?.sha.toLowerCase() ?? null) : null;
+    // r4 G2：只有确认是该 MR 的合并结果流水线（ref 是该 MR 的合并引用 / 在 MR 流水线列表里，且父提交含头提交）才把源头记成 MR 头提交
+    if (head && plSha !== head && !(await mergeResultMismatch(gl, path, pl, mrIid, head))) return { pipeline: pl, source_sha: head, tested_sha: plSha, merged_result: true, via: "explicit" };
     return { pipeline: pl, source_sha: plSha, tested_sha: plSha, merged_result: false, via: "explicit" };
+  }
+  // r4 H2：合入门已选好流水线 → 直接用这次的选择（门判与自动取证共用同一条）
+  if (bound.pick) {
+    const pick = bound.pick;
+    if (!pick.pipeline) throw new GixError("evidence_not_ready", `MR 头提交 ${pick.source_sha.slice(0, 8)} 还没有流水线`, "等 CI 跑起来后再取；GIX 不触发流水线");
+    return { pipeline: pick.pipeline, source_sha: pick.source_sha, tested_sha: pick.tested_sha ?? pick.pipeline.sha.toLowerCase(), merged_result: pick.merged_result, via: pick.via };
   }
   const mrIid = i.mr_iid ?? (await latestTaskMr(ctx.deps.db, task.id))?.mr_iid;
   if (!mrIid) throw new GixError("bad_input", "不知道取哪条流水线", "给 mr_iid / pipeline_id / job_id 之一（或先 round_report 汇报 MR）");
   const mr = await gl.getMr(path, mrIid);
   if (!mr) throw notFound(`MR !${mrIid}`, "核对 MR 编号");
   const head = (bound.head ?? mr.sha).toLowerCase();
-  const pick = await resolveMrPipeline(gl, path, { head, mrSha: mr.sha, headPipeline: mr.head_pipeline ?? null });
+  const pick = await resolveMrPipeline(gl, path, { head, mrSha: mr.sha, headPipeline: mr.head_pipeline ?? null, mrIid });
   if (!pick.pipeline) throw new GixError("evidence_not_ready", `MR !${mrIid} 头提交 ${head.slice(0, 8)} 还没有流水线`, "等 CI 跑起来后再取；GIX 不触发流水线");
   return { pipeline: pick.pipeline, source_sha: pick.source_sha, tested_sha: pick.tested_sha ?? pick.pipeline.sha.toLowerCase(), merged_result: pick.merged_result, via: pick.via };
 }
@@ -160,14 +166,14 @@ export async function noteTestChanged(w: WriteScope, project: Project, task: Tas
   return true;
 }
 
-export async function fetchCi(ctx: ToolCtx, project: Project, task: Task, i: CiInput, opts: { skipIfExists?: boolean; head?: string } = {}): Promise<FetchResult> {
+export async function fetchCi(ctx: ToolCtx, project: Project, task: Task, i: CiInput, opts: { skipIfExists?: boolean; head?: string; pick?: MrPipelinePick } = {}): Promise<FetchResult> {
   // LF-D6：本地托管没有 CI 流水线，不静默当成「还没跑」，直接说清楚改用本机 runner
   if (isLocalForge(project)) throw new GixError("no_ci", `项目 ${project.key} 是本地托管，没有 CI 流水线`, LOCAL_CI_HINT);
   const gl = forgeOf(ctx.deps, project);
   const path = project.gitlab_path;
   const checks = i.check ? [await getCheck(ctx.deps.db, task.id, i.check)] : (await listChecks(ctx.deps.db, task.id)).filter((c) => c.category === "unit");
   if (checks.length === 0) throw new GixError("bad_input", "本任务没有单测类检查项", "CI 证据只用于单测类检查项；先用 checks_upsert 加单测检查项（判据写测试名），或指定 check");
-  const resolved = await resolvePipeline(ctx, project, task, i, { head: opts.head });
+  const resolved = await resolvePipeline(ctx, project, task, i, { head: opts.head, pick: opts.pick });
   const pipeline = resolved.pipeline;
   // 证据按源头 SHA 落账（门按它匹配），受测 SHA（合并结果流水线 = 临时合并提交）另存；测试指纹按源头算，与门在头提交上重算的同口径
   const sourceSha = resolved.source_sha;
@@ -180,9 +186,10 @@ export async function fetchCi(ctx: ToolCtx, project: Project, task: Task, i: CiI
   for (const check of checks) {
     const jobName = typeof check.criteria.expect?.ci_job === "string" ? (check.criteria.expect.ci_job as string) : "test";
     const pre = i.job_id ? judgePipeline(pipeline, jobs.filter((j) => j.id === i.job_id), jobs.find((j) => j.id === i.job_id)?.name ?? jobName) : judgePipeline(pipeline, jobs, jobName);
-    // 自动取证时：同一 job 已取过且 job 已跑完 → 跳过（避免每次门判重复记证据）
+    // 自动取证时：同一流水线同一 job 已有完成的取证（不是 incomplete、写入时 job 已是终态）且 job 已跑完 → 跳过（避免每次门判重复记证据）；
+    // r4 I6：作业运行中写下的 incomplete 记录不算，作业跑完后照常重取
     const ref = `ci:pipeline/${pipeline.id}${pre.job ? `/job/${pre.job.id}` : ""}`;
-    if (opts.skipIfExists && pre.job && (pre.job.status === "success" || pre.job.status === "failed") && (await evidenceExists(ctx.deps.db, check.id, ref, criteriaHashOf(check)))) {
+    if (opts.skipIfExists && pre.job && (CI_JOB_TERMINAL as readonly string[]).includes(pre.job.status) && (await evidenceExists(ctx.deps.db, check.id, ref, criteriaHashOf(check)))) {
       skipped.push(`${check.code}@${ref}`);
       continue;
     }
@@ -618,8 +625,11 @@ export function parseEvidenceRef(ref: unknown): EvidenceRef | null {
   return null;
 }
 
-/** 读本任务各轮汇报里的证据位置（round.report.evidence_refs / evidence），逐个去取；auto=true 时已取过的跳过 */
-export async function fetchFromRoundReports(ctx: ToolCtx, project: Project, task: Task, opts: { auto: boolean }): Promise<FetchResult> {
+/**
+ * 读本任务各轮汇报里的证据位置（round.report.evidence_refs / evidence），逐个去取；auto=true 时已有完成取证的跳过（r4 I6：incomplete 不算）。
+ * opts.ci：合入门这次选好的流水线（r4 H2）——`ci:mr/<同一 MR>` 的位置直接用这条，不再各自选。
+ */
+export async function fetchFromRoundReports(ctx: ToolCtx, project: Project, task: Task, opts: { auto: boolean; ci?: { mrIid: number; head: string; pick: MrPipelinePick } }): Promise<FetchResult> {
   const r = await ctx.deps.db.query(`select n, report from round where task_id = $1 and report is not null order by n desc`, [task.id]);
   const refs: unknown[] = [];
   for (const row of r.rows) {
@@ -640,7 +650,10 @@ export async function fetchFromRoundReports(ctx: ToolCtx, project: Project, task
     try {
       const got =
         ref.source === "ci"
-          ? await fetchCi(ctx, project, task, ref, { skipIfExists: opts.auto })
+          ? await fetchCi(ctx, project, task, ref, {
+              skipIfExists: opts.auto,
+              ...(opts.ci && !ref.pipeline_id && !ref.job_id && (ref.mr_iid === undefined || ref.mr_iid === opts.ci.mrIid) ? { head: opts.ci.head, pick: opts.ci.pick } : {}),
+            })
           : ref.source === "remote"
             ? await fetchRemote(ctx, project, task, ref, { skipIfExists: opts.auto })
             : await fetchSmoke(ctx, project, task, ref, { skipIfExists: opts.auto });

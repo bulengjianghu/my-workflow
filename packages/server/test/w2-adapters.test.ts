@@ -75,6 +75,8 @@ beforeAll(async () => {
       });
       return;
     }
+    // r4 H6：400 Cannot transition 后回读同名状态（此处最新一条已是 success）
+    if (p === `/repository/commits/${sha("2")}/statuses` && req.method === "GET") return json(200, [{ id: 2, name: "gix/gate", status: "success" }, { id: 1, name: "gix/gate", status: "pending" }]);
     if (p === `/statuses/${sha("9")}` && req.method === "POST") return json(403, { message: "403 Forbidden" });
     if (p === "/merge_requests/307/notes/700" && req.method === "PUT") {
       let b = "";
@@ -185,7 +187,7 @@ describe("GitLabHttp（假 GitLab；未实测 live）", () => {
     expect(hits).toEqual(expect.arrayContaining([`PUT /api/v4/projects/${PID}/issues/104/notes/900`]));
   });
 
-  it("K3 提交状态写入（同状态重写的 400 按成功）、403 抛 PortError；MR 备注改写 / 不在了返回 null；改动行数", async () => {
+  it("K3 提交状态写入（同状态重写的 400 回读已是目标状态 → 成功）、403 抛 PortError；MR 备注改写 / 不在了返回 null；改动行数", async () => {
     const c = client();
     await c.setCommitStatus(GL_PATH, sha("2"), { name: "gix/gate", state: "pending", description: "判定中", target_url: "http://127.0.0.1:7331/ui/#/tasks/h5player-104" });
     await c.setCommitStatus(GL_PATH, sha("2"), { name: "gix/gate", state: "success", description: "x".repeat(300) });

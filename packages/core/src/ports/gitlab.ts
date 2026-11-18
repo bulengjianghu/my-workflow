@@ -151,6 +151,11 @@ export interface GitLabPort {
   listMergedMrs(projectPath: string, opts: { since: string; targetBranch?: string }): Promise<GlMr[]>;
 
   listPipelines(projectPath: string, opts: { sha?: string; ref?: string }): Promise<GlPipeline[]>;
+  /**
+   * 该 MR 的流水线（GET /projects/:id/merge_requests/:iid/pipelines；Codex 审核 r4 G2）：head_pipeline 没带 ref 时，
+   * 用它确认一条流水线属于这个 MR。404 / 没取完抛 PortError；没有流水线概念的托管端返回空。
+   */
+  listMrPipelines(projectPath: string, iid: number): Promise<GlPipeline[]>;
   listPipelineJobs(projectPath: string, pipelineId: number): Promise<GlJob[]>;
   /** 流水线的下游触发作业（bridge）；404 / 没取完抛 PortError（同作业列表，合入门靠它判）；没有流水线概念的托管端返回空 */
   listPipelineBridges(projectPath: string, pipelineId: number): Promise<GlBridge[]>;

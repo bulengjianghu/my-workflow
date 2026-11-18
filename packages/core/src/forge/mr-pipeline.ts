@@ -1,14 +1,17 @@
 import type { GitLabPort, GlPipeline } from "../ports/gitlab.ts";
 
 /**
- * MR 流水线解析（Codex 审核 r3 G2 / H2）：合入门判整条流水线与 CI 自动取证共用，保证两边认的是同一条、且它确实对应门绑定的源头提交。
+ * MR 流水线解析（Codex 审核 r3 G2 / H2、r4 G2）：合入门判整条流水线与 CI 自动取证共用，保证两边认的是同一条、且它确实对应门绑定的源头提交。
  * - MR 详情实时返回的 sha（mrSha）与门绑定的头提交（head）一致、head_pipeline 不是 external 时才考虑 head_pipeline：
  *   - head_pipeline.sha = 绑定头提交 → 普通 MR 流水线，用它；
- *   - sha 不等 → 可能是合并结果流水线（临时合并提交）：取该提交的父提交（GET repository/commits/:sha 的 parent_ids），
- *     父提交里有绑定头提交才用它（受测 SHA = 临时合并提交）；
- *   - 都不满足（旧头的流水线、和源头无关的提交、取不到提交详情）→ 不用 head_pipeline；
+ *   - sha 不等 → 只有确认它是「这个 MR 的合并结果流水线」才用（受测 SHA = 临时合并提交），两条都要满足：
+ *     1. 属于这个 MR：流水线 ref 是该 MR 的合并引用 `refs/merge-requests/<iid>/merge` 或 `/train`；
+ *        流水线对象没带 ref 时，调 MR 流水线列表确认这条流水线 id 在列表里（列表项带 ref 时也要是合并引用）；
+ *     2. 由头提交合出来：该提交的父提交里有绑定头提交（GET repository/commits/:sha 的 parent_ids）。
+ *     只看父提交不够：旧 push 流水线（ref 是分支名）所在提交的父提交恰好是当前头时也会满足（r4 G2）。
+ *   - 都不满足（旧头的流水线、和该 MR 无关的流水线、取不到提交详情）→ 不用 head_pipeline；
  * - 不用 head_pipeline 时退回按绑定头提交 sha 列流水线，取最新一条非 external 的。
- * 列流水线 / 读提交出 PortError 照抛（调用方按环境异常处理）。
+ * 列流水线 / 读提交 / 读 MR 流水线列表出 PortError 照抛（调用方按环境异常处理）。
  */
 
 export interface MrPipelinePick {
@@ -28,22 +31,49 @@ export interface MrPipelinePick {
 
 const lc = (s: string | null | undefined) => (s ?? "").toLowerCase();
 
-/** 合并结果提交是否由源头提交合出来：该提交的父提交里有源头提交 */
+/** 该 MR 的合并引用（合并结果流水线 / 合并队列流水线跑在它上面） */
+export const isMrMergeRef = (ref: string | null | undefined, mrIid: number): boolean => ref === `refs/merge-requests/${mrIid}/merge` || ref === `refs/merge-requests/${mrIid}/train`;
+
+/** 合并结果提交是否由源头提交合出来：该提交的父提交里有源头提交（只是必要条件，单独不足以认定是该 MR 的合并结果） */
 export async function isMergeResultOf(gl: GitLabPort, path: string, mergeSha: string, sourceSha: string): Promise<boolean> {
   const c = await gl.getCommit(path, mergeSha);
   return !!c && c.parent_ids.some((p) => lc(p) === lc(sourceSha));
 }
 
-export async function resolveMrPipeline(gl: GitLabPort, path: string, o: { head: string; mrSha: string | null; headPipeline: GlPipeline | null | undefined }): Promise<MrPipelinePick> {
+/**
+ * 这条流水线是不是该 MR 在源头提交上的合并结果流水线（r4 G2）：ref 是该 MR 的合并引用（没 ref 时查 MR 流水线列表确认归属），且父提交含源头提交。
+ * 返回 null = 是；否则返回不是的原因。
+ */
+export async function mergeResultMismatch(gl: GitLabPort, path: string, pl: Pick<GlPipeline, "id" | "sha" | "ref">, mrIid: number | null | undefined, sourceSha: string): Promise<string | null> {
+  if (!pl.sha) return "流水线没有 sha";
+  if (mrIid === null || mrIid === undefined) return "不知道是哪个 MR，确认不了流水线归属";
+  const ref = pl.ref || null;
+  if (!ref) {
+    const listed = (await gl.listMrPipelines(path, mrIid)).find((p) => p.id === pl.id);
+    if (!listed) return `流水线没带 ref，也不在 MR !${mrIid} 的流水线列表里`;
+    // 列表项带 ref 时也要是合并引用；列表项也没 ref 时归属已由 MR 流水线列表确认
+    if (listed.ref && !isMrMergeRef(listed.ref, mrIid)) return `流水线的 ref 是 ${listed.ref}，不是 MR !${mrIid} 的合并引用`;
+  } else if (!isMrMergeRef(ref, mrIid)) return `流水线的 ref 是 ${ref}，不是 MR !${mrIid} 的合并引用（refs/merge-requests/${mrIid}/merge 或 /train）`;
+  if (!(await isMergeResultOf(gl, path, pl.sha, sourceSha))) return `流水线提交 ${lc(pl.sha).slice(0, 8)} 的父提交里没有头提交 ${lc(sourceSha).slice(0, 8)}`;
+  return null;
+}
+
+export async function resolveMrPipeline(
+  gl: GitLabPort,
+  path: string,
+  o: { head: string; mrSha: string | null; headPipeline: GlPipeline | null | undefined; mrIid?: number | null },
+): Promise<MrPipelinePick> {
   const head = lc(o.head);
   const hp = o.headPipeline ?? null;
   let skipped: string | null = null;
   if (hp && hp.source !== "external") {
     if (lc(o.mrSha) !== head) skipped = `MR 详情的头提交 ${lc(o.mrSha).slice(0, 8) || "（缺）"} 不是门绑定的 ${head.slice(0, 8)}`;
     else if (lc(hp.sha) === head) return { pipeline: hp, via: "head_pipeline", source_sha: head, tested_sha: head, merged_result: false, head_pipeline_skipped: null };
-    else if (hp.sha && (await isMergeResultOf(gl, path, hp.sha, head)))
-      return { pipeline: hp, via: "head_pipeline", source_sha: head, tested_sha: lc(hp.sha), merged_result: true, head_pipeline_skipped: null };
-    else skipped = `MR 详情的 head_pipeline #${hp.id}（@${lc(hp.sha).slice(0, 8)}）既不在头提交 ${head.slice(0, 8)} 上，也不是由它合出来的合并结果`;
+    else {
+      const why = await mergeResultMismatch(gl, path, hp, o.mrIid, head);
+      if (!why) return { pipeline: hp, via: "head_pipeline", source_sha: head, tested_sha: lc(hp.sha), merged_result: true, head_pipeline_skipped: null };
+      skipped = `MR 详情的 head_pipeline #${hp.id}（@${lc(hp.sha).slice(0, 8)}）不在头提交 ${head.slice(0, 8)} 上，也确认不了是该 MR 的合并结果：${why}`;
+    }
   }
   const pls = (await gl.listPipelines(path, { sha: head })).filter((p) => p.source !== "external");
   const pl = pls.sort((a, b) => b.id - a.id)[0] ?? null;

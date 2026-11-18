@@ -1,11 +1,12 @@
 import type { Queryable } from "../../db/pool.ts";
 import { DEFAULT_PRICING, priceOf, type PricingConfig, type TokenUse } from "./pricing.ts";
+import { isLegacyGate } from "../task/gate-legacy.ts";
 
 /**
  * 耗时按「谁在等」切片（精简改造 D2，gix#10004 小做）：只用已有记录，不要人填。
  *
  * 口径（同一时刻只归一类，按优先级取第一个命中的）：
- *   1. 等人   = 停着等的发问卡（mode=blocking）从发出到回答；门判通过后到合入（或到下一次门判）。
+ *   1. 等人   = 停着等的发问卡（mode=blocking）从发出到回答；门绿等合入（有效区间见 mergeWaitSpans：按 MR + 头提交截断，旧规则绿灯不算）。
  *   2. 等外部 = GIX 的本机 runner / 交叉审核在跑（runner_run、review_run 的起止）。
  *   3. 智能体干活 = 有执行记录的会话起止之间（exec_trail.started_at → ended_at）。
  *      会话内部的空档（API 断连、模型在等）看不出来，算在这里——这一段只会偏多，不会偏少。
@@ -71,7 +72,7 @@ export function sliceSpan(span: Span, s: SliceInput): Slices {
 }
 
 export const SLICE_NOTE =
-  "等人 = 停着等的发问未答 + 门绿等合入；等外部 = GIX runner / 交叉审核在跑 + 有人领着但没有会话在跑的空档（多为断连）；" +
+  "等人 = 停着等的发问未答 + 门绿等合入（只算新规则绿灯，推了新提交 / MR 合入或关闭即止）；等外部 = GIX runner / 交叉审核在跑 + 有人领着但没有会话在跑的空档（多为断连）；" +
   "智能体干活 = 会话起止之间（会话内的断连看不出，只会偏多）；没人领着或没有执行记录的时间归「未归类」";
 
 /** 作废卡的作废时间（SQL 片段，card 别名 c）：card.void 事件时间 → decided_at → 替它的新卡发出时间；都没有为 null */
@@ -104,6 +105,87 @@ export async function taskWindow(q: Queryable, taskId: string, now: string): Pro
   return start ? { start, end: iso(r.rows[0]?.end_at) } : { start: null, end: null };
 }
 
+export interface GateSeen {
+  mr_iid: number;
+  head_sha: string;
+  result: string;
+  at: number;
+  /** 旧规则下判的（isLegacyGate） */
+  legacy: boolean;
+}
+export interface MrSeen {
+  mr_iid: number;
+  /** task_mr 上记的当前头提交（updated_at 时已是它） */
+  head_sha: string | null;
+  updated_at: number;
+  /** 合入 / 关闭时刻（没有为 NaN） */
+  merged_at: number;
+  closed_at: number;
+}
+/** 在某时刻看到某 MR 的头提交是某个 sha（runner / 交叉审核开跑、mr.* 事件等） */
+export interface HeadSeen {
+  mr_iid: number;
+  sha: string;
+  at: number;
+}
+
+/**
+ * 门绿等合入的有效区间（Codex r4 I5）：只看新规则下的绿灯（旧规则绿灯一律不算）；
+ * 从绿判时刻起，到以下最早者为止——同一 MR 的下一次门判、看到该 MR 头提交不再是绿判的 head_sha（runner / 审核开跑、
+ * mr.* 事件、task_mr 记的头提交与之不同时取其 updated_at）、该 MR 合入或关闭、窗口末。纯函数，单测直接测。
+ */
+export function mergeWaitSpans(gates: GateSeen[], mrs: MrSeen[], seen: HeadSeen[], end: number): Span[] {
+  const out: Span[] = [];
+  const order = [...gates].sort((a, b) => a.at - b.at);
+  order.forEach((g, i) => {
+    if (g.result !== "pass" || g.legacy || Number.isNaN(g.at)) return;
+    const cands = [end];
+    const next = order.slice(i + 1).find((x) => x.mr_iid === g.mr_iid);
+    if (next) cands.push(next.at);
+    for (const h of seen) if (h.mr_iid === g.mr_iid && h.sha !== g.head_sha && h.at > g.at) cands.push(h.at);
+    const m = mrs.find((x) => x.mr_iid === g.mr_iid);
+    if (m) {
+      for (const t of [m.merged_at, m.closed_at]) if (!Number.isNaN(t)) cands.push(Math.max(t, g.at));
+      if (m.head_sha && m.head_sha !== g.head_sha && m.updated_at > g.at) cands.push(m.updated_at);
+    }
+    const to = Math.min(...cands.filter((x) => !Number.isNaN(x)));
+    if (to > g.at) out.push({ from: g.at, to });
+  });
+  return out;
+}
+
+async function taskMergeWait(q: Queryable, taskId: string, end: number): Promise<Span[]> {
+  const gates = (
+    await q.query<{ mr_iid: number; head_sha: string; result: string; at: string; rules_version: unknown; missing: unknown }>(
+      "select mr_iid, head_sha, result, created_at as at, rules_version, missing from gate_decision where task_id = $1 order by created_at, id",
+      [taskId],
+    )
+  ).rows.map((g) => ({ mr_iid: Number(g.mr_iid), head_sha: g.head_sha, result: g.result, at: ms(g.at), legacy: isLegacyGate(g) }));
+  if (!gates.some((g) => g.result === "pass" && !g.legacy)) return [];
+  const mrs = (
+    await q.query<{ mr_iid: number; head_sha: string | null; updated_at: string; merged_at: string | null; closed_at: string | null; state: string }>(
+      `select m.mr_iid, m.head_sha, m.updated_at, m.merged_at, m.state,
+              coalesce((select min(e.at) from event e where e.project_id = m.project_id and e.action = 'mr.closed' and e.payload->>'mr_iid' = m.mr_iid::text),
+                       case when m.state = 'closed' then m.updated_at end) as closed_at
+         from task_mr m where m.task_id = $1`,
+      [taskId],
+    )
+  ).rows.map((m) => ({ mr_iid: Number(m.mr_iid), head_sha: m.head_sha, updated_at: ms(m.updated_at), merged_at: ms(m.merged_at), closed_at: ms(m.closed_at) }));
+  const seen = (
+    await q.query<{ mr_iid: number; sha: string; at: string }>(
+      `select mr_iid, commit_sha as sha, created_at as at from runner_run where task_id = $1 and mr_iid is not null
+       union all
+       select mr_iid, commit_sha, created_at from review_run where task_id = $1 and mr_iid is not null
+       union all
+       select m.mr_iid, e.payload->>'head_sha', e.at from task_mr m
+         join event e on e.project_id = m.project_id and e.action in ('mr.open', 'mr.merged', 'mr.closed') and e.payload->>'mr_iid' = m.mr_iid::text
+        where m.task_id = $1 and e.payload->>'head_sha' is not null`,
+      [taskId],
+    )
+  ).rows.map((h) => ({ mr_iid: Number(h.mr_iid), sha: h.sha, at: ms(h.at) }));
+  return mergeWaitSpans(gates, mrs, seen, end);
+}
+
 /** 一个任务的切片；start / end 为 null（还没领过）时返回 null */
 export async function taskSlices(q: Queryable, taskId: string, start: string | null, end: string | null): Promise<(Slices & { note: string; has_trail: boolean }) | null> {
   if (!start || !end) return null;
@@ -115,14 +197,7 @@ export async function taskSlices(q: Queryable, taskId: string, start: string | n
        from card c where c.task_id = $1 and c.type = 'ask' and coalesce(c.payload->>'mode', 'blocking') = 'blocking'`,
     [taskId],
   );
-  const gates = (await q.query<{ result: string; at: string }>("select result, created_at as at from gate_decision where task_id = $1 order by created_at, id", [taskId])).rows;
-  const merged = (await q.query<{ at: string | null }>("select min(merged_at) as at from task_mr where task_id = $1 and merged_at is not null", [taskId])).rows[0]?.at ?? null;
-  const mergeWait: Array<{ f: unknown; t: unknown }> = [];
-  gates.forEach((g, i) => {
-    if (g.result !== "pass") return;
-    const next = gates[i + 1]?.at ?? merged ?? null;
-    mergeWait.push({ f: g.at, t: next });
-  });
+  const mergeWait = await taskMergeWait(q, taskId, e);
   const runner = await q.query(
     `select coalesce(started_at, created_at) as f, coalesce(finished_at, case when status = 'running' then null else coalesce(started_at, created_at) end) as t
        from runner_run where task_id = $1 and status in ('running', 'done', 'aborted')`,
@@ -138,7 +213,7 @@ export async function taskSlices(q: Queryable, taskId: string, start: string | n
   const rounds = await q.query("select claimed_at as f, coalesce(ended_at, expires_at) as t from round where task_id = $1", [taskId]);
   const r = sliceSpan(
     { from: ms(start), to: e },
-    { human_ask: spans(asks.rows, e), human_merge: spans(mergeWait, e), runner: spans(runner.rows, e), review: spans(review.rows, e), agent: spans(trails.rows, e), rounds: spans(rounds.rows, e), has_trail: hasTrail },
+    { human_ask: spans(asks.rows, e), human_merge: mergeWait, runner: spans(runner.rows, e), review: spans(review.rows, e), agent: spans(trails.rows, e), rounds: spans(rounds.rows, e), has_trail: hasTrail },
   );
   return { ...r, has_trail: hasTrail, note: SLICE_NOTE };
 }

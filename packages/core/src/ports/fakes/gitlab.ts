@@ -26,6 +26,8 @@ interface ProjectState {
   mrLines: Map<number, number>;
   /** sha → 提交状态（同名后写覆盖前写；K3） */
   statuses: Map<string, GlCommitStatus[]>;
+  /** MR iid → 显式挂到该 MR 流水线列表的流水线 id（listMrPipelines） */
+  mrPipelines: Map<number, number[]>;
 }
 
 const empty = (): ProjectState => ({
@@ -45,6 +47,7 @@ const empty = (): ProjectState => ({
   mrChanges: new Map(),
   mrLines: new Map(),
   statuses: new Map(),
+  mrPipelines: new Map(),
 });
 
 /** 内存假 GitLab：测试用 seed* 灌数据，服务层按 GitLabPort 读写；calls 记录每次调用供断言。 */
@@ -227,6 +230,19 @@ export class FakeGitLab implements GitLabPort {
     return this.p(path)
       .pipelines.filter((pl) => (!opts.sha || pl.sha === opts.sha) && (!opts.ref || pl.ref === opts.ref))
       .sort((a, b) => b.id - a.id);
+  }
+  /** MR 的流水线：ref 是该 MR 的 refs/merge-requests/<iid>/… 的，加上 seedMrPipelines 显式挂上的 */
+  async listMrPipelines(path: string, iid: number) {
+    this.log("listMrPipelines", path, iid);
+    const s = this.p(path);
+    if (!s.mrs.has(iid)) throw new PortError("gitlab", `假 GitLab：MR !${iid} 不存在`);
+    const extra = new Set(s.mrPipelines.get(iid) ?? []);
+    return s.pipelines.filter((pl) => extra.has(pl.id) || pl.ref.startsWith(`refs/merge-requests/${iid}/`)).sort((a, b) => b.id - a.id);
+  }
+  /** 把流水线显式挂到 MR 的流水线列表（模拟 MR 流水线列表里有、但 head_pipeline 对象没带 ref 的情形） */
+  seedMrPipelines(path: string, iid: number, pipelineIds: number[]): void {
+    const s = this.p(path);
+    s.mrPipelines.set(iid, [...(s.mrPipelines.get(iid) ?? []), ...pipelineIds]);
   }
   async listPipelineJobs(path: string, pipelineId: number) {
     this.log("listPipelineJobs", path, pipelineId);

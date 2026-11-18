@@ -29,13 +29,24 @@ export const gateCheckTool = defineTool({
     const pass = r.decision.result === "pass";
     const hn = r.head_note ? `【${r.head_note}，GitLab 恢复后重跑 gate_check 核对】` : "";
     const statusWhere = r.forge === "local" ? "本地提交状态" : "提交状态";
+    // Codex 审核 r4 I2：同一 MR + 头提交上有更新的门判，这次没（全部）回写，以更新的那条为准
+    const sup = r.gitlab.superseded;
+    const data = {
+      result: r.decision.result, task: r.task, mr_iid: i.mr_iid, head_sha: r.head_sha, head_source: r.head_source, head_note: r.head_note, version: r.version, package_fingerprint: r.package_fingerprint,
+      missing: r.missing, attention: r.attention, pipeline: r.pipeline, rule_added: r.rule_added, checks: r.verdicts, explain_check: r.explain_check, gitlab: r.gitlab, note: r.note, review_url: r.review_url,
+      forge: r.forge, merge_where: r.merge_where,
+      gate_decision_id: r.decision.id, ...(sup ? { superseded_by: sup.by } : {}), auto_fetch: r.auto_fetch, auto_fetch_errors: r.auto_fetch_errors,
+    };
+    if (sup)
+      return {
+        data,
+        next: {
+          text: `${hn}这次门判（${pass ? "通过" : `缺 ${r.missing.length} 项`}）发布时，同一 MR 头提交上已有更新的门判，${sup.at === "before_status" ? `没回写${statusWhere}和 MR 备注` : "MR 备注没写"}，以更新的门判为准；重跑 gate_check 看最新结果`,
+          waiting_on: "agent" as const,
+        },
+      };
     return {
-      data: {
-        result: r.decision.result, task: r.task, mr_iid: i.mr_iid, head_sha: r.head_sha, head_source: r.head_source, head_note: r.head_note, version: r.version, package_fingerprint: r.package_fingerprint,
-        missing: r.missing, attention: r.attention, pipeline: r.pipeline, rule_added: r.rule_added, checks: r.verdicts, explain_check: r.explain_check, gitlab: r.gitlab, note: r.note, review_url: r.review_url,
-        forge: r.forge, merge_where: r.merge_where,
-        gate_decision_id: r.decision.id, auto_fetch: r.auto_fetch, auto_fetch_errors: r.auto_fetch_errors,
-      },
+      data,
       next: pass
         ? { text: `${hn}门绿（版本 ${r.version}）：${r.gitlab.status.ok ? `已给头提交写${statusWhere} gix/gate=success` : `${statusWhere}没写上（${r.gitlab.status.error}），重跑 gate_check 再写`}。等人看审阅页 ${r.review_url} 后${r.merge_where}；你不要合入`, waiting_on: "human" }
         : {

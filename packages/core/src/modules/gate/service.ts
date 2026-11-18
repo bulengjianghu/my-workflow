@@ -15,13 +15,13 @@ import { w2Hooks, type MissingRuleItem } from "../evidence/hooks.ts";
 import { listChecks } from "../evidence/repo.ts";
 import { fetchCi, fetchFromRoundReports, LOCAL_CI_HINT, noteTestChanged, testFilesOf, testFingerprintAt, type FetchResult } from "../evidence/service.ts";
 import { openFindings } from "../review/service.ts";
-import { criteriaHashOf, hasRunSpec, judgeCheck, persistVerdict, subjectKindOf, type CheckVerdict } from "../verdict/service.ts";
+import { hasRunSpec, judgeCheck, persistVerdict, subjectKindOf, type CheckVerdict } from "../verdict/service.ts";
 import { latestPlanDoc } from "../plan/service.ts";
 import { lintForTask, readExplainFile } from "../explain/service.ts";
 import { lintSummary, type LintResult } from "../explain/lint.ts";
 import { publishGate, reviewPageUrl, writePending, type GitlabSync } from "./gitlab.ts";
 import { headNote, resolveMrHead } from "./head.ts";
-import { forgeOf, isLocalForge, mergeWhere, resolveMrPipeline } from "../../forge/index.ts";
+import { forgeOf, isLocalForge, mergeWhere, resolveMrPipeline, type MrPipelinePick } from "../../forge/index.ts";
 import type { GlPipeline } from "../../ports/index.ts";
 
 /** 合入门（G8）与绕过核对。 */
@@ -127,32 +127,42 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
   const url = reviewPageUrl(deps, project.key, task);
   const pending = await writePending(deps, project, head, url);
 
-  // 先取证：汇报里的证据位置 + 头提交的 CI（取不到不挡，按缺证据判）
+  // 精简改造 D1：GitLab 项目读 MR 头提交的整条流水线；本地托管没有流水线，不出这一项。
+  // Codex 审核 r2 G3：头提交来自回退记录 → 不读流水线，明确缺 pipeline（env_error / gix）；G2：优先用 MR 详情里的 head_pipeline
+  // r3 G2：判流水线前重读一次 MR 详情：用它实时返回的 sha 与门绑定的头提交分开比，head_pipeline 也取这次的
+  // r4 H2：流水线在取证之前选一次，CI 自动取证与门判共用这一次的选择（ciPick），门判只认受测 SHA 对得上这条流水线的 CI 证据
+  const pipeline = isLocalForge(project) ? null : headSource ? unverifiedHeadPipeline(head, headSource.reason) : await pipelineOf(deps, project, head, { mrIid: i.mr_iid, liveMr: true });
+  const ciPick = pipeline && "pick" in pipeline ? pipeline.pick : null;
+  /** 门判核 CI 证据用的受测 SHA：本地托管不核（没有 CI）；没选出流水线 = null（CI 证据一律不算） */
+  const ciTestedSha: string | null | undefined = isLocalForge(project) ? undefined : ciPick?.pipeline ? ciPick.tested_sha : null;
+  /** GitLab 不通 / 头提交走回退 → 流水线读不到（不是「确实没有流水线」）：走 CI 的单测缺证据归 gix */
+  const ciUnavailable = !isLocalForge(project) && (pipeline?.missing as { state?: string } | undefined)?.state === "env_error";
+
+  // 先取证：汇报里的证据位置 + 这次选中流水线的 CI（取不到不挡，按缺证据判）
   let auto: FetchResult | null = null;
   const autoErrors: Array<{ what: string; message: string }> = [];
   if (i.auto_fetch !== false) {
     try {
-      auto = await fetchFromRoundReports(ctx, project, task, { auto: true });
+      auto = await fetchFromRoundReports(ctx, project, task, { auto: true, ...(ciPick ? { ci: { mrIid: i.mr_iid, head, pick: ciPick } } : {}) });
     } catch (e) {
       autoErrors.push({ what: "round_report", message: (e as Error).message });
     }
     const units = (await listChecks(deps.db, task.id)).filter((c) => c.category === "unit" && c.run_when === "pre_merge");
-    // F1-4：判据变了，旧判据下取的 CI 不算，要按当前判据重取
-    const stale = [];
-    for (const c of units) {
-      const have = await deps.db.query(`select 1 from evidence where check_id = $1 and commit_sha = $2 and source = 'ci' and criteria_hash = $3 limit 1`, [c.id, head, criteriaHashOf(c)]);
-      if (!have.rows.length) stale.push(c);
-    }
     // LF-D6：本地托管没有 CI，不去取；登记了执行命令的单测项靠本机 runner，没登记的按缺证据判并提示改用 runner
     if (isLocalForge(project)) {
-      const noRun = stale.filter((c) => !hasRunSpec(c));
+      const noRun = units.filter((c) => !hasRunSpec(c));
       if (noRun.length) autoErrors.push({ what: "ci", message: `本地托管项目没有 CI：${noRun.map((c) => c.code).join("、")} 没登记执行命令，取不到证据（${LOCAL_CI_HINT}）` });
-    } else if (stale.length)
-      try {
-        await fetchCi(ctx, project, task, { mr_iid: i.mr_iid }, { head });
-      } catch (e) {
-        autoErrors.push({ what: "ci", message: (e as Error).message });
-      }
+    } else if (units.length) {
+      // r4 I6：不再按「同源头同判据有没有任意 CI 证据」决定要不要取——一律按这次选中的流水线取，
+      // fetchCi 只跳过同一流水线同一作业已完成（不是 incomplete、作业已终态）、同判据（F1-4）的记录
+      if (!ciPick) autoErrors.push({ what: "ci", message: `这次门判没选出 MR 流水线，没取 CI：${pipeline?.missing?.reason ?? "流水线不可用"}` });
+      else
+        try {
+          await fetchCi(ctx, project, task, { mr_iid: i.mr_iid }, { head, pick: ciPick, skipIfExists: true });
+        } catch (e) {
+          autoErrors.push({ what: "ci", message: (e as Error).message });
+        }
+    }
   }
 
   // F1-5：规则缺项按 MR 实际改动 ∪ 影响范围算；取不到改动 → 环境异常，不放行
@@ -194,20 +204,31 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
     );
   const packageFp = boundFp;
 
-  // G5：已锁的测试指纹在头提交上重算（不依赖有没有新 CI）
+  // G5：已锁的测试指纹在头提交上重算（不依赖有没有新 CI）。K1（X11）起指纹只作提示，不进判定。
+  // Codex 审核 r4 I3：头提交来自回退记录（GitLab 不通）→ 不去远端重算；元数据读取出错也只记提示，不中断门判（照样落下 pipeline env_error 等约定缺项）
   const curFp = new Map<string, Awaited<ReturnType<typeof testFingerprintAt>>>();
+  const fpAttention: GateAttention[] = [];
   for (const c of checks)
     if (c.category === "unit" && c.test_fingerprint) {
       const files = testFilesOf(c);
-      if (files.length) curFp.set(c.id, await testFingerprintAt(ctx, project, files, head));
+      if (!files.length) continue;
+      if (headSource) {
+        fpAttention.push({ kind: "test_fingerprint", ref: c.code, text: `头提交未经 GitLab 实时核对，没在头提交上重算测试指纹（测试文件改没改过这次没核对，只提示，不挡门）` });
+        continue;
+      }
+      try {
+        curFp.set(c.id, await testFingerprintAt(ctx, project, files, head));
+      } catch (e) {
+        fpAttention.push({ kind: "test_fingerprint", ref: c.code, text: `读测试文件元数据失败，没在头提交上重算测试指纹：${(e as Error).message}（只提示，不挡门；环境恢复后重跑 gate_check 再核）` });
+      }
     }
 
   const verdicts: CheckVerdict[] = [];
-  for (const c of checks) verdicts.push(await judgeCheck(deps.db, c, { headSha: head, packageFp }, curFp.has(c.id) ? { currentTestFp: curFp.get(c.id)?.fingerprint ?? null } : {}));
+  for (const c of checks) verdicts.push(await judgeCheck(deps.db, c, { headSha: head, packageFp, ciTestedSha }, curFp.has(c.id) ? { currentTestFp: curFp.get(c.id)?.fingerprint ?? null } : {}));
 
   const missingRule: MissingRuleItem[] = await w2Hooks().missingByRule(deps.db, task.id, { changedPaths });
 
-  const attention: GateAttention[] = [];
+  const attention: GateAttention[] = [...fpAttention];
   // F1-6：依赖「已合入」只认 task_mr.state = 'merged'
   const deps0 = await deps.db.query(
     `select t.code, t.status, exists(select 1 from task_mr m where m.task_id = t.id and m.state = 'merged') as merged
@@ -219,16 +240,13 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
   const explain = await explainCheckFor(deps, task, diffStat);
   if (explain.note) attention.push({ kind: "explain", ref: explain.check ? `图解 v${explain.check.plan_version}` : "图解", text: explain.note });
 
-  // 精简改造 D1：GitLab 项目读 MR 头提交的整条流水线；本地托管没有流水线，不出这一项。
-  // Codex 审核 r2 G3：头提交来自回退记录 → 不读流水线，明确缺 pipeline（env_error / gix）；G2：优先用 MR 详情里的 head_pipeline
-  // r3 G2：判流水线前重读一次 MR 详情（取证可能花了一阵，期间可能又推了提交）：用它实时返回的 sha 与门绑定的头提交分开比，head_pipeline 也取这次的
-  const pipeline = isLocalForge(project) ? null : headSource ? unverifiedHeadPipeline(head, headSource.reason) : await pipelineOf(deps, project, head, { mrIid: i.mr_iid, liveMr: true });
+  // 流水线已在取证前选好（见上，r4 H2）
 
   // Codex 审核 r3 H1：审核状态与开放意见在落门判的事务里、锁住最新一次审核后一起读（见 reviewMissingInTx），这里先算其余缺项
   const before: GateMissing[] = [
     ...structural,
     ...(pipeline?.missing ? [pipeline.missing] : []),
-    ...verdicts.filter((v) => v.state !== "pass").map((v) => ({ kind: "check" as const, ref: v.code, state: v.state, reason: v.reason, hint: localCiHint(project, checks, v) ?? v.hint, who: checkWho(v.state) })),
+    ...verdicts.filter((v) => v.state !== "pass").map((v) => ({ kind: "check" as const, ref: v.code, state: v.state, reason: v.reason, hint: localCiHint(project, checks, v) ?? v.hint, who: checkWho(v.state, v.category, ciUnavailable && v.category === "unit" && !hasRunSpec(checks.find((c) => c.code === v.code)!)) })),
     ...missingRule.map((m) => ({ kind: "rule" as const, ref: m.scenario ? `${m.category} ↺${m.scenario.replace(/^↺/, "")}` : m.category, state: "missing", reason: `项目规则要求：${m.reason}`, hint: RULE_HINT, who: "agent" as const })),
   ];
   const depMissing: GateMissing[] = deps0.rows
@@ -372,8 +390,16 @@ async function explainCheckFor(deps: ServiceDeps, task: Task, changes: { files: 
 /** 门判记录里留的流水线：取作业的流水线 id 与找法（与绑定的源头 SHA head_sha 分开） */
 const pipelineRecord = (v: PipelineView) => ({ state: v.state, pipeline_id: v.pipeline_id, via: v.via, pipeline_sha: v.pipeline_sha, web_url: v.web_url, ...(v.head_pipeline_skipped ? { head_pipeline_skipped: v.head_pipeline_skipped } : {}) });
 
-/** 检查项缺项归谁：环境异常 → gix；其余（缺证据 / 不通过 / 不完整 / 判据被改）智能体补 */
-const checkWho = (state: string): GateWho => (state === "env_error" ? "gix" : "agent");
+/**
+ * 检查项缺项归谁：环境异常 → gix；人工检查项（manual，不能登记执行命令）缺证据 → human（要人勾选，或人在对话里给原话后智能体代登记；Codex 审核 r4 I4）；
+ * 其余（缺证据 / 不通过 / 不完整 / 判据被改）智能体补
+ */
+const checkWho = (state: string, category: string, ciUnavailable = false): GateWho =>
+  state === "env_error" ? "gix"
+    : state === "missing" && category === "manual" ? "human"
+    // r4 H2：GitLab 项目选不出流水线（GitLab 不通 / 头提交走回退）时，走 CI 的单测缺证据不是智能体能补的
+    : state === "missing" && ciUnavailable ? "gix"
+    : "agent";
 
 /* ───────── MR 流水线（精简改造 D1） ───────── */
 
@@ -412,6 +438,10 @@ interface PipelineItem {
 const classify = (st: string): "passed" | "failed" | "running" | "manual" | "unknown" =>
   JOB_PASSED.has(st) ? "passed" : JOB_FAILED.has(st) ? "failed" : JOB_RUNNING.has(st) ? "running" : st === JOB_MANUAL ? "manual" : "unknown";
 
+/** 流水线自身状态（Codex 审核 r4 G1）：与作业分开判——只有 success 是过；skipped 单列（整条流水线被跳过，不放行） */
+const pipelineClass = (st: string): "passed" | "skipped" | "failed" | "running" | "manual" | "unknown" =>
+  st === "success" ? "passed" : st === "skipped" ? "skipped" : JOB_FAILED.has(st) ? "failed" : JOB_RUNNING.has(st) ? "running" : st === JOB_MANUAL ? "manual" : "unknown";
+
 /**
  * 被排除的作业（gix-gate、allow_failure）里，哪些的状态能解释流水线自身的非 success 状态（Codex 审核 r3 G1）：
  * 流水线 failed ← 有被排除作业 failed；canceled / canceling ← 有被排除作业 canceled / canceling；
@@ -443,7 +473,7 @@ export async function pipelineOf(
   project: Project,
   head: string,
   opts: { mrIid?: number; liveMr?: boolean; mrSha?: string | null; headPipeline?: GlPipeline | null } = {},
-): Promise<{ view: PipelineView; missing: GateMissing | null }> {
+): Promise<{ view: PipelineView; missing: GateMissing | null; pick: MrPipelinePick | null }> {
   const gl = forgeOf(deps, project);
   const ref = `流水线 @${head.slice(0, 8)}`;
   const nothing = { id: null, pipeline_id: null, via: null, pipeline_sha: null, web_url: null, failed_jobs: [] as string[] };
@@ -455,17 +485,18 @@ export async function pipelineOf(
       opts = { ...opts, mrSha: live.sha, headPipeline: live.head_pipeline ?? null };
     }
     // Codex 审核 r3 G2：head_pipeline 要证明对应当前源头（sha = 头提交，或合并结果的父提交里有头提交），否则按头提交 sha 列
-    const pick = await resolveMrPipeline(gl, project.gitlab_path, { head, mrSha: opts.mrSha ?? null, headPipeline: opts.headPipeline ?? null });
+    // r4 G2：合并结果流水线还要确认属于这个 MR（合并引用 / MR 流水线列表）
+    const pick = await resolveMrPipeline(gl, project.gitlab_path, { head, mrSha: opts.mrSha ?? null, headPipeline: opts.headPipeline ?? null, mrIid: opts.mrIid ?? null });
     const pl = pick.pipeline;
     const via = pick.via;
     const skipped = pick.head_pipeline_skipped ? { head_pipeline_skipped: pick.head_pipeline_skipped } : {};
-    if (!pl) return { view: { ...nothing, state: "none", ...skipped }, missing: null };
+    if (!pl) return { view: { ...nothing, state: "none", ...skipped }, missing: null, pick };
     const base = { id: pl.id, pipeline_id: pl.id, via, pipeline_sha: pl.sha ?? null, web_url: pl.web_url, ...skipped };
     const where = pick.merged_result ? `MR 的流水线 #${pl.id}（合并结果，@${pl.sha.slice(0, 8)}）` : `MR 头提交的流水线 #${pl.id}`;
     const miss = (state: string, reason: string, hint: string, who: GateWho): GateMissing => ({ kind: "pipeline", ref, state, reason: `${where}${reason}`, hint, who });
     if (pl.yaml_errors) {
       const view: PipelineView = { ...base, state: "failed", failed_jobs: [], error: `.gitlab-ci.yml 有错：${pl.yaml_errors}` };
-      return { view, missing: miss("failed", ` 配置有错：${pl.yaml_errors}`, "修 .gitlab-ci.yml 后推提交，再 gate_check", "agent") };
+      return { view, missing: miss("failed", ` 配置有错：${pl.yaml_errors}`, "修 .gitlab-ci.yml 后推提交，再 gate_check", "agent"), pick };
     }
     const [jobs0, bridges0] = await Promise.all([gl.listPipelineJobs(project.gitlab_path, pl.id), gl.listPipelineBridges(project.gitlab_path, pl.id)]);
     // 同名重试只看最新（普通作业与触发作业各自按名字）
@@ -492,42 +523,47 @@ export async function pipelineOf(
     const unknown = items.filter((x) => classify(x.status) === "unknown").map((x) => `${x.name}（${x.status}）`);
     if (failed.length) {
       const view: PipelineView = { ...base, state: "failed", failed_jobs: failed };
-      return { view, missing: miss("failed", ` 有作业失败 / 被取消：${failed.join("、")}`, `看 ${pl.web_url} 修好后推提交（或在 GitLab 重试 job），再 gate_check`, "agent") };
+      return { view, missing: miss("failed", ` 有作业失败 / 被取消：${failed.join("、")}`, `看 ${pl.web_url} 修好后推提交（或在 GitLab 重试 job），再 gate_check`, "agent"), pick };
     }
     if (manual.length) {
       const view: PipelineView = { ...base, state: "blocked", failed_jobs: [] };
       return {
         view,
         missing: miss("blocked", ` 有必需的手动作业没点：${manual.join("、")}${running.length ? `（之后还有 ${running.join("、")} 等着）` : ""}`, `人在 ${pl.web_url} 点这些手动作业跑完（或把它们在 CI 里改成 allow_failure / 不需要手动），再 gate_check`, "human"),
+        pick,
       };
     }
     if (running.length) {
       const view: PipelineView = { ...base, state: "running", failed_jobs: [] };
-      return { view, missing: miss("running", ` 还在跑：${running.join("、")}`, "等流水线跑完再 gate_check", "agent") };
+      return { view, missing: miss("running", ` 还在跑：${running.join("、")}`, "等流水线跑完再 gate_check", "agent"), pick };
     }
     if (unknown.length) {
       const view: PipelineView = { ...base, state: "unknown", failed_jobs: [], error: `不认识的作业状态：${unknown.join("、")}` };
-      return { view, missing: miss("unknown", ` 有 GIX 不认识的作业状态：${unknown.join("、")}，不放行`, `看 ${pl.web_url}；报给 GIX 维护者补这个状态的判法`, "gix") };
+      return { view, missing: miss("unknown", ` 有 GIX 不认识的作业状态：${unknown.join("、")}，不放行`, `看 ${pl.web_url}；报给 GIX 维护者补这个状态的判法`, "gix"), pick };
     }
     // 必需项全过了：流水线自身不是 success 时，要能确认是被排除的作业拖着，否则按流水线自身状态判（Codex 审核 r2 G1 / r3 G1）
-    const plState = classify(pl.status);
+    // r4 G1：流水线自身状态单独分类——只有 success 算过；skipped 对作业算过，对流水线不算（被排除作业解释不了「整条被跳过」）
+    const plState = pipelineClass(pl.status);
     if (plState !== "passed") {
       const explainedBy = excludedExplaining(pl.status, [...jobs, ...bridges].filter(excludedOf));
       if (!explainedBy.length) {
         const why = items.length ? `必需作业都过了，但流水线自身状态是 ${pl.status}，被排除的作业（gix-gate、allow_failure）也解释不了` : `流水线自身状态是 ${pl.status}，却读不到要判的作业`;
-        if (plState === "running") return { view: { ...base, state: "running", failed_jobs: [] }, missing: miss("running", ` 还在跑（${why}）`, "等流水线跑完再 gate_check", "agent") };
-        if (plState === "failed") return { view: { ...base, state: "failed", failed_jobs: [] }, missing: miss("failed", ` 失败了（${why}）`, `看 ${pl.web_url} 修好后推提交（或在 GitLab 重试），再 gate_check`, "agent") };
-        if (plState === "manual") return { view: { ...base, state: "blocked", failed_jobs: [] }, missing: miss("blocked", ` 在等手动操作（${why}）`, `人在 ${pl.web_url} 看要点什么，再 gate_check`, "human") };
+        if (plState === "skipped")
+          return { view: { ...base, state: "failed", failed_jobs: [] }, missing: miss("skipped", ` 整条流水线被跳过（${why}），不能当通过`, `看 ${pl.web_url}：让必需作业真正跑起来（检查 CI 规则 / 推提交触发），跑过后再 gate_check`, "agent"), pick };
+        if (plState === "running") return { view: { ...base, state: "running", failed_jobs: [] }, missing: miss("running", ` 还在跑（${why}）`, "等流水线跑完再 gate_check", "agent"), pick };
+        if (plState === "failed") return { view: { ...base, state: "failed", failed_jobs: [] }, missing: miss("failed", ` 失败了（${why}）`, `看 ${pl.web_url} 修好后推提交（或在 GitLab 重试），再 gate_check`, "agent"), pick };
+        if (plState === "manual") return { view: { ...base, state: "blocked", failed_jobs: [] }, missing: miss("blocked", ` 在等手动操作（${why}）`, `人在 ${pl.web_url} 看要点什么，再 gate_check`, "human"), pick };
         const view: PipelineView = { ...base, state: "unknown", failed_jobs: [], error: `不认识的流水线状态：${pl.status}` };
-        return { view, missing: miss("unknown", ` 状态 ${pl.status} GIX 不认识（${why}），不放行`, `看 ${pl.web_url}；报给 GIX 维护者补这个状态的判法`, "gix") };
+        return { view, missing: miss("unknown", ` 状态 ${pl.status} GIX 不认识（${why}），不放行`, `看 ${pl.web_url}；报给 GIX 维护者补这个状态的判法`, "gix"), pick };
       }
     }
-    return { view: { ...base, state: "success", failed_jobs: [] }, missing: null };
+    return { view: { ...base, state: "success", failed_jobs: [] }, missing: null, pick };
   } catch (e) {
     const msg = (e as Error).message;
     return {
       view: { ...nothing, state: "unknown", error: msg },
       missing: { kind: "pipeline", ref, state: "env_error", reason: `取不到 MR 头提交的流水线：${msg}`, hint: "环境恢复（切内网 / GitLab 可达）后重跑 gate_check", who: "gix" },
+      pick: null,
     };
   }
 }
