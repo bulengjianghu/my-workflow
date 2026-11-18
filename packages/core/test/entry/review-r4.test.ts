@@ -35,19 +35,22 @@ const taskOf = async (ref: string) => (await env.db.query("select * from task wh
 describe("审核第 4 轮", () => {
   it("4ea502f0 确认立项卡时被抢建：排除范围、轻重缓急、开始档案都落上，按人确认归类（不进等你），建任务者身份保留", async () => {
     const l = await lead("抢建落实结构");
-    const k = (await call(env, "intake_draft", { ...intakeBase, kind: "requirement", title: "落实结构", leads: [l], scope: { do: ["要做的"], not: ["不做的"] }, priority: { level: "low", reason: "不急" }, intent }, agent("U"))).data.card;
+    const k = (await call(env, "intake_draft", { ...intakeBase, kind: "defect", title: "落实结构", leads: [l], scope: { do: ["要做的"], not: ["不做的"] }, priority: { level: "low", reason: "不急" }, intent }, agent("U"))).data.card;
     const d = await withRival(() => call(env, "card_decide", { card: k, decision: "confirm", via: "cli" }, HUMAN));
     const t = await taskOf(d.data.task);
     expect(t.scope).toMatchObject({ do: expect.arrayContaining(["要做的"]), not: ["不做的"] });
     expect([t.priority, t.priority_reason, t.created_by]).toEqual(["low", "不急", "agent:X"]);
     expect(t.self_made_ack_by).toBe(`card:${k}`);
+    // 第 5 轮 3ef8094b：任务类型按卡（抢建时 task_open 判成需求），按人确认归类、不标智能体自建
+    expect([t.kind, t.created_via]).toEqual(["defect", "card"]);
     const row = (await call(env, "task_list", { project: "h5player" }, HUMAN)).data.tasks.find((x: { ref: string }) => x.ref === d.data.task);
-    expect(row.self_made.ack).not.toBeNull();
+    expect(row.self_made).toBeNull();
     expect(d.data.effects.start_version).toBe(1);
   });
 
   it("d258a712 没有线索的立项（人明说就做 / 立项卡）被抢建：照样成功，不重复建 issue", async () => {
-    const before = gl().issues?.size ?? null;
+    const creates = () => (gl().calls as Array<{ op?: string; method?: string; name?: string }> | undefined)?.filter((c) => [c.op, c.method, c.name].includes("createIssue")).length ?? null;
+    const before = creates();
     const r = await withRival(() => call(env, "intake_draft", { ...intakeBase, kind: "requirement", title: "无线索直接立项", leads: [], decided_reason: "就做", scope: { do: ["无线索要做的"], not: [] } }, agent("U")));
     expect(r.data.task).toMatch(/^h5player#\d+$/);
     expect(r.data.merged_into.task).toBe(r.data.task);
@@ -56,7 +59,36 @@ describe("审核第 4 轮", () => {
     const d = await withRival(() => call(env, "card_decide", { card: k, decision: "confirm", via: "cli" }, HUMAN));
     expect((await env.db.query("select status from card where code = $1", [k])).rows[0].status).toBe("confirmed");
     expect(d.data.task).toMatch(/^h5player#\d+$/);
-    if (before !== null) expect(gl().issues.size).toBe(before + 2);
+    expect(before).not.toBeNull();
+    expect(creates()).toBe(before! + 2);
+  });
+
+  it("b686290b（第 5 轮）link 不带线索：初查已有任务和取 issue 时被抢建两条路一样被拒，不改别人任务的依赖", async () => {
+    const { seedIssue } = await import("../w1/helpers.ts");
+    seedIssue(env, 1401, { title: "已有任务" });
+    seedIssue(env, 1402, { title: "依赖任务" });
+    seedIssue(env, 1403, { title: "取 issue 时被抢建" });
+    await call(env, "task_open", { project: "h5player", task: "#1401" }, HUMAN);
+    await call(env, "task_open", { project: "h5player", task: "#1402" }, HUMAN);
+    const base = { ...intakeBase, kind: "requirement", title: "无线索 link", leads: [], depends_on: ["#1402"] };
+    const a = await raw(env, "intake_draft", { ...base, issue: { mode: "link", main: 1401 } }, agent("U"));
+    expect(a).toMatchObject({ ok: false, code: "bad_input" });
+    const orig = gl().getIssue.bind(gl());
+    let hooked = false;
+    gl().getIssue = async (p: string, iid: number) => {
+      if (iid === 1403 && !hooked) {
+        hooked = true;
+        await call(env, "task_open", { project: "h5player", task: "#1403" }, agent("X"));
+      }
+      return orig(p, iid);
+    };
+    try {
+      const b = await raw(env, "intake_draft", { ...base, issue: { mode: "link", main: 1403 } }, agent("U"));
+      expect(b).toMatchObject({ ok: false, code: "bad_input" });
+    } finally {
+      gl().getIssue = orig;
+    }
+    expect((await env.db.query("select count(*)::int as n from task_dependency d join task t on t.id = d.task_id where t.issue_iid in (1401, 1403)")).rows[0].n).toBe(0);
   });
 
   it("93917538 立项带判重与 lead_mark_duplicate 同时改同一对线索：不死锁", async () => {

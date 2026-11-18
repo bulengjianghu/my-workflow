@@ -169,14 +169,10 @@ async function buildTask(w: WriteScope, deps: ServiceDeps, project: Project, d: 
   });
   // issue 已被别处建成任务：createTaskFromIssue 返回已有任务、不动线索 → 同一事务里收尾（Codex RV-efa4919b fbc14ae1 / RV-4902afc2 2d581a3d / RV-9357e3cc 4ea502f0、d258a712）
   if (!created) {
-    const merged =
-      plan.mode === "link"
-        ? // link：issue 本来就有、任务是别人的 → 只把线索并进去（范围「做什么」追加），不动它的优先级、排除范围、开始档案
-          leads.length
-          ? await mergeLeadsIntoTask(w, project, task, leads, d.scope.do, ownCard)
-          : { task, ref: taskRef(project.key, task), leads: [], added: [], active_round: null }
-        : // create：issue 是这次立项刚建的，只是被抢先建了任务 → 把已批准的任务结构落到这个任务上
-          await finishRaced(w, project, task, d, leads, ownCard, via === "card" && ownCard ? `card:${ownCard}` : null);
+    // link：issue 本来就有、任务是别人的 → 和「初查就已有任务」走完全同一条并入（只并线索、追加「做什么」；没线索报错；不动依赖 / 优先级 / 开始档案，Codex RV-9a38c073 b686290b）
+    if (plan.mode === "link") return { task, created, leads, merged: await mergeLeadsIntoTask(w, project, task, leads, d.scope.do, ownCard) };
+    // create：issue 是这次立项刚建的，只是被抢先建了任务 → 把已批准的任务结构落到这个任务上
+    const merged = await finishRaced(w, project, task, d, leads, ownCard, via === "card" && ownCard ? `card:${ownCard}` : null);
     for (const dep of await depsOf(w, project, d.depends_on))
       if (dep.id !== task.id) await w.tx.query("insert into task_dependency(task_id, depends_on) values ($1, $2) on conflict do nothing", [task.id, dep.id]);
     return { task: await lockTask(w.tx, task.id), created, leads, merged };
@@ -189,8 +185,9 @@ async function buildTask(w: WriteScope, deps: ServiceDeps, project: Project, d: 
 }
 
 /**
- * 这次立项刚建的 issue 被别处抢先建了任务：把已批准的任务结构落上去——线索并入、范围「做什么 / 不做什么」合并、
- * 轻重缓急 / 一句话 / 严重度 / 影响路径补上（对方已有的不覆盖）；人确认立项卡时记为人看过（不进「等你」），建任务者身份保留。
+ * 这次立项刚建的 issue 被别处抢先建了任务：把已批准的任务结构落上去——线索并入、范围「做什么 / 不做什么」合并、任务类型按草稿、
+ * 轻重缓急 / 一句话 / 严重度 / 影响路径补上（对方已有的不覆盖）；人确认立项卡时归为人确认建的（created_via = card，不标智能体自建，Codex RV-9a38c073 3ef8094b），
+ * 建任务者 created_by 与最初的 task.create 事件保留。
  */
 async function finishRaced(w: WriteScope, project: Project, task0: TaskRow, d: Draft, leads: Lead[], ownCard: string | null, ackBy: string | null): Promise<MergeResult> {
   let m: MergeResult;
@@ -208,13 +205,14 @@ async function finishRaced(w: WriteScope, project: Project, task0: TaskRow, d: D
   const not = [...(t.scope.not ?? [])];
   for (const x of d.scope.not) if (!not.includes(x)) not.push(x);
   await w.tx.query(
-    `update task set scope = $2, priority = coalesce(priority, $3), priority_reason = coalesce(priority_reason, $4), summary = coalesce(summary, $5), severity = coalesce(severity, $6),
+    `update task set scope = $2, kind = $9, priority = coalesce(priority, $3), priority_reason = coalesce(priority_reason, $4), summary = coalesce(summary, $5), severity = coalesce(severity, $6),
+            created_via = case when $8::text like 'card:%' then 'card' else created_via end,
             impact_paths = array(select distinct unnest(impact_paths || $7::text[])),
             self_made_ack_at = case when $8::text is null then self_made_ack_at else coalesce(self_made_ack_at, now()) end,
             self_made_ack_by = case when $8::text is null then self_made_ack_by else coalesce(self_made_ack_by, $8) end,
             updated_at = now()
       where id = $1`,
-    [t.id, JSON.stringify({ ...t.scope, not }), d.priority.level, d.priority.reason, d.summary, d.severity, d.paths, ackBy],
+    [t.id, JSON.stringify({ ...t.scope, not }), d.priority.level, d.priority.reason, d.summary, d.severity, d.paths, ackBy, d.kind],
   );
   return { ...m, task: await lockTask(w.tx, t.id) };
 }
