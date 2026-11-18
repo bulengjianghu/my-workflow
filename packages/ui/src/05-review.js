@@ -1,7 +1,7 @@
 /* 合入按钮文字（LF-D7）：本地托管项目由 GIX 在本机仓库合入，不跳 GitLab */
 function mergeBtnLabel(t){return t&&t.forge==="local"?"合入（本机仓库）":`去 GitLab 合入 ${ICON.ext}`}
 /* ════════════ 审阅页（Z3：一个任务只有一个详情页） ════════════ */
-const UI={chg:{},chgText:{},chgErr:{},showFailed:{},procQA:{},oldOpen:{},rvOpen:{},cmtAll:{},hlFile:null,hlRow:null};
+const UI={jAll:{},intentOpen:{},rej:{},rejErr:{},ckAll:{},chg:{},chgText:{},chgErr:{},showFailed:{},procQA:{},oldOpen:{},rvOpen:{},cmtAll:{},hlFile:null,hlRow:null};
 const FH={};   /* 图解 iframe 高度缓存（按 src） */
 const GLGRAY='<p class="xs faint glgray">证据不够，GitLab 上的合入按钮是灰的（门挡住了合入）</p>';
 const ext=(label)=>`<a class="ext" href="#" data-act="ext" data-what="${esc(label)}">${esc(label)} ${ICON.ext}</a>`;
@@ -16,13 +16,13 @@ function askLink(t){const a=askOpen(t);return a?`<a class="golink" href="#/waiti
 function actionsHTML(t,from){
   const g=gate(t), nxt=from?nextAfter("rv-"+t.key):null;
   const next=from&&nxt?`<a class="nextone" href="${nxt.href}">下一件 →</a>`:"";
-  const dunno=`<button class="tlink" data-act="dunno" data-key="${t.key}">看不懂？复制追问</button>`;
+  const dunno=`<div class="qgen">${qBtn(t,"task:all","看不懂？追问")}${qThread(t,"task:all")}</div>`;
   if(g.k==="green"||g.k==="re"){
     const dis=g.k==="re";
-    const box=UI.chg[t.key]?`<div class="chgbox"><label class="f" for="chg-${t.key}">要改什么（一句话，记成你的审核意见）</label><textarea class="ta ${UI.chgErr[t.key]?"err":""}" id="chg-${t.key}" data-act="chg-text" data-key="${t.key}" placeholder="比如：降档时给个 2 秒提示" data-autofocus>${esc(UI.chgText[t.key]||"")}</textarea>${UI.chgErr[t.key]?'<span class="errtxt">写一句理由</span>':""}<div class="row"><button class="btn" data-act="chg-cancel" data-key="${t.key}">取消</button><button class="btn primary" data-act="chg-submit" data-key="${t.key}" data-submit>提交</button></div></div>`:"";
+    const box=UI.chg[t.key]?rejBox(t):"";
     return `<button class="btn human lg block" data-act="gitlab" data-key="${t.key}" ${dis?'disabled title="等判定完"':""}>${mergeBtnLabel(t)}</button>
-      ${dis?'<p class="xs faint">等判定完再合；「要改」仍可用</p>':""}
-      ${box||`<button class="btn block" data-act="chg-open" data-key="${t.key}">要改</button>`}
+      ${dis?'<p class="xs faint">等判定完再合；「打回」仍可用</p>':""}
+      ${box||`<button class="btn block" data-act="chg-open" data-key="${t.key}">打回</button>`}
       ${dunno}${next}`;
   }
   if(g.k==="red"){
@@ -37,7 +37,7 @@ function actionsHTML(t,from){
 }
 function mbarHTML(t){
   const g=gate(t);
-  if(g.k==="green"||g.k==="re")return `<div class="mbar"><button class="btn" data-act="chg-open" data-key="${t.key}">要改</button><button class="btn human grow" data-act="gitlab" data-key="${t.key}" ${g.k==="re"?"disabled":""}>${mergeBtnLabel(t)}</button></div>`;
+  if(g.k==="green"||g.k==="re")return `<div class="mbar"><button class="btn" data-act="chg-open" data-key="${t.key}">打回</button><button class="btn human grow" data-act="gitlab" data-key="${t.key}" ${g.k==="re"?"disabled":""}>${mergeBtnLabel(t)}</button></div>`;
   if(g.k==="red")return `<div class="mbar"><button class="btn grow" data-act="nudge" data-key="${t.key}">复制催办指令</button></div>`;
   if(g.k==="none"&&askOpen(t))return `<div class="mbar"><a class="btn human grow" href="#/waiting/ask-${askOpen(t).id}">它在等你回答 →</a></div>`;
   return "";
@@ -45,7 +45,7 @@ function mbarHTML(t){
 function mlinksHTML(t,g){
   if(g.k==="none"||g.k==="merged")return "";
   const dep=g.r==="dep"?g.m.find(x=>x.k==="dep"):null;
-  return `<div class="mlinks">${dep?`<a class="tlink" href="#/tasks/${dep.dep}">去 ${esc(T(dep.dep).ref)} →</a>`:""}<button class="tlink" data-act="dunno" data-key="${t.key}">看不懂？复制追问</button></div>`;
+  return `<div class="mlinks">${dep?`<a class="tlink" href="#/tasks/${dep.dep}">去 ${esc(T(dep.dep).ref)} →</a>`:""}${qBtn(t,"task:all","看不懂？追问")}</div>`;
 }
 function missHTML(t,g){
   if(g.k!=="red")return "";
@@ -94,7 +94,8 @@ function ckRow(t,c){
   const post=c.st==="post"||c.when==="合入后";
   const st=c.st==="post"?`<span class="st idle">合入后由人看</span>`:post&&!t.merged?`<span class="st idle">合入后验</span>`:stTag(c.st,c.n);
   const reason=c.st!=="ok"&&c.st!=="post"?`<div class="ckwhy">${esc(c.why||c.from)}</div>`:c.changed?`<div class="ckwhy warn">! 第一次失败后被改过 · 看改了什么</div>`:"";
-  return `<button class="ck ${post?"post":""} ${c.st!=="ok"&&!post?"open":""} ${UI.hlRow===t.key+c.id?"flash":""}" id="ck-${c.id}" data-act="ev" data-key="${t.key}" data-id="${c.id}"><span class="cid">${esc(c.id)}</span><span class="cn">${esc(c.name)}</span><span class="ckind">${esc(c.kind)}</span><span class="cst">${st}</span><span class="ctier">${tierTag(c.tier)}</span><span class="chev">›</span>${reason}</button>`;
+  const mk=ckMark(t,c);
+  return `<button class="ck ${post?"post":""} ${c.st!=="ok"&&!post?"open":""} ${UI.hlRow===t.key+c.id?"flash":""}" id="ck-${c.id}" data-act="ev" data-key="${t.key}" data-id="${c.id}"><span class="cid">${esc(c.id)}</span><span class="cn">${esc(c.name)}${mk.tag?" "+mk.tag:""}</span><span class="ckind">${esc(c.kind)}</span><span class="cst">${st}</span><span class="ctier">${tierTag(c.tier)}</span><span class="chev">›</span>${reason}${mk.why}</button>${qThread(t,"check:"+c.id)}`;
 }
 function checksHTML(t){
   const c=checkCount(t);
@@ -103,13 +104,19 @@ function checksHTML(t){
   else if(!t.checks.length&&t.noRule)body=`<div class="ckgrp"><h3>项目规则要求的 · 0</h3><p class="rnone">这类改动规则不要求检查（命中 ${esc(t.rules.join("、"))}：无）· 智能体也没加</p></div>`;
   else{
     const rule=t.checks.filter(k=>k.src==="rule"),self=t.checks.filter(k=>k.src==="self");
-    const rows=[];rule.forEach(k=>{rows.push(ckRow(t,k));(t.ruleMiss||[]).filter(r=>r.after===k.id).forEach(r=>rows.push(`<div class="ck rmiss" id="rmiss"><span class="cid">—</span><span class="cn">规则要求 · 没有：${esc(r.cat)}</span><span class="ckind">${esc(r.cat)}</span><span class="cst">${stTag("miss","清单里没有")}</span><span class="ctier"></span><span class="chev"></span><div class="ckwhy">命中规则 ${esc(t.rules[0])} 要求${esc(r.cat)}；智能体删不掉，要补上</div></div>`))});
-    const ruleBody=rule.length?rows.join(""):`<p class="rnone">命中规则：无${t.ruleNoneNote?` · <span class="faint">${esc(t.ruleNoneNote)}</span>`:""}</p>`;
+    /* S6：通过、和开始时一样的折叠起来，只展开要看的 */
+    const all=UI.ckAll[t.key], quiet=k=>k.st==="ok"&&!lvCheckMark(t.checksDiff,k.id)&&!k.changed&&k.tier!=="self";
+    let folded=0;const row=k=>{if(!all&&quiet(k)){folded++;return ""}return ckRow(t,k)};
+    const rows=[];rule.forEach(k=>{rows.push(row(k));(t.ruleMiss||[]).filter(r=>r.after===k.id).forEach(r=>rows.push(`<div class="ck rmiss" id="rmiss"><span class="cid">—</span><span class="cn">规则要求 · 没有：${esc(r.cat)}</span><span class="ckind">${esc(r.cat)}</span><span class="cst">${stTag("miss","清单里没有")}</span><span class="ctier"></span><span class="chev"></span><div class="ckwhy">命中规则 ${esc(t.rules[0])} 要求${esc(r.cat)}；智能体删不掉，要补上</div></div>`))});
+    const selfRows=self.map(row).join("");
+    const ruleBody=rule.length?rows.join("")||'<p class="rnone">都通过，已折叠</p>':`<p class="rnone">命中规则：无${t.ruleNoneNote?` · <span class="faint">${esc(t.ruleNoneNote)}</span>`:""}</p>`;
     body=`<div class="ckgrp"><h3>项目规则要求的 · ${rule.length+(t.ruleMiss||[]).length}<small>${t.rules.length?"命中 "+esc(t.rules.join(" + ")):""}</small></h3>${ruleBody}${t.ruleNote?`<p class="rnone">${esc(t.ruleNote)}</p>`:""}</div>
-      <div class="ckgrp"><h3>智能体自己加的 · ${self.length}</h3>${self.map(k=>ckRow(t,k)).join("")||'<p class="rnone">没有</p>'}</div>`;
+      <div class="ckgrp"><h3>智能体自己加的 · ${self.length}</h3>${selfRows||(self.length?'<p class="rnone">都通过，已折叠</p>':'<p class="rnone">没有</p>')}</div>
+      ${removedRows(t)}${folded||all?`<button class="tlink ckfold" data-act="ck-all" data-key="${t.key}">${all?"收起通过的 ▴":`另 ${folded} 项通过、和开始时一样 ▸`}</button>`:""}`;
   }
-  const sub=t.checks.length?`合入前 ${c.ok}/${c.n} 通过${t.commit?` · 证据对的是最新提交 ${t.commit}`:""}`:"";
-  return `<section class="card ckcard" id="checks"><div class="sec-h"><h2>检查项</h2><small>${esc(sub)}</small><span class="sp xs faint">点「›」看证据：来源、原始报告、测试代码</span></div>${body}</section>`;
+  const df=t.checksDiff, dn=df?(df.added||[]).length+(df.removed||[]).length+new Set((df.changed||[]).filter(x=>x.field!=="name").map(x=>x.code)).size:0;
+  const sub=(t.checks.length?`合入前 ${c.ok}/${c.n} 通过${t.commit?` · 证据对的是最新提交 ${t.commit}`:""}`:"")+(df?` · 相对开始档案 v${df.baseline_version}：${dn?dn+" 处变化":"没变"}`:"");
+  return `<section class="card ckcard" id="checks"><div class="sec-h"><h2>检查项 <small class="faint">· 逐条对照</small></h2><small>${esc(sub)}</small><span class="sp xs faint">点「›」看证据：来源、原始报告、测试代码</span></div>${body}</section>`;
 }
 function commentsHTML(t){
   const cm=t.comments||[]; if(!cm.length)return t.mr?`<section class="card cmcard" id="comments"><div class="sec-h"><h2>审核意见</h2><small>没有审核意见</small></div></section>`:"";
