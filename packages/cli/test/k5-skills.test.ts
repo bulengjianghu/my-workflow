@@ -14,12 +14,12 @@ describe("K5 技能", () => {
     expect(SKILLS).toEqual(["gix-claim", "gix-decide", "gix-intake", "gix-lead", "gix-report", "gix-verify"]);
   });
 
-  it.each(SKILLS)("%s：frontmatter 完整、版本 4.x（runner 起 gix-claim / gix-verify / gix-report 为 4.1.0）", (s) => {
+  it.each(SKILLS)("%s：frontmatter 完整、版本 4.x 或以上（gix-lead 在 gix#10011 升到 5.0.0）", (s) => {
     const text = readFileSync(path.join(ROOT, s, "SKILL.md"), "utf8");
     const fm = /^---\n([\s\S]*?)\n---/.exec(text)![1]!;
     const y = YAML.parse(fm) as { name: string; version: string; description: string };
     expect(y.name).toBe(s);
-    expect(y.version).toMatch(/^4\.\d+\.\d+$/);
+    expect(y.version).toMatch(/^([4-9]|[1-9]\d+)\.\d+\.\d+$/);
     const raw = /^description: (.*)$/m.exec(fm)![1]!.replace(/^'(.*)'$/, "$1");
     expect(y.description).toBe(raw);
   });
