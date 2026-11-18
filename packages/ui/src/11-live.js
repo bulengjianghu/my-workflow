@@ -3,7 +3,7 @@
    原型第 4 版的渲染与交互原样保留；这里做三件事（沿用 W5-D1）：
    1. 数据层：调 /api/tools/<name>（同源，令牌与身份由服务端注入 window.GIX3_BOOT），用 10-map.js 换算成原型 S 的形状；
    2. 覆盖原型里绑死示例数据的函数（同名 function 声明在后面的脚本里覆盖前面的）；
-   3. 写操作只调现有工具：card_decide via=ui（乐观移除 + 5 秒撤销，到期才提交，W5-D3）、review_finding_add + gate_check（「要改」）、
+   3. 写操作只调现有工具：card_decide via=ui（乐观移除 + 5 秒撤销，到期才提交，W5-D3）、review_reject（「打回」，服务端顺带记审核意见并重判门）、review_question（「追问」）、
       lead_record / lead_withdraw / lead_mark_duplicate、rule_upsert、release_mark_ready、task_open。合入由人在 GitLab 点，界面只跳链接。 */
 const BOOT=window.GIX3_BOOT||{};
 const ME=String(BOOT.actor||"human:me").replace(/^human:/,"");
@@ -123,7 +123,8 @@ function status(t){
   return "doing";
 }
 function auditTxt(x){return x.audit===true?"核对通过":x.audit===false?"核对没过":"核对 —"}
-function sizeTxt(x){return `${x.size||"大小 —"} · ${x.words??"—"} / ${x.limit??"—"} 字 · ${auditTxt(x)}`}
+/* S5：不再显示字数 / 篇幅上限 */
+function sizeTxt(x){return `方案 ${x.version} · ${x.audit===true?"引用核对通过":x.audit===false?"核对没过":"核对 —"}`}
 function judgeLine(t){
   const g=gate(t);
   if(g.k==="none")return g.unjudged?`有合入请求 ${t.mr||""}，门还没判`:"还没有合入请求";
@@ -155,7 +156,7 @@ function attention(t){
     else if(a.kind==="head_unverified")out.unshift({src:"GIX 算的",text:a.text||"头提交未经 GitLab 实时核对"});
     else if(a.kind==="new_commits"&&g.k!=="re")out.push({src:"GIX 算的",text:a.text||"门判后又有新提交，证据要重新判定"});
   });
-  return out.slice(0,3);
+  return out;
 }
 function queue(){
   const it=[];
@@ -185,14 +186,13 @@ function conclHTML(t,from){
   const g=gate(t), re=g.k==="re";
   const yb=re?`<div class="ybar" role="status">↻ 你打开后又有新提交 <b>${esc(t.commit||"")}</b>，正在重新判定</div>`:"";
   const watch=(t.watch&&!t.merged?`<p class="watchl">${t.watch.ic} 需要留意 · ${esc(t.watch.t)}${t.watch.d?" · "+esc(t.watch.d):""}</p>`:"")+(t.glFail?`<p class="watchl">⚠ 门的结果没写到 GitLab：${esc(t.glFail)}（下次判定再写）</p>`:"");
-  const one=t.x&&t.x.summary?`<p class="one">${esc(t.x.summary)}${t.x.audit===false?' <span class="srcb">来自没通过核对的图解</span>':""}</p>`:`<p class="one"><span class="faint">智能体还没交方案</span></p>`;
   const mr=t.mr?`合入请求 ${extA(t.mr,t.mrUrl)}`:"还没有合入请求";
   return `<section class="concl card" id="concl">
     <div class="cm">
       <div class="trow">${tyTag(t.type)}<h1><span class="ref">${esc(t.ref)}</span> ${esc(t.title)}</h1><span class="meta">${esc(t.repo)} · ${mr} · issue ${t.issueUrl?`<a class="ext" href="${esc(t.issueUrl)}" target="_blank" rel="noopener">↗</a>`:"—"}</span></div>
       ${yb}
       <div class="grow-row">${gateTag(g)}<span class="judge ${re?"struck":""}">${esc(judgeLine(t))}</span></div>
-      ${watch}${one}${missHTML(t,g)}${attnHTML(t)}
+      ${watch}${modelHTML(t)}${missHTML(t,g)}${judgeHTML5(t)}
       ${mlinksHTML(t,g)}
     </div>
     <aside class="ca">${actionsHTML(t,from)}</aside>
@@ -201,15 +201,16 @@ function conclHTML(t,from){
 function mlinksHTML(t,g){
   if(g.k==="none"||g.k==="merged"||g.k==="bypass")return "";
   const dep=g.r==="dep"?g.m.find(x=>x.k==="dep"&&T(x.dep)):null;
-  return `<div class="mlinks">${dep?`<a class="tlink" href="#/tasks/${dep.dep}">去 ${esc(T(dep.dep).ref)} →</a>`:""}<button class="tlink" data-act="dunno" data-key="${t.key}">看不懂？复制追问</button></div>`;
+  return `<div class="mlinks">${dep?`<a class="tlink" href="#/tasks/${dep.dep}">去 ${esc(T(dep.dep).ref)} →</a>`:""}${qBtn(t,"task:all","看不懂？追问")}</div>`;
 }
 function xslot(file,view,cls,embed){return `<div class="xslot ${cls||""}" data-src="/explain/${file}?view=${view}" data-embed="${embed?1:0}"></div>`}
 function explainHTML(t){
   if(!t.x)return `<section class="xcard card" id="explain"><div class="xc-h"><h2>图解</h2></div><div class="xempty">智能体还没交方案<small>交了方案，这里显示最新一版图解；检查项和改动文件也会跟着出来</small></div></section>`;
   const x=t.x, big=x.size==="大版";
-  const head=`<div class="xc-h"><h2>图解</h2><span class="xsz ${x.audit===false?"bad":""}">${esc(sizeTxt(x))}</span>${big&&x.audit!==false?`<a class="btn sm sp" href="#/explain/${t.key}">全屏 <kbd>F</kbd></a>`:""}</div>`;
-  if(x.audit===false&&!UI.showFailed[t.key])return `<section class="xcard card" id="explain">${head}<div class="xfail">图解没通过核对：${esc(x.auditWhy.join(" · ")||"—")} · 已退回智能体</div><div class="xfold"><button class="btn sm" data-act="show-failed" data-key="${t.key}">仍然看这一版</button><span class="faint xs">智能体按核对意见改完后，这里换成新的一版</span></div></section>`;
-  const fail=x.audit===false?`<div class="xfail">图解没通过核对：${esc(x.auditWhy.join(" · ")||"—")} · 已退回智能体</div>`:"";
+  const adv=(x.advice||[]).length?`<div class="xadv">用词建议（不挡门）：${esc(x.advice.join(" · "))}</div>`:"";
+  const head=`<div class="xc-h"><h2>图解 <small class="faint">· 方案模型</small></h2><span class="xsz ${x.audit===false?"bad":""}">${esc(sizeTxt(x))}</span>${big&&x.audit!==false?`<a class="btn sm sp" href="#/explain/${t.key}">全屏 <kbd>F</kbd></a>`:""}</div>`;
+  if(x.audit===false&&!UI.showFailed[t.key])return `<section class="xcard card" id="explain">${head}<div class="xfail">图解没通过核对：${esc(x.auditWhy.join(" · ")||"—")} · 已退回智能体</div>${adv}<div class="xfold"><button class="btn sm" data-act="show-failed" data-key="${t.key}">仍然看这一版</button><span class="faint xs">智能体按核对意见改完后，这里换成新的一版</span></div></section>`;
+  const fail=(x.audit===false?`<div class="xfail">图解没通过核对：${esc(x.auditWhy.join(" · ")||"—")} · 已退回智能体</div>`:"")+adv;
   const body=x.file?xslot(x.file,big?"preview":"full","",true)+(big?`<div class="xmore"><a href="#/explain/${t.key}">看完整图解（含怎么证明的、关键流程图）→</a></div>`:""):`<div class="xnative"><p class="xn1">${esc(x.summary)}</p><p class="faint xs">这一版方案没有附图解文件</p></div>`;
   return `<section class="xcard card" id="explain">${head}${fail}${body}</section>`;
 }
@@ -298,7 +299,7 @@ function processHTML(t){
     <ol class="tl">${nodes}</ol>
     ${sess}
     <h3 class="arch-h">档案</h3>
-    <dl class="kv"><dt>关键决策</dt><dd>${dec}</dd><dt>没选的方案</dt><dd>${rej}</dd><dt>方案各版</dt><dd>${hist}</dd>
+    <dl class="kv"><dt>开始档案</dt><dd>${t.intent?`v${esc(t.intent.version)} · ${t.intent.readiness==="ready"?"信息齐备":"需要对齐"} · ${esc(lvMd(t.intent.at))} · ${readyWho(t.intent)}${t.intentH.length>1?` · 共 ${t.intentH.length} 版`:""}`:"—"}</dd><dt>关键决策</dt><dd>${dec}</dd><dt>没选的方案</dt><dd>${rej}</dd><dt>方案各版</dt><dd>${hist}</dd>
     <dt>线索来源</dt><dd>${esc(t.src)}</dd><dt>关联 issue</dt><dd>${esc(t.links)}</dd><dt>命中的规则</dt><dd>${t.rules.length?t.rules.map(r=>`<a class="mono" href="#/rules?q=${encodeURIComponent(r)}&repo=${encodeURIComponent(t.repo)}">${esc(r)}</a>`).join(" + "):"无"}</dd>
     <dt>依赖</dt><dd>${deps}</dd><dt>执行端</dt><dd>${esc(t.model)}</dd></dl></div></details>${recent}</section>`;
 }
@@ -315,7 +316,12 @@ function commentsHTML(t){
     ${folded?`<button class="tlink" data-act="cmt-all" data-key="${t.key}">另 ${folded} 条已改 ▸</button>`:""}</section>`;
 }
 function reviewHTML(t,from){
-  return `<div class="rvp" data-key="${t.key}">${stickyHTML(t)}${conclHTML(t,from)}${whyHTML(t)}${explainHTML(t)}${checksHTML(t)}${commentsHTML(t)}${filesHTML(t)}${processHTML(t)}${mbarHTML(t)}</div>`;
+  /* S6：三层——先看懂（任务和方案）→ 再对照（约定 vs 现在）→ 要细查（原始记录） */
+  const ly=(n,title,sub)=>`<div class="lyh" id="layer${n}"><b>${title}</b><span>${sub}</span></div>`;
+  return `<div class="rvp" data-key="${t.key}">${stickyHTML(t)}
+    ${ly(1,"① 先看懂：任务和方案","这个任务要做什么、方案怎么做；要你判断的地方就地标出")}${conclHTML(t,from)}${explainHTML(t)}${whyHTML(t)}
+    ${ly(2,"② 再对照：开始时约定的 vs 现在","检查项逐条（通过的折叠）、偏离清单、审核意见")}${checksHTML(t)}${deviationsHTML(t)}${commentsHTML(t)}
+    ${ly(3,"③ 要细查：原始记录","改动文件、过程时间线；证据原文在检查项「›」里")}${filesHTML(t)}${processHTML(t)}${mbarHTML(t)}</div>`;
 }
 /* 证据抽屉：只摆服务端真有的东西（来源、级别、验的哪一版、作业号 / 原始记录、事实摘要、用例） */
 function evHTML(t,c,focusChanged){
@@ -376,19 +382,22 @@ function mergeLocal(t){
     .then(j=>{toast(`已合入 ${t.mr}`,{line2:j.next&&j.next.text||""});return reload()})
     .catch(e=>toast(`合入没成：${e.message}`,{bad:true,line2:e.hint||""}));
 }
-/* 「要改」：记成人的审核意见（review_finding_add）并重判门（gate_check，不重新取证）→ 门变红「等智能体处理你的意见」 */
+/* 「打回」（S7，取代「要改」）：先选理由（方向不对 / 看不懂 / 证据不足 / 其他）再写一句。5 秒撤销窗口到期后只调 review_reject：
+   服务端在同一事务里记打回、记一条人的审核意见并重判门（门变红「等智能体处理你的意见」），另在合入请求上写备注；界面随后刷新任务视图 */
 function submitChange(key){
-  const t=T(key), txt=(UI.chgText[key]||"").trim();
+  const t=T(key), txt=(UI.chgText[key]||"").trim(), r=UI.rej[key];
+  if(!r){UI.rejErr[key]=true;render();return}
   if(!txt){UI.chgErr[key]=true;render();setTimeout(()=>$("#chg-"+key)?.focus(),20);return}
   if(S.offline){toast("GIX 服务连不上，提交暂时禁用",{bad:true});return}
-  const snapUI={o:UI.chg[key],t:UI.chgText[key]};
-  const project=t.repo, mr=t.mrIid;
-  withUndo("已记下你的意见",()=>{t.comments.push({t:txt,who:"你",c:"没结论",human:true});t.tl.push({t:"刚刚",k:"you",title:"你：要改",note:`「${txt}」`});
-      t._g={k:"red",why:"等智能体处理你的意见",r:"yours",m:[{k:"yours",lab:"你的意见",text:`「${txt}」`,go:"cmt-"+(t.comments.length-1)}]};UI.chg[key]=false;UI.chgText[key]="";UI.chgErr[key]=false},
-    {copy:`继续做 ${t.ref}：${txt}`,onUndo:()=>{UI.chg[key]=snapUI.o;UI.chgText[key]=snapUI.t},
-     onExpire:()=>api("review_finding_add",{project,task:t.code,text:txt,by_kind:"human",by:"你"})
-       .then(()=>mr?soft(api("gate_check",{project,mr_iid:mr,auto_fetch:false})):null).then(()=>reload())
-       .catch(e=>{toast(`意见没记上：${e.message}`,{bad:true});reload()})});
+  const snapUI={o:UI.chg[key],t:UI.chgText[key],r};
+  const project=t.repo, mr=t.mrIid, lab=LV_REJ[r];
+  withUndo(`已打回（${lab}）`,()=>{t.comments.push({t:`［${lab}］${txt}`,who:"你",c:"没结论",human:true});t.tl.push({t:"刚刚",k:"you",title:`你：打回 · ${lab}`,note:`「${txt}」`});
+      t.fb.rejects.push({reason:r,text:txt,at:new Date().toISOString(),by:"human:"+ME,mr_iid:mr||null,note:null});
+      t._g={k:"red",why:"等智能体处理你的意见",r:"yours",m:[{k:"yours",lab:"你的意见",text:`「${txt}」`,go:"cmt-"+(t.comments.length-1)}]};UI.chg[key]=false;UI.chgText[key]="";UI.chgErr[key]=false;UI.rej[key]=null;UI.rejErr[key]=false},
+    {onUndo:()=>{UI.chg[key]=snapUI.o;UI.chgText[key]=snapUI.t;UI.rej[key]=snapUI.r},
+     onExpire:()=>api("review_reject",{project,task:t.code,reason:r,text:txt,...(mr?{mr_iid:mr}:{})})
+       .then(j=>{if(j.next&&j.next.text)toast(j.next.text);return reload()})
+       .catch(e=>{toast(`打回没记上：${e.message}`,{bad:true});reload()})});
 }
 
 /* ════════ 覆盖：等你里的卡 ════════ */
@@ -399,9 +408,9 @@ function askCard(x){
   const opts=a.opts.map((o,i)=>`<button class="opt ${st.o===i?"on":""}" data-act="opt" data-id="${x.id}" data-o="${i}" role="radio" aria-checked="${st.o===i}"><span class="rd"></span><span class="grow"><b>${L3[i]} ${esc(o.t)}</b>${o.rec?' <span class="tg rec">建议</span>':""}${o.after?`<small>${esc(o.after)}</small>`:""}</span></button>`).join("");
   const side=`<div class="decide"><div class="dq"><span class="lbl hum">要你回答</span> ${esc(a.q)}</div>${opts?`<div class="opts" role="radiogroup">${opts}</div>`:""}<label class="f" for="note-${x.id}">${a.opts.length?"补充（可选，原话记进过程）":"你的回答（原话记进过程）"}</label><textarea class="ta" id="note-${x.id}" data-act="ask-note" data-id="${x.id}" placeholder="${esc(a.ph)}">${esc(st.note||"")}</textarea></div>
     ${hintLine(x.id)}${abar(x,a.opts.length?(st.o==null?"未选":"已选 "+L3[st.o]):"",(a.mode==="go"&&a.hasRec?`<button class="btn" data-act="ask-agree" data-id="${x.id}" data-submit>同意建议</button>`:"")+`<button class="btn human" data-act="ask-submit" data-id="${x.id}" data-submit>回答 <kbd>⌘↵</kbd></button>`)}`;
-  const main=`${askBlocks(a)}
+  const main=`${t.intent?intentCard(t,{title:"这个任务的任务模型"}):""}${askBlocks(a)}
     ${a.explain?`<div class="card pad"><h3>附的图解</h3>${xslot(a.explain,"full","",true)}</div>`:""}
-    <p class="xs faint">GIX 不推送给智能体：回答后复制「继续做 ${esc(t.ref)}」交给它（推送放到二期）。</p>`;
+    <p class="xs faint">回答由 GIX 推给智能体：它下次查看更新时就会收到；审阅页的追问也一样推过去。</p>`;
   return `<div class="acard">${bar}${cardHead(x,`${tyTag(t.type)}<h2>${esc(t.ref)} ${esc(t.title)}</h2>`,`${esc(t.repo)} · 智能体现在：${esc(t.now)} · ${esc(t.ago)}`,`<a class="sp sm" href="#/tasks/${t.key}">打开任务审阅页 ↗</a>`)}
     <div class="ac-grid"><div class="ac-main stack">${main}</div><aside class="ac-side ${UI.sheet?"open":""}" id="acside"><button class="sheet-h" data-act="sheet">${a.opts.length?(st.o==null?"未选":"已选 "+L3[st.o]):"写回答"} · 回答 <small>${UI.sheet?"收起":"点开"}</small></button>${side}</aside></div></div>`;
 }
@@ -426,18 +435,23 @@ function intakeCard(x){
   const DO=[["go","立项","新建 issue，按 issue 建任务"],["revise","要改","必填意见，智能体按意见重写立项草稿"],["shelf","先放着","线索状态改为「先放着」"],["no","不做","必填理由，线索状态改为「不做」"]];
   const btn={go:"立项",revise:"要改",shelf:"先放着",no:"不做"}[st.d]||"立项";
   const need=st.d==="no"||st.d==="revise";
-  const side=`<div class="decide"><div class="dq"><span class="lbl hum">做不做</span></div><div class="opts">${DO.map(([k,l2,s])=>`<button class="opt ${st.d===k?"on":""}" data-act="in-do" data-id="${x.id}" data-v="${k}"><span class="rd"></span><span class="grow"><b>${l2}</b><small>${s}</small></span></button>`).join("")}</div>
+  const side=`<div class="decide"><div class="dq"><span class="lbl hum">① 要不要做</span></div><div class="opts">${DO.map(([k,l2,s])=>`<button class="opt ${st.d===k?"on":""}" data-act="in-do" data-id="${x.id}" data-v="${k}"><span class="rd"></span><span class="grow"><b>${l2}</b><small>${s}</small></span></button>`).join("")}</div>
       ${need?`<label class="f">${st.d==="no"?"不做的理由":"要改什么"}（必填）</label><textarea class="ta ${st.err?"err":""}" data-act="in-why" data-id="${x.id}">${esc(st.why||"")}</textarea>${st.err?'<span class="errtxt">写一句理由</span>':""}`:""}
-      <div class="after"><b>确认后会发生</b><p>· ${p.issueMode==="create"?"新建 issue，线索原文写进描述":"关联已有 issue"}，按 issue 建任务</p><p>· 线索 ${esc(p.lead)} 状态改为「已并入」</p></div></div>
+      <div class="after"><b>确认后会发生</b><p>· ${p.issueMode==="create"?"新建 issue，线索原文写进描述":"关联已有 issue"}，按 issue 建任务</p><p>· 线索 ${esc(p.lead)} 状态改为「已并入」</p>${p.intent?"<p>· 左边的任务模型成为新任务的第一版开始档案；智能体领取后信息齐备就直接开工，不再问一遍</p>":""}</div></div>
       ${hintLine(x.id)}${abar(x,st.d?"已选 "+btn:"未选",`<button class="btn human" data-act="in-submit" data-id="${x.id}" data-submit>${btn} <kbd>⌘↵</kbd></button>`)}`;
   const leads=(p.leads||[]).map(l=>`<div class="leadq"><span class="srct">${esc(LV_SRC[l.source_type]||l.source_type||"")}</span><blockquote>${esc(l.text)}</blockquote><a class="xs" href="#/tasks/leads/${esc(l.code)}">${esc(l.code)} ↗</a><span class="when">${esc(lvMd(l.created_at))} · ${esc(lvWho(l.recorder,ME))}</span></div>`).join("");
   const pr=p.priority?`<p><b>${esc({high:"高",medium:"中",low:"低"}[p.priority.level]||p.priority.level||"—")}</b></p><p class="muted sm">${esc(p.priority.reason||"")}</p>`:'<p class="muted">—</p>';
-  const main=`<div class="card pad"><h3>来自 ${(p.leads||[]).length} 条线索</h3>${leads||'<p class="muted">—</p>'}</div>
-    <div class="lxgrid"><div class="card pad"><h3>整合结论</h3><p>${esc(p.one)}</p><p><span class="lbl">判为重复</span> ${(p.dups||[]).length?esc(p.dups.map(x=>x.code||x).join("、")):"无"}</p>${(p.split||[]).length?`<p><span class="lbl">拆出</span> ${esc(p.split.map(x=>x.code||x.title||x).join("、"))}</p>`:""}</div>
-    <div class="card pad"><h3>范围</h3><p><b>做：</b>${esc((p.scope.do||[]).join("；")||"—")}</p><p><b>不做：</b>${esc((p.scope.not||[]).join("；")||"—")}</p></div>
-    <div class="card pad"><h3>轻重缓急</h3>${pr}</div>
-    <div class="card pad"><h3>issue 怎么处理</h3><p>确认后<b>${p.issueMode==="create"?"新建 issue":"关联已有 issue"}</b></p><h3 style="margin-top:12px">依赖</h3><p class="${(p.deps||[]).length?"":"muted"}">${esc((p.deps||[]).join("、")||"无")}</p></div></div>`;
-  return `<div class="acard">${cardHead(x,`${tyTag(p.type)}<h2>${esc(p.title)}</h2>`,`${esc(p.project||"")} · 来自 ${esc(p.lead)} · 已等 ${waitTxt(p.waited)}`)}<div class="ac-grid"><div class="ac-main stack">${main}</div><aside class="ac-side ${UI.sheet?"open":""}"><button class="sheet-h" data-act="sheet">做不做 · ${btn} <small>${UI.sheet?"收起":"点开"}</small></button>${side}</aside></div></div>`;
+  /* S3：第一层两块——① 要不要做（授权 + 轻重缓急，只有线索才有）② 任务模型（推断就地标出，整张确认；涉及取舍的才在右侧出题） */
+  const au=p.authorize||{};
+  const scope=`<p><b>做：</b>${esc((p.scope.do||[]).join("；")||"—")}</p><p><b>不做：</b>${esc((p.scope.not||[]).join("；")||"—")}</p>`;
+  const main=`<div class="ablk"><div class="bh"><b>① 要不要做</b><small>有没有人决定要做、轻重缓急</small></div><div class="bb">
+      ${leads||'<p class="muted">—</p>'}
+      <dl class="kv"><dt>整合</dt><dd>${esc(p.one)} · 判为重复：${(p.dups||[]).length?esc(p.dups.map(x=>x.code||x).join("、")):"无"}${(p.split||[]).length?` · 拆出 ${esc(p.split.map(x=>x.code||x.title||x).join("、"))}`:""}</dd>
+      <dt>轻重缓急</dt><dd>${pr}</dd><dt>issue</dt><dd>确认后<b>${p.issueMode==="create"?"新建 issue":"关联已有 issue"}</b></dd><dt>依赖</dt><dd class="${(au.depends_on||p.deps||[]).length?"":"muted"}">${esc((au.depends_on||p.deps||[]).join("、")||"无")}</dd></dl></div></div>
+    <div class="ablk"><div class="bh"><b>② 任务模型</b><small>做什么、不做什么、怎么算做到 · 每条标出处 · 推断的醒目标出</small></div><div class="bb">
+      ${p.intent?intentCard(null,{intent:p.intent,noVer:true,title:"任务模型（立项草稿）",inferred:p.intent.inferred,hint:p.intent.hint}):`<div class="card pad"><h3>范围 <small class="faint">（这张卡是旧格式，没有任务模型）</small></h3>${scope}</div>`}
+      ${p.intent?'<p class="xs faint">确认后这份任务模型原样成为任务的第一版开始档案（GIX 自动写入，记「立项卡确认」）。</p>':""}</div></div>`;
+  return `<div class="acard">${cardHead(x,`${tyTag(p.type)}<h2>${esc(p.title)}</h2>`,`${esc(p.project||"")} · 来自 ${esc(p.lead)} · 已等 ${waitTxt(p.waited)}`)}<div class="ac-grid"><div class="ac-main stack">${main}</div><aside class="ac-side ${UI.sheet?"open":""}"><button class="sheet-h" data-act="sheet">要不要做 · ${btn} <small>${UI.sheet?"收起":"点开"}</small></button>${side}</aside></div></div>`;
 }
 function submitIntake(id){
   const x=queue().find(i=>i.id===id); if(!x)return; const st=AN[id]||(AN[id]={}), p=x.p;
@@ -514,7 +528,7 @@ function renderTasks(){
   const rows=list.map(t=>{const s=status(t),a=askOpen(t);
     const link=s==="merge"?`<a class="golink" href="#/tasks/${t.key}?from=waiting">等你合入 →</a>`:s==="answer"&&a?`<a class="golink" href="#/waiting/ask-${a.id}">等你回答 →</a>`:"";
     const wm=t.watch&&!t.merged?`<a class="wm" href="#/tasks/${t.key}" title="${esc(t.watch.d)}"><i>${t.watch.ic}</i>${esc(t.watch.t)}</a>`:"";
-    return `<tr class="click" tabindex="0" data-href="#/tasks/${t.key}" data-key="${t.key}"><td>${tyTag(t.type)}</td><td class="t"><div class="row wrap"><span class="tid">${esc(t.ref)}</span><span class="tt">${esc(t.title)}</span>${wm}</div><small class="faint">${esc(t.repo)}</small></td>
+    return `<tr class="click" tabindex="0" data-href="#/tasks/${t.key}" data-key="${t.key}"><td>${tyTag(t.type)}</td><td class="t"><div class="row wrap"><span class="tid">${esc(t.ref)}</span><span class="tt">${esc(t.title)}</span>${lvNeedsAlign(t.intent,askOpen(t))?`<a class="nalign" href="#/tasks/${t.key}" title="开始判断需要对齐，对齐发问还没回答">◐ 需要对齐</a>`:""}${wm}</div><small class="faint">${esc(t.repo)}</small></td>
       <td class="stc">${stLabel(s)}${link}</td><td class="nowc">${esc(t.now)} <span class="faint">· ${esc(t.ago)}</span></td><td class="num nw">${esc(ckSum(t))}</td><td class="r num nw">${t.cost!=null?"约 "+yuan(t.cost):"—"}</td><td class="faint nw c-upd">${esc(lvAgo(t._v.updated_at||(t._v.now&&t._v.now.at)))}</td></tr>`}).join("");
   return `<div class="page lp"><div class="page-h"><div><h1>任务</h1><p class="concl-line"><b>${c.all}</b> 个任务 · <b>${c.moving}</b> 个在推进 · 等你合入 <b>${c.merge}</b> · 等你回答 <b>${c.answer}</b> · 还不能合 <b>${c.redAll}</b> · 需要留意 <b>${c.watch}</b></p></div></div>
     <div class="stk">${segHTML("tasks")}<div class="seg">${tab("","全部",c.all)}${tab("req","需求",c.req)}${tab("bug","缺陷",c.bug)}</div>
@@ -537,8 +551,8 @@ function glossaryCard(repo){
   const g=LV.glossary[repo];
   if(!g)return `<div class="card"><div class="sec-h pad16"><h3>技术名词表 · —</h3></div><p class="sm faint pad16">— 没读到名词表</p></div>`;
   const rows=(g.entries||[]).map(e=>`<tr><td>${esc(e.word)}</td><td class="sm">${esc(e.use||"—")}</td><td class="r"><button class="btn sm ghost" data-act="gl-rm" data-w="${esc(e.word)}" data-submit>删</button></td></tr>`).join("");
-  return `<div class="card"><div class="sec-h pad16"><h3>技术名词表 · ${g.count??(g.entries||[]).length} 个</h3><small>${g.is_default?"现在用的是默认表；":""}项目可编辑，改了立即生效、留历史</small>${g.is_default?"":`<button class="btn sm sp" data-act="gl-reset" data-submit>恢复默认表</button>`}</div>
-    <table class="tbl"><thead><tr><th>名词</th><th>改用</th><th></th></tr></thead><tbody>${rows}
+  return `<div class="card"><div class="sec-h pad16"><h3>技术名词表 · ${g.count??(g.entries||[]).length} 个</h3><small>只作建议：用到了在审阅页提示一句，不退回；${g.is_default?"现在用的是默认表；":""}项目可编辑，改了立即生效、留历史</small>${g.is_default?"":`<button class="btn sm sp" data-act="gl-reset" data-submit>恢复默认表</button>`}</div>
+    <table class="tbl"><thead><tr><th>名词</th><th>可以改说</th><th></th></tr></thead><tbody>${rows}
     <tr><td><input class="inp" id="gl-word" placeholder="加一个词"></td><td><input class="inp" id="gl-use" placeholder="改用的大白话（可选）"></td><td class="r"><button class="btn sm" data-act="gl-add" data-submit>＋ 加词</button></td></tr></tbody></table>
     <p class="xs faint pad16">允许：MP4、Safari、Chrome、iPhone、iPad、Android、Wi-Fi、4G、版本号、检查项编号。</p></div>`;
 }
@@ -566,14 +580,18 @@ function renderRules(){
       ${ss.map(s=>`<tr class="click" data-act="scen" data-id="${esc(s.id)}" tabindex="0"><td><span class="scn">${esc(s.name)}</span></td><td>${esc(s.bug)}</td><td>${esc(s.plat)}</td><td class="sm">${esc(s.crit)}</td><td class="sm">${esc(s.last)}</td><td class="sm">${esc(s.on)}</td></tr>`).join("")||'<tr><td colspan="6" class="muted">还没有回归场景</td></tr>'}</tbody></table></div>
       <p class="xs faint" style="margin-top:12px">回归场景可以挂在规则上合入前跑，也可以只在发版候选包上跑。</p>`;
   }else{
-    body=`<div class="sizes">${[["一屏版","≤ 150 字","小改动","一句话 → 一张改前改后图 → 怎么证明的（一行）"],["标准版","≤ 600 字","多数改动","一句话 → 合入前请留意 → 问题 → 根因 / 目标 → 方案（含放弃的方案）→ 影响范围 → 怎么证明的（覆盖图）"],["大版","≤ 750 字（关键流程 ≤ 150）","风险高的改动","标准版 + 改前改后的关键流程时序图"]].map(s=>`<div class="card pad"><h3>${s[0]} <small class="faint">${s[1]}</small></h3><p class="muted sm">${s[2]}</p><p class="sm">${s[3]}</p></div>`).join("")}</div>
-      <div class="card pad"><h3>怎么选大小（智能体自选，以图解模板为准）</h3><p class="sm">一屏版：一句话说得清、只碰一处、没有要人权衡的取舍 · 标准版：默认 · 大版：风险高的路径，或问题跟先后顺序有关 · 拿不准往大选，不许为省字往小选</p><p class="xs faint">GIX 只核「该有的部分都有、字数不超」，不替人判断选得对不对。</p></div>
-      <div class="rgrid2"><div class="card pad"><h3>自动核对四项</h3><ul class="bul2"><li>该有的部分都有</li><li>字数不超</li><li>不用技术名词</li><li>能点到证据和代码</li></ul><p class="xs faint">核对只提示、不拦合入；「讲没讲清楚」留给人审阅时判断。</p>
-        <p class="sm" style="margin-top:12px">近 30 天核对退回 <b>—</b> 次</p></div>
-      ${glossaryCard(repo)}</div>`;
+    /* S5：只给原则和要看什么，不限字数和格式；GIX 只核「引用真实存在」和「页面能打开」，名词表只作建议 */
+    body=`<div class="card pad"><h3>图解是给人建立心智模型的</h3><p class="sm" style="margin-top:4px">目标只有一个：看的人很快搞清楚状况。篇幅随事情走——事情复杂，图解就长；简单的一句话就够，不用图。</p></div>
+      <div class="prin">
+        <div class="card pad"><h3>开始门讲任务</h3><ul class="bul2"><li>现在是什么情况</li><li>做完变成什么样</li><li>不做什么</li><li>怎么算做到（对应检查项）</li><li>复杂时再写大致怎么做</li></ul><p class="xs faint">每条标出处：issue、线索、代码、规则、你说的；推不出出处的标「推断」，要找人对齐。</p></div>
+        <div class="card pad"><h3>放行门讲方案</h3><ul class="bul2"><li>怎么解决的</li><li>动了哪里</li><li>怎么证明做到了</li><li>和开始时比，哪里变了</li></ul><p class="xs faint">推断、偏离、检查项改动、自述证据、范围外改动，就地标出来，别埋在正文里。</p></div>
+        <div class="card pad"><h3>写法原则</h3><ul class="bul2"><li>多图少文：能画出来的先画</li><li>通俗易懂：写给没读过 issue 的人</li><li>少用技术名词：下面的名词表是建议，不拦</li><li>引用要能点：检查项、代码位置都要真实存在</li></ul></div>
+        <div class="card pad"><h3>GIX 核对什么</h3><ul class="bul2"><li>引用的检查项、代码位置真实存在（防编造）</li><li>页面能打开、没有外部资源</li></ul><p class="xs faint">不核字数、结构、顺序、图的张数。讲没讲清楚由人看：看不懂就在审阅页「追问」，还不懂就「打回 · 看不懂」。</p></div>
+      </div>
+      ${glossaryCard(repo)}`;
   }
   const fold=store.get("gix-rules-purpose")==="closed";
-  return `<div class="page"><div class="purpose"><h2>改到哪里，至少要怎么证明。每个合入请求都对照这里。</h2>${fold?"":`<div class="icons"><span><i>▣</i>守下限：规则要求的检查项自动带上、智能体删不掉</span><span><i>◇</i>没有任务的合入也知道该验什么</span><span><i>↺</i>漏网教训落在这里</span><span><i>✎</i>图解按这里的标准核对</span></div>`}<button class="tlink" data-act="purpose-fold">${fold?"展开说明":"收起说明"}</button></div>
+  return `<div class="page"><div class="purpose"><h2>改到哪里，至少要怎么证明。每个合入请求都对照这里。</h2>${fold?"":`<div class="icons"><span><i>▣</i>守下限：规则要求的检查项自动带上、智能体删不掉</span><span><i>◇</i>没有任务的合入也知道该验什么</span><span><i>↺</i>漏网教训落在这里</span><span><i>✎</i>图解按这里的原则写</span></div>`}<button class="tlink" data-act="purpose-fold">${fold?"展开说明":"收起说明"}</button></div>
     <div class="stk">${seg}</div>${body}</div>`;
 }
 const RCAT=[["unit","单测"],["local_smoke","本机冒烟"],["iphone","iPhone 真机"],["android","Android 真机"],["manual","人工看"]];
@@ -715,7 +733,6 @@ function renderSettings(){
 function liveAct(a,d,el,e,t){
   switch(a){
     case "ext":toast(`${d.what||"这个链接"}：服务端没给地址`);return true;
-    case "dunno":{if(!t)return true;const txt=`看 GIX 审阅页 ${t.pageUrl||location.href}：`;copyText(txt);toast("已复制追问，去智能体里说一句",{sub:txt+"（在这里写你的问题）"});return true}
     case "reset":case "reconnect":toast("重新读取…");reload();return true;
     case "sim-offline":case "sim-commit":case "sim-merge":case "drill":case "drill-next":case "drill-prev":case "drill-restart":case "drill-exit":toast("真实界面里没有演示开关");return true;
     case "server":toast("切换服务端放到二期");return true;

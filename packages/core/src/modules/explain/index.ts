@@ -6,29 +6,29 @@ import { runWrite } from "../../write/run-write.ts";
 import { resolveExplain } from "../plan/explain.ts";
 import { resolveTask, taskById } from "../task/repo.ts";
 import { DEFAULT_GLOSSARY, GlossaryEntry, glossaryOf } from "./glossary.ts";
-import { lintExplain, lintSummary, ONE_SCREEN_MAX, LIMITS } from "./lint.ts";
-import { activeCheckCodes, openMrChanges } from "./service.ts";
+import { lintExplain, lintSummary } from "./lint.ts";
+import { activeCheckCodes } from "./service.ts";
 
 /**
- * 图解核对（K3，X7）：explain_lint 单独试跑；项目技术名词表 glossary_get / glossary_set。
- * plan_submit 时 GIX 自动跑同一套核对，结果存进方案档案；合入门里「图解」缺项按最新一版 + MR 实际改动规模再核一次。
+ * 图解核对（K3，X7；S5 去模板化）：explain_lint 单独试跑；项目技术名词表 glossary_get / glossary_set。
+ * plan_submit 时 GIX 自动跑同一套核对，结果存进方案档案；门判时按最新一版再核一次，只作提示（attention），不进缺项。
  */
 
 export const explainLintTool = defineTool({
   name: "explain_lint",
   description: [
-    "试跑图解核对（不存档、不改任何东西）：结构要素（按篇幅的固定结构，认 data-part 标记与数据块 #gix-explain 的 size）、",
-    `正文字数（一屏版 ≤${LIMITS.one_screen} / 标准版 ≤${LIMITS.standard} / 大版 ≤${LIMITS.large}，汉字每个 1、字母数字每串 1；图里的字、代码、可点引用不计）、`,
-    "项目技术名词表（命中会给「改用：」）、可点引用（检查项编号存在、代码位置格式 code:路径:行）、篇幅下限",
-    `（改动超过 ${ONE_SCREEN_MAX.files} 个文件或 ${ONE_SCREEN_MAX.lines} 行不能交一屏版）。`,
-    "给 task 时按任务的检查项、项目名词表、开着的合入请求的改动规模核；不给 task 时给 project（用项目名词表）或都不给（默认名词表）。plan_submit 会自动跑同一套核对。",
+    "试跑图解核对（不存档、不改任何东西）。只核两类，决定 ok：",
+    "引用（data-ref 格式对：code:路径:行 / code:路径:起-止 / check:C1；引用的检查项在任务里真实存在，不给 task 时对数据块 #gix-explain 的 checks）；",
+    "页面（有内容能渲染、不引外部资源、留着高度回报脚本）。",
+    "另给用词建议（项目技术名词表命中、正文里的代码路径；advice=true，不影响 ok）。不限字数、篇幅和结构，字数只作展示；数据块可选。",
+    "给 task 时按任务的检查项和项目名词表核；不给 task 时给 project（用项目名词表）或都不给（默认名词表）。plan_submit 会自动跑同一套核对。",
   ].join(""),
   input: z.object({
     project: z.string().optional().describe("项目 key；task 写成 项目#号 时可省"),
     task: z.string().optional().describe("任务：项目#issue号 / #号 + project；给了按任务上下文核"),
     explain_html: z.string().optional().describe("图解 HTML；与 explain_path 二选一"),
     explain_path: z.string().optional().describe("图解 HTML 本机文件绝对路径"),
-    changes: z.object({ files: z.number().int().min(0), lines: z.number().int().min(0).nullable().optional() }).optional().describe("改动规模（不给时有开着的合入请求就取它的）"),
+    changes: z.object({ files: z.number().int().min(0), lines: z.number().int().min(0).nullable().optional() }).optional().describe("改动规模（只回显；S5 起不再按改动规模核篇幅）"),
   }),
   readOnly: true,
   http: { method: "POST", path: "/api/explain/lint" },
@@ -37,17 +37,16 @@ export const explainLintTool = defineTool({
     if (!ex) throw new GixError("bad_input", "没给图解", "给 explain_path（本机文件绝对路径）或 explain_html");
     let glossary = [...DEFAULT_GLOSSARY];
     let checks: string[] | undefined;
-    let changes: { files: number; lines: number | null } | null = i.changes ? { files: i.changes.files, lines: i.changes.lines ?? null } : null;
+    const changes: { files: number; lines: number | null } | null = i.changes ? { files: i.changes.files, lines: i.changes.lines ?? null } : null;
     if (i.task) {
       const t = await taskById(ctx.deps.db, (await resolveTask(ctx.deps.db, i.task, i.project)).id);
       glossary = (await glossaryOf(ctx.deps.db, t.project_id)).entries;
       checks = await activeCheckCodes(ctx.deps.db, t.id);
-      changes ??= await openMrChanges(ctx.deps, t.id);
     } else if (i.project) glossary = (await glossaryOf(ctx.deps.db, (await getProject(ctx.deps.db, i.project)).id)).entries;
     const r = lintExplain(ex.html, { glossary, checks, changes });
     return {
       data: r,
-      next: r.ok ? { text: `图解${lintSummary(r)}`, waiting_on: "agent" } : { text: `图解${lintSummary(r)}：按 problems 逐条改，改完再试跑或直接 plan_submit`, waiting_on: "agent" },
+      next: r.ok ? { text: `图解${lintSummary(r)}`, waiting_on: "agent" } : { text: `图解${lintSummary(r)}：按 problems 里的引用 / 页面问题改（用词建议看情况），改完再试跑或直接 plan_submit`, waiting_on: "agent" },
     };
   },
 });

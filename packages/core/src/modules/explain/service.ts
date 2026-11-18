@@ -5,12 +5,15 @@ import { glossaryOf } from "./glossary.ts";
 import { lintExplain, type LintResult } from "./lint.ts";
 import { forgeById } from "../../forge/index.ts";
 
-/** 图解核对的任务上下文（K3）：检查项编号、名词表、改动规模。 */
+/** 图解核对的任务上下文（K3）：检查项编号、名词表；改动规模只回显（S5 起不再核篇幅下限）。 */
 
 export const activeCheckCodes = async (q: Queryable, taskId: string): Promise<string[]> =>
   (await q.query<{ code: string }>(`select code from "check" where task_id = $1 and status = 'active' order by code`, [taskId])).rows.map((r) => r.code);
 
-/** 任务当前开着的 MR 的改动规模；没有 MR 或取不到返回 null（不核篇幅下限，门判时再按实际改动核） */
+/**
+ * 任务当前开着的 MR 的改动规模；没有 MR 或取不到返回 null。
+ * S5 起图解核对不再用它（不核篇幅下限）；plan_submit 仍在调用，只为把改动规模回显进核对结果，可以去掉。
+ */
 export async function openMrChanges(deps: ServiceDeps, taskId: string): Promise<{ files: number; lines: number | null } | null> {
   const r = await deps.db.query<{ mr_iid: number; gitlab_path: string; project_id: string }>(
     `select m.mr_iid, p.gitlab_path, m.project_id from task_mr m join project p on p.id = m.project_id where m.task_id = $1 and m.state = 'opened' order by m.mr_iid desc limit 1`,

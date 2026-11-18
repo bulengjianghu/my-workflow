@@ -4,6 +4,7 @@ import { taskCostSplit, taskSlices, taskWindow, VOID_AT_SQL } from "../trail/sli
 import type { Queryable } from "../../db/pool.ts";
 import type { Project } from "../../domain/entities.ts";
 import { latestPlanDoc, planDocView, planHistory } from "../plan/service.ts";
+import { checksDiffOf, intentBrief, intentDiff, intentView, PART_LABEL, snapshotChecks, startDocs, type ChecksDiff, type IntentView } from "../plan/start.ts";
 import { stableHash } from "../evidence/hash.ts";
 import { CATEGORY_LABEL, pathHits } from "../rule/match.ts";
 import { ruleHitsFor, taskPaths } from "../rule/service.ts";
@@ -38,6 +39,7 @@ const GATE_LABEL: Record<string, string> = {
 
 import { headNote, type HeadSource } from "../gate/head.ts";
 import { forgeOf, localBaseUrl } from "../../forge/index.ts";
+import { feedbackOf, type Feedback } from "../feedback/service.ts";
 const RUN_OUTCOME: Record<string, string> = { pass: "通过", fail: "未通过", env_error: "环境异常", incomplete: "证据不完整" };
 export async function issueOf(deps: ServiceDeps, project: Project, t: TaskRow) {
   if (!t.issue_iid) return { iid: null, url: null, title: t.title, description: null, labels: [], assignees: [], state: null, fetched: false };
@@ -220,6 +222,115 @@ async function gateExtrasOf(q: Queryable, t: TaskRow, plan: Awaited<ReturnType<t
   return { explain_check, gitlab };
 }
 
+/* ───────── 开始门：任务模型、检查项基线差异、偏离清单（S1 / S2 / S4 / S6；只提示，不进合入门） ───────── */
+
+/** 最新开始档案、历次开始档案、相对基线的检查项差异（没有开始档案：intent / checks_diff 为 null，历史为空） */
+export async function startOf(q: Queryable, taskId: string) {
+  const docs = await startDocs(q, taskId);
+  const history = docs.map(intentView).filter((x): x is IntentView => !!x);
+  const last = docs[docs.length - 1] ?? null;
+  const baseline = last ? { version: last.version, checks: last.checks_baseline ?? [] } : null;
+  const checks_diff = baseline ? checksDiffOf(baseline, await snapshotChecks(q, taskId)) : null;
+  return { intent: history[history.length - 1] ?? null, intent_history: history, checks_diff, checks_baseline: baseline };
+}
+
+const FIELD_LABEL: Record<string, string> = { name: "名字", category: "类别", criteria: "判据", when: "什么时候跑", required_level: "证据级别" };
+const WHEN_LABEL: Record<string, string> = { pre_merge: "合入前", post_merge: "合入后" };
+
+/** 一条检查项改动的一句话 */
+function checkChangeText(c: ChecksDiff["changed"][number]): string {
+  if (c.field === "when") return `${c.code} 从${WHEN_LABEL[String(c.from)] ?? c.from}挪到了${WHEN_LABEL[String(c.to)] ?? c.to}`;
+  if (c.field === "criteria") return `${c.code} 的判据改了`;
+  return `${c.code} 的${FIELD_LABEL[c.field]}从「${String(c.from ?? "—")}」改成「${String(c.to ?? "—")}」`;
+}
+
+/** 两版任务模型差异的一句话 */
+/** 两版任务模型之间是否真有变化（陈述增删、换来源、判断变化）；只是重交（例如领取后补检查项基线）不算 */
+function intentChanged(d: ReturnType<typeof intentDiff>): boolean {
+  return d.added.length > 0 || d.removed.length > 0 || d.resourced.length > 0 || d.readiness !== null;
+}
+
+function intentChangeText(a: IntentView, b: IntentView): { text: string; diff: ReturnType<typeof intentDiff> } {
+  const d = intentDiff(a, b);
+  const parts: string[] = [];
+  if (d.added.length) parts.push(`新增 ${d.added.length} 条（${[...new Set(d.added.map((x) => PART_LABEL[x.part]))].join("、")}）`);
+  if (d.removed.length) parts.push(`去掉 ${d.removed.length} 条（${[...new Set(d.removed.map((x) => PART_LABEL[x.part]))].join("、")}）`);
+  if (d.resourced.length) parts.push(`${d.resourced.length} 条换了来源`);
+  if (d.readiness) parts.push(`判断从 ${d.readiness.from} 变成 ${d.readiness.to}`);
+  return { text: `任务模型改过（v${a.version} → v${b.version}）：${parts.length ? parts.join("，") : "陈述没变"}`, diff: d };
+}
+
+/** 「请留意」里开始门的两类：intent_changed（有第 2 版及以后的开始档案）、check_changed（相对基线删除 / 判据或证据要求改动 / 挪到合入后 / 换类别） */
+export function startAttention(s: Awaited<ReturnType<typeof startOf>>): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = [];
+  const h = s.intent_history;
+  if (h.length >= 2) {
+    const a = h[h.length - 2]!;
+    const b = h[h.length - 1]!;
+    const c = intentChangeText(a, b);
+    if (intentChanged(c.diff)) out.push({ kind: "intent_changed", text: c.text, from: a, to: b, diff: c.diff, versions: h.map((x) => x.version) });
+  }
+  const d = s.checks_diff;
+  if (d) {
+    for (const r of d.removed) out.push({ kind: "check_changed", text: `${r.code}「${r.name}」在开始约定（v${d.baseline_version}）之后被删了`, check: r.code, change: "removed", baseline_version: d.baseline_version });
+    const byCode = new Map<string, ChecksDiff["changed"]>();
+    for (const c of d.changed) {
+      // 只改名字不算会改变判断的事；挪到合入前（收紧）也不提示
+      if (c.field === "name" || (c.field === "when" && c.to !== "post_merge")) continue;
+      byCode.set(c.code, [...(byCode.get(c.code) ?? []), c]);
+    }
+    for (const [code, cs] of byCode)
+      out.push({ kind: "check_changed", text: `相对开始约定（v${d.baseline_version}）：${cs.map(checkChangeText).join("；")}`, check: code, change: "changed", changes: cs, baseline_version: d.baseline_version });
+  }
+  return out;
+}
+
+export type Deviation = { kind: "intent_changed" | "check_removed" | "check_changed" | "check_moved" | "plan_changed" | "ask_unanswered" | "out_of_scope" | "self_reported" | "human_question"; text: string; ref?: string; at?: string };
+
+/** 偏离清单（S6 第二层）：把各类偏离合成一个列表，前端直接渲染。human_question = 人的追问还没回答（feedbackOf，P5） */
+export function deviationsOf(o: {
+  start: Awaited<ReturnType<typeof startOf>>;
+  plans: Array<{ version: number; summary: string | null; created_at: string }>;
+  asks: Array<{ code: string; question: string; status: string; mode: string; asked_at: string }>;
+  outside: string[];
+  selfReported: Array<{ code: string; name: string; at: string }>;
+  questions?: Feedback["questions"];
+}): Deviation[] {
+  const out: Deviation[] = [];
+  const h = o.start.intent_history;
+  for (let k = 1; k < h.length; k++) {
+    const c = intentChangeText(h[k - 1]!, h[k]!);
+    if (intentChanged(c.diff)) out.push({ kind: "intent_changed", text: c.text, ref: `v${h[k]!.version}`, at: h[k]!.at });
+  }
+  const d = o.start.checks_diff;
+  if (d) {
+    for (const r of d.removed) out.push({ kind: "check_removed", text: `${r.code}「${r.name}」被删了（基线 v${d.baseline_version}）`, ref: r.code });
+    for (const c of d.changed) out.push({ kind: c.field === "when" ? "check_moved" : "check_changed", text: checkChangeText(c), ref: c.code });
+  }
+  for (let k = 1; k < o.plans.length; k++) {
+    const p = o.plans[k]!;
+    out.push({ kind: "plan_changed", text: `方案改到 v${p.version}${p.summary ? `：${p.summary}` : ""}`, ref: `v${p.version}`, at: p.created_at });
+  }
+  for (const a of o.asks.filter((x) => x.status === "pending" && x.mode === "proceeding"))
+    out.push({ kind: "ask_unanswered", text: `智能体先按建议做了、你没回答过：${a.question}`, ref: a.code, at: a.asked_at });
+  if (o.outside.length) out.push({ kind: "out_of_scope", text: `改到了方案没提的地方：${o.outside.slice(0, 5).join("、")}${o.outside.length > 5 ? ` 等 ${o.outside.length} 个文件` : ""}`, ref: o.outside[0] });
+  for (const c of o.selfReported) out.push({ kind: "self_reported", text: `${c.code}「${c.name}」最新证据只是自述`, ref: c.code, at: c.at });
+  for (const qn of (o.questions ?? []).filter((x) => !x.reply)) out.push({ kind: "human_question", text: `你的追问还没回答：${qn.text}`, ref: qn.code, at: qn.at });
+  return out;
+}
+
+/** 最新证据是自述级的有效检查项 */
+async function selfReportedOf(q: Queryable, taskId: string) {
+  return (
+    await q.query<{ code: string; name: string; at: string }>(
+      `select c.code, c.name, e.fetched_at as at from "check" c
+         join lateral (select level, fetched_at from evidence where check_id = c.id order by fetched_at desc limit 1) e on true
+        where c.task_id = $1 and c.status = 'active' and e.level = 'self_report' order by c.code`,
+      [taskId],
+    )
+  ).rows;
+}
+
 /* ───────── 列表一行 ───────── */
 
 export async function taskRow(q: Queryable, deps: ServiceDeps, t: TaskRow) {
@@ -257,6 +368,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   const st = await taskStateOf(q, t);
   const plan = await latestPlanDoc(q, t.id);
   const history = await planHistory(q, t.id);
+  const start = await startOf(q, t.id);
   const groups = await checkGroups(q, deps, t);
   const mrs = (await q.query("select mr_iid, source_branch, head_sha, state, merged_at from task_mr where task_id = $1 order by mr_iid", [t.id])).rows;
   const mr = mrs.find((m) => m.state === "opened") ?? mrs.find((m) => m.state === "merged") ?? mrs[mrs.length - 1] ?? null;
@@ -307,15 +419,19 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   if ("stale_note" in gate && gate.stale_note) attention.push({ kind: "gate_legacy", text: gate.stale_note, mr_iid: gate.mr_iid });
   if ("head_note" in gate && gate.head_note) attention.push({ kind: "head_unverified", text: `最近一次门判${gate.head_note}：GitLab 恢复后重跑 gate_check 核对`, head_source: gate.head_source });
   for (const r of reminders) attention.push({ kind: r.kind, text: (r.detail as { text?: string }).text ?? r.kind, since: r.first_seen });
+  // 开始门（S2 / S4）：任务模型改过、检查项相对基线被删 / 放宽——只提示，不进合入门
+  attention.push(...startAttention(start));
   // D3：同一句话只出现一次（门判提示与提醒可能同文）
   const seenText = new Set<string>();
   const uniq = attention.filter((a) => (seenText.has(String(a.text)) ? false : (seenText.add(String(a.text)), true)));
   attention.splice(0, attention.length, ...uniq);
 
   // 过程时间线：节点、发问与回答原话、审核轮次与结论、门的变化、方案各版、合入
+  const feedback = await feedbackOf(q, t.id);
   const timeline: Array<{ at: string; kind: string; text: string; [k: string]: unknown }> = [];
   for (const m of milestones) timeline.push({ at: m.created_at, kind: "milestone", text: m.name, note: m.note, actor: m.actor });
   for (const d of history) timeline.push({ at: d.created_at, kind: "plan", text: `方案 v${d.version}`, version: d.version, explain_url: planDocView(deps.config, p.key, t, d, false).explain_url, by: d.created_by });
+  for (const d of start.intent_history) timeline.push({ at: d.at, kind: "intent", text: `开始档案 v${d.version}（${d.readiness === "ready" ? "信息齐备" : "需要对齐"}）`, version: d.version, readiness: d.readiness, by: d.by });
   for (const a of asks) {
     timeline.push({ at: a.asked_at, kind: "ask", text: a.question, card: a.code, mode: a.mode, by: a.asked_by });
     if (a.answer) timeline.push({ at: a.answer.at!, kind: "answer", text: a.answer.quote ?? a.answer.text ?? a.answer.option_label ?? "", card: a.code, option: a.answer.option_label, by: a.answer.by });
@@ -344,6 +460,11 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     } else if (e.action === "runner.consent_ask") timeline.push({ at: e.at, kind: "runner_consent", text: `${pl.check} 的命令有副作用（${(pl.side_effects as string[] | undefined)?.join("、") ?? ""}），发问 ${pl.card} 等人同意`, check: pl.check, card: pl.card });
     else timeline.push({ at: e.at, kind: "runner_run", text: `本机 runner ${pl.run} 跑 ${pl.check} @ ${String(pl.commit).slice(0, 8)}：${RUN_OUTCOME[String(pl.outcome)] ?? pl.outcome}（${pl.reason}）`, check: pl.check, run: pl.run, outcome: pl.outcome, evidence_id: pl.evidence_id, head_unverified: !!pl.head_note });
   }
+  for (const qn of feedback.questions) {
+    timeline.push({ at: qn.at, kind: "human_question", text: qn.text, question: qn.code, anchor: qn.anchor, by: qn.by });
+    if (qn.reply) timeline.push({ at: qn.reply.at, kind: "question_reply", text: qn.reply.text, question: qn.code, refs: qn.reply.refs, by: qn.reply.by });
+  }
+  for (const r of feedback.rejects) timeline.push({ at: r.at, kind: "reject", text: `打回（${r.reason}）：${r.text}`, reason: r.reason, mr_iid: r.mr_iid, by: r.by });
   timeline.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 
   // Codex r2 G8：起止与 stats cost_distribution 同一个计算（trail/slices.ts taskWindow）
@@ -377,6 +498,15 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     attention,
     plan: plan ? planDocView(deps.config, p.key, t, plan) : null,
     plan_history: history.map((d) => planDocView(deps.config, p.key, t, d, false)),
+    /** 开始门（S1 / S6）：最新开始档案的任务模型（没有为 null）与历次版本 */
+    intent: start.intent,
+    intent_history: start.intent_history,
+    /** S2：相对最新开始档案基线的检查项差异（没有开始档案为 null） */
+    checks_diff: start.checks_diff,
+    /** S6：偏离清单（只提示） */
+    deviations: deviationsOf({ start, plans: history, asks, outside: outside.map((f) => f.path), selfReported: await selfReportedOf(q, t.id), questions: feedback.questions }),
+    /** S7：人的追问（带最新回答）与打回 */
+    feedback,
     checks: {
       rule: groups.rule,
       agent: groups.agent,
@@ -445,6 +575,8 @@ export function taskSummary(v: Awaited<ReturnType<typeof taskView>>) {
     checks: checks.map((c) => ({ code: c.code, name: cut(c.name, 60), category: c.category, when: c.when, source: c.source, state: c.state, ...(c.state !== "pass" && c.reason ? { reason: cut(c.reason, 120) } : {}) })),
     asks_open: v.process.asks.filter((a) => a.status === "pending").map((a) => ({ code: a.code, mode: a.mode, question: cut(a.question, 200), suggestion: a.suggestion ? a.suggestion.option : null, asked_at: a.asked_at })),
     plan: v.plan ? { version: (v.plan as Record<string, unknown>).version, summary: cut(v.conclusion, 240), explain_url: (v.plan as Record<string, unknown>).explain_url ?? null } : null,
+    /** 开始门：{ readiness, goal, inferred }（没有开始档案为 null） */
+    intent: ((b) => (b ? { ...b, goal: cut(b.goal, 200) } : null))(intentBrief(v.intent)),
     attention: v.attention.map((a) => ({ kind: a.kind, text: cut(a.text, 200) })),
     review: { rounds: v.process.review_rounds.length, open: v.review_findings.filter((f) => f.conclusion === "open").length },
     time: { duration_ms: sum.duration_ms, headline: sum.headline, slices: sum.slices ? { agent_ms: sum.slices.agent_ms, human_ms: sum.slices.human_ms, external_ms: sum.slices.external_ms, unclassified_ms: sum.slices.unclassified_ms } : null },
