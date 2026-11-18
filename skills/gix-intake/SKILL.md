@@ -1,7 +1,7 @@
 ---
 name: gix-intake
 description: 把事情变成 GIX 任务（任务 = GitLab issue）：已有 issue 直接 task_open 建任务（不出立项卡）；只有还没 issue 的线索才先看代码、写立项草稿（合并 / 拆分线索、任务模型、范围、轻重缓急、依赖），出立项卡请人确认要不要做、任务理解对不对，确认后 GIX 建 issue 并建任务。用户说「立项 / 给线索 L-n 立项 / 把这几条线索立成任务 / 把 media-platform#104 建成 GIX 任务」，或立项卡被「要改」需要重写时使用。
-version: 4.2.1
+version: 4.3.0
 ---
 
 # gix-intake：已有 issue 直接建任务；没 issue 的线索才出立项卡
@@ -71,20 +71,71 @@ version: 4.2.1
   "decided_reason": "人明说「就做」时照抄原话（不出卡，直接建 issue + 任务）" }
 ```
 
+**`summary` 不超过两句**：第一句说这件事是什么（现象 / 目标），第二句说合并 / 拆分了什么。立项卡上「这件事」只露前两行，再长人就要点开才看得全。
+
+**出处写法**（立项卡上每条出处可点开看原文，写对格式才点得开）：`lead` 的 `ref` 写线索号 `L-n`（可带说明，如「L-32 讨论结论」）；`code` 的 `ref` 写仓库内相对路径加行号 `path:行` 或 `path:起-止`（如 `packages/core/src/modules/lead/index.ts:32-40`，不要写绝对路径），两种都有就用「；」隔开（如「L-28；lead/index.ts:32」）；`human` 的 `ref` 写人在哪说的（卡号 `K-n` / 线索号 / 原话摘要）。
+
+#### 任务说明图（`explain_html` / `explain_path`，可选）
+
+立项卡在「这件事」一句话下面直接显示这张图，人先看图建立整体印象，再看任务模型。
+
+- **什么时候画**：任务讲的是一条流程、涉及多个环节，或合并了多条线索 → 画。
+- **什么时候不画**：单点小缺陷（一处文案、一个判断写反）→ 不画，并在 `summary` 后面或回复里说一句「单点改动，不附图」。
+- **怎么画**：
+  - 一张图讲整体流程和**断点在哪**：按顺序摆出各环节，现在断着的地方一眼能看到。
+  - 每个框标对应的线索号（`L-n`）；没有线索的环节不标。
+  - 「这次要做到的」和「现在断着的」用两种颜色，并带图例（例：绿色实线 = 这次要做到；红色虚线 = 现在断着）。
+  - 范围题和「怎么算做到」**不进图**，留在文字里（它们要人逐条确认，进图容易被当成已定）。
+  - 不用技术黑话（不写函数名、表名、接口名），用人的话写环节名。
+  - 一屏能看完：宽度自适应，高度不超过约 420px；不要滚动、不要交互。
+- **怎么交**：`explain_html` 直接带 HTML，或先写到本机文件再给 `explain_path`（绝对路径，`.html`，≤ 2MB），二选一。重写卡时新卡用新交的图，旧卡的图不带过去（不再需要图就不带）。
+- 图里要发 `gix-height` 高度回报（下例最后一行），否则界面按默认高度显示。明暗两种主题都要看得清：颜色用 CSS 变量，跟 `prefers-color-scheme` 和地址里的 `?theme=dark|light` 走。
+
+最小示例（纯内联 SVG）：
+
+```html
+<!doctype html><html><head><meta charset="utf-8"><title>任务说明图</title>
+<style>
+:root{--fg:#1f2328;--mut:#656d76;--box:#f6f8fa;--ok:#1a7f37;--bad:#cf222e}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--fg:#e6edf3;--mut:#8d96a0;--box:#161b22;--ok:#3fb950;--bad:#f85149}}
+:root[data-theme=dark]{--fg:#e6edf3;--mut:#8d96a0;--box:#161b22;--ok:#3fb950;--bad:#f85149}
+body{margin:0;font:14px/1.5 -apple-system,"PingFang SC",sans-serif;color:var(--fg);background:transparent}
+svg{display:block;width:100%;height:auto;max-height:420px}
+.b{fill:var(--box);stroke:var(--mut)} .ok{stroke:var(--ok)} .bad{stroke:var(--bad);stroke-dasharray:6 4}
+.t{fill:var(--fg);font-size:14px} .s{fill:var(--mut);font-size:12px}
+</style></head><body>
+<svg viewBox="0 0 640 170" role="img" aria-label="线索到任务：记线索、查重、出立项卡三步，查重现在断着">
+  <rect class="b ok" x="10" y="30" width="160" height="60" rx="8" stroke-width="2"/>
+  <text class="t" x="90" y="58" text-anchor="middle">记下线索</text><text class="s" x="90" y="78" text-anchor="middle">L-28</text>
+  <rect class="b bad" x="240" y="30" width="160" height="60" rx="8" stroke-width="2"/>
+  <text class="t" x="320" y="58" text-anchor="middle">先查有没有重复</text><text class="s" x="320" y="78" text-anchor="middle">L-32 · 现在没有这一步</text>
+  <rect class="b ok" x="470" y="30" width="160" height="60" rx="8" stroke-width="2"/>
+  <text class="t" x="550" y="58" text-anchor="middle">出立项卡给人看</text><text class="s" x="550" y="78" text-anchor="middle">L-30</text>
+  <path d="M170 60H236M400 60H466" stroke="var(--mut)" stroke-width="2" fill="none"/>
+  <line class="ok" x1="20" y1="140" x2="50" y2="140" stroke-width="3"/><text class="s" x="58" y="144">这次要做到的</text>
+  <line class="bad" x1="170" y1="140" x2="200" y2="140" stroke-width="3"/><text class="s" x="208" y="144">现在断着的</text>
+</svg>
+<script>
+var th=new URLSearchParams(location.search).get("theme");if(th)document.documentElement.dataset.theme=th;
+parent.postMessage({type:"gix-height",h:document.body.scrollHeight},"*");
+</script></body></html>
+```
+
 **提交前自查（前后一致）**，有一条不一致先改：
 0. `intent` ↔ 其余字段：`goal` / `out` 和 `scope.do / not` 说的是同一件事；每个范围题对应任务模型里一处标了 `inferred` 或写明是取舍的陈述。
 1. 标题 ↔ 范围题：有范围题时标题按最大可能范围写，范围题的每个选项都和标题说得通。
 2. 标题 ↔ `scope.do / not`：标题说的事在 `do` 里，`not` 里的不出现在标题。
 3. `severity` ↔ `priority.reason`：说法一致；`severe` / `online_regression` 会跳过立项卡，确认真是才填。
 4. `priority.level` ↔ 理由：理由写「严重度 × 频率」，推得出这个级别。
-5. `summary` ↔ `leads` / `duplicates` / `split_out`：对得上。
+5. `summary` ↔ `leads` / `duplicates` / `split_out`：对得上；`summary` 不超过两句。
+6. 说明图 ↔ 任务模型：图里的「断着的」对应 `now`，「要做到的」对应 `goal`；图上的线索号都在 `leads` 里；图里没有范围题和「怎么算做到」。
 
 ### 2.5 看返回
 - `data.card = "K-n"`：出了立项卡，**接着按 `gix-decide` 把卡原样摆给人**，人明确回答后才 `card_decide`。人不在 → 只把 `next`（`gix3 card K-n`）告诉人，结束。
 - `data.task` 不空、`card = null`：没出卡直接建了 issue + 任务（`skipped_reason` 写原因：线索已决定做 / 人明说就做 / 严重或线上回归 / 已有 issue），把 `task` 与 `next` 告诉人；`start_version` = 任务模型写成的开始档案版本（没带 `intent` 为 null）。
 - `intent_hint` 不空（判了 `ready` 却有 `inferred`）：按提示补出处或改判 `needs_alignment`；出了卡的带 `card` 重写一张。
 - 立项卡确认后 `next.command` 是「做 <项目#iid>」——由人决定何时做。
-- 立项卡被「要改」：按人的意见改草稿（任务模型也一起改，人说过的改成 `human` 来源），`intake_draft` **带 `card: "K-n"`**（被要改的那张）重写，出新卡再摆给人。
+- 立项卡被「要改」：按人的意见改草稿（任务模型也一起改，人说过的改成 `human` 来源），`intake_draft` **带 `card: "K-n"`**（被要改的那张）重写，出新卡再摆给人。旧卡自动作废（`void`，记 `replaced_by` 新卡号），不再占着线索；还要再改就带新卡号重写。说明图要随草稿一起重交。
 - 不出卡直接建任务时（人明说就做、严重或线上回归、已有 issue），`intent` 也照写，同样会写成开始档案；推断项和取舍没经人看过，领取的智能体会在开始门按 `gix-claim`「开始」一节处理（需要时发问对齐）。
 
 ## 失败码
