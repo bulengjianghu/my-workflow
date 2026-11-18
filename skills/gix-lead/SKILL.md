@@ -63,7 +63,7 @@ version: 5.0.0
 
 ## 失败码
 
-- `lead_not_pending`：线索已并入任务 / 已撤回 / 在待定的立项卡里，不能改。已并入的有新结论 / 新范围：另录一条再 `lead_merge` 并进那个任务；或告诉人去看对应任务（`task_get`）。
+- `lead_not_pending`：线索已并入任务 / 已撤回 / 在等人确认的立项卡里，不能改（在卡里的：等人拍板，或改完带那张卡重写立项草稿，见 `gix-intake`）。已并入的有新结论 / 新范围：另录一条再 `lead_merge` 并进那个任务；或告诉人去看对应任务（`task_get`）。
 - `task_closed`：要并的任务已合入 / 完成 / 不做 / 先放着，不能再并；这件事要另做就走立项（`gix-intake`）。
 - `not_found`：编号不对，`lead_list` 查一下。
 - `bad_input` 且提示「登记了不止一个项目」：带上 `project`（`project_list` 看有哪些）。

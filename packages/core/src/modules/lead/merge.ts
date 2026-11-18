@@ -1,4 +1,4 @@
-import type { Lead, Project } from "../../domain/entities.ts";
+import { Lead, type Project } from "../../domain/entities.ts";
 import { GixError } from "../../tools/result.ts";
 import type { WriteScope } from "../../write/run-write.ts";
 import { lockTask, taskRef, type TaskRow } from "../task/repo.ts";
@@ -47,6 +47,9 @@ export async function mergeLeadsIntoTask(w: WriteScope, project: Project, task0:
   if (task.status !== "open")
     throw new GixError("task_closed", `${ref} 已是「${STATUS_LABEL[task.status] ?? task.status}」，不能再并入线索`, "只能并进进行中的任务；这件事要另做就走立项（intake_draft）");
   if (!leads.length) throw new GixError("bad_input", "没给要并入的线索", "leads 填 L-n");
+  // 事务里按编号顺序锁线索、读最新状态（Codex RV-efa4919b ba60fbc8：并发下同一线索不能并进两个任务）
+  const locked = await w.tx.query("select * from lead where id = any($1) order by no for update", [leads.map((l) => l.id)]);
+  leads = locked.rows.map((r) => Lead.parse(r));
   await assertMergeable(w, project, leads, ownCard);
   const added = (scopeDo?.length ? scopeDo : leads.map(scopeItemOf)).map((s) => s.trim()).filter(Boolean);
   const cur = task.scope ?? {};
@@ -55,7 +58,8 @@ export async function mergeLeadsIntoTask(w: WriteScope, project: Project, task0:
   await w.tx.query("update task set scope = $2, updated_at = now() where id = $1", [task.id, JSON.stringify({ ...cur, do: doList })]);
   for (const l of leads) {
     await w.tx.query("insert into task_lead(task_id, lead_id) values ($1, $2) on conflict do nothing", [task.id, l.id]);
-    await w.tx.query("update lead set status = 'merged', merged_into = $2, updated_at = now() where id = $1", [l.id, task.id]);
+    const u = await w.tx.query("update lead set status = 'merged', merged_into = $2, updated_at = now() where id = $1 and status = 'pending'", [l.id, task.id]);
+    if (!u.rowCount) throw new GixError("lead_not_pending", `${l.code} 已不是待立项（可能刚被并入别处）`, "用 lead_get 看它现在的去向");
     w.emit({ action: "lead.merge", projectId: project.id, subjectType: "lead", subjectId: l.id, payload: { lead: l.code, task_id: task.id, task: task.code, ref, into_open_task: true } });
   }
   const r = await w.tx.query<{ n: number; actor: string }>("select n, actor from round where task_id = $1 and ended_at is null order by n desc limit 1", [task.id]);

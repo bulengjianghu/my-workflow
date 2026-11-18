@@ -17,8 +17,8 @@ export const TaskRow = Task.extend({
   scope: z.object({ do: z.array(z.string()).optional(), not: z.array(z.string()).optional() }).passthrough(),
   priority: z.enum(["high", "medium", "low"]).nullable(),
   priority_reason: z.string().nullable(),
-  /** 任务从哪来：open（task_open）/ claim（task_claim 顺手建）/ intake（立项）；迁移前的旧任务按事件回填，查不到为 null */
-  created_via: z.enum(["open", "claim", "intake"]).nullable().default(null),
+  /** 任务从哪来：open（task_open）/ claim（task_claim 顺手建）/ intake（立项不出卡直接建）/ card（人确认立项卡后建）；迁移前的旧任务按事件回填，查不到为 null */
+  created_via: z.enum(["open", "claim", "intake", "card"]).nullable().default(null),
   /** 智能体自建的任务人看过（「留着」）的时间与人；迁移时存量一律记为看过 */
   self_made_ack_at: z.string().nullable().default(null),
   self_made_ack_by: z.string().nullable().default(null),

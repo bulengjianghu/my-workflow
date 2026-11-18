@@ -58,8 +58,8 @@ export interface CreateFromIssueOpts {
   priority?: { level: "high" | "medium" | "low"; reason: string } | null;
   severity?: Severity | null;
   paths?: string[];
-  /** 从哪来：task_open / task_claim / intake（立项卡确认或已有 issue 的立项） */
-  via: "open" | "claim" | "intake";
+  /** 从哪来：task_open / task_claim / intake（立项不出卡直接建）/ card（人确认立项卡后建） */
+  via: "open" | "claim" | "intake" | "card";
 }
 
 /** 按 issue 建任务（同项目同 issue 已有任务就返回它）。必须在写事务里调。 */
@@ -83,7 +83,9 @@ export async function createTaskFromIssue(w: WriteScope, deps: ServiceDeps, proj
   }
   for (const l of o.leads ?? []) {
     await w.tx.query("insert into task_lead(task_id, lead_id) values ($1, $2) on conflict do nothing", [task.id, l.id]);
-    await w.tx.query("update lead set status = 'merged', merged_into = $2, updated_at = now() where id = $1", [l.id, task.id]);
+    // 带 pending 条件原子更新：并发下同一线索不会被并进两个任务（Codex RV-efa4919b ba60fbc8）
+    const u = await w.tx.query("update lead set status = 'merged', merged_into = $2, updated_at = now() where id = $1 and status = 'pending'", [l.id, task.id]);
+    if (!u.rowCount) throw new GixError("lead_not_pending", `${l.code} 已不是待立项（可能刚被并入别处）`, "用 lead_get 看它现在的去向");
     w.emit({ action: "lead.merge", projectId: project.id, subjectType: "lead", subjectId: l.id, payload: { lead: l.code, task_id: task.id, task: task.code } });
   }
   w.emit({
@@ -121,7 +123,7 @@ export async function ensureTaskForIssue(w: WriteScope, deps: ServiceDeps, ref: 
 
 /* ───────── 智能体自建（gix#10011，K-20 q1 = visible：不硬拦，标出来、人能留着或不做） ───────── */
 
-export const VIA_LABEL: Record<string, string> = { open: "task_open 建", claim: "领 issue 时顺手建", intake: "立项时直接建（没出立项卡）" };
+export const VIA_LABEL: Record<string, string> = { open: "task_open 建", claim: "领 issue 时顺手建", intake: "立项时直接建（没出立项卡）", card: "人确认立项卡后建" };
 
 export interface SelfMade {
   by: string;
@@ -133,9 +135,12 @@ export interface SelfMade {
   ack: { at: string; by: string } | null;
 }
 
-/** 建任务的是智能体 = 智能体自建（人在立项卡上确认建的，建的人是人，不算） */
+/**
+ * 建任务的是智能体 = 智能体自建。人确认立项卡后建的（created_via = card）不算：
+ * 哪怕是智能体在对话里按人的原话代录确认（card_decide via=chat，事务身份是智能体），任务也是人发起的（Codex RV-efa4919b 5580aeff）。
+ */
 export function selfMadeOf(t: Pick<TaskRow, "created_by" | "created_at" | "created_via" | "self_made_ack_at" | "self_made_ack_by">): SelfMade | null {
-  if (!t.created_by.startsWith("agent:")) return null;
+  if (!t.created_by.startsWith("agent:") || t.created_via === "card") return null;
   return {
     by: t.created_by,
     at: String(t.created_at),

@@ -112,6 +112,12 @@ export const leadAmend = defineTool({
   async handler(ctx, i) {
     const lead = await resolveLead(ctx.deps.db, i.lead, i.project);
     pendingOnly(lead, "修改");
+    // 在等人确认的立项卡里：卡上是当时的快照，改了会让确认时建的 issue 和卡上看到的不一致（Codex RV-efa4919b 9ea07a47）
+    const inCard = (await ctx.deps.db.query<{ code: string }>(
+      "select code from card where project_id = $1 and type = 'intake' and status = 'pending' and payload->'draft'->'lead_codes' ? $2 limit 1",
+      [lead.project_id, lead.code],
+    )).rows[0];
+    if (inCard) throw new GixError("lead_not_pending", `${lead.code} 在等人确认的立项卡 ${inCard.code} 里，不能改`, `先改线索会让 ${inCard.code} 上的内容过时：等人拍板；或改完后带 card: ${inCard.code} 重写立项草稿（intake_draft）`);
     const out = await runWrite(ctx.deps.db, ctx.actor, { action: "lead.amend", projectId: lead.project_id, requestId: ctx.requestId }, async (w) => {
       const r = await w.tx.query(
         `update lead set text = coalesce($2, text), kind = coalesce($3, kind), source_ref = coalesce($4, source_ref), decided = coalesce($5, decided), conclusion = coalesce($6, conclusion), updated_at = now()
