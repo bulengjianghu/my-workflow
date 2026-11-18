@@ -446,7 +446,7 @@ function srcDrill(s){
 }
 /* 线索原文：卡上底部折叠区和抽屉共用这一段 */
 function leadQuoteHTML(l,o={}){
-  return `<div class="leadq"><span class="srct">${esc(LV_SRC[l.source_type]||l.source_type||"")}</span><blockquote>${esc(l.text||"")}</blockquote>${o.inDrawer?"<span></span>":`<a class="xs" href="#" data-act="src-lead" data-p="${esc((INCTX&&INCTX.project)||l.project||"")}" data-code="${esc(l.code)}">${esc(l.code)}</a>`}<span class="when">${esc(lvMd(l.created_at))} · ${esc(lvWho(l.recorder,ME))}${l.source_ref?` · <span title="${esc(l.source_ref)}">${esc(o.inDrawer?l.source_ref:cutT(l.source_ref,48))}</span>`:""}</span></div>`;
+  return `<div class="leadq"><span class="srct">${esc(LV_SRC[l.source_type]||l.source_type||"")}</span>${leadBodyHTML(l)}${o.inDrawer?"<span></span>":`<a class="xs" href="#" data-act="src-lead" data-p="${esc((INCTX&&INCTX.project)||l.project||"")}" data-code="${esc(l.code)}">${esc(l.code)}</a>`}<span class="when">${esc(lvMd(l.created_at))} · ${esc(lvWho(l.recorder,ME))}${l.source_ref?` · <span title="${esc(l.source_ref)}">${esc(o.inDrawer?l.source_ref:cutT(l.source_ref,48))}</span>`:""}</span></div>`;
 }
 function drHead(title,sub,to){
   if(DR.mode&&DR.mode!=="new"&&DR.cur&&JSON.stringify(DR.cur)!==JSON.stringify(to))DR.hist.push(DR.cur);
@@ -498,7 +498,7 @@ function intakeCard(x){
   const btn={go:"立项",revise:"要改",shelf:"先放着",no:"不做"}[st.d]||"立项";
   const need=st.d==="no"||st.d==="revise";
   /* 范围题（取舍）：立项前每题都要选；建议只显示、不预选 */
-  const qhtml=qs.map(q=>{const sug=q.suggestion||null, so=sug?(q.options.find(o=>o.id===sug.option)||null):null;
+  const qhtml=qs.map(q=>{if(iqIsV3(q))return iqSideHTML(q,x,qa);const sug=q.suggestion||null, so=sug?(q.options.find(o=>o.id===sug.option)||null):null;
     return `<div class="dq" style="margin-top:14px"><span class="lbl hum">范围题</span> <b>${esc(q.text)}</b></div><div class="opts">${q.options.map(o=>`<button class="opt ${qa[q.id]===o.id?"on":""}" data-act="in-q" data-id="${x.id}" data-q="${esc(q.id)}" data-v="${esc(o.id)}"><span class="rd"></span><span class="grow"><b>${esc(o.label)}</b>${so&&so.id===o.id?`<small>建议选这个：${esc(sug.reason||"")}</small>`:""}</span></button>`).join("")}</div>`}).join("");
   const side=`<div class="decide"><div class="dq"><span class="lbl hum">要不要做</span></div><div class="opts">${DO.map(([k,l2,s])=>`<button class="opt ${st.d===k?"on":""}" data-act="in-do" data-id="${x.id}" data-v="${k}"><span class="rd"></span><span class="grow"><b>${l2}</b><small>${s}</small></span></button>`).join("")}</div>
       ${need?`<label class="f">${st.d==="no"?"不做的理由":"要改什么"}（必填）</label><textarea class="ta ${st.err?"err":""}" data-act="in-why" data-id="${x.id}">${esc(st.why||"")}</textarea>${st.err?'<span class="errtxt">写一句理由</span>':""}`:""}
@@ -518,6 +518,7 @@ function intakeCard(x){
   const main=`<div class="ablk"><div class="bh"><b>这件事</b><small>一句话</small></div><div class="bb">${one}${pic}</div></div>
     <div class="ablk"><div class="bh"><b>任务模型</b><small>每条标出处，点出处看原文；标「推断」的要你确认</small></div><div class="bb">
       ${p.intent?intentCard(null,{intent:p.intent,noVer:true,noTitle:true,inferred:p.intent.inferred,hint:p.intent.hint,src:srcDrill,minor:["done","how"]}):`<div class="card pad"><h3>范围 <small class="faint">（这张卡是旧格式，没有任务模型）</small></h3>${scope}</div>`}</div></div>
+    ${iqMainHTML(qs,x,qa,p)}
     <div class="ablk"><div class="bh"><b>要不要做</b><small>轻重缓急、依赖、来自哪些线索</small></div><div class="bb">
       <dl class="kv"><dt>轻重缓急</dt><dd>${pr}</dd><dt>依赖</dt><dd class="${(au.depends_on||p.deps||[]).length?"":"muted"}">${esc((au.depends_on||p.deps||[]).join("、")||"无")}</dd>${(p.dups||[]).length||(p.split||[]).length?`<dt>整合</dt><dd>${(p.dups||[]).length?`判为重复：${esc(p.dups.map(x=>x.code||x.lead||x).join("、"))}`:""}${(p.split||[]).length?` · 拆出 ${esc(p.split.map(x=>x.code||x.title||x).join("、"))}`:""}</dd>`:""}</dl>
       ${leads?`<details class="fold"><summary>线索原文（${(p.leads||[]).length} 条：${esc(p.lead)}）</summary>${leads}</details>`:""}</div></div>`;
