@@ -22,8 +22,9 @@ function intentSentence(i){
 function intentRows(i,t,o={}){
   return PART_ORDER.map(p=>{const ss=(i.statements||[]).filter(s=>s.part===p);if(!ss.length)return "";
     /* o.src：立项卡用可点的短出处（srcDrill）；o.minor：这几部分视觉上次一级（立项卡的「怎么算做到」「大致怎么做」）。审阅页不传，行为不变 */
-    return `<div class="igrp ${(o.minor||[]).includes(p)?"minor":""}"><div class="ipart">${PART[p]}</div><div class="ilist">${ss.map((s,j)=>{const inf=s.source&&s.source.kind==="inferred";const anc=`intent:${p}${j+1}`;
-      return `<div class="istmt ${inf?"inf":""}">${inf?'<span class="infm">推断</span>':""}<span class="grow">${esc(s.text)}</span>${inf?"":(o.src?o.src(s.source):srcTag(s.source))}${o.ask&&t?qBtn(t,anc):""}</div>${o.ask&&t?qThread(t,anc):""}`}).join("")}</div></div>`}).join("");
+    return `<div class="igrp ${(o.minor||[]).includes(p)?"minor":""}"><div class="ipart">${PART[p]}</div><div class="ilist">${ss.map((s,j)=>{const inf=s.source&&s.source.kind==="inferred";const agd=inf&&/^智能体定/.test(String(s.source.ref||""));const anc=`intent:${p}${j+1}`;
+      /* 智能体定的（IC-D6）：有明显答案、可撤回的技术取舍，智能体自己定并写理由；ref 以「智能体定」开头 */
+      return `<div class="istmt ${inf?"inf":""} ${agd?"agd":""}">${agd?'<span class="infm agd" title="有明显答案、可撤回的技术取舍，智能体自己定了并写了理由；你不同意可以在开始门追问或推翻">智能体定的</span>':inf?'<span class="infm">推断</span>':""}<span class="grow">${esc(s.text)}</span>${inf?"":(o.src?o.src(s.source):srcTag(s.source))}${o.ask&&t?qBtn(t,anc):""}</div>${o.ask&&t?qThread(t,anc):""}`}).join("")}</div></div>`}).join("");
 }
 function intentCard(t,o={}){
   const i=o.intent||(t&&t.intent); if(!i)return "";
