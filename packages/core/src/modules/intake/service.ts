@@ -8,12 +8,12 @@ import type { WriteScope } from "../../write/run-write.ts";
 import { createCard } from "../card/create.ts";
 import { insertLead } from "../lead/index.ts";
 import { createTaskFromIssue } from "../task/create.ts";
-import { resolveCard, resolveLead, resolveProject, resolveTask, taskRef, TaskRow, type CardRow } from "../task/repo.ts";
+import { CardRow, resolveCard, resolveLead, resolveProject, resolveTask, taskRef, TaskRow } from "../task/repo.ts";
 import { forgeOf } from "../../forge/index.ts";
 import { ensureRuleChecks } from "../plan/checks.ts";
 import { insertStartDoc, Intent, intentHint } from "../plan/start.ts";
 import { saveExplain } from "../plan/explain.ts";
-import { mergeLeadsIntoTask } from "../lead/merge.ts";
+import { lockLeads, mergeLeadsIntoTask } from "../lead/merge.ts";
 import { similarLeads, type SimilarLead } from "../lead/similar.ts";
 
 /**
@@ -116,11 +116,21 @@ function issueBody(d: Draft, leads: Lead[]): string {
   return lines.join("\n");
 }
 
+/**
+ * 线索 → 本次草稿：先按编号锁线索（锁顺序：立项卡 → 线索 → 任务，与 lead_merge / lead_amend 一致），在锁内复核状态与卡占用，
+ * 之后才出卡 / 建 issue（Codex RV-18c38571 5c95d08f、203e3df4）。
+ */
 async function leadsOf(w: WriteScope, project: Project, codes: string[], ownCard: string | null): Promise<Lead[]> {
   const out: Lead[] = [];
+  const resolved: Lead[] = [];
   for (const code of codes) {
     const l = await resolveLead(w.tx, code, project.key);
     if (l.project_id !== project.id) throw new GixError("bad_input", `${l.code} 不是本项目的线索`, "只能并入同项目线索");
+    resolved.push(l);
+  }
+  const locked = new Map((await lockLeads(w, resolved.map((l) => l.id))).map((l) => [l.id, l]));
+  for (const r0 of resolved) {
+    const l = locked.get(r0.id)!;
     if (l.status !== "pending") throw new GixError("lead_not_pending", `${l.code} 已是「${l.status}」`, "只能并入待立项的线索；用 lead_list 看状态");
     const other = await w.tx.query<{ code: string }>(
       "select code from card where project_id = $1 and type = 'intake' and status in ('pending','revise') and payload->'draft'->'lead_codes' ? $2 and ($3::text is null or code <> $3) limit 1",
@@ -178,6 +188,8 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i: IntakeInp
   let old: CardRow | null = null;
   if (i.card) {
     old = await resolveCard(tx, i.card, i.project);
+    // 先锁旧卡再复核状态：和 card_decide 抢同一张卡时只有一方成功（Codex RV-18c38571 e86e48e2）
+    old = CardRow.parse((await tx.query("select * from card where id = $1 for update", [old.id])).rows[0]);
     // 「要改」的卡按人的意见重写；还没拍板（pending）的卡也能替换（如把攒批候选并进来，Codex RV-efa4919b 0f1a9989），旧卡作废、新卡重新等人
     if (old.type !== "intake" || !["revise", "pending"].includes(old.status)) throw new GixError("bad_input", `${old.code} 不是还没确认的立项卡`, "只有「要改」或还在等人确认的立项卡能重写");
   }
@@ -293,7 +305,9 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i: IntakeInp
 export async function confirmIntake(w: WriteScope, deps: ServiceDeps, card: CardRow): Promise<{ task_id: string; task: string; issue: { iid: number; url: string | null }; start_version: number | null }> {
   const project = (await w.tx.query("select * from project where id = $1", [card.project_id])).rows[0] as Project;
   const d = card.payload.draft as Draft;
-  const leads = d.lead_codes.length ? (await w.tx.query("select * from lead where project_id = $1 and code = any($2) order by no", [project.id, d.lead_codes])).rows as Lead[] : [];
+  // 卡已被 card_decide 锁住；再按编号锁线索、复核，之后才在 GitLab 建 issue（不留没有任务的 issue，Codex RV-18c38571 203e3df4）
+  const ids = d.lead_codes.length ? (await w.tx.query<{ id: string }>("select id from lead where project_id = $1 and code = any($2)", [project.id, d.lead_codes])).rows.map((r) => r.id) : [];
+  const leads = await lockLeads(w, ids);
   for (const l of leads) if (l.status !== "pending") throw new GixError("lead_not_pending", `${l.code} 已是「${l.status}」`, "线索在别处被处理了；立项卡驳回后重新立项");
   const iss = await createIssueNow(deps, project, d, leads);
   const { task } = await buildTask(w, deps, project, d, iss, card.payload.issue as IssuePlan, "card");

@@ -69,12 +69,18 @@ export async function createTaskFromIssue(w: WriteScope, deps: ServiceDeps, proj
   const kind = o.kind ?? kindFromLabels(issue.labels);
   const r = await w.tx.query(
     `insert into task(project_id, no, code, kind, title, issue_iid, issue_url, summary, scope, priority, priority_reason, severity, impact_paths, status, created_by, created_via)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'open',$14,$15) returning *`,
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'open',$14,$15) on conflict do nothing returning *`,
     [
       project.id, issue.iid, `#${issue.iid}`, kind, issue.title, issue.iid, issue.web_url || null, o.summary ?? null, JSON.stringify(o.scope ?? {}),
       o.priority?.level ?? null, o.priority?.reason ?? null, o.severity ?? null, o.paths ?? [], actorText(w.actor), o.via,
     ],
   );
+  // 先查后插之间别的会话建成了同一 issue 的任务（唯一约束冲突）：按已存在返回，交给调用方处理（Codex RV-18c38571 9b9c2398）
+  if (!r.rows[0]) {
+    const again = await w.tx.query("select * from task where project_id = $1 and issue_iid = $2", [project.id, issue.iid]);
+    if (!again.rows[0]) throw new GixError("conflict", `建任务冲突：${project.key}#${issue.iid}`, "稍后重试");
+    return { task: TaskRow.parse(again.rows[0]), created: false };
+  }
   const task = TaskRow.parse(r.rows[0]);
   await w.tx.query("insert into task_issue(task_id, role, issue_iid, issue_url) values ($1, 'main', $2, $3) on conflict do nothing", [task.id, issue.iid, issue.web_url || null]);
   for (const d of o.dependsOn ?? []) {

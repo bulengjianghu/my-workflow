@@ -7,7 +7,7 @@ import { defineModule, defineTool } from "../../tools/define.ts";
 import { GixError } from "../../tools/result.ts";
 import { runWrite, type WriteScope } from "../../write/run-write.ts";
 import { resolveLead, resolveProject, resolveTask } from "../task/repo.ts";
-import { mergeLeadsIntoTask } from "./merge.ts";
+import { lockLeads, mergeLeadsIntoTask } from "./merge.ts";
 import { similarLeads, similarTasks, type SimilarLead, type SimilarTask } from "./similar.ts";
 
 /**
@@ -110,36 +110,42 @@ export const leadAmend = defineTool({
     decided: z.boolean().optional(),
   }),
   async handler(ctx, i) {
-    const lead = await resolveLead(ctx.deps.db, i.lead, i.project);
-    pendingOnly(lead, "修改");
-    // 在等人确认的立项卡里：卡上是当时的快照，改了会让确认时建的 issue 和卡上看到的不一致（Codex RV-efa4919b 9ea07a47）
-    const inCard = (await ctx.deps.db.query<{ code: string }>(
-      "select code from card where project_id = $1 and type = 'intake' and status = 'pending' and payload->'draft'->'lead_codes' ? $2 limit 1",
-      [lead.project_id, lead.code],
-    )).rows[0];
-    if (inCard) throw new GixError("lead_not_pending", `${lead.code} 在等人确认的立项卡 ${inCard.code} 里，不能改`, `先改线索会让 ${inCard.code} 上的内容过时：等人拍板；或改完后带 card: ${inCard.code} 重写立项草稿（intake_draft）`);
-    const out = await runWrite(ctx.deps.db, ctx.actor, { action: "lead.amend", projectId: lead.project_id, requestId: ctx.requestId }, async (w) => {
-      const r = await w.tx.query(
-        `update lead set text = coalesce($2, text), kind = coalesce($3, kind), source_ref = coalesce($4, source_ref), decided = coalesce($5, decided), conclusion = coalesce($6, conclusion), updated_at = now()
-         where id = $1 returning *`,
-        [lead.id, i.text ?? null, i.kind ?? null, i.source_ref ?? null, i.decided ?? null, i.conclusion ?? null],
-      );
-      w.emit({
-        action: "lead.amend",
-        projectId: lead.project_id,
-        subjectType: "lead",
-        subjectId: lead.id,
-        payload: {
-          lead: lead.code,
-          before: { text: lead.text, conclusion: lead.conclusion, kind: lead.kind, source_ref: lead.source_ref, decided: lead.decided },
-          changes: { text: i.text, conclusion: i.conclusion, kind: i.kind, source_ref: i.source_ref, decided: i.decided },
-        },
-      });
-      return Lead.parse(r.rows[0]);
+    const lead0 = await resolveLead(ctx.deps.db, i.lead, i.project);
+    const out = await runWrite(ctx.deps.db, ctx.actor, { action: "lead.amend", projectId: lead0.project_id, requestId: ctx.requestId }, async (w) => {
+      // 锁住线索再复核（出卡也先锁线索），并发下不会出现卡面是旧结论、确认时写进新结论（Codex RV-18c38571 5c95d08f）
+      const [lead] = await lockLeads(w, [lead0.id]);
+      pendingOnly(lead!, "修改");
+      // 在等人确认的立项卡里：卡上是当时的快照，改了会让确认时建的 issue 和卡上看到的不一致（Codex RV-efa4919b 9ea07a47）
+      const inCard = (await w.tx.query<{ code: string }>(
+        "select code from card where project_id = $1 and type = 'intake' and status = 'pending' and payload->'draft'->'lead_codes' ? $2 limit 1",
+        [lead!.project_id, lead!.code],
+      )).rows[0];
+      if (inCard) throw new GixError("lead_not_pending", `${lead!.code} 在等人确认的立项卡 ${inCard.code} 里，不能改`, `先改线索会让 ${inCard.code} 上的内容过时：等人拍板；或改完后带 card: ${inCard.code} 重写立项草稿（intake_draft）`);
+      return amendLocked(w, lead!, i);
     });
     return { data: out, next: { text: `已改 ${out.code}${i.conclusion ? "（当前结论已更新，原话保留；改前内容：lead_get 看历史）" : ""}${out.decided ? "（已决定做：立项时跳过立项卡）" : ""}`, waiting_on: "none" } };
   },
 });
+
+async function amendLocked(w: WriteScope, lead: Lead, i: { text?: string; conclusion?: string; kind?: "requirement" | "defect"; source_ref?: string; decided?: boolean }): Promise<Lead> {
+  const r = await w.tx.query(
+    `update lead set text = coalesce($2, text), kind = coalesce($3, kind), source_ref = coalesce($4, source_ref), decided = coalesce($5, decided), conclusion = coalesce($6, conclusion), updated_at = now()
+     where id = $1 returning *`,
+    [lead.id, i.text ?? null, i.kind ?? null, i.source_ref ?? null, i.decided ?? null, i.conclusion ?? null],
+  );
+  w.emit({
+    action: "lead.amend",
+    projectId: lead.project_id,
+    subjectType: "lead",
+    subjectId: lead.id,
+    payload: {
+      lead: lead.code,
+      before: { text: lead.text, conclusion: lead.conclusion, kind: lead.kind, source_ref: lead.source_ref, decided: lead.decided },
+      changes: { text: i.text, conclusion: i.conclusion, kind: i.kind, source_ref: i.source_ref, decided: i.decided },
+    },
+  });
+  return Lead.parse(r.rows[0]);
+}
 
 export const leadWithdraw = defineTool({
   name: "lead_withdraw",

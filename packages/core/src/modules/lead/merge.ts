@@ -6,6 +6,7 @@ import { lockTask, taskRef, type TaskRow } from "../task/repo.ts";
 /**
  * 线索并入进行中的任务（gix#10011 / L-28）：原来 intake_draft link 到已有任务时静默返回成功、线索仍待立项、范围不变。
  * 一个事务里：task_lead 关联、线索 merged + merged_into、任务范围「做什么」追加、事件 lead.merge（每条线索）与 task.scope_append（一次）。
+ * 锁顺序（所有立项 / 并入入口统一）：立项卡 → 线索（按编号）→ 任务，避免互相等锁（Codex RV-18c38571 03058b18）。
  * updates 关注这两类事件：领过这个任务的智能体在新动静里收到；任务页过程时间线出「并入线索 … 范围追加 …」。
  */
 
@@ -17,6 +18,13 @@ export function scopeItemOf(l: Pick<Lead, "code" | "text" | "conclusion">): stri
   const first = src.split(/(?<=[。！？!?；;])/)[0] ?? src;
   const s = first.length > 80 ? `${first.slice(0, 79)}…` : first;
   return `${s}（并入 ${l.code}）`;
+}
+
+/** 事务里按编号顺序锁线索并返回最新行（已锁过的再锁不阻塞） */
+export async function lockLeads(w: WriteScope, ids: string[]): Promise<Lead[]> {
+  if (!ids.length) return [];
+  const r = await w.tx.query("select * from lead where id = any($1) order by no for update", [ids]);
+  return r.rows.map((x) => Lead.parse(x));
 }
 
 /** 校验线索能并入：待立项、同项目、不在待定的立项卡里 */
@@ -42,15 +50,14 @@ export interface MergeResult {
 }
 
 export async function mergeLeadsIntoTask(w: WriteScope, project: Project, task0: TaskRow, leads: Lead[], scopeDo?: string[], ownCard: string | null = null): Promise<MergeResult> {
+  if (!leads.length) throw new GixError("bad_input", "没给要并入的线索", "leads 填 L-n");
+  // 先按编号锁线索、读最新状态（Codex RV-efa4919b ba60fbc8：并发下同一线索不能并进两个任务），再锁任务
+  leads = await lockLeads(w, leads.map((l) => l.id));
+  await assertMergeable(w, project, leads, ownCard);
   const task = await lockTask(w.tx, task0.id);
   const ref = taskRef(project.key, task);
   if (task.status !== "open")
     throw new GixError("task_closed", `${ref} 已是「${STATUS_LABEL[task.status] ?? task.status}」，不能再并入线索`, "只能并进进行中的任务；这件事要另做就走立项（intake_draft）");
-  if (!leads.length) throw new GixError("bad_input", "没给要并入的线索", "leads 填 L-n");
-  // 事务里按编号顺序锁线索、读最新状态（Codex RV-efa4919b ba60fbc8：并发下同一线索不能并进两个任务）
-  const locked = await w.tx.query("select * from lead where id = any($1) order by no for update", [leads.map((l) => l.id)]);
-  leads = locked.rows.map((r) => Lead.parse(r));
-  await assertMergeable(w, project, leads, ownCard);
   const added = (scopeDo?.length ? scopeDo : leads.map(scopeItemOf)).map((s) => s.trim()).filter(Boolean);
   const cur = task.scope ?? {};
   const doList = [...(cur.do ?? [])];
