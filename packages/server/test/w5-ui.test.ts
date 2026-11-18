@@ -63,4 +63,18 @@ describe("W5 界面托管", () => {
     const { allTools } = await import("@gix3/core");
     expect(allTools().find((x) => x.name === "evidence_list")?.expose?.mcp).toBe(false);
   });
+  it("立项卡说明图：/explain/<项目>/intake/<K-n> 免令牌取图；没图 / 不是立项卡 404；code_snippet 不挂 MCP", async () => {
+    const { ok } = t;
+    await ok("lead_record", { project: "h5player", kind: "requirement", text: "说明图样例", source_type: "conversation" });
+    const html = "<!doctype html><meta charset=utf-8><p>一张图讲整条流程。</p>";
+    const d = await ok("intake_draft", { project: "h5player", kind: "requirement", title: "带图", leads: ["L-2"], summary: "x", scope: { do: ["x"] }, priority: { level: "low", reason: "x" }, issue: { mode: "create" }, explain_html: html });
+    expect(d.data.explain_url).toBe(`${t.env.deps.config.publicUrl.replace(/\/$/, "")}/explain/h5player/intake/${d.data.card}`);
+    const r = await fetch(`${t.base}/explain/h5player/intake/${d.data.card}`);
+    expect(r.status).toBe(200);
+    expect(await r.text()).toBe(html);
+    expect((await fetch(`${t.base}/explain/h5player/intake/${String(d.data.card).toLowerCase()}`)).status).toBe(200);
+    expect((await fetch(`${t.base}/explain/h5player/intake/K-999`)).status).toBe(404);
+    const { allTools } = await import("@gix3/core");
+    expect(allTools().find((x) => x.name === "code_snippet")?.expose?.mcp).toBe(false);
+  });
 });

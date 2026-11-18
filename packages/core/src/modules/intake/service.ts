@@ -12,6 +12,7 @@ import { resolveCard, resolveLead, resolveProject, resolveTask, taskRef, type Ca
 import { forgeOf } from "../../forge/index.ts";
 import { ensureRuleChecks } from "../plan/checks.ts";
 import { insertStartDoc, Intent, intentHint } from "../plan/start.ts";
+import { saveExplain } from "../plan/explain.ts";
 
 /**
  * 立项（K1，X2 / X9）：只给还没有 issue 的线索用。
@@ -58,6 +59,8 @@ export const IntakeInput = z.object({
     "任务模型（同 plan_submit phase=start 的 intent）：{ statements: [{ part: now|goal|out|done|how, text, source: { kind: issue|lead|code|rule|human|inferred, ref? } }], readiness, reason }。" +
       "立项卡第二块就是它（推断项就地标注）；建成任务后自动成为第一版开始档案",
   ),
+  explain_html: z.string().optional().describe("任务说明图（一屏 HTML，显示在立项卡「这件事」下面）；与 explain_path 二选一。讲流程 / 多个环节 / 合并多条线索时画，单点小缺陷不画"),
+  explain_path: z.string().optional().describe("任务说明图本机文件绝对路径（.html，≤ 2MB）；与 explain_html 二选一"),
 });
 export type IntakeInput = z.infer<typeof IntakeInput>;
 
@@ -144,7 +147,12 @@ async function buildTask(w: WriteScope, deps: ServiceDeps, project: Project, d: 
   return task;
 }
 
-export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i: IntakeInput): Promise<IntakeResult> {
+/** 立项卡说明图的地址：卡还没挂任务，按卡号托管（GET /explain/<project>/intake/<K-n>） */
+export const intakeExplainUrl = (cfg: Pick<ServiceDeps["config"], "publicUrl">, projectKey: string, card: string): string =>
+  `${cfg.publicUrl.replace(/\/$/, "")}/explain/${projectKey}/intake/${card}`;
+
+/** explainHtml：handler 里按 explain_html / explain_path 解析好的说明图（只在出立项卡时存；不出卡直接建任务时不用） */
+export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i: IntakeInput, explainHtml: string | null = null): Promise<IntakeResult> {
   const tx = w.tx;
   let old: CardRow | null = null;
   if (i.card) {
@@ -218,6 +226,13 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i: IntakeInp
       intent: i.intent ? { ...i.intent, inferred: i.intent.statements.filter((s) => s.source.kind === "inferred").length, hint: intentHint(i.intent) } : null,
     },
   });
+  if (explainHtml) {
+    const file = await saveExplain(deps.config, project.key, `intake-${card.code}`, 1, explainHtml);
+    const url = intakeExplainUrl(deps.config, project.key, card.code);
+    await tx.query("update card set explain_url = $2, payload = payload || $3::jsonb where id = $1", [card.id, url, JSON.stringify({ explain_path: file })]);
+    card.explain_url = url;
+    card.payload = { ...card.payload, explain_path: file };
+  }
   // 重写成功：旧卡作废（与发问卡 replaces 同一约定：status=void + replaced_by），不再占着线索、不再进「等你」
   if (old) {
     await tx.query("update card set status = 'void', payload = payload || $2::jsonb where id = $1", [old.id, JSON.stringify({ rewritten_by: card.code, replaced_by: card.code })]);
