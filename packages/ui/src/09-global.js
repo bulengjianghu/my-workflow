@@ -282,7 +282,15 @@ document.addEventListener("click",e=>{
     /* 审阅页 */
     case "gitlab":clickGitlab(t);break;
     case "chg-open":if(isMobile()){UI.chg[d.key]=true;render();$("#concl")?.scrollIntoView();}else{UI.chg[d.key]=true;render()}setTimeout(()=>$("#chg-"+d.key)?.focus(),30);break;
-    case "chg-cancel":UI.chg[d.key]=false;UI.chgErr[d.key]=false;render();break;
+    case "chg-cancel":UI.chg[d.key]=false;UI.chgErr[d.key]=false;UI.rej[d.key]=null;UI.rejErr[d.key]=false;render();break;
+    /* S7 打回理由、追问；S6 任务模型展开、检查项 / 要你判断折叠 */
+    case "rej-reason":UI.rej[d.key]=d.v;UI.rejErr[d.key]=false;render();setTimeout(()=>$("#chg-"+d.key)?.focus(),20);break;
+    case "q-open":QUI.open=d.key+"|"+d.anchor;QUI.text="";QUI.err=false;render();setTimeout(()=>$("#qta")?.focus(),30);break;
+    case "q-cancel":QUI.open=null;QUI.err=false;render();break;
+    case "q-submit":submitQ(d.key,d.anchor);break;
+    case "intent-toggle":{const i=t&&t.intent;UI.intentOpen[d.key]=!(UI.intentOpen[d.key]??(!!i&&i.readiness==="needs_alignment"&&gate(t).k==="none"));render();break}
+    case "ck-all":UI.ckAll[d.key]=!UI.ckAll[d.key];render();break;
+    case "j-all":UI.jAll[d.key]=!UI.jAll[d.key];render();break;
     case "chg-submit":submitChange(d.key);break;
     case "dunno":{const txt=`看 GIX 审阅页 http://127.0.0.1:7312/#/tasks/${t.key}：`;copyText(txt);t.tl.push(N("11-16 14:20","copy","你复制了追问","",{}));render();toast("已复制追问，去智能体里说一句",{sub:txt+"（在这里写你的问题）"});break}
     case "nudge":copyCmd(nudgeText(t));break;
@@ -357,7 +365,8 @@ document.addEventListener("click",e=>{
 });
 document.addEventListener("input",e=>{
   const el=e.target,a=el.dataset.act,d=el.dataset;if(!a)return;
-  if(a==="chg-text"){UI.chgText[d.key]=el.value;if(el.value.trim()&&UI.chgErr[d.key]){UI.chgErr[d.key]=false;el.classList.remove("err");el.parentNode.querySelector(".errtxt")?.remove()}}
+  if(a==="q-text"){QUI.text=el.value;if(el.value.trim()&&QUI.err){QUI.err=false;el.classList.remove("err");el.parentNode.querySelector(".errtxt")?.remove()}}
+  else if(a==="chg-text"){UI.chgText[d.key]=el.value;if(el.value.trim()&&UI.chgErr[d.key]){UI.chgErr[d.key]=false;el.classList.remove("err");el.parentNode.querySelector(".errtxt")?.remove()}}
   else if(a==="ask-note"){(AN[d.id]||(AN[d.id]={})).note=el.value}
   else if(a==="in-why"||a==="ap-why"||a==="by-why"){const st=AN[d.id]||(AN[d.id]={});st.why=el.value;if(el.value.trim()&&st.err){st.err=false;el.classList.remove("err");el.parentNode.querySelector(".errtxt")?.remove()}}
   else if(a==="by-note"){(AN[d.id]||(AN[d.id]={})).note=el.value}

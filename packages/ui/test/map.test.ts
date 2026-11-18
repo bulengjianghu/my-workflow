@@ -8,7 +8,7 @@ import { SRC_DIR } from "../src/build.ts";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const M: any = (() => {
   const ctx = vm.createContext({});
-  vm.runInContext(`${readFileSync(path.join(SRC_DIR, "10-map.js"), "utf8")}\n;globalThis.__M={lvTask,lvGate,lvCheck,lvAsk,lvPolicy,lvLead,lvRelease,lvExplainCheck,lvExplainBlock,lvExplainPath,lvRefKey,lvCost,lvTokens,lvTimeline,lvComments,lvDur,lvPlain};`, ctx);
+  vm.runInContext(`${readFileSync(path.join(SRC_DIR, "10-map.js"), "utf8")}\n;globalThis.__M={lvJudgeDev,lvNeedsAlign,lvCheckMark,lvValTxt,lvTask,lvGate,lvCheck,lvAsk,lvPolicy,lvLead,lvRelease,lvExplainCheck,lvExplainBlock,lvExplainPath,lvRefKey,lvCost,lvTokens,lvTimeline,lvComments,lvDur,lvPlain};`, ctx);
   return (ctx as { __M: unknown }).__M;
 })();
 
@@ -59,7 +59,7 @@ describe("任务换算（task_get → 审阅页）", () => {
     expect(t._g).toEqual({ k: "green" });
     expect(t.mr).toBe("!306");
     expect(t.mrUrl).toBe("https://gitlab.x/g/h5player/-/merge_requests/306");
-    expect(t.x).toMatchObject({ size: "标准版", version: "v3", words: 471, limit: 600, audit: true, file: "h5player/505/v3", summary: "网变慢时自动降一档清晰度。" });
+    expect(t.x).toMatchObject({ size: "标准版", version: "v3", audit: true, file: "h5player/505/v3", summary: "网变慢时自动降一档清晰度。" });
     expect(t.checks.map((c: { id: string; src: string; st: string; tier: string | null }) => [c.id, c.src, c.st, c.tier])).toEqual([["C1", "rule", "ok", "ind"], ["C2", "self", "ok", null]]);
     expect(t.checks[0].from).toBe("CI 流水线 #8812");
     expect(t.files).toEqual([["src/abr/controller.ts", null, null, null, true], ["src/abr/box.ts", null, null, null, false]]);
@@ -126,9 +126,11 @@ describe("门的缺项换算", () => {
     expect(t._g.m[0]).toMatchObject({ k: "yours", text: "「降档时给个提示」", go: "cmt-0" });
   });
   it("图解没过核对（精简改造 B1：门不再有 explain 缺项）→ 只提示，原因去重", () => {
-    const t = M.lvTask(base([], { explain_check: { ok: false, size: "large", words: 802, limit: 750, problems: [{ kind: "words" }, { kind: "words" }, { kind: "term", word: "解码器", use: "把画面解出来的那部分" }] } }), { me: "me" });
+    const t = M.lvTask(base([], { explain_check: { ok: false, size: "large", words: 802, limit: 750, problems: [{ kind: "words" }, { kind: "ref", detail: "引用的检查项 C9 不存在" }, { kind: "ref", detail: "引用的检查项 C9 不存在" }, { kind: "term", word: "解码器", use: "把画面解出来的那部分", advice: true }] } }), { me: "me" });
     expect(t._g.m[0].k).toBe("audit");
-    expect(t._g.m[0].text).toBe("图解核对没过（只提示，不拦门）：超出字数（802 / 750） · 用了技术名词「解码器」（改用：把画面解出来的那部分）");
+    // S5：字数不再算没过原因；用词建议（advice）单独放，不进原因
+    expect(t._g.m[0].text).toBe("图解核对没过（只提示，不拦门）：引用的检查项 C9 不存在");
+    expect(t.x.advice).toEqual(["用了「解码器」，可以改说「把画面解出来的那部分」"]);
     expect(t.x).toMatchObject({ audit: false, size: "大版" });
   });
 });
@@ -236,5 +238,71 @@ describe("精简改造：缺项谁来补、耗时切片、档案（D2 / D3）", 
     expect(t.planHist.map((h: { ver: number; current: boolean; file: string }) => [h.ver, h.current, h.file])).toEqual([[1, false, "h5player/505/v1"], [3, true, "h5player/505/v3"]]);
     expect(t.qa[0]).toMatchObject({ q: "降档要提示吗？", ans: { label: "不提示", quote: "不用", by: "你" } });
     expect(t.sessions[0].summary).toBe("做完 改了 abr");
+  });
+});
+
+describe("开始门与放行门（S1–S7）", () => {
+  const intent = (o: Record<string, unknown> = {}) => ({ version: 2, readiness: "ready", reason: "都有出处", at: "2026-11-16T10:15:00Z", by: "agent:s1", statements: [{ part: "now", text: "网慢时卡", source: { kind: "issue", ref: "#505" } }, { part: "goal", text: "自动降一档", source: { kind: "inferred" } }], ...o });
+  const extra = {
+    intent: intent(),
+    intent_history: [intent({ version: 1, readiness: "needs_alignment" }), intent()],
+    checks_diff: { baseline_version: 2, added: ["C2"], removed: [{ code: "C4", name: "Android 真机" }], changed: [{ code: "C1", field: "criteria", from: { text: "两段慢" }, to: { text: "三段慢" } }] },
+    deviations: [
+      { kind: "intent_changed", text: "任务模型改过（v1 → v2）", ref: "v2" },
+      { kind: "plan_changed", text: "方案改到 v3", ref: "v3" },
+      { kind: "check_removed", text: "C4 被删了", ref: "C4" },
+      { kind: "human_question", text: "你的追问还没回答：为什么", ref: "Q-1" },
+    ],
+    feedback: { questions: [{ code: "Q-1", text: "为什么", anchor: { kind: "plan", ref: "3" }, at: "2026-11-16T13:50:00Z", by: "human:me", reply: null }], rejects: [{ reason: "unclear", text: "看不懂", at: "2026-11-16T14:00:00Z", by: "human:me", mr_iid: 306, note: { ok: true, id: "n1", error: null } }] },
+  };
+  it("任务视图的新字段原样带过来，前端不自己算", () => {
+    const t = M.lvTask({ ...view(), ...extra }, { me: "me", now: NOW });
+    expect(t.intent.version).toBe(2);
+    expect(t.intentH).toHaveLength(2);
+    expect(t.checksDiff.removed[0].code).toBe("C4");
+    expect(t.dev.map((d: { kind: string }) => d.kind)).toEqual(["intent_changed", "plan_changed", "check_removed", "human_question"]);
+    expect(t.fb.questions[0].code).toBe("Q-1");
+    expect(t.fb.rejects[0].reason).toBe("unclear");
+    expect(t.planVer).toBe(3);
+  });
+  it("旧任务没有这些字段：给空，不崩", () => {
+    const t = M.lvTask(view(), { me: "me", now: NOW });
+    expect([t.intent, t.checksDiff, t.dev, t.fb]).toEqual([null, null, [], { questions: [], rejects: [] }]);
+  });
+  it("第一层「要你判断」不收方案改版和新加检查项", () => {
+    expect(M.lvJudgeDev(extra.deviations).map((d: { kind: string }) => d.kind)).toEqual(["intent_changed", "check_removed", "human_question"]);
+  });
+  it("检查项相对基线的标记", () => {
+    const d = { baseline_version: 1, added: ["C3"], removed: [], changed: [{ code: "C1", field: "criteria", from: { text: "a" }, to: { text: "b" } }, { code: "C2", field: "when", from: "pre_merge", to: "post_merge" }, { code: "C5", field: "name", from: "x", to: "y" }] };
+    expect(M.lvCheckMark(d, "C3").label).toBe("新加");
+    expect(M.lvCheckMark(d, "C1").label).toBe("判据改过");
+    expect(M.lvCheckMark(d, "C2").label).toBe("挪到合入后");
+    expect(M.lvCheckMark(d, "C5")).toBeNull();
+    expect(M.lvCheckMark(null, "C1")).toBeNull();
+    expect(M.lvValTxt("criteria", { text: "两段慢" })).toBe("两段慢");
+  });
+  it("任务列表「需要对齐」：needs_alignment 且有没答的发问才标", () => {
+    expect(M.lvNeedsAlign({ readiness: "needs_alignment" }, { id: "K-1" })).toBe(true);
+    expect(M.lvNeedsAlign({ readiness: "needs_alignment" }, null)).toBe(false);
+    expect(M.lvNeedsAlign({ readiness: "ready" }, { id: "K-1" })).toBe(false);
+    expect(M.lvNeedsAlign(null, { id: "K-1" })).toBe(false);
+  });
+  it("时间线新类型：开始档案、追问、回复、打回", () => {
+    const v = view();
+    v.process.timeline = [
+      { at: "2026-11-16T10:15:00Z", kind: "intent", text: "开始档案 v1（需要对齐）", version: 1, readiness: "needs_alignment", by: "agent:s1" },
+      { at: "2026-11-16T13:50:00Z", kind: "human_question", text: "为什么", question: "Q-1", by: "human:me" },
+      { at: "2026-11-16T14:02:00Z", kind: "question_reply", text: "因为", question: "Q-1", refs: ["check:C4"], by: "agent:s1" },
+      { at: "2026-11-16T14:10:00Z", kind: "reject", text: "打回（unclear）：看不懂", reason: "unclear", mr_iid: 306, by: "human:me" },
+    ];
+    const tl = M.lvTask(v, { me: "me", now: NOW }).tl;
+    expect(tl.map((n: { k: string; title: string }) => [n.k, n.title])).toEqual([
+      ["stage", "开始档案 v1（需要对齐）"], ["you", "你追问 Q-1"], ["ans", "智能体（s1）回复 Q-1"], ["you", "你打回 · 看不懂"]]);
+    expect(tl[3].quote).toBe("看不懂");
+  });
+  it("立项卡带 intake 两块", () => {
+    const p = M.lvPolicy({ code: "K-9", type: "intake", title: "立项", payload: { draft: { lead_codes: ["L-35"], title: "首帧口径" } }, intake: { authorize: { leads: [], priority: "medium", depends_on: [] }, intent: { statements: [], readiness: "needs_alignment", reason: "回补没说", inferred: 1 } } }, "me");
+    expect(p.authorize.priority).toBe("medium");
+    expect(p.intent.inferred).toBe(1);
   });
 });

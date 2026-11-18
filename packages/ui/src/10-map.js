@@ -35,14 +35,18 @@ function lvExplainPath(u){if(!u)return null;const m=/\/explain\/(.+?)(?:[?#].*)?
 /* 花费（K2）：数字或 {cny, tokens}；没有给 null */
 function lvCost(c){if(c==null)return null;if(typeof c==="number")return c;if(typeof c==="object"&&c.cny!=null&&!isNaN(+c.cny))return +c.cny;return null}
 function lvTokens(c){const k=c&&typeof c==="object"?c.tokens:null;const n=k&&typeof k==="object"?Object.values(k).reduce((a,x)=>a+(+x||0),0):+k;if(!(n>0))return null;return n>=10000?`约 ${Math.round(n/10000)} 万 token`:`约 ${n} token`}
-/* 图解核对（K3 LintResult）：{ ok, size, size_label, words, limit, problems[{kind,detail,word,use}] }；没交图解为 null */
+/* 图解核对（S5 后的 LintResult）：{ ok, problems[{kind:"ref"|"template"|"term", detail, word?, use?, advice?}], words, size: null, limit: null }；没交图解为 null。
+   S5：不再显示字数 / 上限；ok 只由 ref、template 决定；term 带 advice:true 只是用词建议，不算没过原因，单独放 advice */
 const LV_SIZE={one_screen:"一屏版",standard:"标准版",large:"大版"};
+function lvProblemTxt(p){return p.kind==="term"&&p.word?`用了「${p.word}」${p.use?`，可以改说「${p.use}」`:""}`:(p.detail||p.kind)}
 function lvExplainCheck(x){
   if(!x||typeof x!=="object")return null;
   const passed=x.ok??x.passed;
   if(passed==null)return null;
-  const why=[...new Set((Array.isArray(x.problems)?x.problems:[]).map(p=>p.kind==="words"?`超出字数（${x.words??"—"} / ${x.limit??"—"}）`:p.kind==="term"&&p.word?`用了技术名词「${p.word}」${p.use?`（改用：${p.use}）`:""}`:(p.detail||p.kind)))];
-  return {passed:!!passed,why,size:x.size_label||LV_SIZE[x.size]||x.size||null,words:x.words??null,limit:x.limit??null};
+  const ps=Array.isArray(x.problems)?x.problems:[];
+  const why=[...new Set(ps.filter(p=>!p.advice&&p.kind!=="words"&&p.kind!=="size_floor"&&p.kind!=="structure").map(lvProblemTxt))];
+  const advice=[...new Set(ps.filter(p=>p.advice).map(lvProblemTxt))];
+  return {passed:!!passed,why,advice,size:x.size_label||LV_SIZE[x.size]||x.size||null};
 }
 /* 图解自带的数据块（<script id="gix-explain">）：大小、字数、智能体写的留意 */
 function lvExplainBlock(html){
@@ -155,11 +159,42 @@ function lvTimeline(v,comments,me,latestPlan){
       out.push({t,k:x.by_kind==="human"?"you":"review",title:`${x.by_kind==="human"?(lvIsMe(x.by,me)?"你提的意见":`${x.by||"人"}的意见`):`换模型复审（${x.by||"—"}）`} · ${idx.length||fs.length} 条${Object.keys(cnt).length?" · "+Object.entries(cnt).map(([k,n])=>`${n} 条${k}`).join("、"):""}`,note:"",cm:idx})}
     else if(x.kind==="gate")out.push({t,k:"gate",title:x.text||(x.result==="pass"?"门变绿":"门红"),note:x.head_sha?`提交 ${lvShort(x.head_sha)}`:""});
     else if(x.kind==="merge")out.push({t,k:"merge",title:x.text||`合入 !${x.mr_iid}`,note:""});
+    /* 开始门（S1 / S4）与追问 / 打回（S7） */
+    else if(x.kind==="intent")out.push({t,k:"stage",title:x.text||`开始档案 v${x.version}`,note:x.by?lvWho(x.by,me):"",intentV:x.version});
+    else if(x.kind==="human_question")out.push({t,k:"you",title:`${lvIsMe(x.by,me)?"你":lvWho(x.by,me)}追问 ${x.question||""}`.trim(),note:"",quote:x.text||""});
+    else if(x.kind==="question_reply")out.push({t,k:"ans",title:`${lvWho(x.by,me)}回复 ${x.question||""}`.trim(),note:(x.refs||[]).length?`附 ${x.refs.join("、")}`:"",quote:x.text||""});
+    else if(x.kind==="reject")out.push({t,k:"you",title:`${lvIsMe(x.by,me)?"你":lvWho(x.by,me)}打回 · ${LV_REJ[x.reason]||x.reason||""}`,note:x.mr_iid?`!${x.mr_iid} 上留了备注`:"",quote:String(x.text||"").replace(/^打回（[^）]*）：/,"")});
     else out.push({t,k:"stage",title:x.text||x.kind,note:x.note||""});
   });
   return out;
 }
 
+const LV_REJ={direction:"方向不对",unclear:"看不懂",evidence:"证据不足",other:"其他"};
+/* 第一层「要你判断」只取这几类偏离（新加检查项、方案改版只在第二层列，决策 11-18 第 3 条） */
+const LV_JUDGE_KINDS=["intent_changed","check_removed","check_changed","check_moved","ask_unanswered","self_reported","out_of_scope","human_question"];
+function lvJudgeDev(dev){return (dev||[]).filter(d=>LV_JUDGE_KINDS.includes(d.kind))}
+/* 任务列表「需要对齐」：开始判断为 needs_alignment，且还有没回答的发问（决策 11-18 第 8 条） */
+function lvNeedsAlign(intent,openAsk){return !!(intent&&intent.readiness==="needs_alignment"&&openAsk)}
+/* 检查项相对基线：这一项的标记（新加 / 判据改过 / 挪了 / 其他字段改了） */
+function lvCheckMark(diff,code){
+  if(!diff)return null;
+  if((diff.added||[]).includes(code))return {k:"add",label:"新加",changes:[]};
+  const cs=(diff.changed||[]).filter(c=>c.code===code&&c.field!=="name");
+  if(!cs.length)return null;
+  const mv=cs.find(c=>c.field==="when");
+  if(cs.some(c=>c.field==="criteria"||c.field==="required_level"))return {k:"chg",label:"判据改过",changes:cs};
+  if(mv)return {k:"mv",label:`挪到${LV_WHEN[mv.to]||mv.to}`,changes:cs};
+  return {k:"chg",label:"改过",changes:cs};
+}
+/* 判据 / 字段值的一句话（criteria 是 {text, tests}） */
+function lvValTxt(field,v){
+  if(v==null)return "—";
+  if(field==="when")return LV_WHEN[v]||String(v);
+  if(field==="category")return LV_CAT[v]||String(v);
+  if(field==="required_level")return ({independent:"独立",sealed:"工具封存",runner:"本机 runner",self_report:"自述"})[v]||String(v);
+  if(typeof v==="object")return v.text||((v.tests||[]).join("、"))||JSON.stringify(v);
+  return String(v);
+}
 const LV_WATCH={unpushed:["unpushed","⏸","做完未推送"],stuck:["stuck","⌛","卡住"],maybe_stale:["stale","⚠","可能过期"],gate_bypass:["bypass","⤳","绕过合入门"]};
 
 /* 任务：task_get → 原型 t（o：{me, mainProject, evidence, explain, now}） */
@@ -198,8 +233,8 @@ function lvTask(v,o){
     qa:((v.process&&v.process.asks)||[]).map(a=>({code:a.code,q:a.question,mode:a.mode,status:a.status,at:lvMd(a.asked_at),ans:a.answer?{label:a.answer.option_label||null,quote:a.answer.quote||a.answer.text||null,by:lvWho(a.answer.by,me),at:lvMd(a.answer.at)}:null})),
     rounds:sum.review_rounds?`审核 ${sum.review_rounds} 轮`:"没有审核",
     rel:v.release?v.release.version:null,relTxt:"不进版本",
-    x:plan?{size:(xc&&xc.size)||(ex&&ex.size)||null,version:"v"+plan.version,words:(xc&&xc.words)??(ex&&ex.words)??null,limit:(xc&&xc.limit)??(ex&&ex.limit)??null,
-      audit:xc?xc.passed:null,auditWhy:xc?xc.why:[],summary:v.conclusion||plan.summary||"",file:lvExplainPath(plan.explain_url),url:plan.explain_url}:null,
+    x:plan?{size:(xc&&xc.size)||(ex&&ex.size)||null,version:"v"+plan.version,
+      audit:xc?xc.passed:null,auditWhy:xc?xc.why:[],advice:xc?xc.advice:[],summary:v.conclusion||plan.summary||"",file:lvExplainPath(plan.explain_url),url:plan.explain_url}:null,
     agentAttn:(ex&&ex.attention)||[],scope:(plan&&plan.impact_paths)||[],
     checks,ruleMiss,
     files:v.changes&&v.changes.fetched&&(v.changes.files||[]).length?v.changes.files.map(f=>[f.path,f.additions??null,f.deletions??null,f.new_file?"新":null,f.in_scope]):null,
@@ -215,6 +250,10 @@ function lvTask(v,o){
     gateAt:v.gate&&v.gate.at,glFail:v.gate&&v.gate.gitlab&&v.gate.gitlab.ok===false?([v.gate.gitlab.status&&v.gate.gitlab.status.error,v.gate.gitlab.note&&v.gate.gitlab.note.error].filter(Boolean).join("；")||"写入失败"):null,pageUrl:v.page_url,issueUrl:v.issue&&v.issue.url,base,
     mrUrl:mr&&mr.web_url?mr.web_url:base&&mr?`${base}/-/merge_requests/${mr.iid}`:null,forge:v.forge||"gitlab",
     nextCmd:v.next&&(v.next.claim_command||v.next.command)||null,
+    /* 开始门（S1 / S2 / S4 / S6）与追问 / 打回（S7）：服务端算好的，前端只渲染 */
+    intent:v.intent||null,intentH:v.intent_history||[],checksDiff:v.checks_diff||null,dev:v.deviations||[],
+    fb:{questions:(v.feedback&&v.feedback.questions)||[],rejects:(v.feedback&&v.feedback.rejects)||[]},
+    planVer:plan?plan.version:null,
     state:v.state,status:v.status,
     _g:g,_v:v};
   return t;
@@ -236,7 +275,8 @@ function lvRuleTxt(r){if(!r)return "";return `${(r.paths||[]).join(" ")} → 必
 function lvPolicy(c,me){
   const p=c.payload||{}, base={id:c.code,code:c.code,waited:c.waited_minutes||0,_c:c};
   if(c.type==="intake"){const d=p.draft||{};
-    return Object.assign(base,{kind:"intake",lead:(d.lead_codes||[]).join("、")||"—",leads:p.leads||[],title:d.title||c.title,type:d.kind==="defect"?"bug":"req",one:d.summary||p.summary||c.title,draft:d,scope:d.scope||p.scope||{},priority:d.priority||p.priority||null,deps:d.depends_on||[],issueMode:(p.issue&&p.issue.mode)||"create",split:p.split_out||[],dups:p.duplicates||[]})}
+    const ib=c.intake||null;
+    return Object.assign(base,{kind:"intake",authorize:ib&&ib.authorize||null,intent:ib&&ib.intent||p.intent||null,lead:(d.lead_codes||[]).join("、")||"—",leads:p.leads||[],title:d.title||c.title,type:d.kind==="defect"?"bug":"req",one:d.summary||p.summary||c.title,draft:d,scope:d.scope||p.scope||{},priority:d.priority||p.priority||null,deps:d.depends_on||[],issueMode:(p.issue&&p.issue.mode)||"create",split:p.split_out||[],dups:p.duplicates||[]})}
   if(c.type==="bypass"){const q=(c.questions||[])[0]||null;
     return Object.assign(base,{kind:"bypass",title:c.title,waitedTxt:`已等 ${c.waited_minutes||0} 分钟`,one:c.reason_text||"门没有记录就在 GitLab 合入了",q,mr:p.mr_iid||null,paths:p.paths||[],who:p.merged_by||"—",at:lvMd(p.merged_at),commit:lvShort(p.head_sha)})}
   const waiver=!!p.waiver_id;
