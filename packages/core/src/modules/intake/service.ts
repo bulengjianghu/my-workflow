@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { assertQuestions } from "./question-lint.ts";
 import type { ServiceDeps } from "../../context.ts";
 import { CardQuestion, type Lead, type Project } from "../../domain/entities.ts";
 import { Severity, TaskKind } from "../../domain/enums.ts";
@@ -55,7 +56,7 @@ export const IntakeInput = z.object({
   paths: z.array(z.string()).default([]).describe("看过代码后判断会改到的路径 / glob"),
   depends_on: z.array(z.string()).optional().describe("依赖的任务（项目#号 / #号），要等它合入"),
   issue: IssuePlan,
-  questions: z.array(CardQuestion).max(2).optional().describe("范围题 0–2 个（选项 + 建议与理由，不预选）"),
+  questions: z.array(CardQuestion).max(2).optional().describe("范围题 0–2 个：只问人比智能体判断得更好的取舍；每题写情境 situation、每个选项的 effect / pros / cons、选错的代价 wrong_cost，建议与理由不预选"),
   decided_reason: z.string().optional().describe("人在对话里明说就做时，照抄人的原话（不出立项卡）"),
   intent: Intent.optional().describe(
     "任务模型（同 plan_submit phase=start 的 intent）：{ statements: [{ part: now|goal|out|done|how, text, source: { kind: issue|lead|code|rule|human|inferred, ref? } }], readiness, reason }。" +
@@ -237,6 +238,7 @@ export const intakeExplainUrl = (cfg: Pick<ServiceDeps["config"], "publicUrl">, 
 
 /** explainHtml：handler 里按 explain_html / explain_path 解析好的说明图（只在出立项卡时存；不出卡直接建任务时不用） */
 export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i: IntakeInput, explainHtml: string | null = null): Promise<IntakeResult> {
+  assertQuestions(i.questions);
   const tx = w.tx;
   let old: CardRow | null = null;
   if (i.card) {

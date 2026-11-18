@@ -113,7 +113,13 @@ const d = await ok("intake_draft", {
   priority: { level: "medium", reason: "严重度一般 × 频率高：每次讨论和执行都会发生，持续加重人的审核负担" },
   paths: ["packages/core/src/modules/lead/**", "packages/core/src/modules/intake/**"],
   issue: { mode: "create" },
-  questions: [{ id: "q1", text: "智能体「自建自领」怎么拦？", options: [{ id: "visible", label: "不硬拦：技能写明不许自建；智能体建的任务标「智能体自建」，你能看到、能删" }, { id: "hard", label: "硬拦：只有人能建任务，智能体领还没建成任务的 issue 直接被拒" }], suggestion: { option: "visible", reason: "硬拦会让你每次说「做 #某号」前多一步建任务" } }],
+  questions: [{ id: "q1", text: "智能体「自建自领」怎么拦？",
+    situation: "现在智能体做着别的任务时，领一个还没建成任务的 issue 会顺手把任务建出来，人事后才发现。拦得越硬越干净，但你自己让它「做 #某号」时也会多一步",
+    options: [
+      { id: "visible", label: "不硬拦：技能写明不许自建；智能体建的任务标「智能体自建」，你能看到、能删", effect: "智能体自建了 #120 → 任务列表和「等你」里出现「智能体自建」标签 → 你点「不做」它就停", pros: "你说「做 #某号」照常一步到位", cons: "要靠你看一眼才拦得住，忙时可能漏看" },
+      { id: "hard", label: "硬拦：只有人能建任务，智能体领还没建成任务的 issue 直接被拒", effect: "智能体想领 #120 → 直接报错，提示它录线索；你要它做 #120，得先在界面上建任务", pros: "绝不会出现没人同意的任务", cons: "你每次说「做 #某号」前都多一步建任务" } ],
+    suggestion: { option: "visible", reason: "硬拦会让你每次说「做 #某号」前多一步建任务" },
+    wrong_cost: "不严重：两种都能随时改，改的是一处判断；选错最多几天里多点一步或漏看一两个自建任务" }],
   intent,
   explain_html: svg,
 });

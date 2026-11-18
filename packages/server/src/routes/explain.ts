@@ -7,6 +7,7 @@ import type { ServiceDeps } from "@gix3/core";
  * - GET /explain/<project>/<任务>/v<n> → 方案档案第 n 版的图解；<任务> = issue 号（没有 issue 的旧任务用原编号）
  * - GET /explain/<project>/<任务>/ask/<K-n> → 发问卡附的一屏图解
  * - GET /explain/<project>/intake/<K-n> → 立项卡附的任务说明图（卡还没挂任务，按卡号取；静态段 intake 优先于上面的 :task/:ver）
+ * - GET /explain/<project>/intake/<K-n>/<题号> → 立项卡范围题的对比小图（v3，HTML 内联存在 card.questions[].compare_html）
  * 文件路径只从库里取（plan_doc.explain_path / card.payload.explain_path），不拼 URL 里的路径；免令牌（只监听 127.0.0.1）。
  */
 export function registerExplainRoutes(app: FastifyInstance, deps: ServiceDeps): void {
@@ -40,6 +41,18 @@ export function registerExplainRoutes(app: FastifyInstance, deps: ServiceDeps): 
       [project, card],
     );
     return send(reply, r.rows[0]?.path, `${project} 的立项卡 ${card} 没有说明图`);
+  });
+
+  app.get<{ Params: { project: string; card: string; q: string } }>("/explain/:project/intake/:card/:q", async (req, reply) => {
+    const { project, card, q } = req.params;
+    const r = await deps.db.query<{ html: string | null }>(
+      `select (select x->>'compare_html' from jsonb_array_elements(c.questions) x where x->>'id' = $3 limit 1) as html
+         from card c join project p on p.id = c.project_id where p.key = $1 and c.type = 'intake' and c.code = upper($2)`,
+      [project, card, q],
+    );
+    const html = r.rows[0]?.html;
+    if (!html) return page(reply, 404, `${project} 的立项卡 ${card} 范围题 ${q} 没有对比图`);
+    return reply.type("text/html; charset=utf-8").send(html);
   });
 
   app.get<{ Params: { project: string; task: string; card: string } }>("/explain/:project/:task/ask/:card", async (req, reply) => {
