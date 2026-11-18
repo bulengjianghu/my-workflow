@@ -1,7 +1,7 @@
 ---
 name: gix-intake
 description: 把事情变成 GIX 任务（任务 = GitLab issue）：已有 issue 直接 task_open 建任务（不出立项卡）；只有还没 issue 的线索才先看代码、写立项草稿（合并 / 拆分线索、任务模型、范围、轻重缓急、依赖），出立项卡请人确认要不要做、任务理解对不对，确认后 GIX 建 issue 并建任务。用户说「立项 / 给线索 L-n 立项 / 把这几条线索立成任务 / 把 media-platform#104 建成 GIX 任务」，或立项卡被「要改」需要重写时使用。
-version: 4.2.0
+version: 4.2.1
 ---
 
 # gix-intake：已有 issue 直接建任务；没 issue 的线索才出立项卡
@@ -38,7 +38,7 @@ version: 4.2.0
 - 这时还没有检查项编号，`done` 写「怎么算做到」本身，不写编号；领取后由执行的智能体建检查项。
 - 推断项和输入没回答的取舍不用另发问卡：在任务模型里标 `inferred`，取舍写成范围题（`questions`），随立项卡一起给人。
 
-立项卡确认后，这份任务模型（连同人对范围题的回答）自动成为任务的第一版开始档案（`phase: "start"`）；领取的智能体核对它仍成立就直接开工，不再重复对齐。
+建任务时（立项卡确认后，或不出卡直接建任务时——包括线索对应已有 issue 的 `link`），只要草稿带了 `intent`，GIX 就把它**原样**写成任务的第一版开始档案（`phase: "start"`，记录人 `system:intake`）。人对范围题的回答记在立项卡上，不改写这份任务模型；领取的智能体按 `gix-claim`「开始」一节核对、按回答更新，再开工。
 
 ### 2.4 写草稿：`intake_draft`
 
@@ -81,10 +81,11 @@ version: 4.2.0
 
 ### 2.5 看返回
 - `data.card = "K-n"`：出了立项卡，**接着按 `gix-decide` 把卡原样摆给人**，人明确回答后才 `card_decide`。人不在 → 只把 `next`（`gix3 card K-n`）告诉人，结束。
-- `data.task` 不空、`card = null`：没出卡直接建了 issue + 任务（`skipped_reason` 写原因：线索已决定做 / 人明说就做 / 严重或线上回归 / 已有 issue），把 `task` 与 `next` 告诉人。
+- `data.task` 不空、`card = null`：没出卡直接建了 issue + 任务（`skipped_reason` 写原因：线索已决定做 / 人明说就做 / 严重或线上回归 / 已有 issue），把 `task` 与 `next` 告诉人；`start_version` = 任务模型写成的开始档案版本（没带 `intent` 为 null）。
+- `intent_hint` 不空（判了 `ready` 却有 `inferred`）：按提示补出处或改判 `needs_alignment`；出了卡的带 `card` 重写一张。
 - 立项卡确认后 `next.command` 是「做 <项目#iid>」——由人决定何时做。
 - 立项卡被「要改」：按人的意见改草稿（任务模型也一起改，人说过的改成 `human` 来源），`intake_draft` **带 `card: "K-n"`**（被要改的那张）重写，出新卡再摆给人。
-- 不出卡直接建任务时（人明说就做、严重或线上回归），`intent` 也照写；推断项和取舍没经人看过，领取的智能体会在开始门按 `gix-claim`「开始」一节处理（需要时发问对齐）。
+- 不出卡直接建任务时（人明说就做、严重或线上回归、已有 issue），`intent` 也照写，同样会写成开始档案；推断项和取舍没经人看过，领取的智能体会在开始门按 `gix-claim`「开始」一节处理（需要时发问对齐）。
 
 ## 失败码
 
