@@ -61,8 +61,9 @@ describe("runner：GitLab 不通时退回 GIX 记录的头提交", () => {
     // GitLab 不通时 check_status 也不卡死（用登记的头提交）
     const st = await call(checkStatus, { project: "h5player", task: "B-301", check: "C1" });
     expect(st.data.checks[0]).toMatchObject({ state: "pass", subject_ref: sha("1") });
-    const tl = (await call(taskGet, { project: "h5player", task: "B-301" })).data.process.timeline as Array<{ kind: string; text: string }>;
-    expect(tl.find((x) => x.kind === "runner_run")!.text).toMatch(/头提交未经 GitLab 实时核对/);
+    const tl = (await call(taskGet, { project: "h5player", task: "B-301", detail: "full" })).data.process.timeline as Array<{ kind: string; text: string; head_unverified?: boolean }>;
+    // D3：时间线不再每条拼「头提交未经 GitLab 实时核对」，改为标记（门那里说一次）
+    expect(tl.find((x) => x.kind === "runner_run")!.head_unverified).toBe(true);
   });
 
   it("有从 GitLab 实时核对过的门判 → 优先用它（登记的头提交不同时一并记下）", async () => {
@@ -94,7 +95,7 @@ describe("runner：GitLab 不通时退回 GIX 记录的头提交", () => {
 });
 
 describe("合入门：GitLab 不通时按回退的头提交判定", () => {
-  it("判定照常、改动文件改用本机 git diff；门判标明未经 GitLab 实时核对；回写 GitLab 失败照报不改判定；审阅页看得到", async () => {
+  it("判定照常、改动文件改用本机 git diff；门判标明未经 GitLab 实时核对；流水线取不到 → 缺项 pipeline（who=gix）；回写 GitLab 失败照报不改判定；审阅页看得到", async () => {
     await setup("B-306", 706, { reported: sha("6") });
     env.deps.ports.gitLocal.repo(REPO).changed.set(`origin/main..${sha("6")}`, ["src/a.ts"]);
     gitlabDown();
@@ -106,16 +107,18 @@ describe("合入门：GitLab 不通时按回退的头提交判定", () => {
     expect(g.data).toMatchObject({ head_sha: sha("6"), head_source: { source: "gix_record", record: "task_mr", changes_from: "local" } });
     expect(g.data.head_note).toMatch(/头提交未经 GitLab 实时核对/);
     expect(g.data.missing.filter((m: { kind: string }) => m.kind === "env")).toEqual([]);
-    expect(g.data.result).toBe("pass");
+    // 精简改造 D1：GitLab 不通读不到 MR 流水线 → 只缺这一项，归 GIX / 环境
+    expect(g.data.missing).toEqual([expect.objectContaining({ kind: "pipeline", state: "env_error", who: "gix" })]);
+    expect(g.data.result).toBe("fail");
     expect(g.next.text).toMatch(/^【头提交未经 GitLab 实时核对/);
     expect(g.data.gitlab.status.ok).toBe(false);
     const row = (await env.db.query(`select head_source from gate_decision where id = $1`, [g.data.gate_decision_id])).rows[0];
     expect(row.head_source).toMatchObject({ source: "gix_record", reason: CF });
 
-    const v = (await call(taskGet, { project: "h5player", task: "B-306" })).data;
+    const v = (await call(taskGet, { project: "h5player", task: "B-306", detail: "full" })).data;
     expect(v.gate.head_note).toMatch(/头提交未经 GitLab 实时核对/);
     expect(v.attention.some((a: { kind: string }) => a.kind === "head_unverified")).toBe(true);
-    expect((v.process.timeline as Array<{ kind: string; text: string }>).filter((x) => x.kind === "gate").at(-1)!.text).toMatch(/未经 GitLab 实时核对/);
+    expect((v.process.timeline as Array<{ kind: string; head_unverified?: boolean }>).filter((x) => x.kind === "gate").at(-1)!.head_unverified).toBe(true);
 
     // 回退判过的门判不算「GitLab 核对过」：之后再回退仍用 task_mr，不用它
     await env.db.query(`update task_mr set head_sha = $1 where mr_iid = 706 and task_id = (select id from task where code = 'B-306')`, [sha("7")]);
@@ -124,5 +127,33 @@ describe("合入门：GitLab 不通时按回退的头提交判定", () => {
     const r2 = await call(checkRun, { project: "h5player", task: "B-306", check: "C1", wait_seconds: 30 });
     expect(r2.data.head_source.record).toBe("task_mr");
     expect(r2.data.commit).toBe(sha("7"));
+  });
+});
+
+describe("Codex 审核 r2 G3：只有读 MR 失败、其他 GitLab 接口恢复了，也不按回退的旧头提交读流水线", () => {
+  it("头提交来自回退记录 → 缺项 pipeline env_error（who=gix），不调 listPipelines；能实时读 MR 后按真头提交判", async () => {
+    await setup("B-308", 708, { reported: sha("8") });
+    const gl = env.deps.ports.gitlab;
+    gl.seedMr(GL_PATH, { iid: 708, sha: sha("8") });
+    gl.seedMrChanges(GL_PATH, 708, ["src/a.ts"]);
+    gl.seedPipeline(GL_PATH, { id: 7081, sha: sha("8"), ref: "feat", status: "success", web_url: "", created_at: "", source: "push" }, [
+      { id: 708100, name: "unit", stage: "test", status: "success", pipeline_id: 7081, sha: sha("8"), web_url: "", finished_at: null },
+    ]);
+    gl.failures.set("getMr", CF);
+    later();
+    const before = gl.calls.filter((c) => c.method === "listPipelines").length;
+    const g = await call(gateCheckTool, { project: "h5player", mr_iid: 708, auto_fetch: false });
+    expect(g.data.head_source).toMatchObject({ source: "gix_record" });
+    expect(g.data.missing).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "pipeline", state: "env_error", who: "gix", reason: expect.stringContaining("实时核对") })]));
+    expect(g.data.result).toBe("fail");
+    expect(gl.calls.filter((c) => c.method === "listPipelines").length).toBe(before);
+    expect(g.data.pipeline).toMatchObject({ state: "unknown", pipeline_id: null, via: null });
+
+    gl.failures.clear();
+    later();
+    const g2 = await call(gateCheckTool, { project: "h5player", mr_iid: 708, auto_fetch: false });
+    expect(g2.data.head_source).toBeNull();
+    expect(g2.data.missing.filter((m: { kind: string }) => m.kind === "pipeline")).toEqual([]);
+    expect(g2.data.pipeline).toMatchObject({ pipeline_id: 7081, via: "sha", state: "success" });
   });
 });

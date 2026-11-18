@@ -1,13 +1,17 @@
 ---
 name: gix-claim
-description: '做 / 继续做一个 GIX 任务（任务 = GitLab issue，编号写 项目#iid）：task_claim 领任务包 → 自己定做法 → 期间按需报节点、发问、交方案档案与图解、增改检查项、记审核意见、取证 → 建合入请求并登记 → 让合入门变绿（不合入，人在 GitLab 点）。用户说「做 media-platform#104」「做 #104」「继续做 #104」「继续做 media-platform#104」「接手 / 开始做 GIX 任务」「有哪些 GIX 任务 / 领一个」「做 5.2.8 版本级检查」时使用。'
-version: 4.4.0
+description: '做 / 继续做一个 GIX 任务（任务 = GitLab issue，编号写 项目#iid）：task_claim 领任务包 → 自己定做法 → 期间按需报节点、发问、交方案档案与图解、增改检查项、记审核意见、取证 → 建合入请求并登记 → 让合入门变绿（不合入，人在 GitLab 点）。用户说「做 media-platform#104」「做 #104」「继续做 #104」「继续做 media-platform#104」「接手 / 开始做 GIX 任务」「有哪些 GIX 任务 / 领一个」时使用。'
+version: 4.5.1
 ---
 
 # gix-claim：领任务包 → 自己做 → 必须上报的都报 → 让门变绿
 
 GIX 只记账和判定，不派活、不规定做法。你领任务包，自己决定怎么做；本技能只写两件事：**GIX 的接口怎么用**、**必须交什么 / 交成什么样**。
-工具在 MCP 服务 `gix3`（`mcp__gix3__<工具名>`）；返回 `{ ok, data, next }`，失败按 `hint` 办；**`next.text` 原样告诉人，`next.command` 单独一行贴出来。**
+工具在 MCP 服务 `gix3`（`mcp__gix3__<工具名>`）；返回 `{ ok, data, next }`；**`next.text` 原样告诉人，`next.command` 单独一行贴出来。**
+
+**失败先看 `class`，再按 `hint` 办**：`transient`（服务 / 网络故障）过一会重试；`input`（入参不对）改入参再调；`unsupported`（能力不支持、要人定）不要硬试，告诉人或发问卡请人定。没有 `class` 的按 `hint`。
+
+**MCP 上只有智能体用得到的工具**：规则 / 回归场景、发版、溯源归因、统计、名词表、审核配置等只给人（CLI / 界面），技能里不用，也不要用 `gix3 call` 绕过去调。
 
 **没有 MCP / 工具调不通时（命令行兜底，L10）**：用 `~/.gix3/bin/gix3 call` 调同一接口、同一入参、同一返回：
 `GIX3_ACTOR="agent:<本会话 id>" ~/.gix3/bin/gix3 call <工具名> '<JSON 入参>'`
@@ -17,7 +21,7 @@ GIX 只记账和判定，不派活、不规定做法。你领任务包，自己�
 
 ## 0. 编号与会话号
 
-- **任务 = GitLab issue**，对人一律写 `项目#iid`（如 `media-platform#104`）。`task` 参数可写 `media-platform#104`、`#104`、`104` 或 issue 链接；后三种必须同时带 `project`。卡 `K-n`、线索 `L-n`、检查项 `C1…`、版本级检查 `V1…`。
+- **任务 = GitLab issue**，对人一律写 `项目#iid`（如 `media-platform#104`）。`task` 参数可写 `media-platform#104`、`#104`、`104` 或 issue 链接；后三种必须同时带 `project`。卡 `K-n`、线索 `L-n`、检查项 `C1…`。
 - 人只说「做 #104」没说项目：`project_list` 看已登记项目，按当前目录的 git 远端（`git remote get-url origin`）对 `gitlab_path` 找；只有一个项目就用它；对不上再在对话里问人一句（这不是发问卡）。
 - **会话号**（领取 / 续期 / 释放 / 汇报 / 发问都带）：
   - `sessionId: "${CLAUDE_SESSION_ID}"`——GIX 靠它认「是不是同一个你」；
@@ -28,6 +32,7 @@ GIX 只记账和判定，不派活、不规定做法。你领任务包，自己�
 
 - 人没给编号（「有哪些任务 / 领一个」）：`task_list { project }`（或 `mine: true, sessionId`）列 `ref · title · state_label · now · next.text`，**让人挑，不替人挑**。
 - 先看新动静（可选）：`updates { project, sessionId }`，发问被回答、门判结果、提醒，和你相关的先告诉人。
+- 只想看任务现在怎样（不领取）：`task_get { project, task }` 默认返回**摘要**（状态、门结果与缺项（每条带 `who`）、检查项小结、未答发问、最新方案一句话、`attention`、`next`；`gate.stale: true` = 这是升级前旧规则下的门判，已按新规则过滤显示，重跑 `gate_check`）；要看全量（完整方案、全部证据、过程）再传 `detail: "full"`。
 
 | 返回 | 怎么办 |
 |---|---|
@@ -63,12 +68,13 @@ GIX 只记账和判定，不派活、不规定做法。你领任务包，自己�
 |---|---|---|
 | 一开始 | `task_claim` | 带 `sessionId`、`session_id`（第 0 节） |
 | 做到一个关键节点 | `milestone { project, task, sessionId, name, note? }` | `name` ≤40 字、自己起：如「复现完成」「根因找到」「方案 v2」「换模型复审」「合入请求已建」「门绿」；`note` 一两句（关键数字、去哪看）。**关键节点都报**，审阅页过程时间线和任务列表的「现在」靠它 |
-| 方案有了 / 变了 | `plan_submit`（第 4 节） | 正文 + 影响范围 + 图解；可多次，只追加一版。`data.explain_lint.ok = false` 必须改到通过 |
+| 方案有了 / 变了 | `plan_submit`（第 4 节） | 正文 + 影响范围；图解可选（建议有）。可多次，只追加一版 |
 | 要验什么定了 / 变了 | `checks_upsert`（第 5 节） | 随时增改；规则要求项 GIX 自动补、删不掉 |
-| 你自己判断必须找人 | `ask_human`（第 6 节） | 只在必须时；其余自己定、写进方案档案和汇报的 `decisions` |
+| 你自己判断必须找人 | `ask_human`（第 6 节） | 只在必须时；blocking 卡必带业务背景、选项对比、能否回退。其余自己定、写进方案档案和汇报的 `decisions` |
 | 人在对话里直接拍了板 / 给了要求 | `milestone`，`name` 如「人定：事件名」，`note` 写人的**原话**；汇报时进 `decisions` | 不要只留在对话里 |
-| 门前交叉审核 | `review_run`（第 7 节）：GIX 拉起另一种模型只读审核，最多 2 轮 | 你不拉起、不转述；每条意见都下结论 |
-| 有审核意见（人提的 / 换模型审的） | 审核者自己调 `review_finding_add`，执行者再调 `review_finding_conclude` | 审核者身份、提示词、原始输出与每条意见都要留在 GIX；每条都要有结论 |
+| 门前交叉审核 | `review_run`（第 7 节）：GIX 拉起另一种模型只读审核 | 你不拉起、不转述；每条意见都下结论 |
+| 有审核意见（人提的 / 换模型审的） | 审核者自己调 `review_finding_add`，执行者再调 `review_finding_conclude` | 每条都要有结论 |
+| 做着发现范围外的问题 | `lead_record`（`source_type: "during_work"`，`source_ref: "task:<项目#iid>"`，见 `gix-lead`） | 只录线索，等人立项；**不要自己建任务、自己领**（哪怕已有 issue、哪怕很小） |
 | 有证据了 | `evidence_fetch` 或 `round_report.evidence`（第 8 节） | 只给「去哪取」，不写结果 |
 | 合入请求建好 / 推了新提交 | `round_report` 带 `mr_iid`、`mr_url`、`source_branch`、`head_sha`、`changed_paths`（第 9 节） | 不登记的合入请求合入门不认 |
 | 让门变绿 | `gate_check { project, mr_iid }`（第 9 节） | 门绿就停手，告诉人去审阅页 + GitLab；**不合入** |
@@ -90,13 +96,11 @@ token / 耗时由 Claude Code 的 GIX hook 自动报（按 `session_id` 记到�
 - 返回 `version`、`explain_url`（人看的地址）、`explain_lint`、`rule_added[]`；任务有开着且门判过的合入请求时还有 `regate`（GIX 按新一版自动重判的门）。
 - 方案变了（复现后改判断、审核后改做法、人回答后改方向）就再交一版，旧版留在过程里。
 
-**图解标准**（模板与样例在本技能目录 `explain/`：`TEMPLATE.md`、一屏版 `498.html`、标准版 `505.html`、大版 `501.html`）：
-- **一个任务一份图解**：方案和「怎么证明的」合在一起；方案改了就交新一版图解。
-- **三种大小**：一屏版 ≤150 字（小改动：一句话 + 一张改前改后图 + 一行怎么证明）；标准版 ≤600 字（默认：问题、根因 / 目标、方案 + 放弃的方案、影响范围矩阵、怎么证明的覆盖图）；大版 = 标准版 + 关键流程时序图（≤750 字，其中关键流程 ≤150）。改动超过 3 个文件或 80 行不能交一屏版；拿不准往大选。
-- **正文不用技术名词**：查 `glossary_get { project }`；代码路径、函数名只出现在 `data-ref` 里，正文写大白话。
-- **可点引用**：代码位置 `data-ref="code:路径:行"`（或 `路径:起-止`），检查项 `data-ref="check:C1"`；每个检查项都要在「怎么证明的」里可点；数据块 `#gix-explain` 的 `refs`、`checks`、`scope_files` 与页面一致。
-- 不写检查项通过与否（审阅页按证据实时显示）；不放按钮表单、不引外部资源。
-- 做法：从同篇幅样例复制到本机文件 → 只改 `.wrap` 内容和数据块 → `explain_lint { project, task, explain_path }` 自查到 `ok: true` → `plan_submit`。返回的 `explain_lint.problems[]` 不空（`structure` 结构 / `words` 字数 / `term` 技术名词，带 `use` 改用 / `ref` 引用 / `size_floor` 篇幅太小 / `template`）就改了再交一版，直到通过。合入门会按最新一版 + MR 实际改动重核，没过报「图解」缺项。
+**图解（可选，建议有）**：给人审阅用的一页图，**不卡合入门**。模板与样例在本技能目录 `explain/`：`TEMPLATE.md`、一屏版 `498.html`、标准版 `505.html`、大版 `501.html`。
+- 一个任务一份：方案和「怎么证明的」合在一起；方案改了就交新一版。小改动（文档、配置、一两行）可以不交。
+- 三种篇幅：一屏版约 150 字（小改动）、标准版约 600 字（默认）、大版约 750 字（加关键流程时序图）；拿不准往大选。
+- 正文写大白话：代码路径、函数名只放进 `data-ref`（`code:路径:行`、`check:C1`），正文不用技术名词。
+- 做法：从同篇幅样例复制到本机文件 → 只改 `.wrap` 内容和数据块 → （可选）`explain_lint { project, task, explain_path }` 自查 → `plan_submit`。`explain_lint` / `plan_submit` 返回的 `explain_lint.problems[]` **只是提示**：结构、技术名词（`term` 带 `use` 改用词）、引用的问题顺手改掉；**字数超了不必凑**，在方案正文里说一句即可。
 
 ## 5. 检查项：`checks_upsert`
 
@@ -127,7 +131,7 @@ token / 耗时由 Claude Code 的 GIX hook 自动报（按 `session_id` 记到�
              "requires": { "bins": ["pnpm"] },                               // 可选：前提（缺 = 环境异常）
              "link": ["<被 git 忽略的缓存目录>"],                            // 可选：从本机工作目录软链进临时工作区
              "test_files": ["<测试文件>"],                                    // 可选：记哈希
-             "side_effects": ["会出声"] } }                                  // 有副作用才写：要人同意才跑
+             "side_effects": ["会出声"] } }                                  // 有副作用才写：项目已常驻授权就直接跑，否则 GIX 出发问卡等人
   ```
   - 命令按项目真实的跑法写（看 `capabilities` 的指南和仓库脚本），不要为 GIX 改测试脚本或输出格式。临时工作区是 MR 头提交的干净检出，**没有** `node_modules`、构建产物：用 `setup` 现装 / 现建；现建太慢的被忽略缓存（如构建目录）才用 `link`（会记进证据，审阅页看得到）。
   - 只用于 `unit` / `local_smoke`。`run` 存进判据：改命令 = 改检查项，旧证据不再算；增改都进审阅页过程时间线。改检查项时不带 `run` = 去掉命令。
@@ -138,32 +142,34 @@ token / 耗时由 Claude Code 的 GIX hook 自动报（按 `session_id` 记到�
 判断不了、或判断错了代价大（对外接口命名、要不要改变用户可感知的行为、范围取舍、复现不了要不要按代码推断继续）才问；能自己定的自己定，写进方案档案。
 ```jsonc
 { "project": "media-platform", "task": "#104", "sessionId": "${CLAUDE_SESSION_ID}",
-  "question": "题干（一句话）", "context": "问题背景（人不看代码也能懂）",
-  "options": [{ "id": "a", "label": "…" }, { "id": "b", "label": "…" }],
+  "question": "题干（一句话）",
+  "context": "业务背景：人不看代码也能懂，≤3 句（现在什么情况、为什么要定这件事）",
+  "options": [
+    { "id": "a", "label": "…", "effect": "选它业务上会看到什么（用户 / 下游看到的变化）", "change_cost": "以后想改的代价（要动哪些、谁要跟着改）" },
+    { "id": "b", "label": "…", "effect": "…", "change_cost": "…" } ],
+  "reversible": { "can": true, "done_so_far": "已经按建议做了哪些（proceeding 时写）", "rework_if_switch": "换另一个选项要返工什么" },
   "suggestion": { "option": "a", "reason": "建议与理由（不预选）" },
   "why_human": "为什么需要人",
   "mode": "blocking",                                  // 或 proceeding
-  "explain_path": "/tmp/104-ask.html" }                // 可选：一屏版小图解（≤150 字，结构同一屏版）
+  "explain_path": "/tmp/104-ask.html" }                // 可选：一屏版小图解
 ```
+- **blocking 卡必带 `context`、每个选项的 `effect` 与 `change_cost`、卡级 `reversible`**：人靠这三块在不看代码的情况下拍板。缺了 GIX 不拒，但会在返回里给 `hint`：按它补齐后**带 `"replaces": "K-n"`（刚发的那张卡号）重发** `ask_human`，GIX 在同一事务里作废旧卡、新卡替它等人。不带 `replaces` 再发一张，旧卡还挂着、继续挡着等人。proceeding 卡也尽量带。
+- **`replaces`**：只用于替换同一任务上**还没回答**的发问卡（补齐模板字段、改问法、选项写错了）；人已经答了的卡不能替换（报 `bad_input`），按答案做，要再问就发新卡（不带 `replaces`）。
 - **`blocking`**：答之前你停下这件事（可以做别的不受影响的部分）；用在答案会推翻后面的工作、或做错代价大时。
 - **`proceeding`**：你先按建议做、人可以改（必须给 `suggestion`）；用在建议大概率被接受、改起来便宜时。人后来选了别的，就按人的改，再报一版方案。
 - 返回 `card`（K-n）。人在对话里就按 `gix-decide` 把卡摆给人；人不在：blocking 的先 `round_report` 汇报、结束这一段，等回答（`updates` / `card_get` 看原话）；proceeding 的接着做。
 
-## 7. 审核意见（门前交叉审核，审核者自己落账）
+## 7. 交叉审核与审核意见
 
-- **门前自动交叉审核（默认做法）**：合入请求建好、自己的检查过了之后、`gate_check` 之前，调 `review_run { project, task, sessionId, wait_seconds: 600 }`（或让人跑 `gix3 review run <项目> <任务>`）。GIX 按你会话的执行记录判你是哪种模型，拉起不同的审核者（Claude 执行→Codex 审，Codex 执行→Opus 审，GLM 执行→Codex 审；项目可用 `review_config` 改，只给人），在合入请求头提交的临时副本里只读审核、只抓阻塞问题；审核者拿 GIX 给这一次专发的令牌连 gix3（身份由令牌证明，只能看任务、记意见、交完成回执），自己记意见、最后交完成回执 `review_done`；结束后 GIX 补原话（任务页显示「GIX 拉起的审核者」）。你不拉起、不转述。
-  - 返回 `running` 就用 `review_run_status { project, task, run: "RV-…", wait_seconds }` 等；`failed` / `aborted`（审核者账户不可用、没交完成回执、回执条数和实际记下的对不上等）不算一轮，把 `error` 告诉人，修好再调。
-  - 合入门会看交叉审核：还在审、最近一次没审成、上一轮提了意见而你推了修复还没审下一轮，都会报 `review_run` 缺项。
-  - 有意见：逐条修、提交、下结论（见下），再调一次 `review_run` 审第 2 轮（GIX 会把上一轮意见和你的结论带给审核者）。**最多 2 轮**：第 2 轮后还有没结论的意见，GIX 出等你卡，按 `gix-decide` 摆给人；第 3 次调会报 `review_round_limit`。两轮用完后方向又改了、代码大改，新代码需要再审时，告诉人：只有人能放行再审一轮（`gix3 review allow <项目> <任务> --reason "…"`），放行后再调 `review_run`；不要自己想办法绕过。
+- **门前交叉审核（默认做法）**：合入请求建好、自己的检查过了之后、`gate_check` 之前，调 `review_run { project, task, sessionId, wait_seconds: 600 }`（或让人跑 `gix3 review run <项目> <任务>`）。GIX 按你会话的执行记录判你是哪种模型，拉起**另一种模型**的审核者，在合入请求头提交的临时副本里只读审核、只抓阻塞问题；审核者自己记意见、交完成回执。你不拉起、不转述，也不用补审核者的原始输出。
+  - 返回 `running` 就用 `review_run_status { project, task, run: "RV-…", wait_seconds }` 等；`failed` / `aborted` 不算一轮，把 `error` 告诉人（按 `class` 办：`transient` 过一会再调，其余找人）。
   - 指定审核者用 `reviewer: "codex" | "claude" | "glm"`；不能和你同一种（报 `bad_input`）。
-- **手动拉起（兜底：服务拉不起审核者，或人要指定别的审核方式）**：
-  - **执行者**先起一个审核会话号 `review-<任务号>-<年月日时分>`（如 `review-10006-202611171530`），写进审核提示词，再拉起审核者。Codex：`"${GIX3_HOME:-$HOME/.gix3}/bin/gix3-codex" exec -s read-only --json -o "<临时目录>/gix-review-<任务号>-<时间>.md" "<提示词>"`（包装命令每次启动从令牌文件读 `GIX3_TOKEN`；输出文件按任务号和时间命名，几轮不会互相覆盖）。
-  - **审核者**每次调 gix3 都带 `sessionId: "<提示词里给的审核会话号>"`（GIX 把它记成审核者身份 `agent:<会话号>`）。新开一轮：`review_finding_add { project, task, text, by_kind: "model", by: "<模型名>", reviewer_executor: "codex", prompt: "<提示词原文>", sessionId }`；返回 `batch` 后，同轮后续意见只带 `batch`、`text`、`sessionId`。
-  - **执行者**在审核结束后，把 `-o` 文件内容原样用 `review_batch_finalize { project, task, batch, raw_output, sessionId: <执行者自己的> }` 补进这一轮（只补一次，GIX 记下收尾人）。没补原始输出的模型审核批次挡门。
-  - 手动拉起的审核者会话号是自报的：任务页写「已登记（审核者自报会话号）」；与本任务任何一段执行会话相同会标「同会话」。同一轮只有那个审核者本人能追加意见，补过原话（收尾）后不能再追加；原话有多条意见时别在第一条就带 `raw_output`，审完再 `review_batch_finalize`。
-  - 本机 `~/.local/bin/codex` 太旧时 ChatGPT 账户会报「model is not supported when using Codex with a ChatGPT account」：改用 ChatGPT 桌面端自带的 `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`，或升级命令行。
-- 执行者逐条调用 `review_finding_conclude { project, finding, conclusion: fixed（带 fix_commit）| wont_fix（带 detail 理由）| out_of_scope（带 lead，或不带由 GIX 自动录线索）}`。`round_report.review_findings` 只收人提的意见，以及已有意见（原文一致）的结论；新的模型意见会被拒收。查看原始提示词和输出用 `review_batch_get { project, task, batch }`。
-- 报节点「换模型复审」，`note` 写谁审、几条、怎么处理的。没结论的意见挡门。
+  - **什么不算交叉审核**：你自己审、你起的子智能体审、同一会话里换个提示词审——都不算「换模型审核」。这类自查发现的问题直接改，不当审核意见记。
+  - 有意见：逐条修、提交、下结论（见下）。修复推上去后头提交在最近一次审核之后有改动，门**只在 `attention` 里提示、不挡门**；修复改动大、或意见涉及设计取舍时再调一次 `review_run` 审下一轮（GIX 会把上一轮意见和你的结论带给审核者），小修不必再审。轮数不是硬上限：到或超过建议轮数时 `review_run` 结果里 `over_limit` / `next` 只作提示，GIX 不出卡、不把任务转成等人，接下来做什么看还没结论的意见（逐条修、下结论）；审了几轮还收不拢（意见反复、方向分歧），把情况告诉人、请人定（必要时自己发问卡），不要无限循环，也不要绕过。
+  - 合入门只在两种情形报 `review_run` 缺项：还在审（`who: "agent"`，等它审完）；最近一次没审成（`who: "human"`，人定修好环境重审，或人用 `review_waive` 决定这次不审）。
+- **手动兜底**（服务拉不起审核者，或人要指定别的审核方式）：起审核会话号 `review-<任务号>-<年月日时分>` 写进提示词，再拉起另一种模型的审核者（Codex：`"${GIX3_HOME:-$HOME/.gix3}/bin/gix3-codex" exec -s read-only --json "<提示词>"`）。审核者每次调 gix3 都带 `sessionId: "<审核会话号>"`，新开一轮 `review_finding_add { project, task, text, by_kind: "model", by: "<模型名>", reviewer_executor: "codex", prompt: "<提示词原文>", sessionId }`，返回 `batch` 后同轮每条后续意见都调 `review_finding_add { project, task, by_kind: "model", by: "<模型名>", text, batch: "<第一条返回的 batch>", sessionId }`（`project`、`task`、`by_kind` 必填，少了报 `bad_input`；后续意见不再带 `reviewer_executor` / `prompt`）。手动拉起的审核者身份是自报的，任务页会标出来。本机 `~/.local/bin/codex` 太旧报「model is not supported when using Codex with a ChatGPT account」时，改用 `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`。
+- **每条意见都下结论**：执行者逐条 `review_finding_conclude { project, finding, conclusion: fixed（带 fix_commit）| wont_fix（带 detail 理由）| out_of_scope（带 lead，或不带由 GIX 自动录线索）}`。`round_report.review_findings` 只收人提的意见，以及已有意见（原文一致）的结论；新的模型意见会被拒收。没结论的意见挡门。
+- 报节点「换模型复审」，`note` 写谁审、几条、怎么处理的。
 
 ## 8. 证据与取证
 
@@ -175,7 +181,7 @@ GIX 只认它自己读到的原始记录；你写「通过 / 5/5」不算数。
 - **本机 runner**（检查项登记了 `run`）：建好 MR 并 `round_report` 登记后，`check_run { project, task, check: "C1" }`（可加 `mr_iid`）。你不传命令、不交结果：GIX 取 MR 头提交，在本机仓库建临时干净 git worktree（不动你的工作目录），按登记的命令跑、记退出码和完整输出，自己写证据。默认立即返回执行号 `RUN-…`（后台在跑），用 `check_run_status { project, task, run: "RUN-…", wait_seconds: 120 }` 等结果（没跑完就再等一次），也可以 `check_run` 时直接带 `wait_seconds`（≤120 为宜）。
   - 判定：退出码全 0 = 通过；非 0 或超时 = 未通过；缺命令 / 缺环境 / 准备步骤失败 = 环境异常（不算未通过，修好环境或命令后重跑）。失败也留证据；推新提交后要在新头提交上重跑。
   - 证据级别「本机 runner」，低于 CI：同一提交上 CI 有结论（通过 / 未通过）时以 CI 为准；CI 没跑这组测试（证据不完整）时用 runner 的结论。
-  - 标了 `side_effects`（如会出声）：你调 `check_run` 会返回 `awaiting_consent` 和一张发问卡 `K-n`，**不会跑**。按 `gix-decide` 把卡摆给人；人选「同意，现在跑」后，你再调一次同样的 `check_run` 才开跑（一次同意只跑一次）。人选不同意 → `declined`。人也可以自己在终端跑 `gix3 run <项目> <任务> <检查项>`（人自己跑 = 同意）。
+  - 标了 `side_effects`（如会出声）：**直接调 `check_run`，不要先在对话里问人「能不能出声」**。项目（或这个任务 / 检查项）已被人常驻授权（人用 `gix3 runner allow` 登记）→ GIX 直接跑，证据里记授权来源；没授权 → 返回 `awaiting_consent` 和一张发问卡 `K-n`，**不会跑**：你停下这条，人在对话里就按 `gix-decide` 把卡摆给人，人选「同意，现在跑」后再调一次同样的 `check_run`（一次同意只跑一次）；人选不同意 → `declined`。人也可以自己在终端跑 `gix3 run <项目> <任务> <检查项>`（人自己跑 = 同意）。想以后不再每次问，告诉人可以用 `gix3 runner allow` 给项目常驻授权——由人决定，你不登记。
   - GitLab 不通（403 / 外网）时，`check_run` 和 `gate_check` 会退回 GIX 记下的头提交（上次门判核对过的，没有就用 `round_report` 登记的 `head_sha`），要求这个提交在本机仓库里；结果标「头提交未经 GitLab 实时核对」，把这句告诉人，GitLab 恢复后重跑 `gate_check` 核对。所以 `round_report` 要带准 `head_sha`。
   - 返回 `no_run_spec` = 检查项没登记命令；`runner_busy` = 这条正在跑，等它；项目没登记本机仓库时告诉人用 `gix3.sh project add` 补上。
 - 人工看：人在对话里明确说了结论 → `evidence_fetch { project, task, source: "manual", check, outcome: "pass" | "fail", quote: "人的原话", commit: "<MR 头提交>" }` 代登记；人没说就让人在审阅页确认。
@@ -192,8 +198,13 @@ GIX 只认它自己读到的原始记录；你写「通过 / 5/5」不算数。
    ```
    连 gitlab.iptco.me **必须**带 `NO_PROXY` / `no_proxy`（否则走本机代理被 Cloudflare 403）。外网建不了：照样 `round_report`（不带 `mr_iid`），`remaining` 写「push + 建合入请求」，告诉人切内网后再「继续做 #104」。
 3. **登记**：`round_report { project, task, sessionId, done, mr_iid, mr_url, source_branch, head_sha, changed_paths, evidence?, review_findings? }`（字段见 `gix-report`）。这会结束本段；之后还要接着改代码 / 补证据，先 `task_claim` 再干。MR 已登记在别的任务上 → `bad_input`，告诉人（只有人能改挂），不要硬挂。
-4. **让门变绿**：`gate_check { project, mr_iid }`（`mr_not_reported` = 还没登记，回第 3 步）。返回 `result`、`missing[]`（`kind`：`check` 检查项 / `rule` 规则要求 / `review_finding` 没结论的意见 / `dependency` 依赖没合 / `env` 环境异常 / `explain` 图解没交或核对没过），每条带 `hint`。照着补（补证据、修问题、交新一版图解），再 `gate_check`；`evidence_fetch` 取到新证据、`plan_submit` 交新一版时 GIX 也会自动重判（返回 `regate`）。GIX 判完会写 MR 头提交的提交状态 `gix/gate` 和一条 MR 备注（`data.gitlab.status.ok` / `data.gitlab.note.ok` 为 false 表示没写上 GitLab，`next.text` 会说清，把错误告诉人，重跑 `gate_check` 会再写）。
-5. **门绿后不合入**：报节点「门绿」，`round_report` 收尾，告诉人：「门已通过。请打开审阅页 `<data.review_url>` 看结论、图解、检查项和过程，然后在 GitLab 合入请求 !<iid> 上点合入。」合入由人在 GitLab 点；CI 的 `gix-gate` 作业读 GIX 写的提交状态。
+4. **让门变绿**：`gate_check { project, mr_iid }`（`mr_not_reported` = 还没登记，回第 3 步）。返回 `result`、`missing[]`，每条带 `kind`、`who`、`hint`：
+   - `kind`：`check` 检查项 / `rule` 规则要求 / `review_finding` 没结论的意见 / `review_run` 交叉审核没审完 / `dependency` 依赖没合 / `env` 环境异常 / `pipeline` MR 流水线失败或状态未知（看流水线、修代码或测试，推新提交）。
+   - `who: "agent"`：你能补的——**只补这些**（补证据、修问题、下结论、修流水线），再 `gate_check`；`evidence_fetch` 取到新证据、`plan_submit` 交新一版时 GIX 也会自动重判（返回 `regate`）。
+   - `who: "human"`：要人定的（豁免、取舍、放行）——发问卡（`ask_human`）请人定，或把 `hint` 告诉人；不要自己想办法绕过。
+   - `attention[]`：只提示、**不挡门**（如头提交在最近一次交叉审核之后又改过、图解核对没过）；看一眼决定要不要处理，不处理也能绿。
+   - `who: "gix"`：GIX 不支持或环境问题（取不到证据、服务故障）——如实告诉人、写进汇报，不要编证据凑。GIX 判完会写 MR 头提交的提交状态 `gix/gate` 和一条 MR 备注（`data.gitlab.status.ok` / `data.gitlab.note.ok` 为 false 表示没写上 GitLab，`next.text` 会说清，把错误告诉人，重跑 `gate_check` 会再写）。
+5. **门绿后不合入**：报节点「门绿」，`round_report` 收尾，告诉人：「门已通过。请打开审阅页 `<data.review_url>` 看结论、图解、检查项和过程，然后在 GitLab 合入请求 !<iid> 上点合入。」（图解是可选项，没交不影响门。）合入由人在 GitLab 点；CI 的 `gix-gate` 作业读 GIX 写的提交状态。
 
 ### 本地托管项目（`project_list` 里 `forge: "local"`，如 gix）
 
@@ -207,21 +218,15 @@ GIX 只认它自己读到的原始记录；你写「通过 / 5/5」不算数。
 ## 10. 实战经验（建议，不是关卡）
 
 - **复现不了**（没设备、桌面复现不出、偶发）：这通常值得 `ask_human`（blocking），两个选项摆给人：A 先加观测、等再出现（`round_report` 写清加了哪些观测、等哪些信号，结束这一段，任务留在进行中）；B 人同意按代码推断继续——方案正文根因段以「【代码推断，未经真机证实】」开头，并把真机复现写成检查项（`category: "iphone"` 等、`needs_red_first: true`、`required_level: "sealed"`），合入前用真机证明。
-- **查来源**（可选）：找到根因位置后 `trace { project, task, file, line }`，GIX 返回 提交 → 合入请求 → 当时的任务 → 当时的检查项；是漏网就 `attribution_propose { project, task, trace_id, category, note, scenario?, rule? }` 给归类建议（前两类会出审批卡等人批改规则）。`trace` 报 `port_error`（GitLab 不通）时本机手查：
-  ```bash
-  git blame -L <行>,<行> -- <文件>
-  git log -1 --format='%H %an %ad %s' <提交>      # 提交说明里通常带 !MR 号 / issue 号
-  git log --oneline --follow -- <文件> | head -20
-  ```
-  结果用 `milestone { name: "查来源（本机手查）", note: "trace 报 port_error，改用 git blame：提交 <短号> <标题> → !244（提交说明里的，未经 GitLab 核实）" }` 记下；手查结果不调 `attribution_propose`，在汇报里说明。
+- **查来源**（可选）：想知道问题代码是哪次改进来的，本机 `git blame -L <行>,<行> -- <文件>`、`git log -1 --format='%H %an %ad %s' <提交>` 查，结果写进方案正文或 `milestone` 的 `note`（「提交 <短号> → !244，提交说明里的，未经 GitLab 核实」）。GIX 的溯源 / 归因已冻结，不用调。
 - **本机冒烟的包要对上头提交**：用 MR 当前头提交构建；推了新提交要重新构建、重跑。
-
-## 11. 版本级检查（「做 5.2.8 版本级检查」）
-
-`task_claim { project, task: "5.2.8", sessionId }`（`task` 填版本号），任务包里有 `version_checks`（回归场景全集 `V1…` + 发版冒烟），证据都绑候选包指纹：真机项先 `verify_register { project, release: "5.2.8", check: "V1", package_fingerprint: <候选包>, commit }` 再按 Remote 指南跑（见 `gix-verify`）；冒烟交 `smoke:V4:<报告路径>`；`round_report { project, task: "5.2.8", sessionId, done, evidence }` 汇报，`release_status { project, version }` 看还剩什么。回归场景定义要改（`scenario_upsert` / `scenario_retire`）只会出审批卡等人批。
+- **范围外的问题**（执行中发现别的缺陷、顺手想改的地方）：录线索（`gix-lead`），在汇报 `remaining` 里提一句，等人立项；不要塞进本任务，也不要自己 `task_open` / `task_claim` 另起一个。
 
 ## 不要做
 
 - 不要合入（不 `glab mr merge`、不在 GitLab 点合入）；门绿就交给人。
 - 不要替人回答发问卡；不要自己判定「验证通过」——证据只交位置。
 - 不要为了让门变绿删规则要求项、删断言、改判断条件凑数。
+- 不要自己给范围外的问题建任务、领任务（录线索，等人立项）。
+- 不要在对话里自己问「能不能出声 / 能不能跑」：直接 `check_run`，没授权 GIX 会出发问卡。
+- 发版 / 版本级检查已冻结：人说「做 5.2.8 版本级检查」，告诉人这项功能已冻结（`task_claim` 填版本号会报 `frozen`），不要绕过。

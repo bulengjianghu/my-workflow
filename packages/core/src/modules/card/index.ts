@@ -8,7 +8,7 @@ import { CARD_TYPE_LABEL, computeNext } from "../task/next.ts";
 import { projectById, resolveCard, resolveTask, taskById, taskRef, type CardRow } from "../task/repo.ts";
 import { taskStateOf } from "../task/state.ts";
 import { resolveExplain } from "../plan/explain.ts";
-import { AskOption, createAsk } from "./ask.ts";
+import { AskOption, AskReversible, askTemplateHint, createAsk, type OptionNote } from "./ask.ts";
 import { checkDecideCaller, decideCard } from "./decide.ts";
 
 /**
@@ -47,7 +47,13 @@ async function cardView(q: Queryable, c: CardRow, now: Date) {
       ? {
           question: q0?.text ?? c.title,
           context: (c.payload.context as string | null) ?? null,
-          options: q0?.options ?? [],
+          /** 选项带业务说明（effect 业务上会看到什么 / change_cost 以后改的代价）；旧卡没有就是 null */
+          options: (q0?.options ?? []).map((o) => {
+            const n = ((c.payload.option_notes as Record<string, OptionNote> | undefined) ?? {})[o.id];
+            return { ...o, effect: n?.effect ?? null, change_cost: n?.change_cost ?? null };
+          }),
+          /** 能否回退（卡级）；旧卡 null */
+          reversible: (c.payload.reversible as AskReversible | null | undefined) ?? null,
           suggestion: q0?.suggestion ?? null,
           why_human: (c.payload.why_human as string | null) ?? null,
           before_mr: (c.payload.before_mr as boolean | undefined) ?? null,
@@ -151,19 +157,23 @@ export const askHuman = defineTool({
   description:
     "向人发问（出一张发问卡，进「等你」）。只在你自己认为必须找人时用：判断不了、或判断错了代价大。" +
     "写清题干、问题背景、选项、你的建议与理由（不预选）、为什么需要人；可附一屏图解。mode：blocking = 答之前我先停下；proceeding = 我先按建议做，人可以改。" +
+    "让人看得懂（发问卡模板）：context 用业务语言讲背景（≤ 3 句）；每个选项带 effect（业务上会看到什么）和 change_cost（以后改的代价）；reversible 说能否回退、已做到哪、换选项要返工多少。blocking 卡缺这些不拒，但返回 hint 提示补。" +
+    "要补齐或改写一张还没答的发问卡：带 replaces: \"K-n\" 重发，旧卡自动作废（不带 replaces 重发，旧卡会继续挡着等人）。" +
     "人的回答用 card_get(K-n) 或 updates 看；领取任务时任务包里也有。问答原话进合入审阅页的过程时间线。",
   input: z.object({
     project: Proj,
     task: z.string().describe("任务：项目#号 / #号 / issue 链接"),
     sessionId: z.string().optional().describe("智能体会话 id"),
     question: z.string().min(1).max(300).describe("题干：一句话"),
-    context: z.string().max(4000).optional().describe("问题背景：几句话，不用技术名词"),
-    options: z.array(AskOption).max(6).optional().describe("选项；开放问题可不给"),
+    context: z.string().max(4000).optional().describe("业务背景：用业务语言讲清这件事是什么、为什么现在要定，≤ 3 句，不用技术名词"),
+    options: z.array(AskOption).max(6).optional().describe("选项；开放问题可不给。每项尽量带 effect（业务上会看到什么）与 change_cost（以后改的代价）"),
+    reversible: AskReversible.optional().describe("能否回退：can 能否回头；done_so_far 已做到哪；rework_if_switch 之后换选项要返工多少"),
     suggestion: z.object({ option: z.string(), reason: z.string().min(1) }).optional().describe("你的建议（选项 id）与理由；不预选"),
     why_human: z.string().min(1).describe("为什么需要人拍板"),
     mode: AskMode.describe("blocking 我先停下等你 / proceeding 我先按建议做、你可以改"),
     explain_html: z.string().optional().describe("一屏小图解 HTML；与 explain_path 二选一"),
     explain_path: z.string().optional().describe("一屏小图解本机文件绝对路径"),
+    replaces: z.string().regex(/^[Kk]-\d+$/).optional().describe("替换同任务一张还没回答的发问卡（K-n）：同一事务里作废旧卡、建这张新卡。补齐模板字段后重发、或改问法时用；人已答的卡不能替换"),
   }),
   async handler(ctx, i) {
     const t = await resolveTask(ctx.deps.db, i.task, i.project);
@@ -174,8 +184,9 @@ export const askHuman = defineTool({
     );
     const p = await projectById(ctx.deps.db, t.project_id);
     const ref = taskRef(p.key, t);
+    const hint = askTemplateHint(i, card.code);
     return {
-      data: { card: card.code, task: ref, mode: i.mode, explain_url: card.explain_url },
+      data: { card: card.code, task: ref, mode: i.mode, explain_url: card.explain_url, ...(i.replaces ? { replaced: String(card.payload.replaces ?? i.replaces) } : {}), ...(hint ? { hint } : {}) },
       next:
         i.mode === "blocking"
           ? { text: `已发问 ${card.code}，你先停下等人回答（人回答后 card_get ${card.code} 看答案）`, waiting_on: "human", command: `gix3 card ${card.code}` }

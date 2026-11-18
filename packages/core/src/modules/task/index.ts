@@ -8,7 +8,7 @@ import { setTaskStatus } from "../../repo/task.ts";
 import { ensureTaskForIssue, syncIssueNote } from "./create.ts";
 import { computeNext } from "./next.ts";
 import { lockTask, projectById, resolveProject, resolveTask, taskRef, TaskRow } from "./repo.ts";
-import { taskRow, taskView } from "./view.ts";
+import { taskRow, taskSummary, taskView } from "./view.ts";
 
 /** 任务（K1）：task_list / task_get（合入审阅页聚合视图）/ task_open（已有 issue 直接建任务）/ task_set_status（人：不做 / 先放着 / 改回进行中）。 */
 
@@ -17,7 +17,7 @@ const TaskArg = z.string().describe("任务：项目#issue号（如 media-platfo
 
 export const taskList = defineTool({
   name: "task_list",
-  description: "任务列表：按事实态（open 进行中 / waiting_human 等你 / in_review 审阅中 / merged / done / dropped / shelved）、类型筛；attention=true 只看需要留意（做完未推送 / 卡住 / 可能过期），mine=true 只看我做过或我建的。每行带现在在做什么、检查项小结、门、等你回答的发问。",
+  description: "任务列表：按事实态（open 进行中 / waiting_human 等你 / in_review 审阅中 / merged / done / dropped / shelved）、类型筛；attention=true 只看需要留意（卡住），mine=true 只看我做过或我建的。每行带现在在做什么、检查项小结、门、等你回答的发问。",
   input: z.object({
     project: Proj,
     state: z.array(TaskState).optional(),
@@ -58,15 +58,22 @@ export const taskList = defineTool({
 export const taskGet = defineTool({
   name: "task_get",
   description:
-    "任务详情 = 合入审阅页要的全部数据：门的状态与缺项、一句话结论、要你留意（改到方案范围外 / 测试首次失败后被改 / 不改的审核意见 / 先按建议做的未答发问 / 依赖未合 / 门判后有新提交）、" +
+    "任务详情。默认（智能体）只给摘要：门能不能合、缺项与谁来补、检查项小结、未答发问、方案一句话、要留意、下一步；要全文带 detail: \"full\"。full = 合入审阅页要的全部数据：门的状态与缺项、一句话结论、要你留意（改到方案范围外 / 测试首次失败后被改 / 不改的审核意见 / 先按建议做的未答发问 / 依赖未合 / 门判后有新提交）、" +
     "最新方案档案与历史版本、检查项（规则要求 / 智能体加，六状态）、改动文件、过程时间线（节点、发问与回答原话、审核轮次、门的变化、合入）、档案、下一步。",
-  input: z.object({ project: Proj, task: TaskArg }),
+  input: z.object({
+    project: Proj,
+    task: TaskArg,
+    detail: z.enum(["summary", "full"]).optional().describe("summary = 门 / 缺项（带 who）/ 检查项小结 / 未答发问 / 方案一句话 / 下一步（≤ 8KB）；full = 审阅页全部数据。不给：智能体默认 summary，人默认 full"),
+  }),
   readOnly: true,
   http: { method: "GET", path: "/api/tasks/:task" },
   async handler(ctx, i) {
     const t = await resolveTask(ctx.deps.db, i.task, i.project);
     const view = await taskView(ctx.deps.db, ctx.deps, t);
-    return { data: view, next: view.next };
+    // SL-P4-D1：调用来源（MCP / HTTP）不在 ToolCtx 里；按身份定默认——智能体走 MCP 默认摘要，人（界面 / CLI）默认全量
+    const detail = i.detail ?? (ctx.actor.kind === "agent" ? "summary" : "full");
+    if (detail === "summary") return { data: taskSummary(view) as Record<string, unknown>, next: view.next };
+    return { data: { ...view, detail: "full" } as Record<string, unknown>, next: view.next };
   },
 });
 

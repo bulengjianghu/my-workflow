@@ -5,8 +5,10 @@ import { RunSpec, type Project, type Task } from "../../domain/entities.ts";
 import type { EvidenceOutcome, RunnerRunStatus } from "../../domain/enums.ts";
 import type { RunnerRecord } from "../../ports/runner.ts";
 import { GixError, notFound } from "../../tools/result.ts";
-import { runWrite } from "../../write/run-write.ts";
+import { runWrite, type WriteScope } from "../../write/run-write.ts";
+import type { Queryable } from "../../db/pool.ts";
 import { createAsk } from "../card/ask.ts";
+import { lockTask } from "../task/repo.ts";
 import { archiveRaw } from "../evidence/archive.ts";
 import { stableHash, stableJson } from "../evidence/hash.ts";
 import { parseJunit, type JunitCase } from "../evidence/junit.ts";
@@ -19,6 +21,7 @@ import { rejudgeIfJudged } from "../gate/service.ts";
 import { headNote, resolveMrHead, type HeadSource } from "../gate/head.ts";
 import { criteriaHashOf, judgeCheck, latestTaskMr } from "../verdict/service.ts";
 import { judgeRunner } from "./judge.ts";
+import { standingConsent } from "./grant.ts";
 
 /**
  * 本机 runner（决策 R-D1…R-D9）：只接受「项目 + 任务 + 检查项（+ MR）」，命令只从检查项的 criteria.run 取；
@@ -88,14 +91,14 @@ export function runSpecOf(check: CheckRow): RunSpec {
   return p.data;
 }
 
-async function cardOf(ctx: ToolCtx, id: string | null) {
+async function cardOf(q: Queryable, id: string | null, lock = false) {
   if (!id) return null;
-  const r = await ctx.deps.db.query(`select id, code, status, answers, decided_by, decided_at, via, quote from card where id = $1`, [id]);
+  const r = await q.query(`select id, code, status, answers, decided_by, decided_at, via, quote from card where id = $1${lock ? " for update" : ""}`, [id]);
   return r.rows[0] ?? null;
 }
 
 async function viewOf(ctx: ToolCtx, row: RunRow, checkCode?: string): Promise<RunView> {
-  const card = await cardOf(ctx, row.card_id);
+  const card = await cardOf(ctx.deps.db, row.card_id);
   const code = checkCode ?? (await getCheckById(ctx.deps.db, row.check_id)).code;
   let verdict: RunView["verdict"] = undefined;
   if (row.evidence_id) {
@@ -144,10 +147,46 @@ export interface StartInput {
   mr_iid?: number;
 }
 
-/** R-D7：有副作用的命令要人明确同意。人自己调 = 同意；智能体调 → GIX 出发问卡，人选「同意」后智能体再调一次才跑。 */
+/**
+ * R-D7：有副作用的命令要人明确同意。人自己调 = 同意；
+ * 精简改造 B3：每个副作用都被人登记的常驻授权（runner_grant）覆盖 = 同意（consent.via = standing）；
+ * 否则智能体调 → GIX 出发问卡，人选「同意」后智能体再调一次才跑。
+ */
 const CONSENT_YES = "yes";
 
-export async function startRun(ctx: ToolCtx, i: StartInput): Promise<{ view: RunView; started: boolean; project: Project; task: Task }> {
+/**
+ * 开跑事务里复核发现前提变了，回滚、整段重来：
+ * 常驻授权已被撤销（重来时读不到被撤的授权 → 走同意卡流程）；或要复用的那条一次性同意绑定的 MR / 提交 / 命令已不是本次请求的（r3 H3，重来时锁内作废旧同意、重新发问）
+ */
+class RestartStart extends Error {}
+/** 开跑事务里发现要复用的那条等同意执行已被别的调用启动 / 结束（r2 G5）：回滚，返回它的当前状态，不重复启动 */
+class AlreadyMoved extends Error {
+  readonly runId: string;
+  constructor(runId: string) {
+    super("already moved");
+    this.runId = runId;
+  }
+}
+
+async function runRow(ctx: ToolCtx, id: string): Promise<RunRow> {
+  const r = await ctx.deps.db.query<RunRow>(`select * from runner_run where id = $1`, [id]);
+  return r.rows[0]!;
+}
+
+type StartResult = { view: RunView; started: boolean; project: Project; task: Task };
+
+export async function startRun(ctx: ToolCtx, i: StartInput): Promise<StartResult> {
+  for (let n = 0; ; n++) {
+    try {
+      return await startRunOnce(ctx, i);
+    } catch (e) {
+      if (!(e instanceof RestartStart)) throw e;
+      if (n >= 2) throw new GixError("conflict", "常驻授权 / 同意在开跑时被反复撤销 / 改动", "稍后再调 check_run");
+    }
+  }
+}
+
+async function startRunOnce(ctx: ToolCtx, i: StartInput): Promise<StartResult> {
   const { project, task } = await loadTask(ctx.deps.db, i.project, i.task);
   if (["done", "dropped", "shelved"].includes(task.status)) throw new GixError("task_closed", `${task.code} 已是「${task.status}」`, "关了的任务不再跑");
   const check = await getCheck(ctx.deps.db, task.id, i.check.trim().toUpperCase());
@@ -172,56 +211,185 @@ export async function startRun(ctx: ToolCtx, i: StartInput): Promise<{ view: Run
   let reuse: RunRow | null = null;
   const effects = spec.side_effects ?? [];
   if (effects.length) {
+    const standing = ctx.actor.kind === "human" ? null : await standingConsent(ctx.deps.db, project.id, task.id, check.code, effects);
     if (ctx.actor.kind === "human") consent = { by, via: "direct", at: ctx.deps.now().toISOString() };
-    else {
-      const pr = await ctx.deps.db.query<RunRow>(
-        `select * from runner_run where check_id = $1 and status = 'awaiting_consent' and spec_hash = $2 order by created_at desc limit 1`,
-        [check.id, specHash],
-      );
-      const pending = pr.rows[0] ?? null;
-      const card = await cardOf(ctx, pending?.card_id ?? null);
-      if (pending && card?.status === "pending") return { view: await viewOf(ctx, pending, check.code), started: false, project, task };
-      if (pending && card?.status === "confirmed" && card.answers?.q === CONSENT_YES) {
-        consent = { by: card.decided_by, via: card.via, at: card.decided_at, card: card.code, quote: card.quote ?? null };
-        reuse = pending;
-      } else if (pending) {
-        await ctx.deps.db.query(`update runner_run set status = 'declined', finished_at = $2, summary = '人没有同意运行' where id = $1`, [pending.id, ctx.deps.now().toISOString()]);
-        return { view: await viewOf(ctx, { ...pending, status: "declined", summary: "人没有同意运行" }, check.code), started: false, project, task };
-      } else {
-        // 出发问卡等人同意
-        const row = await runWrite(ctx.deps.db, ctx.actor, { action: "runner.consent_ask", projectId: project.id, requestId: ctx.requestId }, async (w) => {
-          const card = await createAsk(
-            w,
-            ctx.deps,
-            task.id,
-            {
-              question: `${check.code} 的命令有副作用（${effects.join("、")}），同意现在在本机跑吗？`,
-              context: [`检查项：${check.code} ${check.name}`, `提交：${head.slice(0, 8)}（!${mrIid} 头提交）`, `命令：${spec.commands.join(" && ")}`, spec.setup?.length ? `准备：${spec.setup.join(" && ")}` : ""].filter(Boolean).join("\n"),
-              options: [
-                { id: CONSENT_YES, label: "同意，现在跑" },
-                { id: "no", label: "不同意" },
-              ],
-              why_human: `命令标了副作用（${effects.join("、")}），GIX 不静默执行`,
-              mode: "blocking",
-            },
-            actorText(RUNNER_ACTOR),
-          );
-          const r = await w.tx.query<RunRow>(
-            `insert into runner_run(project_id, task_id, check_id, mr_iid, commit_sha, spec, spec_hash, criteria_hash, status, card_id, requested_by, created_at)
-             values ($1,$2,$3,$4,$5,$6,$7,$8,'awaiting_consent',$9,$10,$11) returning *`,
-            [project.id, task.id, check.id, mrIid, head, stableJson(spec), specHash, critHash, card.id, by, ctx.deps.now().toISOString()],
-          );
-          await w.tx.query(`update card set payload = payload || $2::jsonb where id = $1`, [card.id, JSON.stringify({ runner_run: r.rows[0]!.id, check: check.code })]);
-          w.emit({ action: "runner.consent_ask", projectId: project.id, subjectType: "check", subjectId: check.id, payload: { task_id: task.id, check: check.code, run: runCode(r.rows[0]!.id), card: card.code, side_effects: effects } });
-          return r.rows[0]!;
-        });
-        return { view: await viewOf(ctx, row, check.code), started: false, project, task };
-      }
+    else if (standing) {
+      consent = { ...standing };
+      // 之前出过的同意发问卡：已被常驻授权覆盖，这条等同意的执行直接拿来跑，还没答的卡作废（不再等人）
+      const pr = await ctx.deps.db.query<RunRow>(`select * from runner_run where check_id = $1 and status = 'awaiting_consent' and spec_hash = $2 order by created_at desc limit 1`, [check.id, specHash]);
+      reuse = pr.rows[0] ?? null;
+    } else {
+      // r3 H4：出同意卡与开跑共用检查项行锁，「已有待同意执行」「在跑执行」都在锁内复核（consentTx）。
+      // 事务外这一眼只为认出「我看到的那条等同意执行在我拿锁前已被别处启动」（r2 G5：返回它的当前状态，不重复启动）
+      const seen = await ctx.deps.db.query<{ id: string }>(`select id from runner_run where check_id = $1 and status = 'awaiting_consent' order by created_at desc limit 1`, [check.id]);
+      const d = await consentTx(ctx, { project, task, check, spec, specHash, critHash, mrIid, head, by, effects, seen: seen.rows[0]?.id ?? null });
+      if (d.kind !== "consented") return { view: await viewOf(ctx, d.row, check.code), started: false, project, task };
+      consent = d.consent;
+      reuse = d.row;
     }
   }
 
   const now = ctx.deps.now().toISOString();
-  const row = await runWrite(ctx.deps.db, ctx.actor, { action: "runner.start", projectId: project.id, requestId: ctx.requestId }, async (w) => {
+  let row: RunRow;
+  try {
+    row = await startTx(ctx, { project, task, check, spec, specHash, critHash, mrIid, head, headSource, by, now, effects, reuse, consent });
+  } catch (e) {
+    if (e instanceof AlreadyMoved) return { view: await viewOf(ctx, await runRow(ctx, e.runId), check.code), started: false, project, task };
+    throw e;
+  }
+
+  const p = execute(ctx, project, task, check, row, spec).finally(() => inflight.delete(row.id));
+  inflight.set(row.id, p);
+  return { view: await viewOf(ctx, row, check.code), started: true, project, task };
+}
+
+/** 一次性同意绑定的对象：卡上展示的 MR、头提交与命令（spec_hash，含准备步骤） */
+const boundTo = (r: Pick<RunRow, "mr_iid" | "commit_sha">): string => `!${r.mr_iid ?? "?"} @ ${r.commit_sha.slice(0, 8)}`;
+function bindingDiff(row: RunRow, now: { specHash: string; mrIid: number; head: string }): string | null {
+  const d: string[] = [];
+  if (row.mr_iid !== now.mrIid || row.commit_sha !== now.head) d.push(`提交 ${boundTo(row)} → ${boundTo({ mr_iid: now.mrIid, commit_sha: now.head })}`);
+  if (row.spec_hash !== now.specHash) d.push("执行命令改了");
+  return d.length ? d.join("；") : null;
+}
+
+/** 作废一条等同意执行：行记 declined（没开跑，不计进 runner 时间），还没答的同意卡作废 */
+async function expirePending(w: WriteScope, ctx: ToolCtx, project: Project, task: Task, row: RunRow, why: string): Promise<void> {
+  await w.tx.query(`update runner_run set status = 'declined', finished_at = $2, summary = $3 where id = $1 and status = 'awaiting_consent'`, [row.id, ctx.deps.now().toISOString(), why.slice(0, 1000)]);
+  if (!row.card_id) return;
+  const v = await w.tx.query<{ code: string }>(`update card set status = 'void' where id = $1 and status = 'pending' returning code`, [row.card_id]);
+  if (v.rows[0]) w.emit({ action: "card.void", projectId: project.id, subjectType: "card", subjectId: row.card_id, payload: { card: v.rows[0].code, task_id: task.id, run: runCode(row.id), why } });
+}
+
+/**
+ * r4 I1：runner 写事务的锁顺序统一为「先任务行（lockTask，与 gate_check / createAsk / plan 同一把锁）、再检查项行」。
+ * 门判先锁任务、再插 verdict（外键对检查项要 KEY SHARE）；若这里先 FOR UPDATE 检查项、建卡 / 插 runner_run 时再碰任务，
+ * 两边交叉持锁会死锁（40P01）。同一检查项的开跑 / 出卡仍由检查项行锁串行化（任务锁已把同任务的都串行了，检查项锁留作显式语义）。
+ */
+async function lockTaskThenCheck(w: WriteScope, taskId: string, checkId: string): Promise<void> {
+  await lockTask(w.tx, taskId);
+  await w.tx.query(`select id from "check" where id = $1 for update`, [checkId]);
+}
+
+interface ConsentTxInput {
+  project: Project;
+  task: Task;
+  check: CheckRow;
+  spec: RunSpec;
+  specHash: string;
+  critHash: string;
+  mrIid: number;
+  head: string;
+  by: string;
+  effects: string[];
+  /** 事务外看到的最近一条等同意执行 */
+  seen: string | null;
+}
+type ConsentDecision = { kind: "wait" | "declined" | "moved"; row: RunRow } | { kind: "consented"; row: RunRow; consent: Record<string, unknown> };
+
+/**
+ * 智能体调、没被常驻授权覆盖时的同意流程（r3 H3 / H4），整段在任务行锁 + 检查项行锁里（先任务后检查项，r4 I1）：
+ * - 已有等同意执行：卡没答且绑定一致 → 复用（返回同一张卡）；人答了同意且绑定一致 → 拿去开跑；
+ *   绑定（MR / 头提交 / 命令）变了 → 作废旧的（没答的卡一并作废）、重新出卡；人没同意 → declined
+ * - 没有 → 出发问卡 + 建一条等同意执行
+ * 锁内只留最近一条等同意执行，更早的（并发遗留）一并作废，免得卡挂在「等你」。
+ */
+async function consentTx(ctx: ToolCtx, a: ConsentTxInput): Promise<ConsentDecision> {
+  const { project, task, check, spec, specHash, critHash, mrIid, head, by, effects } = a;
+  return runWrite(ctx.deps.db, ctx.actor, { action: "runner.consent_ask", projectId: project.id, requestId: ctx.requestId }, async (w) => {
+    await lockTaskThenCheck(w, task.id, check.id);
+    if (a.seen) {
+      // r2 G5：看到的那条已被别处启动 / 跑完 → 原样返回当前状态（被作废 / 拒绝的不算，按锁内现状继续）
+      const cur = await w.tx.query<RunRow>(`select * from runner_run where id = $1`, [a.seen]);
+      if (cur.rows[0] && ["running", "done", "aborted"].includes(cur.rows[0].status)) return { kind: "moved", row: cur.rows[0] };
+    }
+    const busy = await w.tx.query<{ id: string }>(`select id from runner_run where check_id = $1 and status = 'running' limit 1`, [check.id]);
+    if (busy.rows[0]) throw new GixError("runner_busy", `${check.code} 正在跑（${runCode(busy.rows[0].id)}）`, `等它跑完：check_run_status 带 run=${runCode(busy.rows[0].id)}、wait_seconds`);
+    const pend = (await w.tx.query<RunRow>(`select * from runner_run where check_id = $1 and status = 'awaiting_consent' order by created_at desc, id desc`, [check.id])).rows;
+    const [latest, ...older] = pend;
+    for (const o of older) await expirePending(w, ctx, project, task, o, `重复的等同意执行（并发遗留），以 ${runCode(latest!.id)} 为准`);
+    if (latest) {
+      const card = await cardOf(w.tx, latest.card_id, true);
+      const diff = bindingDiff(latest, { specHash, mrIid, head });
+      const yes = card?.status === "confirmed" && card.answers?.q === CONSENT_YES;
+      if (!yes && card?.status !== "pending") {
+        // 人没同意（选了不同意 / 卡被作废 …）
+        const d = await w.tx.query<RunRow>(`update runner_run set status = 'declined', finished_at = $2, summary = '人没有同意运行' where id = $1 and status = 'awaiting_consent' returning *`, [
+          latest.id,
+          ctx.deps.now().toISOString(),
+        ]);
+        return { kind: "declined", row: d.rows[0]! };
+      }
+      if (!diff) {
+        if (!yes) return { kind: "wait", row: latest };
+        return { kind: "consented", row: latest, consent: { by: card.decided_by, via: card.via, at: card.decided_at, card: card.code, quote: card.quote ?? null } };
+      }
+      // r3 H3：一次性同意只对卡上展示的 MR / 提交 / 命令有效；变了就作废、重新问
+      await expirePending(w, ctx, project, task, latest, `${card?.code ?? "同意卡"}${yes ? " 同意" : " 展示"}的是 ${boundTo(latest)}，本次请求已变（${diff}），${yes ? "这份同意不再有效" : "卡作废"}，重新发问`);
+    }
+    const card = await createAsk(
+      w,
+      ctx.deps,
+      task.id,
+      {
+        question: `${check.code} 的命令有副作用（${effects.join("、")}），同意现在在本机跑吗？`,
+        context: [`检查项：${check.code} ${check.name}`, `提交：${head.slice(0, 8)}（!${mrIid} 头提交）`, `命令：${spec.commands.join(" && ")}`, spec.setup?.length ? `准备：${spec.setup.join(" && ")}` : "", "同意只对上面这个提交和命令有效：推了新提交或改了命令会重新问"].filter(Boolean).join("\n"),
+        options: [
+          { id: CONSENT_YES, label: "同意，现在跑" },
+          { id: "no", label: "不同意" },
+        ],
+        why_human: `命令标了副作用（${effects.join("、")}），GIX 不静默执行；想以后不再逐次问，人可登记常驻授权：gix3 runner allow ${project.key} --effect <副作用> [--task '${task.code}' --check ${check.code}] --reason …`,
+        mode: "blocking",
+      },
+      actorText(RUNNER_ACTOR),
+    );
+    const r = await w.tx.query<RunRow>(
+      `insert into runner_run(project_id, task_id, check_id, mr_iid, commit_sha, spec, spec_hash, criteria_hash, status, card_id, requested_by, created_at)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,'awaiting_consent',$9,$10,$11) returning *`,
+      [project.id, task.id, check.id, mrIid, head, stableJson(spec), specHash, critHash, card.id, by, ctx.deps.now().toISOString()],
+    );
+    await w.tx.query(`update card set payload = payload || $2::jsonb where id = $1`, [card.id, JSON.stringify({ runner_run: r.rows[0]!.id, check: check.code })]);
+    w.emit({ action: "runner.consent_ask", projectId: project.id, subjectType: "check", subjectId: check.id, payload: { task_id: task.id, check: check.code, run: runCode(r.rows[0]!.id), card: card.code, side_effects: effects } });
+    return { kind: "wait", row: r.rows[0]! };
+  });
+}
+
+interface StartTxInput {
+  project: Project;
+  task: Task;
+  check: CheckRow;
+  spec: RunSpec;
+  specHash: string;
+  critHash: string;
+  mrIid: number;
+  head: string;
+  headSource: HeadSource | null;
+  by: string;
+  now: string;
+  effects: string[];
+  reuse: RunRow | null;
+  consent: Record<string, unknown> | null;
+}
+
+/** 开跑事务：先锁任务行、再锁检查项行（r4 I1）串行化同一检查项的开跑，事务内复核「没有在跑的」「要复用的那条仍在等同意」「常驻授权仍有效」 */
+async function startTx(ctx: ToolCtx, a: StartTxInput): Promise<RunRow> {
+  const { project, task, check, spec, specHash, critHash, mrIid, head, headSource, by, now, effects, reuse } = a;
+  let consent = a.consent;
+  return runWrite(ctx.deps.db, ctx.actor, { action: "runner.start", projectId: project.id, requestId: ctx.requestId }, async (w) => {
+    await lockTaskThenCheck(w, task.id, check.id);
+    if (reuse) {
+      const cur = await w.tx.query<RunRow>(`select * from runner_run where id = $1`, [reuse.id]);
+      if (cur.rows[0]?.status !== "awaiting_consent") throw new AlreadyMoved(reuse.id);
+      // r3 H3：一次性同意（卡）绑定卡上展示的 MR / 提交 / 命令；不一致就不开跑，重来时锁内作废、重新发问。常驻授权不绑提交
+      if (consent?.via !== "standing" && bindingDiff(cur.rows[0], { specHash, mrIid, head })) throw new RestartStart();
+    }
+    const busy = await w.tx.query<{ id: string }>(`select id from runner_run where check_id = $1 and status = 'running' limit 1`, [check.id]);
+    if (busy.rows[0]) throw new GixError("runner_busy", `${check.code} 正在跑（${runCode(busy.rows[0].id)}）`, `等它跑完：check_run_status 带 run=${runCode(busy.rows[0].id)}、wait_seconds`);
+    if (consent?.via === "standing") {
+      // F8：上面读授权在事务外，撤销可能已在其间提交——在开跑的同一事务里锁住授权行并复核仍有效，失效则不开跑
+      const locked = await standingConsent(w.tx, project.id, task.id, check.code, effects, { lock: true });
+      if (!locked) throw new RestartStart();
+      consent = { ...locked };
+    }
     const r = reuse
       ? await w.tx.query<RunRow>(
           `update runner_run set status = 'running', mr_iid = $2, commit_sha = $3, criteria_hash = $4, consent = $5, started_at = $6, head_source = $7 where id = $1 and status = 'awaiting_consent' returning *`,
@@ -232,14 +400,20 @@ export async function startRun(ctx: ToolCtx, i: StartInput): Promise<{ view: Run
            values ($1,$2,$3,$4,$5,$6,$7,$8,'running',$9,$10,$11,$11,$12) returning *`,
           [project.id, task.id, check.id, mrIid, head, stableJson(spec), specHash, critHash, consent ? JSON.stringify(consent) : null, by, now, headSource ? JSON.stringify(headSource) : null],
         );
-    if (!r.rows[0]) throw new GixError("conflict", "这次执行已经开始或已结束", "check_run_status 看状态");
+    if (!r.rows[0]) throw reuse ? new AlreadyMoved(reuse.id) : new GixError("conflict", "这次执行已经开始或已结束", "check_run_status 看状态");
+    if (reuse?.card_id && consent?.via === "standing") {
+      const v = await w.tx.query<{ code: string }>(`update card set status = 'void' where id = $1 and status = 'pending' returning code`, [reuse.card_id]);
+      if (v.rows[0])
+        w.emit({ action: "card.void", projectId: project.id, subjectType: "card", subjectId: reuse.card_id, payload: { card: v.rows[0].code, task_id: task.id, why: `副作用已被常驻授权 ${consent.grant} 覆盖` } });
+    }
+    if (consent?.via === "standing") {
+      // r3 H4：常驻授权开跑后，这个检查项上别的等同意执行（并发遗留 / 旧命令的）都不再需要人答，作废，不留孤儿卡
+      const rest = await w.tx.query<RunRow>(`select * from runner_run where check_id = $1 and status = 'awaiting_consent' and id <> $2`, [check.id, r.rows[0].id]);
+      for (const o of rest.rows) await expirePending(w, ctx, project, task, o, `已由常驻授权 ${consent.grant} 开跑 ${runCode(r.rows[0].id)}，不再等这张卡`);
+    }
     w.emit({ action: "runner.start", projectId: project.id, subjectType: "check", subjectId: check.id, payload: { task_id: task.id, check: check.code, run: runCode(r.rows[0].id), commit: head, mr_iid: mrIid, requested_by: by, consent, head_source: headSource } });
     return r.rows[0];
   });
-
-  const p = execute(ctx, project, task, check, row, spec).finally(() => inflight.delete(row.id));
-  inflight.set(row.id, p);
-  return { view: await viewOf(ctx, row, check.code), started: true, project, task };
 }
 
 /** 等某次执行跑完（最多 ms 毫秒）；不在本进程里跑的立即返回 */

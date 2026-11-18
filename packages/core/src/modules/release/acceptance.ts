@@ -6,6 +6,7 @@ import { runWrite } from "../../write/run-write.ts";
 import { listChecks } from "../evidence/repo.ts";
 import { judgeCheck, latestPackageFp, type CheckVerdict } from "../verdict/service.ts";
 import { forgeById } from "../../forge/index.ts";
+import { isLegacyGate } from "../task/gate-legacy.ts";
 
 /**
  * 任务的「合入前」「任务验收」两道关口按 W2 六状态判（W1 遗留 3，W3 接线）。task_get 与 release_status 共用。
@@ -71,14 +72,37 @@ export async function taskSubject(q: Queryable, deps: ServiceDeps, taskId: strin
   return { mr_iid: m?.mr_iid ?? null, mr_state: state, head_sha: head, package_fingerprint: opts.packageFp ?? (await latestPackageFp(q, taskId)) };
 }
 
-export async function taskGateVerdicts(q: Queryable, deps: ServiceDeps, taskId: string, opts: { packageFp?: string | null } = {}) {
+/**
+ * Codex r5 J4：合入前检查项与门判同一证据匹配规则——取判定对象 MR 最近一次门判，有效（新规则、判的是现在的头提交）时
+ * 用它选中的流水线（gate_decision.pipeline 的 pipeline_sha / pipeline_id）核 CI 证据；那次没选出流水线 = null（CI 证据不算）。
+ * 本地托管不核（与门判一致）；没有有效门判时不核（undefined，按源头 SHA 判，重判门后自然对上）。
+ */
+export async function gateCiMatch(q: Queryable, taskId: string, subject: GateSubject): Promise<{ ciTestedSha?: string | null; ciPipelineId?: number | null }> {
+  if (subject.mr_iid === null || !subject.head_sha) return {};
+  const r = (
+    await q.query<{ head_sha: string; pipeline: { pipeline_id?: unknown; pipeline_sha?: unknown } | null; rules_version: number | null; missing: unknown; forge: string }>(
+      `select d.head_sha, d.pipeline, d.rules_version, d.missing, p.forge from gate_decision d join task t on t.id = d.task_id join project p on p.id = t.project_id
+        where d.task_id = $1 and d.mr_iid = $2 order by d.created_at desc, d.id desc limit 1`,
+      [taskId, subject.mr_iid],
+    )
+  ).rows[0];
+  if (!r || r.forge === "local" || isLegacyGate(r) || r.head_sha.toLowerCase() !== subject.head_sha.toLowerCase()) return {};
+  const id = Number(r.pipeline?.pipeline_id);
+  const sha = typeof r.pipeline?.pipeline_sha === "string" && r.pipeline.pipeline_sha ? r.pipeline.pipeline_sha : null;
+  if (!Number.isInteger(id) || id <= 0 || !sha) return { ciTestedSha: null, ciPipelineId: null };
+  return { ciTestedSha: sha, ciPipelineId: id };
+}
+
+export async function taskGateVerdicts(q: Queryable, deps: ServiceDeps, taskId: string, opts: { packageFp?: string | null; matchGate?: boolean } = {}) {
   const subject = await taskSubject(q, deps, taskId, opts);
   const checks = await listChecks(q, taskId);
+  const ci = opts.matchGate ? await gateCiMatch(q, taskId, subject) : {};
   const pre: CheckVerdict[] = [];
   const post: CheckVerdict[] = [];
   for (const c of checks) {
-    const v = await judgeCheck(q, c, { headSha: subject.head_sha, packageFp: subject.package_fingerprint });
-    (c.run_when === "pre_merge" ? pre : post).push(v);
+    const pm = c.run_when === "pre_merge";
+    const v = await judgeCheck(q, c, { headSha: subject.head_sha, packageFp: subject.package_fingerprint, ...(pm ? ci : {}) });
+    (pm ? pre : post).push(v);
   }
   return { subject, pre_merge: pre, post_merge: post, pre_merge_summary: summarize(pre), accept_summary: summarize(post) };
 }

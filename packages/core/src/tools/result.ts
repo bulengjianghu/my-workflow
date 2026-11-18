@@ -14,12 +14,18 @@ export interface OkEnvelope<T = unknown> {
   data: T;
   next?: Next;
 }
-/** 工具失败返回：{ ok: false, code, message, hint }；hint 写清该怎么办 */
+/**
+ * 错误分类（精简改造 D1）：input = 输入不对，改了重试；unsupported = 能力不支持，需要人定；transient = 服务 / 网络故障，可重试。
+ */
+export type ErrorClass = "input" | "unsupported" | "transient";
+
+/** 工具失败返回：{ ok: false, code, message, hint, class }；hint 写清该怎么办 */
 export interface ErrEnvelope {
   ok: false;
   code: string;
   message: string;
   hint: string;
+  class: ErrorClass;
 }
 export type Envelope<T = unknown> = OkEnvelope<T> | ErrEnvelope;
 
@@ -37,17 +43,24 @@ export const ERROR_STATUS: Record<string, number> = {
 };
 export const statusOf = (code: string): number => ERROR_STATUS[code] ?? 409;
 
+/** 错误码 → 分类：端口 / 内部错是 transient；unsupported 是能力不支持；其余业务错默认 input（改了输入或补了前提再调） */
+const CLASS_OF: Record<string, ErrorClass> = { port_error: "transient", internal: "transient", unsupported: "unsupported", no_ci: "unsupported", frozen: "unsupported" };
+export const classOf = (code: string): ErrorClass => CLASS_OF[code] ?? "input";
+
 /** 服务层抛的业务错误；会被包成 ErrEnvelope。 */
 export class GixError extends Error {
   readonly code: string;
   readonly hint: string;
   readonly details?: unknown;
-  constructor(code: string, message: string, hint: string, details?: unknown) {
+  /** 不给按错误码推（classOf） */
+  readonly cls: ErrorClass;
+  constructor(code: string, message: string, hint: string, details?: unknown, cls?: ErrorClass) {
     super(message);
     this.name = "GixError";
     this.code = code;
     this.hint = hint;
     this.details = details;
+    this.cls = cls ?? classOf(code);
   }
 }
 

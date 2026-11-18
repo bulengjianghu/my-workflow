@@ -18,6 +18,10 @@ function lvMins(iso,now){if(!iso)return 0;return Math.max(0,Math.round(((now??Da
 function lvAgo(iso,now){if(!iso)return "—";const m=lvMins(iso,now);return m<1?"刚刚":m<60?`${m} 分钟前`:m<1440?`${Math.round(m/60)} 小时前`:`${Math.round(m/1440)} 天前`}
 function lvDur(ms){if(ms==null||!(ms>0))return "—";const m=Math.round(ms/60000);if(m<60)return `${m} 分`;const h=Math.floor(m/60),r=m%60;return `${h} 小时${r?` ${r} 分`:""}`}
 const lvShort=(s,n=7)=>s?String(s).slice(0,n):"";
+/* 去掉 markdown 记号（会话摘要、汇报原样带 **、#、` 时只留文字） */
+function lvPlain(s){return String(s??"").replace(/```[\s\S]*?```/g," ").replace(/`([^`]*)`/g,"$1").replace(/\*\*|__|~~/g,"").replace(/^\s{0,3}(#{1,6}|[-*+]|\d+\.)\s+/gm,"").replace(/\[([^\]]*)\]\([^)]*\)/g,"$1").replace(/\s+/g," ").trim()}
+/* 门缺项「谁来补」（P1 接口约定 2：agent / human / gix） */
+const LV_WHO={agent:"智能体补",human:"要你定",gix:"GIX / 环境"};
 function lvWho(a,me){if(!a)return "—";if(a==="你")return "你";const m=/^(human|agent|system):(.+)$/.exec(a);if(!m)return a===me?"你":a;if(m[1]==="human")return m[2]===me?"你":m[2];if(m[1]==="agent")return `智能体（${m[2]}）`;return `系统（${m[2]}）`}
 const lvIsMe=(by,me)=>by==="你"||by===me||by==="human:"+me;
 /* 任务 key（路由用）：<项目>-<iid>；迁移前没 issue 的旧任务用原编号 */
@@ -97,29 +101,41 @@ function lvComments(rounds,me){
 function lvGate(v,checks,comments,me){
   const g=v.gate||{}, att=v.attention||[];
   if(g.state==="merged"||v.status==="merged"||v.status==="done")return att.some(a=>a.kind==="gate_bypass")?{k:"bypass"}:{k:"merged"};
-  if(g.state==="pass")return {k:"green"};
-  if(g.state==="stale")return {k:"re"};
+  // Codex r3 F11：旧规则下的门判（服务端标 stale:true，见 task/gate-legacy.ts）不是「可以合」也不是「新提交重判中」——
+  // 要智能体重跑 gate_check，按红灯处理（不进合入审阅队列、不出合入按钮）；state==="stale" 但没有 stale:true 的才是门判后有新提交
+  const legacy=g.stale===true;
+  if(g.state==="pass"&&!legacy)return {k:"green"};
+  if(g.state==="stale"&&!legacy)return {k:"re"};
+  if(legacy&&g.state!=="fail"){
+    const lm=[{k:"miss",lab:"旧规则门判",text:g.stale_note||"这是旧规则下的门判，重跑 gate_check",hint:"智能体重跑 gate_check",who:"agent"}];
+    return {k:"red",why:"旧规则下判的，要重跑 gate_check",r:"agent",legacy:true,m:lm};
+  }
   if(g.state==="unjudged")return {k:"none",unjudged:true};
   if(g.state!=="fail")return {k:"none"};
   const name=code=>{const c=checks.find(x=>x.id===code);return c?`${c.id} ${c.kind}`:code};
   const m=[];
   (g.missing||[]).forEach(x=>{
+    const n0=m.length;
+    lvGateItem(x,m,name,comments,v);
+    for(let i=n0;i<m.length;i++)if(x.who)m[i].who=x.who;
+  });
+  function lvGateItem(x,m,name,comments,v){
+    if(x.kind==="pipeline"){m.push({k:"fail",lab:"流水线",text:x.reason||"合入请求的流水线没通过 / 状态未知",hint:x.hint});return}
     if(x.kind==="check"){const st=LV_VST[x.state]||"miss";m.push({k:st==="fail"?"fail":"miss",lab:LV_STLAB[st]||"缺证据",text:`${name(x.ref)} · ${x.reason||""}`,ev:x.ref,id:x.ref,hint:x.hint})}
     else if(x.kind==="rule")m.push({k:"rule",lab:"规则要求",text:x.reason||"规则要求的检查项没有",go:"rmiss",hint:x.hint});
     else if(x.kind==="review_finding"){const i=comments.findIndex(c=>c.id===x.ref);const c=comments[i];
       if(c&&c.human&&c.who==="你")m.push({k:"yours",lab:"你的意见",text:`「${c.t}」`,go:"cmt-"+i});
       else m.push({k:"cmt",lab:"意见没结论",text:c?`审核意见「${c.t}」还没结论`:(x.reason||"审核意见还没结论"),go:i>=0?"cmt-"+i:"comments"})}
     else if(x.kind==="dependency")m.push({k:"dep",lab:"依赖",text:`依赖 ${x.ref} 还没合入`,dep:lvRefKey(x.ref,v.project)});
-    else if(x.kind==="explain"||x.kind==="explain_check"){const xc0=lvExplainCheck(g.explain_check);
-      m.push({k:"audit",lab:x.state==="missing"?"图解":"图解核对",text:x.state==="missing"?`${x.reason||"还没交图解"}`:x.state==="env_error"?`图解文件读不到：${x.reason||""}`:`图解没通过核对：${(xc0&&xc0.why.join(" · "))||x.reason||""} · 已退回智能体`,go:"explain",hint:x.hint})}
     else m.push({k:"miss",lab:x.kind==="env"?"环境异常":"缺项",text:x.reason||x.ref||"",hint:x.hint});
-  });
+  }
+  if(legacy)m.unshift({k:"miss",lab:"旧规则门判",text:g.stale_note||"这是旧规则下的门判，重跑 gate_check",hint:"智能体重跑 gate_check",who:"agent"});
   const xc=lvExplainCheck(g.explain_check);
-  if(xc&&!xc.passed&&!m.some(x=>x.k==="audit"))m.push({k:"audit",lab:"图解核对",text:`图解没通过核对：${xc.why.join(" · ")||"—"} · 已退回智能体`,go:"explain"});
+  if(xc&&!xc.passed&&!m.some(x=>x.k==="audit"))m.push({k:"audit",lab:"图解核对",text:`图解核对没过（只提示，不拦门）：${xc.why.join(" · ")||"—"}`,go:"explain"});
   if(!m.length)m.push({k:"miss",lab:"还不能合",text:g.label||"还不能合"});
   if(m.some(x=>x.k==="yours"))return {k:"red",why:"等智能体处理你的意见",r:"yours",m};
   if(m.every(x=>x.k==="dep"))return {k:"red",why:"等依赖",r:"dep",m};
-  return {k:"red",why:"智能体在补",r:"agent",m};
+  return {k:"red",why:"智能体在补",r:"agent",m,...(legacy?{legacy:true}:{})};
 }
 
 /* 过程时间线 → 原型 N 节点 */
@@ -173,7 +189,13 @@ function lvTask(v,o){
     mr:mr?"!"+mr.iid:null,mrIid:mr?mr.iid:null,commit:lvShort((v.gate&&v.gate.head_sha)||(mr&&mr.head_sha))||null,
     now:(v.now&&v.now.text)||((v.process&&v.process.timeline||[]).slice(-1)[0]||{}).text||"—",ago:lvAgo((v.now&&v.now.at)||((v.process&&v.process.timeline||[]).slice(-1)[0]||{}).at,now),
     cost,costPartial:!!(sum.cost&&sum.cost.partial),dur:lvDur(sum.duration_ms),tok:lvTokens(sum.cost),asked:sum.asks||0,headline:sum.headline||null,
-    sessions:((v.process&&v.process.sessions)||[]).map(x=>({id:x.session_id,model:x.model||x.executor||"—",dur:lvDur(x.duration_ms),cost:x.cost_cny??null,path:x.transcript_path||null,summary:x.summary||"",at:lvMd(x.started_at)})),
+    sessions:((v.process&&v.process.sessions)||[]).map(x=>({id:x.session_id,model:x.model||x.executor||"—",dur:lvDur(x.duration_ms),cost:x.cost_cny??null,path:x.transcript_path||null,summary:lvPlain(x.summary),at:lvMd(x.started_at)})),
+    slices:sum.slices||null,costSplit:sum.cost_split||null,
+    /* D3 档案：关键决策（各段汇报的 decisions）、废弃方案（最新方案的 rejected）、历史版本（plan_history） */
+    decisions:segs.flatMap(sg=>((sg.report&&sg.report.decisions)||[]).map(d=>({n:sg.n,text:lvPlain(d)}))),
+    rejected:((plan&&plan.rejected)||[]).map(r=>({option:lvPlain(r.option),why:lvPlain(r.why)})),
+    planHist:(v.plan_history||[]).map(h=>({ver:h.version,summary:lvPlain(h.summary),at:lvMd(h.created_at),file:lvExplainPath(h.explain_url),url:h.explain_url||null,current:!!plan&&h.version===plan.version})),
+    qa:((v.process&&v.process.asks)||[]).map(a=>({code:a.code,q:a.question,mode:a.mode,status:a.status,at:lvMd(a.asked_at),ans:a.answer?{label:a.answer.option_label||null,quote:a.answer.quote||a.answer.text||null,by:lvWho(a.answer.by,me),at:lvMd(a.answer.at)}:null})),
     rounds:sum.review_rounds?`审核 ${sum.review_rounds} 轮`:"没有审核",
     rel:v.release?v.release.version:null,relTxt:"不进版本",
     x:plan?{size:(xc&&xc.size)||(ex&&ex.size)||null,version:"v"+plan.version,words:(xc&&xc.words)??(ex&&ex.words)??null,limit:(xc&&xc.limit)??(ex&&ex.limit)??null,
@@ -203,8 +225,8 @@ function lvAsk(c,taskKey,now){
   const a=c.ask||{}, sug=a.suggestion||null, opts=a.options||[];
   const ri=sug?opts.findIndex(o=>o.id===sug.option):-1;
   return {id:c.code,task:taskKey,mode:c.mode==="proceeding"?"go":"stop",waited:c.waited_minutes??lvMins(c.created_at,now),q:a.question||c.title,
-    bg:a.context||"",why:a.why_human||"",opts:opts.map((x,i)=>({t:x.label,oid:x.id,after:i===ri&&sug.reason?`建议理由：${sug.reason}`:"",rec:i===ri?1:0})),
-    recIdx:ri>=0?ri:0,hasRec:ri>=0,ph:opts.length?"可选":"写下你的回答",explain:lvExplainPath(c.explain_url),explainUrl:c.explain_url||null,beforeMr:!!a.before_mr};
+    bg:a.context||"",why:a.why_human||"",opts:opts.map((x,i)=>({t:x.label,oid:x.id,after:i===ri&&sug.reason?`建议理由：${sug.reason}`:"",rec:i===ri?1:0,effect:x.effect||"",cost:x.change_cost||""})),
+    recIdx:ri>=0?ri:0,hasRec:ri>=0,ph:opts.length?"可选":"写下你的回答",explain:lvExplainPath(c.explain_url),explainUrl:c.explain_url||null,beforeMr:!!a.before_mr,rev:a.reversible||null};
 }
 
 function lvMustTxt(m){return (m||[]).map(x=>x.category==="regression"&&x.scenario?`↺${x.scenario}`:(x.label||LV_CAT[x.category]||x.category)).join(" · ")||"无"}

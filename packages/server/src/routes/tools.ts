@@ -24,6 +24,7 @@ export function registerToolRoutes(app: FastifyInstance, deps: ServiceDeps, tool
         code: "bad_input",
         message: `缺少或不合法的 ${ACTOR_HEADER} 头`,
         hint: `加请求头 ${ACTOR_HEADER}: human:<名> 或 agent:<会话 id>`,
+        class: "input",
       });
     return send(reply, await invokeTool(def, { deps, actor, requestId: req.id }, pick(req)));
   };

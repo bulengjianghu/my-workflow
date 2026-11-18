@@ -6,6 +6,7 @@ import { PortError } from "../ports/index.ts";
 import type {
   GitLabPort,
   GlBlameRange,
+  GlBridge,
   GlCommit,
   GlCommitStatusInput,
   GlFileMeta,
@@ -202,7 +203,7 @@ export class LocalForge implements GitLabPort {
 
   async listMergedMrs(_p: string, opts: { since: string; targetBranch?: string }): Promise<GlMr[]> {
     const r = await this.deps.db.query<LocalMrRow>(
-      `select * from local_mr where project_id = $1 and state = 'merged' and merged_at >= $2 and ($3::text is null or target_branch = $3) order by merged_at desc`,
+      `select * from local_mr where project_id = $1 and state = 'merged' and merged_at >= $2::timestamptz and ($3::text is null or target_branch = $3) order by merged_at desc`,
       [this.project.id, opts.since, opts.targetBranch ?? null],
     );
     return Promise.all(r.rows.map((m) => this.mrOut(m)));
@@ -213,7 +214,13 @@ export class LocalForge implements GitLabPort {
   async listPipelines(): Promise<GlPipeline[]> {
     return [];
   }
+  async listMrPipelines(): Promise<GlPipeline[]> {
+    return [];
+  }
   async listPipelineJobs(): Promise<GlJob[]> {
+    return [];
+  }
+  async listPipelineBridges(): Promise<GlBridge[]> {
     return [];
   }
   async getJob(): Promise<GlJob | null> {
@@ -240,7 +247,13 @@ export class LocalForge implements GitLabPort {
     const full = await this.deps.ports.gitLocal.revParse(this.repo, sha);
     if (!full) return null;
     const c = (await this.deps.ports.gitLocal.commitsBetween(this.repo, `${full}~1`, full).catch(() => []))[0];
-    return { id: full, short_id: full.slice(0, 8), title: c?.title ?? "", message: c?.title ?? "", parent_ids: [], author_name: "", authored_date: c?.authoredAt ?? "" };
+    // 父提交（合并结果判定用，同 GitLab repository/commits/:sha 的 parent_ids；Codex 审核 r3 G2）：最多看前两个父提交
+    const parents: string[] = [];
+    for (const n of [1, 2]) {
+      const p = await this.deps.ports.gitLocal.revParse(this.repo, `${full}^${n}`).catch(() => null);
+      if (p) parents.push(p);
+    }
+    return { id: full, short_id: full.slice(0, 8), title: c?.title ?? "", message: c?.title ?? "", parent_ids: parents, author_name: "", authored_date: c?.authoredAt ?? "" };
   }
 
   async blame(_p: string, file: string, ref: string, range?: { start: number; end: number }): Promise<GlBlameRange[]> {

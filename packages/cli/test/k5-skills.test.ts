@@ -34,4 +34,11 @@ describe("K5 技能", () => {
     const hits = walk(ROOT).filter((f) => /\.(md|html)$/.test(f)).filter((f) => bad.test(readFileSync(f, "utf8"))).map((f) => path.relative(ROOT, f));
     expect(hits).toEqual([]);
   });
+
+  it("精简改造：不再引导已下架（只给人）的工具，description 不再有版本级检查触发词", () => {
+    const bad = /\btrace\b|attribution_propose|rule_match|rule_list|glossary_get|review_batch_finalize|review_batch_get|review_config|reminder_list|release_[a-z]+|`stats`/;
+    const hits = walk(ROOT).filter((f) => /\.(md|html)$/.test(f)).filter((f) => bad.test(readFileSync(f, "utf8"))).map((f) => path.relative(ROOT, f));
+    expect(hits).toEqual([]);
+    for (const s of SKILLS) expect(/^description: (.*)$/m.exec(readFileSync(path.join(ROOT, s, "SKILL.md"), "utf8"))![1]).not.toContain("版本级检查");
+  });
 });

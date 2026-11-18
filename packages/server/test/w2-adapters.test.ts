@@ -75,6 +75,8 @@ beforeAll(async () => {
       });
       return;
     }
+    // r4 H6：400 Cannot transition 后回读同名状态（此处最新一条已是 success）
+    if (p === `/repository/commits/${sha("2")}/statuses` && req.method === "GET") return json(200, [{ id: 2, name: "gix/gate", status: "success" }, { id: 1, name: "gix/gate", status: "pending" }]);
     if (p === `/statuses/${sha("9")}` && req.method === "POST") return json(403, { message: "403 Forbidden" });
     if (p === "/merge_requests/307/notes/700" && req.method === "PUT") {
       let b = "";
@@ -102,6 +104,11 @@ beforeAll(async () => {
       return json(200, [{ iid: 299, state: "merged", sha: sha("b"), merged_at: "2026-10-01T01:00:00Z", source_branch: "b", target_branch: "main" }], { "x-next-page": "" });
     }
     if (p === "/pipelines") return json(200, u.searchParams.get("sha") === sha("2") ? [{ id: 44362, sha: sha("2"), ref: "refs/merge-requests/307/head", status: "failed", yaml_errors: null }] : []);
+    // Codex 审核 F1：作业列表一直有下一页（取不完）
+    if (p === "/pipelines/55555/jobs") {
+      const page = Number(u.searchParams.get("page") ?? "1");
+      return json(200, [{ id: 95000 + page, name: `j${page}`, stage: "test", status: "success", commit: { id: sha("2") }, pipeline: { id: 55555 } }], { "x-next-page": String(page + 1) });
+    }
     if (p === "/pipelines/44362/jobs")
       return json(200, [
         { id: 90002, name: "test", stage: "test", status: "failed", failure_reason: "script_failure", commit: { id: sha("2") }, pipeline: { id: 44362 } },
@@ -151,6 +158,19 @@ describe("GitLabHttp（假 GitLab；未实测 live）", () => {
     expect((await c.listMrsForCommit(GL_PATH, sha("c")))[0]).toMatchObject({ iid: 244, state: "merged" });
   });
 
+  it("Codex 审核 F1：流水线 / 作业列表 404 或分页没取完 → 抛 PortError，不当「没有」；其余列表 404 照旧当空", async () => {
+    const c = client();
+    await expect(c.listPipelines("nope/proj", { sha: sha("2") })).rejects.toThrow(PortError);
+    await expect(c.listPipelines("nope/proj", { sha: sha("2") })).rejects.toThrow(/404/);
+    await expect(c.listPipelines("nope/proj", {})).rejects.toThrow(/404/);
+    await expect(c.listPipelineJobs("nope/proj", 1)).rejects.toThrow(/404/);
+    await expect(c.listPipelineJobs(GL_PATH, 55555)).rejects.toThrow(/还没取完/);
+    // 成功读到、确实没有流水线 → 空数组
+    expect(await c.listPipelines(GL_PATH, { sha: sha("3") })).toEqual([]);
+    // 非流水线列表不受影响：404 仍是空
+    expect(await c.listMrNotes("nope/proj", 1)).toEqual([]);
+  });
+
   it("F1-5 MR 改动路径：diffs 分页、新旧路径都计入；没有 diffs 退回 changes；MR 不存在 → null", async () => {
     const c = client();
     expect(await c.getMrChanges(GL_PATH, 307)).toEqual(["src/fhls/foreground.ts", "src/new.ts", "src/old.ts"]);
@@ -167,7 +187,7 @@ describe("GitLabHttp（假 GitLab；未实测 live）", () => {
     expect(hits).toEqual(expect.arrayContaining([`PUT /api/v4/projects/${PID}/issues/104/notes/900`]));
   });
 
-  it("K3 提交状态写入（同状态重写的 400 按成功）、403 抛 PortError；MR 备注改写 / 不在了返回 null；改动行数", async () => {
+  it("K3 提交状态写入（同状态重写的 400 回读已是目标状态 → 成功）、403 抛 PortError；MR 备注改写 / 不在了返回 null；改动行数", async () => {
     const c = client();
     await c.setCommitStatus(GL_PATH, sha("2"), { name: "gix/gate", state: "pending", description: "判定中", target_url: "http://127.0.0.1:7331/ui/#/tasks/h5player-104" });
     await c.setCommitStatus(GL_PATH, sha("2"), { name: "gix/gate", state: "success", description: "x".repeat(300) });

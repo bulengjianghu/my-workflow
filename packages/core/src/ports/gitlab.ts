@@ -28,6 +28,11 @@ export interface GlMr {
   merge_commit_sha: string | null;
   merged_at: string | null;
   web_url: string;
+  /**
+   * MR 详情里的 head_pipeline（只有单个 MR 详情给；列表不给 → 缺）：GitLab 为 MR 当前头提交挑的那条流水线，
+   * 合并结果流水线（merged results）的 sha 是临时合并提交，不等于头提交。合入门优先按它取作业（Codex 审核 r2 G2）。
+   */
+  head_pipeline?: GlPipeline | null;
 }
 
 export interface GlNote {
@@ -44,6 +49,8 @@ export interface GlPipeline {
   created_at: string;
   /** .gitlab-ci.yml 错误（W2 判环境异常用；可缺） */
   yaml_errors?: string | null;
+  /** 触发来源（push / merge_request_event / external …；external = 外部提交状态挂出来的，合入门不算；可缺） */
+  source?: string | null;
 }
 
 export interface GlJob {
@@ -57,6 +64,13 @@ export interface GlJob {
   finished_at: string | null;
   /** 失败原因（script_failure / runner_system_failure …；W2 判环境异常用；可缺） */
   failure_reason?: string | null;
+  /** 允许失败（失败不算流水线失败；合入门读流水线用；可缺） */
+  allow_failure?: boolean;
+}
+
+/** 下游触发作业（trigger / bridge job，GET /projects/:id/pipelines/:pipeline_id/bridges）；下游流水线还没建时 downstream_pipeline 为 null */
+export interface GlBridge extends GlJob {
+  downstream_pipeline: { id: number; status: string; web_url: string } | null;
 }
 
 export interface GlTestCase {
@@ -137,7 +151,14 @@ export interface GitLabPort {
   listMergedMrs(projectPath: string, opts: { since: string; targetBranch?: string }): Promise<GlMr[]>;
 
   listPipelines(projectPath: string, opts: { sha?: string; ref?: string }): Promise<GlPipeline[]>;
+  /**
+   * 该 MR 的流水线（GET /projects/:id/merge_requests/:iid/pipelines；Codex 审核 r4 G2）：head_pipeline 没带 ref 时，
+   * 用它确认一条流水线属于这个 MR。404 / 没取完抛 PortError；没有流水线概念的托管端返回空。
+   */
+  listMrPipelines(projectPath: string, iid: number): Promise<GlPipeline[]>;
   listPipelineJobs(projectPath: string, pipelineId: number): Promise<GlJob[]>;
+  /** 流水线的下游触发作业（bridge）；404 / 没取完抛 PortError（同作业列表，合入门靠它判）；没有流水线概念的托管端返回空 */
+  listPipelineBridges(projectPath: string, pipelineId: number): Promise<GlBridge[]>;
   getJob(projectPath: string, jobId: number): Promise<GlJob | null>;
   /** pipeline 的 junit 汇总报告 */
   getPipelineTestReport(projectPath: string, pipelineId: number): Promise<GlTestReport | null>;

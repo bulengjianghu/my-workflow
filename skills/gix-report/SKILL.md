@@ -1,13 +1,13 @@
 ---
 name: gix-report
 description: GIX 执行段收尾汇报（round_report，结束这一段）：做了什么、新增决策、还剩什么、合入请求（登记到任务）、证据位置（CI 流水线 / Remote 作业号 / 冒烟报告路径）、审核意见及结论、遗留。建好或更新合入请求后、门绿后、一段告一段落、发了 blocking 发问要等人、要中断或交给别人、会话要结束时使用；非 Claude Code 执行端还要手动 trail_report 报 token / 耗时。
-version: 4.2.0
+version: 4.3.0
 ---
 
 # gix-report：执行段收尾
 
 汇报 = 结束这一段（`round_report`）。没汇报就走，下次领取任务包会标 `last_segment.abnormal = true`，在途对账也会提醒「卡住」。
-工具在 MCP 服务 `gix3`；返回 `{ ok, data, next }`，失败按 `hint` 办；**`next.text` 原样告诉人，`next.command` 单独一行贴出来。**
+工具在 MCP 服务 `gix3`；返回 `{ ok, data, next }`，失败先看 `class`（`transient` 过一会重试 / `input` 改入参 / `unsupported` 告诉人或发问卡请人定）再按 `hint` 办；**`next.text` 原样告诉人，`next.command` 单独一行贴出来。**
 
 **没有 MCP / 工具调不通时（命令行兜底，L10）**：用 `~/.gix3/bin/gix3 call` 调同一接口、同一入参、同一返回：
 `GIX3_ACTOR="agent:<本会话 id>" ~/.gix3/bin/gix3 call <工具名> '<JSON 入参>'`
@@ -18,8 +18,9 @@ version: 4.2.0
 ## 汇报前先补齐（都要在 GIX 里，不能只留在对话里）
 
 - 关键节点都报过 `milestone` 了吗（复现完成 / 方案 v2 / 换模型复审 / 合入请求已建 / 门绿…）？
-- 方案变了交新一版 `plan_submit` 了吗？图解 `explain_lint` 过了吗？
+- 方案变了交新一版 `plan_submit` 了吗？（图解可选；`explain_lint` 只是提示，字数超了不用凑。）
 - 人在对话里拍的板、提的要求记了吗（`milestone` 写原话，汇报写进 `decisions`）？
+- 做着发现的范围外问题录成线索了吗（`gix-lead`，`source_type: "during_work"`）？在 `remaining` 里提一句线索号；不要自己建任务、自己领。
 
 ## 写什么：`round_report`
 
@@ -48,12 +49,11 @@ GIX 自己按位置去取原始记录判定；你写「通过 / 5/5」不算数�
 | 本机冒烟 | `{ "source": "local_smoke", "check": "C4", "path": "<冒烟报告绝对路径>" }`（报告怎么出看 `capabilities { project, kind: "local_smoke" }` 的指南） |
 | 本机 runner | 不用写：`check_run` 跑完 GIX 自己记证据；汇报里写执行号（`RUN-…`）只作说明 |
 | 字符串 | `"ci:mr/512"`、`"ci:pipeline/44362"`、`"ci:job/90002"`、`"remote:V-1a2b3c4d:dbg-…:run-1,run-2"`（debugId 不知道写 `-`）、`"smoke:C4:/abs/report.json"` |
-| 版本级检查（`task` 填版本号） | `"remote:V-…:dbg-…:run-1,run-2"`（登记号来自 `verify_register { project, release, check: "V1", … }`）；冒烟 `"smoke:V4:<路径>"` |
 | 人工看 | 不写在这里：人在审阅页确认；人在对话里明确说了结论，用 `evidence_fetch { project, task, source: "manual", check, outcome, quote: "人的原话", commit }` 代登记 |
 
 ### 审核意见 `review_findings`
 
-人提的意见写在这里（同一次汇报的算一轮审核；同原文只记一次，原来没结论这次带了会补上）；已有意见（含模型审核的）也可以在这里按原文补结论。**新的模型审核意见这里不收**（整次汇报会被拒）：模型审核由审核者自己调 `review_finding_add` 落账（见 `gix-claim` 第 7 节）。
+人提的意见写在这里（同一次汇报的算一轮审核；同原文只记一次，原来没结论这次带了会补上）；已有意见（含模型审核的）也可以在这里按原文补结论。**新的模型审核意见这里不收**（整次汇报会被拒）：模型审核由 `review_run` 拉起的审核者自己落账（见 `gix-claim` 第 7 节）。你自己或你起的子智能体审出来的问题不算审核意见，直接改。
 ```jsonc
 { "text": "意见原文", "by_kind": "human",            // 给已有模型意见补结论时写 model，text 与原文一致
   "by": "人名 / 模型名",
@@ -65,7 +65,7 @@ GIX 自己按位置去取原始记录判定；你写「通过 / 5/5」不算数�
 ## 汇报之后
 
 - 把 `next` 告诉人。带了证据位置时 GIX 马上去取，结果在 `data.auto_fetch`（`fetched` 取到的 / `unrecognized` 写法认不出的 / `errors` 取失败的，不影响汇报）；`check_status { project, task, mr_iid }` 看六状态。
-- 带 `mr_iid` 后接着 `gate_check { project, mr_iid }` 看门（见 `gix-claim` 第 9 节）。门绿：告诉人「请打开审阅页 `<review_url>` 看完，在 GitLab 合入请求 !<iid> 上点合入」——**不要自己合入**。
+- 带 `mr_iid` 后接着 `gate_check { project, mr_iid }` 看门（见 `gix-claim` 第 9 节）：缺项带 `who`，只补 `who: "agent"` 的；`human` 的发问卡请人定；`gix` 的如实写进下次汇报。门绿：告诉人「请打开审阅页 `<review_url>` 看完，在 GitLab 合入请求 !<iid> 上点合入」——**不要自己合入**。
 - 还要接着干（补证据、改代码）：先 `task_claim` 再干，干完再汇报。
 - MR 已登记在**别的**任务上 → `bad_input`（hint 写明属于哪个任务）：告诉人，只有人能改挂；本次先不带 `mr_iid`。
 - 外网建不了 MR：不带 `mr_iid` 汇报，`remaining` 写「push + 建合入请求」。
@@ -83,6 +83,8 @@ GIX 自己按位置去取原始记录判定；你写「通过 / 5/5」不算数�
   调 `trail_report`；返回 `recorded: false, reason: "unmapped"` = 找不到任务，带上 `task` 再报。
 
 ## 失败码
+
+- 发版已冻结：`task` 填版本号会报 `frozen`，不要绕过，告诉人。
 
 - `no_active_round` / `round_expired`：这一段已经没了（没领、已汇报或到期）。要继续就重新 `task_claim` 再汇报；不要换个 sessionId 硬交。
 - `not_your_round`：sessionId 和领取时不一样，换回领取时用的那个。

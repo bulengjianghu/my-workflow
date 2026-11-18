@@ -1,23 +1,21 @@
-import picomatch from "picomatch";
 import type { ServiceDeps } from "../../context.ts";
 import type { Actor } from "../../domain/actor.ts";
 import { Project, type Project as ProjectT } from "../../domain/entities.ts";
 import type { ReminderKind } from "../../domain/enums.ts";
 import { runWrite, type WriteScope } from "../../write/run-write.ts";
 import { scanBypass } from "../gate/service.ts";
-import { listChecks } from "../evidence/repo.ts";
-import { testFilesOf } from "../evidence/service.ts";
 import { advanceMergedTasks } from "../release/acceptance.ts";
 import { forgeOf } from "../../forge/index.ts";
 
 /**
  * 在途对账（G10）：只生成提醒（reminder 表），不进待确认（绕过合入门由 W2 出绕过卡，这里只挂提醒）。
- * 四种：做完未推送 unpushed / 卡住 stuck / 可能过期 maybe_stale / 绕过合入门 gate_bypass。
+ * 精简改造 B5（11-18）：只生成「卡住」stuck（租约到期 / 长时间没汇报）与绕过卡对应的 gate_bypass；
+ * 「做完未推送」unpushed、「可能过期」maybe_stale 不再生成，库里还开着的这两类在下次对账时自动关闭（RETIRED_KINDS）。
  * 每次跑：按当前事实算出「该开着的提醒」集合 → 新的开、已有的刷新 last_seen、不再成立的自动关闭（resolved_at）。
  */
 
 export interface ReconcileOptions {
-  /** 做完未推送：本地提交距今超过 N 小时 */
+  /** 做完未推送：B5 起不再生成，留着只为兼容已有配置 */
   unpushedHours: number;
   /** 卡住：在途轮次领取后超过 N 小时没汇报 */
   stuckHours: number;
@@ -36,8 +34,8 @@ interface Want {
 }
 
 const SYSTEM: Actor = { kind: "system", id: "reconcile" };
-/** 分支名里的 issue 号（K1：任务号 = issue 号）：如 fix/104-seek、104-xxx、issue-104、feat/#104 */
-const ISSUE_RE = /(?:^|[/_-])(?:issue-?|#)?(\d+)(?=$|[-_/])/i;
+/** B5 退役的提醒种类：不再生成，开着的下次对账关闭 */
+const RETIRED_KINDS: ReminderKind[] = ["unpushed", "maybe_stale"];
 
 const hoursAgo = (now: Date, iso: string) => (now.getTime() - Date.parse(iso)) / 3600000;
 
@@ -60,39 +58,6 @@ async function syncMrs(deps: ServiceDeps, p: ProjectT): Promise<{ merged: number
     }
   }
   return { merged, errors };
-}
-
-async function wantUnpushed(deps: ServiceDeps, p: ProjectT, o: ReconcileOptions): Promise<Want[]> {
-  const repo = p.local_repo_path!;
-  const branches = await deps.ports.gitLocal.listBranches(repo);
-  const out: Want[] = [];
-  const now = deps.now();
-  for (const b of branches) {
-    if (b.name === p.default_branch || b.ahead <= 0) continue;
-    const byMr = await deps.db.query<{ task_id: string }>("select task_id from task_mr where project_id = $1 and source_branch = $2 limit 1", [p.id, b.name]);
-    let taskId = byMr.rows[0]?.task_id ?? null;
-    if (!taskId) {
-      const m = ISSUE_RE.exec(b.name);
-      if (!m) continue;
-      const t = await deps.db.query<{ id: string }>("select id from task where project_id = $1 and issue_iid = $2", [p.id, Number(m[1])]);
-      taskId = t.rows[0]?.id ?? null;
-    }
-    if (!taskId) continue;
-    const t = await deps.db.query<{ code: string; status: string; has_mr: boolean }>(
-      "select code, status, exists(select 1 from task_mr m where m.task_id = t.id) as has_mr from task t where id = $1",
-      [taskId],
-    );
-    const task = t.rows[0]!;
-    if (task.has_mr || ["done", "dropped", "shelved"].includes(task.status)) continue;
-    if (hoursAgo(now, b.lastCommitAt) < o.unpushedHours) continue;
-    out.push({
-      kind: "unpushed",
-      key: `branch:${b.name}`,
-      taskId,
-      detail: { task: task.code, branch: b.name, head: b.head, ahead: b.ahead, upstream: b.upstream, last_commit_at: b.lastCommitAt, text: `${task.code} 分支 ${b.name} 有 ${b.ahead} 个本地提交没进合入请求，最后一次提交 ${b.lastCommitAt}` },
-    });
-  }
-  return out;
 }
 
 async function wantStuck(deps: ServiceDeps, p: ProjectT, o: ReconcileOptions): Promise<Want[]> {
@@ -118,45 +83,6 @@ async function wantStuck(deps: ServiceDeps, p: ProjectT, o: ReconcileOptions): P
         task: x.code, n: x.n, actor: x.actor, claimed_at: claimed, expires_at: expires, why: expired ? "expired" : "no_report",
         text: expired ? `${x.code} 第 ${x.n} 段（${x.actor}）${expires} 已到期，没汇报也没释放` : `${x.code} 第 ${x.n} 段（${x.actor}）领取 ${Math.floor(hoursAgo(now, claimed))} 小时还没汇报`,
       },
-    });
-  }
-  return out;
-}
-
-async function wantStale(deps: ServiceDeps, p: ProjectT): Promise<Want[]> {
-  const repo = p.local_repo_path!;
-  const ref = (await deps.ports.gitLocal.revParse(repo, `origin/${p.default_branch}`)) ? `origin/${p.default_branch}` : p.default_branch;
-  const tasks = await deps.db.query(
-    `select t.id, t.code, t.impact_paths,
-            (select row_to_json(pv) from (select impact_paths, created_at, version from plan_doc where task_id = t.id order by version desc limit 1) pv) as plan
-       from task t where t.project_id = $1 and t.status = 'open'`,
-    [p.id],
-  );
-  const out: Want[] = [];
-  for (const t of tasks.rows) {
-    // X16：看最新方案档案的影响范围（从这版上报起）
-    const plan = t.plan as { impact_paths: string[]; created_at: string; version: number } | null;
-    const units = (await listChecks(deps.db, t.id)).filter((c) => c.category === "unit" && c.test_fingerprint && c.fingerprint_locked_at);
-    const watch: Array<{ what: "plan" | "test"; globs: string[]; since: string; ref: string }> = [];
-    if (plan) watch.push({ what: "plan", globs: [...new Set([...(plan.impact_paths ?? []), ...(t.impact_paths ?? [])])], since: new Date(plan.created_at).toISOString(), ref: `方案 v${plan.version}` });
-    for (const c of units) {
-      const files = testFilesOf(c);
-      if (files.length) watch.push({ what: "test", globs: files, since: new Date(c.fingerprint_locked_at!).toISOString(), ref: `${c.code} 的测试` });
-    }
-    const hits: Array<{ what: string; ref: string; sha: string; title: string; at: string; files: string[] }> = [];
-    for (const wv of watch.filter((x) => x.globs.length)) {
-      const ms = wv.globs.map((g) => picomatch(g, { dot: true }));
-      for (const c of await deps.ports.gitLocal.logSince(repo, ref, wv.since)) {
-        const files = c.files.filter((f) => ms.some((m) => m(f)));
-        if (files.length) hits.push({ what: wv.what, ref: wv.ref, sha: c.sha, title: c.title, at: c.authoredAt, files });
-      }
-    }
-    if (!hits.length) continue;
-    out.push({
-      kind: "maybe_stale",
-      key: `task:${t.id}`,
-      taskId: t.id,
-      detail: { task: t.code, branch: ref, hits, text: `${t.code} 最新方案 / 测试锁定后 ${ref} 上有 ${hits.length} 个别人的提交改了相关文件：${[...new Set(hits.flatMap((h) => h.files))].slice(0, 5).join("、")}` },
     });
   }
   return out;
@@ -217,21 +143,9 @@ export async function reconcileProject(deps: ServiceDeps, p: ProjectT, o: Partia
   } catch (e) {
     errors.push({ what: "advance", message: (e as Error).message });
   }
-  const kinds: ReminderKind[] = ["stuck"];
+  // B5：退役的种类也纳入对账范围、但不产生 want → 还开着的自动关闭
+  const kinds: ReminderKind[] = ["stuck", ...RETIRED_KINDS];
   const wants: Want[] = [...(await wantStuck(deps, p, cfg))];
-  if (p.local_repo_path) {
-    for (const [kind, fn] of [
-      ["unpushed", () => wantUnpushed(deps, p, cfg)],
-      ["maybe_stale", () => wantStale(deps, p)],
-    ] as const) {
-      try {
-        wants.push(...(await fn()));
-        kinds.push(kind);
-      } catch (e) {
-        errors.push({ what: kind, message: (e as Error).message });
-      }
-    }
-  }
   let scanned: unknown = null;
   try {
     const b = await wantBypass(deps, p, cfg, opts.forceBypass ?? false);

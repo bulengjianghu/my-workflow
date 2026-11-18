@@ -59,6 +59,19 @@ function cardHead(x,title,meta,link){
 function abar(x,left,btns){return `<div class="abar">${left?`<span class="prog">${left}</span>`:""}<span class="sp"></span>${btns}</div>`}
 function hintLine(id){const h=AN[id]&&AN[id].hint;return h?`<p class="hintline errtxt">${esc(h)}</p>`:""}
 
+/* ── 发问卡三块（gix#10008 发问卡模板）：背景 → 选项对比（选项 / 业务上会看到什么 / 以后改的代价）→ 能否回退。
+   建议项只标「建议」不预选；旧卡没有 effect / change_cost / reversible 时只显示背景，选项照旧在右侧。 ── */
+function askBlocks(a){
+  const L="ABCDEFGH", opts=a.opts||[];
+  const bg=`<div class="card pad"><h3>背景</h3><p>${esc(a.bg||"—")}</p><p class="why"><b>它为什么问你：</b>${esc(a.why||"—")}</p></div>`;
+  const hasCmp=opts.some(o=>o.effect||o.cost);
+  const rec=opts.find(o=>o.rec);
+  const cmp=hasCmp?`<div class="card pad"><h3>选项对比</h3><div style="overflow-x:auto"><table class="tbl askcmp"><thead><tr><th>选项</th><th>业务上会看到什么</th><th>以后改的代价</th></tr></thead><tbody>${opts.map((o,i)=>`<tr><td><b>${L[i]} ${esc(o.t)}</b>${o.rec?' <span class="tg rec">建议</span>':""}</td><td>${esc(o.effect||"—")}</td><td>${esc(o.cost||"—")}</td></tr>`).join("")}</tbody></table></div>${rec&&rec.after?`<p class="xs faint" style="margin-top:8px">${esc(rec.after)}（建议不替你选）</p>`:""}</div>`:"";
+  const r=a.rev;
+  const rev=r?`<div class="card pad"><h3>能否回退</h3><p><b>${r.can?"能回退":"回退不了"}</b>${r.can?"：选了以后还能改":"：选了以后难改，请慎重"}</p>${r.done_so_far?`<p class="why"><b>已经做到哪：</b>${esc(r.done_so_far)}</p>`:""}${r.rework_if_switch?`<p class="why"><b>换选项要返工多少：</b>${esc(r.rework_if_switch)}</p>`:""}</div>`:"";
+  return bg+cmp+rev;
+}
+
 /* ── 发问卡（Z4） ── */
 function askCard(x){
   const a=x.a,t=x.t,st=AN[x.id]||(AN[x.id]={});
@@ -66,7 +79,7 @@ function askCard(x){
   const opts=a.opts.map((o,i)=>`<button class="opt ${st.o===i?"on":""}" data-act="opt" data-id="${x.id}" data-o="${i}" role="radio" aria-checked="${st.o===i}"><span class="rd"></span><span class="grow"><b>${"ABC"[i]} ${esc(o.t)}</b>${o.rec?' <span class="tg rec">建议</span>':""}<small>${esc(o.after)}</small></span></button>`).join("");
   const side=`<div class="decide"><div class="dq"><span class="lbl hum">要你回答</span> ${esc(a.q)}</div><div class="opts" role="radiogroup">${opts}</div><label class="f" for="note-${x.id}">补充（可选）</label><textarea class="ta" id="note-${x.id}" data-act="ask-note" data-id="${x.id}" placeholder="${esc(a.ph)}">${esc(st.note||"")}</textarea></div>
     ${hintLine(x.id)}${abar(x,st.o==null?"未选":"已选 "+"ABC"[st.o],(a.mode==="go"?`<button class="btn" data-act="ask-agree" data-id="${x.id}" data-submit>同意建议</button>`:"")+`<button class="btn human" data-act="ask-submit" data-id="${x.id}" data-submit>回答 <kbd>⌘↵</kbd></button>`)}`;
-  const main=`<div class="card pad"><h3>背景（智能体写的）</h3><p>${esc(a.bg)}</p><p class="why"><b>它为什么问你：</b>${esc(a.why)}</p></div>
+  const main=`${askBlocks(a)}
     ${a.repro?`<div class="card pad"><h3>复现记录 <small class="faint">工具封存 · 本机冒烟报告 smoke-0420</small></h3><table class="tbl"><thead><tr><th>环境</th><th class="r">次数</th><th>结果</th></tr></thead><tbody>${a.repro.map(r=>`<tr><td>${esc(r[0])}</td><td class="r">${r[1]}</td><td>${esc(r[2])}</td></tr>`).join("")}</tbody></table></div>`:""}
     <p class="xs faint">GIX 不推送给智能体：回答后复制「继续做 ${esc(t.ref)}」交给它（推送放到二期）。</p>`;
   return `<div class="acard ${DRILL.on&&DRILL.step===3&&a.id==="520"?"drillhl":""}">${bar}${cardHead(x,`${tyTag(t.type)}<h2>${esc(t.ref)} ${esc(t.title)}</h2>`,`${esc(t.repo)} · 智能体现在：${esc(t.now)} · ${esc(t.ago)}`,`<a class="sp sm" href="#/tasks/${t.key}">打开任务审阅页 ↗</a>`)}

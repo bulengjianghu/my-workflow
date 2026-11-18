@@ -8,7 +8,7 @@ import { reconcileAll } from "./service.ts";
 
 export const reconcileRun = defineTool({
   name: "reconcile_run",
-  description: "立刻跑一次在途对账：同步合入请求状态，生成 / 关闭提醒（做完未推送、卡住、可能过期、绕过合入门）。定时任务默认每 30 分钟跑；绕过核对每天一次（force_bypass 立刻跑）。",
+  description: "立刻跑一次在途对账：同步合入请求状态，生成 / 关闭提醒（卡住、绕过合入门；B5 起不再生成做完未推送 / 可能过期，开着的会自动关闭）。定时任务默认每 30 分钟跑；绕过核对每天一次（force_bypass 立刻跑）。",
   input: z.object({ project: z.string().optional(), force_bypass: z.boolean().optional() }),
   actors: ["human", "system"],
   expose: { mcp: false },
@@ -22,9 +22,11 @@ export const reconcileRun = defineTool({
 
 export const reminderList = defineTool({
   name: "reminder_list",
-  description: "在途提醒（需要留意）：做完未推送 / 卡住 / 可能过期 / 绕过合入门。默认只看没关闭的。",
+  description: "在途提醒（需要留意）：卡住 / 绕过合入门（旧的做完未推送 / 可能过期只在 include_resolved 时看得到）。默认只看没关闭的。只给人（B7）。",
   input: z.object({ project: z.string().optional(), kind: ReminderKind.optional(), include_resolved: z.boolean().optional() }),
   readOnly: true,
+  actors: ["human", "system"],
+  expose: { mcp: false },
   http: { method: "GET", path: "/api/reminders" },
   async handler(ctx, i) {
     const p = await resolveProject(ctx.deps.db, i.project);

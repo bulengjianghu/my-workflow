@@ -3,19 +3,22 @@
 #
 # 接入（见 deploy/ci/README.md）：
 #   1. 把本文件拷到项目 .gitlab/gix-gate.yml，把 gix-gate.mjs 拷到 .gitlab/gix-gate.mjs
-#   2. 项目 .gitlab-ci.yml 里 include: - local: .gitlab/gix-gate.yml，并确认 stages 里有下面 job 用的 stage（默认 check）
+#   2. 项目 .gitlab-ci.yml 里 include: - local: .gitlab/gix-gate.yml（不用改 stages：job 在 GitLab 内置的 .post 阶段）
 #   3. 项目 设置 → CI/CD → 变量 加 GIX_GATE_TOKEN（只读令牌 read_api，Masked，不要勾 Protected）
 #   4. （可选，Maintainer）设置 → 合并请求 → 勾「流水线必须成功」，门红时就合不进去
 #
 # job 名故意不叫 gix/gate：GitLab 里外部提交状态与 job 同名会冲突。
+#
+# 阶段固定 .post（GitLab 内置，总在所有阶段之后跑），且不写 needs：
+# GIX 判流水线时要等其余作业都跑完（只排除 gix-gate 自己），这个 job 若放在中间阶段，
+# 后续阶段要等它通过、它又在等 GIX、GIX 又在等后续阶段——循环等待。不要改成别的阶段、不要加 needs: []。
 
 gix-gate:
-  stage: check
+  stage: .post
   image: node:22-bookworm
   # 只在合入请求流水线里跑；不需要代码以外的任何东西
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-  needs: []
   interruptible: true
   variables:
     GIT_DEPTH: "1"

@@ -8,16 +8,32 @@ import { ensureTaskForIssue } from "../task/create.ts";
 import { fetchAfterReport } from "../evidence/service.ts";
 import { advanceAfterMerge } from "../release/acceptance.ts";
 import { checkConclusion, recordReportFindings } from "../review/service.ts";
-import { claimRelease, releaseRefOf, releaseReleaseRound, renewRelease, reportRelease } from "../release/rounds.ts";
+import { releaseRefOf } from "../release/rounds.ts";
+import { GixError } from "../../tools/result.ts";
 import { buildTaskPackage } from "./package.ts";
 import { registerSession } from "../trail/service.ts";
 import { addMilestone, claimRound, reassignMr, releaseRound, renewRound, reportRound, roundActor } from "./service.ts";
 
 /** 执行段（K1，X5）：task_claim（任务包 + 租约）/ task_renew / task_release / milestone / round_report。 */
 
+/**
+ * 精简改造 C1：发版冻结。task 填版本号（版本级检查）一律拒 frozen；release/ 模块代码保留不删，
+ * 以后解冻把这里换回 claimRelease / renewRelease / releaseReleaseRound / reportRelease 即可。
+ */
+function rejectRelease(task: string): void {
+  const ref = releaseRefOf(task);
+  if (ref)
+    throw new GixError(
+      "frozen",
+      `发版功能已冻结：不再领取 / 汇报版本级检查（${task}）`,
+      "task 填 项目#issue号（如 media-platform#104）做普通任务；版本级检查要恢复须由人决定解冻",
+      { release: ref },
+    );
+}
+
 const Base = {
   project: z.string().optional().describe("项目 key；task 写成 项目#号 时可省"),
-  task: z.string().describe("任务：项目#issue号（如 media-platform#104）、#号 + project、issue 链接；版本级检查填版本号（如 5.2.8）"),
+  task: z.string().describe("任务：项目#issue号（如 media-platform#104）、#号 + project、issue 链接"),
   sessionId: z.string().optional().describe("智能体会话 id（MCP 拿不到会话头，智能体必须带；记为 agent:<sessionId>）"),
 };
 
@@ -30,10 +46,10 @@ export const taskClaim = defineTool({
   name: "task_claim",
   description:
     "领取任务（做 / 继续做）：返回任务包（issue 原文、来源线索、最新方案档案、检查项及缺什么、规则要求、未结论审核意见、发问与回答、依赖、上一段汇报、必须上报什么）+ 2 小时租约（同一任务同时只一个人做，每 30 分钟 task_renew）。" +
-    "任务还没建但 GitLab 上有这个 issue → 直接建任务（不出立项卡）。不分阶段、不规定做法；同一会话重复领取返回同一段。版本级检查：task 填版本号。",
+    "任务还没建但 GitLab 上有这个 issue → 直接建任务（不出立项卡）。不分阶段、不规定做法；同一会话重复领取返回同一段。",
   input: z.object({ ...Base, session_id: z.string().min(1).optional().describe("执行端真实会话 id（Claude Code 的 session_id），GIX 据此把 hook 上报的 token / 耗时记到这个任务；不给用 sessionId") }),
   async handler(ctx, i) {
-    if (releaseRefOf(i.task)) return claimRelease(ctx, i);
+    rejectRelease(i.task);
     const actor = roundActor(ctx.actor, i.sessionId);
     const out = await runWrite(ctx.deps.db, actor, { action: "round.claim", requestId: ctx.requestId }, async (w) => {
       const ensured = await ensureTaskForIssue(w, ctx.deps, i.task, i.project, { via: "claim" });
@@ -60,7 +76,7 @@ export const taskRenew = defineTool({
   description: "续期自己在做的执行段（从现在起再 2 小时）。已到期要重新领取。",
   input: z.object(Base),
   async handler(ctx, i) {
-    if (releaseRefOf(i.task)) return renewRelease(ctx, i);
+    rejectRelease(i.task);
     const { t, actor } = await prep(ctx, i);
     const r = await runWrite(ctx.deps.db, actor, { action: "round.renew", projectId: t.project_id, requestId: ctx.requestId }, (w) => renewRound(w, ctx.deps, t.id));
     return { data: { task: t.code, n: r.n, expires_at: r.expires_at }, next: { text: `已续期到 ${new Date(r.expires_at).toISOString()}`, waiting_on: "agent" } };
@@ -72,7 +88,7 @@ export const taskRelease = defineTool({
   description: "释放自己在做的执行段（干不下去 / 交给别人；必填原因）。正常结束请用 round_report。",
   input: z.object({ ...Base, reason: z.string().min(1) }),
   async handler(ctx, i) {
-    if (releaseRefOf(i.task)) return releaseReleaseRound(ctx, i);
+    rejectRelease(i.task);
     const { t, actor } = await prep(ctx, i);
     const r = await runWrite(ctx.deps.db, actor, { action: "round.release", projectId: t.project_id, requestId: ctx.requestId }, (w) => releaseRound(w, ctx.deps, t.id, i.reason));
     const task = await taskById(ctx.deps.db, t.id);
@@ -97,7 +113,7 @@ export const milestoneTool = defineTool({
 const EvidenceRef = z
   .object({
     source: z.enum(["ci", "remote", "local_smoke"]),
-    check: z.string().optional().describe("检查项编号 C1..（本机冒烟必填；版本级检查填 V1..）"),
+    check: z.string().optional().describe("检查项编号 C1..（本机冒烟必填）"),
     mr_iid: z.number().int().positive().optional().describe("ci：按合入请求头提交取流水线"),
     pipeline_id: z.number().int().positive().optional().describe("ci：流水线号"),
     job_id: z.number().int().positive().optional().describe("ci：job 号"),
@@ -141,7 +157,7 @@ export const roundReport = defineTool({
     cost: z.record(z.string(), z.unknown()).optional(),
   }),
   async handler(ctx, i) {
-    if (releaseRefOf(i.task)) return reportRelease(ctx, i);
+    rejectRelease(i.task);
     const { t, actor } = await prep(ctx, i);
     const { project: _p, task: _t, sessionId: _s, ...report } = i;
     for (const f of report.review_findings ?? []) checkConclusion(f);

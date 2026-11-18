@@ -3,6 +3,7 @@ import { createTestEnv, type TestEnv } from "../../src/testing/index.ts";
 import { agent, call, HUMAN, raw, seedIssue, seedProject } from "../w1/helpers.ts";
 import { costByModel, costOf, priceOf } from "../../src/modules/trail/pricing.ts";
 import { durationText, processHeadline } from "../../src/modules/trail/service.ts";
+import { sliceSpan, splitCost } from "../../src/modules/trail/slices.ts";
 
 /** K2 X6：执行记录上报（会话 → 任务登记、累计覆盖、费用估算）、审阅页过程摘要、统计里的花费分布与问人与打回。 */
 
@@ -81,7 +82,7 @@ describe("trail_report", () => {
 
   it("task_get：process.summary.cost / headline 填上，sessions 只有摘要 + 本机路径", async () => {
     await call(env, "ask_human", { task: "media-platform#104", sessionId: S, question: "事件名用哪个？", why_human: "对外接口命名", mode: "proceeding", options: [{ id: "a", label: "timeshift" }], suggestion: { option: "a", reason: "和现有一致" } }, A);
-    const v = await call(env, "task_get", { task: "media-platform#104" });
+    const v = await call(env, "task_get", { task: "media-platform#104", detail: "full" });
     const sum = v.data.process.summary;
     expect(sum.cost).toMatchObject({ sessions: 1, partial: false, models: ["claude-opus-5-5"], tokens: { output: 51000 } });
     expect(sum.cost.cny).toBeGreaterThan(0);
@@ -91,12 +92,12 @@ describe("trail_report", () => {
     expect(JSON.stringify(v.data.process.sessions)).not.toContain("content");
 
     // 一个会话没法估价 → partial
-    const v110 = await call(env, "task_get", { task: "media-platform#110" });
+    const v110 = await call(env, "task_get", { task: "media-platform#110", detail: "full" });
     expect(v110.data.process.summary.cost).toMatchObject({ sessions: 2, partial: true, cny: 1.5 });
     // 没有执行记录的任务：cost 仍为 null、标题写「约 ¥—」
     seedIssue(env, 86, { title: "倍速", path: GL });
     await call(env, "task_open", { task: "media-platform#86" }, HUMAN);
-    const v86 = await call(env, "task_get", { task: "media-platform#86" });
+    const v86 = await call(env, "task_get", { task: "media-platform#86", detail: "full" });
     expect(v86.data.process.summary.cost).toBeNull();
     expect(v86.data.process.summary.headline).toContain("约 ¥—");
   });
@@ -121,5 +122,47 @@ describe("统计：问人与打回、每任务耗时 / 花费分布", () => {
     expect(cd.cost_cny.max).toBeGreaterThanOrEqual(1.5);
     expect(cd.by_model.map((m: { model: string }) => m.model)).toEqual(expect.arrayContaining(["claude-opus-5-5", "glm-5.3", "gpt-x"]));
     expect(cd.duration_ms).not.toBeNull();
+    expect(cd.items[0].slices).not.toBeNull();
+    expect(cd.items[0].cost_split.write).toBeGreaterThan(0);
+    expect(cd.slices).not.toBeNull();
+    expect(cd.slices_note).toContain("未归类");
+  });
+});
+
+describe("D2：耗时按「谁在等」切片、花费按读 / 写 / 缓存拆", () => {
+  const H = 3600000;
+  it("优先级：等人 > runner / 审核 > 会话 > 有人领着的空档（有执行记录才算断连）> 未归类", () => {
+    // 0–12 小时：领着 0–10；会话 0–2、5–6；发问 2–3（停着等）；runner 6–6.5；门绿 9–11 等合入；10–12 没人领
+    const r = sliceSpan({ from: 0, to: 12 * H }, {
+      human_ask: [{ from: 2 * H, to: 3 * H }], human_merge: [{ from: 9 * H, to: 11 * H }],
+      runner: [{ from: 6 * H, to: 6.5 * H }], review: [], agent: [{ from: 0, to: 2 * H }, { from: 5 * H, to: 6.5 * H }],
+      rounds: [{ from: 0, to: 10 * H }], has_trail: true,
+    });
+    expect(r).toMatchObject({ total_ms: 12 * H, agent_ms: 3 * H, human_ms: 3 * H, human: { ask_ms: H, merge_wait_ms: 2 * H }, external: { runner_ms: 0.5 * H, review_ms: 0, gap_ms: 4.5 * H }, unclassified_ms: H });
+    expect(r.agent_ms + r.human_ms + r.external_ms + r.unclassified_ms).toBe(r.total_ms);
+    // 没有执行记录：空档不猜，归未归类
+    const n = sliceSpan({ from: 0, to: 4 * H }, { human_ask: [], human_merge: [], runner: [], review: [], agent: [], rounds: [{ from: 0, to: 4 * H }], has_trail: false });
+    expect(n).toMatchObject({ unclassified_ms: 4 * H, external_ms: 0, agent_ms: 0 });
+  });
+  it("花费拆分：按会话里各模型的价目算；认不出的模型标 partial", () => {
+    const c = splitCost([{ model: "claude-opus-5-5", detail: null, input_tokens: 1e6, output_tokens: 1e5, cache_read_tokens: 1e6, cache_write_tokens: 0 }, { model: "glm-5.3", detail: null, input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0 }])!;
+    expect(c).toEqual({ read: 28.8, write: 14.4, cache_read: 1.44, cache_write: 0, partial: true });
+    expect(splitCost([])).toBeNull();
+  });
+  it("task_get 全量带 process.summary.slices / cost_split；智能体默认拿摘要（≤ 8KB、缺项与检查项小结、未答发问）", async () => {
+    const full = (await call(env, "task_get", { task: "media-platform#104", detail: "full" })).data;
+    const sl = full.process.summary.slices;
+    expect(sl).toMatchObject({ has_trail: true });
+    expect(sl.agent_ms + sl.human_ms + sl.external_ms + sl.unclassified_ms).toBe(sl.total_ms);
+    expect(full.process.summary.cost_split).toMatchObject({ partial: false });
+    expect(full.process.summary.cost_split.write).toBeGreaterThan(0);
+    const sum = (await call(env, "task_get", { task: "media-platform#104" })).data;
+    expect(sum.detail).toBe("summary");
+    expect(sum).toMatchObject({ ref: "media-platform#104", gate: { state: expect.any(String), missing: [] }, asks_open: [expect.objectContaining({ mode: "proceeding", question: "事件名用哪个？" })] });
+    expect(sum.process).toBeUndefined();
+    expect(sum.time.slices).not.toBeNull();
+    expect(JSON.stringify(sum).length).toBeLessThan(8192);
+    // 人默认全量
+    expect((await call(env, "task_get", { task: "media-platform#104" }, HUMAN)).data.detail).toBe("full");
   });
 });

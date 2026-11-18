@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { defineModule, defineTool } from "../../tools/define.ts";
-import { gateCheck, scanBypass } from "./service.ts";
+import { gateCheck, scanBypass, setGateEnforced, type GateWho } from "./service.ts";
+
+const WHO_TEXT: Record<GateWho, string> = { agent: "你补", human: "要人定", gix: "等环境" };
 
 /** 合入门：gate_check（G8）+ 绕过核对与绕过卡（W2）。 */
 
@@ -9,7 +11,8 @@ export const gateCheckTool = defineTool({
   description: [
     "合入门：判定并回写 GitLab。智能体只负责让门变绿（补证据、修问题、交图解），不合入；合入由人在 GitLab 点（CI job gix-gate 读 GIX 写的提交状态）。",
     "MR 必须先经 round_report（带 mr_iid）登记到任务，否则返回 mr_not_reported。",
-    "GIX 取 MR 最新头提交，先写提交状态 gix/gate=pending，按执行段汇报里的证据位置去取证、取头提交的 CI（判据改过的重取），改动命中的项目规则下限自动补成「规则要求」检查项，再判（只问证据，不看走了哪条路）：本任务全部「合入前」检查项（单测按头提交、真机 / 冒烟按绑在头提交上的包）+ 项目规则缺项（按 MR 实际改动 ∪ 影响范围；取不到改动 = 环境异常不放行）+ 图解（最新方案档案要有图解，且按实际改动规模核对通过）+ 未结论的审核意见 + 依赖是否已合入（只认合入请求真合入）。",
+    "GIX 取 MR 最新头提交，先写提交状态 gix/gate=pending，按执行段汇报里的证据位置去取证、取头提交的 CI（判据改过的重取），改动命中的项目规则下限自动补成「规则要求」检查项，再判（只问证据，不看走了哪条路）：本任务全部「合入前」检查项（单测按头提交、真机 / 冒烟按绑在头提交上的包）+ 项目规则缺项（按 MR 实际改动 ∪ 影响范围；取不到改动 = 环境异常不放行）+ MR 头提交的整条流水线（GitLab 项目；失败 / 还在跑 / 取不到都不放行）+ 未结论的审核意见 + 交叉审核（在审、最近一次没审成）+ 依赖是否已合入（只认合入请求真合入）。",
+    "每条缺项带 who：agent（你能补）/ human（要人定）/ gix（GIX 不支持或环境问题，等环境）。图解核对、头提交在最近一次交叉审核之后又改过只放在 attention 里提示，不挡门。",
     "判完给头提交写提交状态 gix/gate（success / failed，描述一句话，链接到合入审阅页），并在 MR 上写 / 改同一条 GIX 备注（结果 + 缺项清单 + 审阅页链接）；GitLab 写失败不改判定，返回 gitlab 里带错误。",
     "之后取证（evidence_fetch）或交新方案（plan_submit）时 GIX 会自动重判这个 MR。门判后再推提交要重判。",
   ].join("\n"),
@@ -26,26 +29,41 @@ export const gateCheckTool = defineTool({
     const pass = r.decision.result === "pass";
     const hn = r.head_note ? `【${r.head_note}，GitLab 恢复后重跑 gate_check 核对】` : "";
     const statusWhere = r.forge === "local" ? "本地提交状态" : "提交状态";
+    // Codex 审核 r4 I2：同一 MR + 头提交上有更新的门判，这次没（全部）回写，以更新的那条为准
+    const sup = r.gitlab.superseded;
+    const data = {
+      result: r.decision.result, task: r.task, mr_iid: i.mr_iid, head_sha: r.head_sha, head_source: r.head_source, head_note: r.head_note, version: r.version, package_fingerprint: r.package_fingerprint,
+      missing: r.missing, attention: r.attention, pipeline: r.pipeline, rule_added: r.rule_added, checks: r.verdicts, explain_check: r.explain_check, gitlab: r.gitlab, note: r.note, review_url: r.review_url,
+      forge: r.forge, merge_where: r.merge_where,
+      gate_decision_id: r.decision.id, ...(sup ? { superseded_by: sup.by } : {}), auto_fetch: r.auto_fetch, auto_fetch_errors: r.auto_fetch_errors,
+    };
+    if (sup)
+      return {
+        data,
+        next: {
+          text: `${hn}这次门判（${pass ? "通过" : `缺 ${r.missing.length} 项`}）发布时，同一 MR 头提交上已有更新的门判，${sup.at === "before_status" ? `没回写${statusWhere}和 MR 备注` : "MR 备注没写"}，以更新的门判为准；重跑 gate_check 看最新结果`,
+          waiting_on: "agent" as const,
+        },
+      };
     return {
-      data: {
-        result: r.decision.result, task: r.task, mr_iid: i.mr_iid, head_sha: r.head_sha, head_source: r.head_source, head_note: r.head_note, version: r.version, package_fingerprint: r.package_fingerprint,
-        missing: r.missing, rule_added: r.rule_added, checks: r.verdicts, explain_check: r.explain_check, gitlab: r.gitlab, note: r.note, review_url: r.review_url,
-        forge: r.forge, merge_where: r.merge_where,
-        gate_decision_id: r.decision.id, auto_fetch: r.auto_fetch, auto_fetch_errors: r.auto_fetch_errors,
-      },
+      data,
       next: pass
         ? { text: `${hn}门绿（版本 ${r.version}）：${r.gitlab.status.ok ? `已给头提交写${statusWhere} gix/gate=success` : `${statusWhere}没写上（${r.gitlab.status.error}），重跑 gate_check 再写`}。等人看审阅页 ${r.review_url} 后${r.merge_where}；你不要合入`, waiting_on: "human" }
-        : { text: `${hn}门还不能合，缺 ${r.missing.length} 项：${r.missing.map((m) => `${m.ref}${m.state ? ` ${m.state}` : ""}`).join("、")}；补齐后再 gate_check`, waiting_on: r.missing.some((m) => m.state === "conflict") ? "human" : "agent" },
+        : {
+            text: `${hn}门还不能合，缺 ${r.missing.length} 项：${r.missing.map((m) => `${m.ref}${m.state ? ` ${m.state}` : ""}（${WHO_TEXT[m.who]}）`).join("、")}；${r.missing.some((m) => m.who === "agent") ? "你能补的补齐后再 gate_check" : "没有你能补的，等人 / 等环境"}${r.gitlab.status.ok ? "" : `；另外${statusWhere} gix/gate=failed 没写上（${r.gitlab.status.error}），GitLab 上仍是旧状态，重跑 gate_check 再写`}`,
+            waiting_on: r.missing.some((m) => m.who === "agent") ? "agent" : r.missing.some((m) => m.who === "human") ? "human" : "evidence",
+          },
     };
   },
 });
 
 export const gateBypassScan = defineTool({
   name: "gate_bypass_scan",
-  description: "绕过核对：扫项目近期已合入的 MR，用 MR 头提交匹配合入门通过记录，没匹配的出「绕过」卡给人处理。每天定时跑，也可手动触发。",
+  description:
+    "绕过核对：项目设了「门已强制」时间才扫；只看这之后合入、登记到 GIX 任务的 MR，用 MR 头提交匹配合入门通过记录，没匹配的合成一张「绕过」汇总卡给人处理；没登记到任务的合入只记「未纳管合入」事件。每天定时跑，也可手动触发。只给人。",
   input: z.object({
     project: z.string(),
-    since: z.string().datetime({ offset: true }).optional().describe("从何时起（ISO）；默认 7 天前"),
+    since: z.string().datetime({ offset: true }).optional().describe("从何时起（ISO）；默认 7 天前，不早于门已强制时间"),
     target_branch: z.string().optional(),
   }),
   actors: ["human", "system"],
@@ -53,11 +71,27 @@ export const gateBypassScan = defineTool({
   http: { method: "POST", path: "/api/gate/bypass-scan" },
   async handler(ctx, i) {
     const r = await scanBypass(ctx.deps, ctx.actor, i);
+    if (r.skipped) return { data: r, next: { text: `项目 ${r.project} 没设「门已强制」时间，不扫绕过（人用 gate_enforce 设置）`, waiting_on: "none" } };
     return {
       data: r,
-      next: r.bypassed.length ? { text: `${r.bypassed.length} 个 MR 绕过了合入门，已出绕过卡：${r.bypassed.map((b) => b.card).join("、")}`, waiting_on: "human" } : { text: "没有绕过合入门的合入", waiting_on: "none" },
+      next: r.card
+        ? { text: `${r.bypassed.length} 个 MR 绕过了合入门，已出汇总绕过卡 ${r.card}${r.unmanaged ? `；另有 ${r.unmanaged} 个未纳管合入（只记事件）` : ""}`, waiting_on: "human", command: `gix3 card ${r.card}` }
+        : { text: `没有新的绕过合入门的合入${r.unmanaged ? `（${r.unmanaged} 个未纳管合入，只记事件）` : ""}`, waiting_on: "none" },
     };
   },
 });
 
-export const module = defineModule({ name: "gate", owner: "W2", tools: [gateCheckTool, gateBypassScan] });
+export const gateEnforce = defineTool({
+  name: "gate_enforce",
+  description: "人声明项目「门已强制」的时间（之后合入的、登记到 GIX 任务的 MR 才做绕过扫描）；at 不给 = 现在；clear = 清除（不再扫）。只给人（CLI：gix3 call gate_enforce '{\"project\":\"…\"}'）。",
+  input: z.object({ project: z.string(), at: z.string().datetime({ offset: true }).optional(), clear: z.boolean().optional() }).strict(),
+  actors: ["human"],
+  expose: { mcp: false },
+  http: { method: "POST", path: "/api/gate/enforce" },
+  async handler(ctx, i) {
+    const r = await setGateEnforced(ctx.deps, ctx.actor, i);
+    return { data: r, next: { text: r.gate_enforced_at ? `已设：${r.project} 门自 ${r.gate_enforced_at} 起强制，之后的绕过会被扫出` : `已清除：${r.project} 不再扫绕过`, waiting_on: "none" } };
+  },
+});
+
+export const module = defineModule({ name: "gate", owner: "W2", tools: [gateCheckTool, gateBypassScan, gateEnforce] });

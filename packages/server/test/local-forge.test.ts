@@ -65,6 +65,21 @@ describe("并发与合入保护", () => {
     expect(m.message).toMatch(/门绿后又有新提交/);
   }, 180_000);
 
+  it("同头提交的旧规则绿灯（rules_version 为 null / 过低）→ 拒绝合入要求重跑 gate_check；重跑后新规则门绿可合（Codex r3 F11）", async () => {
+    const g = await greenTask("旧绿灯", "gix/legacy", { "docs/legacy.md": "l\n" }, "agent:sess-l");
+    const before = git(t.repo, "rev-parse", TARGET);
+    for (const v of [null, 1]) {
+      await t.env.db.query("update gate_decision set rules_version = $2 where mr_iid = $1 and project_id = (select id from project where key = 'gix')", [g.mr, v]);
+      const m = await t.api("mr_merge", { project: "gix", mr_iid: g.mr }, HUMAN);
+      expect(m).toMatchObject({ ok: false, code: "gate_not_passed" });
+      expect(m.message).toMatch(/旧规则/);
+      expect(m.hint).toMatch(/gate_check/);
+    }
+    expect(git(t.repo, "rev-parse", TARGET)).toBe(before);
+    expect((await t.ok("gate_check", { project: "gix", mr_iid: g.mr }, "agent:sess-l")).data.result).toBe("pass");
+    expect((await t.api("mr_merge", { project: "gix", mr_iid: g.mr }, HUMAN)).ok).toBe(true);
+  }, 180_000);
+
   it("冲突时不合入、目标分支不动；目标分支所在 worktree 有未提交改动时拒绝", async () => {
     const d = await greenTask("冲突 D", "gix/d", { "docs/same.md": "d\n" }, "agent:sess-d");
     const e = await greenTask("冲突 E", "gix/e", { "docs/same.md": "e\n" }, "agent:sess-e");

@@ -8,7 +8,7 @@ import { SRC_DIR } from "../src/build.ts";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const M: any = (() => {
   const ctx = vm.createContext({});
-  vm.runInContext(`${readFileSync(path.join(SRC_DIR, "10-map.js"), "utf8")}\n;globalThis.__M={lvTask,lvGate,lvCheck,lvAsk,lvPolicy,lvLead,lvRelease,lvExplainCheck,lvExplainBlock,lvExplainPath,lvRefKey,lvCost,lvTokens,lvTimeline,lvComments,lvDur};`, ctx);
+  vm.runInContext(`${readFileSync(path.join(SRC_DIR, "10-map.js"), "utf8")}\n;globalThis.__M={lvTask,lvGate,lvCheck,lvAsk,lvPolicy,lvLead,lvRelease,lvExplainCheck,lvExplainBlock,lvExplainPath,lvRefKey,lvCost,lvTokens,lvTimeline,lvComments,lvDur,lvPlain};`, ctx);
   return (ctx as { __M: unknown }).__M;
 })();
 
@@ -125,11 +125,47 @@ describe("门的缺项换算", () => {
     expect(t._g).toMatchObject({ k: "red", r: "yours", why: "等智能体处理你的意见" });
     expect(t._g.m[0]).toMatchObject({ k: "yours", text: "「降档时给个提示」", go: "cmt-0" });
   });
-  it("图解没过核对（K3 kind=explain）→ 图解核对缺项，原因去重", () => {
-    const t = M.lvTask(base([{ kind: "explain", ref: "图解 v1", state: "lint_failed", reason: "没过" }], { explain_check: { ok: false, size: "large", words: 802, limit: 750, problems: [{ kind: "words" }, { kind: "words" }, { kind: "term", word: "解码器", use: "把画面解出来的那部分" }] } }), { me: "me" });
+  it("图解没过核对（精简改造 B1：门不再有 explain 缺项）→ 只提示，原因去重", () => {
+    const t = M.lvTask(base([], { explain_check: { ok: false, size: "large", words: 802, limit: 750, problems: [{ kind: "words" }, { kind: "words" }, { kind: "term", word: "解码器", use: "把画面解出来的那部分" }] } }), { me: "me" });
     expect(t._g.m[0].k).toBe("audit");
-    expect(t._g.m[0].text).toBe("图解没通过核对：超出字数（802 / 750） · 用了技术名词「解码器」（改用：把画面解出来的那部分） · 已退回智能体");
+    expect(t._g.m[0].text).toBe("图解核对没过（只提示，不拦门）：超出字数（802 / 750） · 用了技术名词「解码器」（改用：把画面解出来的那部分）");
     expect(t.x).toMatchObject({ audit: false, size: "大版" });
+  });
+});
+
+describe("旧规则门判（Codex r3 F11）", () => {
+  const gv = (gate: Record<string, unknown>) => view({ gate: { head_sha: "c".repeat(40), missing: [], explain_check: null, ...gate } });
+  const legacyNote = "这是旧规则下的门判，重跑 gate_check";
+  it("旧绿灯（state=stale + stale:true）→ 红，智能体重跑 gate_check，不是「重新判定中」", () => {
+    const t = M.lvTask(gv({ state: "stale", label: "旧规则下判的，要重跑 gate_check", stale: true, stale_note: legacyNote, rules_version: null }), { me: "me" });
+    expect(t._g).toMatchObject({ k: "red", r: "agent", legacy: true });
+    expect(t._g.m).toEqual([expect.objectContaining({ k: "miss", lab: "旧规则门判", text: legacyNote, who: "agent" })]);
+  });
+  it("旧红灯（fail + stale:true）→ 红，缺项前面加重跑提示；门判后有新提交（stale 无 stale:true）仍是「重新判定中」", () => {
+    const t = M.lvTask(gv({ state: "fail", stale: true, stale_note: legacyNote, rules_version: 1, missing: [{ kind: "check", ref: "C1", state: "missing", reason: "没证据", who: "agent" }] }), { me: "me" });
+    expect(t._g).toMatchObject({ k: "red", legacy: true });
+    expect(t._g.m.map((m: { lab: string }) => m.lab)).toEqual(["旧规则门判", "缺证据"]);
+    const re = M.lvTask(gv({ state: "stale", new_commits: true }), { me: "me" });
+    expect(re._g).toEqual({ k: "re" });
+  });
+  it("合入审阅队列：新绿灯、新提交重判进队列，旧规则门判不进", () => {
+    const live = readFileSync(path.join(SRC_DIR, "11-live.js"), "utf8");
+    const fn = (name: string) => {
+      const i = live.indexOf(`function ${name}(`);
+      const j = live.indexOf("\nfunction ", i + 1);
+      return live.slice(i, j);
+    };
+    const mk = (key: string, gate: Record<string, unknown>) => M.lvTask({ ...gv(gate), ref: `h5player#${key}`, issue_iid: Number(key) }, { me: "me" });
+    const tasks = [
+      mk("501", { state: "pass" }),
+      mk("502", { state: "stale", new_commits: true }),
+      mk("503", { state: "stale", stale: true, stale_note: legacyNote, rules_version: null }),
+      mk("504", { state: "pass", stale: true, stale_note: legacyNote, rules_version: 1 }),
+    ];
+    const ctx = vm.createContext({ S: { askList: [], answers: {}, tasks, pol: {}, polDone: {} }, REVIEW_WAIT: {}, T: () => null });
+    vm.runInContext(`${fn("gate")}\n${fn("lvLegacyGate")}\n${fn("queue")}\n;globalThis.__q=queue();`, ctx);
+    const q = (ctx as { __q: Array<{ id: string; re: boolean }> }).__q;
+    expect(q.map((x) => [x.id, x.re])).toEqual([["rv-h5player-501", false], ["rv-h5player-502", true]]);
   });
 });
 
@@ -168,5 +204,37 @@ describe("卡、线索、发版、图解数据块", () => {
     expect(M.lvExplainPath("http://127.0.0.1:7331/explain/media-platform/104/v2")).toBe("media-platform/104/v2");
     expect(M.lvRefKey("media-platform#104", "h5player")).toBe("media-platform-104");
     expect(M.lvRefKey("#505", "h5player")).toBe("h5player-505");
+  });
+});
+
+describe("精简改造：缺项谁来补、耗时切片、档案（D2 / D3）", () => {
+  it("门缺项带 who 原样带出；流水线缺项单独标", () => {
+    const v = view({ gate: { state: "fail", label: "还不能合", head_sha: "c".repeat(40), missing: [
+      { kind: "check", ref: "C2", state: "missing", reason: "没有证据", who: "agent" },
+      { kind: "pipeline", reason: "流水线失败", who: "gix" },
+    ] } });
+    const t = M.lvTask(v, { me: "me", now: NOW });
+    expect(t._g.m.map((m: { lab: string; who?: string }) => [m.lab, m.who])).toEqual([["缺证据", "agent"], ["流水线", "gix"]]);
+  });
+  it("切片、花费拆分、关键决策、废弃方案、方案各版、问答原话；会话摘要去掉 markdown", () => {
+    const base = view();
+    const v = view({
+      plan: { ...base.plan, rejected: [{ option: "**固定档位**", why: "弱网下卡顿" }] },
+      plan_history: [{ version: 1, summary: "先试", explain_url: "http://127.0.0.1:7331/explain/h5player/505/v1", created_at: "2026-11-16T10:20:00Z" }, { version: 3, summary: "网变慢时自动降一档", explain_url: "http://127.0.0.1:7331/explain/h5player/505/v3", created_at: "2026-11-16T10:40:00Z" }],
+      process: { ...base.process,
+        summary: { ...base.process.summary, slices: { total_ms: 10, agent_ms: 4, human_ms: 3, external_ms: 2, unclassified_ms: 1 }, cost_split: { read: 1, write: 2, cache_read: 3, cache_write: 4, partial: false } },
+        segments: [{ n: 1, actor: "agent:s1", report: { decisions: ["- 用 **两段** 判定"] } }],
+        sessions: [{ ...base.process.sessions[0], summary: "## 做完\n- **改了** `abr`" }],
+        asks: [{ code: "K-2", question: "降档要提示吗？", mode: "blocking", status: "confirmed", asked_at: "2026-11-16T10:50:00Z", options: [], answer: { option_label: "不提示", quote: "不用", by: "human:me", at: "2026-11-16T11:00:00Z" } }],
+      },
+    });
+    const t = M.lvTask(v, { me: "me", now: NOW });
+    expect(t.slices.agent_ms).toBe(4);
+    expect(t.costSplit.write).toBe(2);
+    expect(t.decisions).toEqual([{ n: 1, text: "用 两段 判定" }]);
+    expect(t.rejected).toEqual([{ option: "固定档位", why: "弱网下卡顿" }]);
+    expect(t.planHist.map((h: { ver: number; current: boolean; file: string }) => [h.ver, h.current, h.file])).toEqual([[1, false, "h5player/505/v1"], [3, true, "h5player/505/v3"]]);
+    expect(t.qa[0]).toMatchObject({ q: "降档要提示吗？", ans: { label: "不提示", quote: "不用", by: "你" } });
+    expect(t.sessions[0].summary).toBe("做完 改了 abr");
   });
 });

@@ -83,7 +83,7 @@ describe("round_report 的审核意见落表、check_status 文案", () => {
     const st = await call(env, "check_status", { project: "h5player", task: "R-201", mr_iid: 401 });
     expect(st.next.text).toBe("缺证据 1 项：C2");
     const g = await call(env, "gate_check", { project: "h5player", mr_iid: 401 });
-    expect(g.data.missing.map((m: { kind: string }) => m.kind).sort()).toEqual(["check", "explain", "review_finding"]); // K3：没交图解也是缺项
+    expect(g.data.missing.map((m: { kind: string }) => m.kind).sort()).toEqual(["check", "review_finding"]); // 精简改造 B1：没交图解不再是缺项
     // 下一轮汇报带上结论 → 补结论，不重复记
     await env.db.query(`insert into round(task_id, n, actor, expires_at) values ($1,2,'agent:s2', now() + interval '2 hours')`, [id]);
     await call(env, "round_report", { project: "h5player", task: "R-201", sessionId: "s2", done: "改了", review_findings: [{ text: "计时器没清", by_kind: "model", by: "gpt", conclusion: "fixed", fix_commit: sha("4") }] }, { kind: "agent", id: "s2" });
@@ -96,11 +96,11 @@ describe("round_report 的审核意见落表、check_status 文案", () => {
       ]),
     );
     const g2 = await call(env, "gate_check", { project: "h5player", mr_iid: 401 });
-    expect(g2.data.missing.map((m: { kind: string; ref: string }) => `${m.kind}:${m.ref}`)).toEqual(["explain:图解", "check:C2"]);
+    expect(g2.data.missing.map((m: { kind: string; ref: string }) => `${m.kind}:${m.ref}`)).toEqual(["check:C2"]);
   });
 });
 
-describe("版本级检查走 Remote（绑候选包指纹）、豁免驳回、版本级轮次续期与释放", () => {
+describe("版本级检查走 Remote（绑候选包指纹）、豁免驳回、版本级轮次已冻结", () => {
   it("回归场景按场景定义里的断言判；候选包指纹相符 5/5 通过", async () => {
     await call(env, "scenario_upsert", { project: "h5player", code: "B-17", name: "切后台 20 秒回前台", remote_scenario: { assertions: REMOTE_REG.assertions, min_runs: 5 } }, HUMAN);
     const r202 = await task("R-202");
@@ -112,7 +112,9 @@ describe("版本级检查走 Remote（绑候选包指纹）、豁免驳回、版
     const runs = [1, 2, 3, 4, 5].map((i) => `run-b17-${i}`);
     for (const id of runs) env.deps.ports.remote.put(id, readFileSync(path.join(REMOTE_DIR, "runs", `${id}.json`), "utf8"), { report });
     // F1-4 / F1-9：版本级检查真机先登记（断言来自回归场景定义），再按登记号取
-    const reg = await call(env, "verify_register", { project: "h5player", release: "5.3.0", check: "V1", package_fingerprint: REMOTE_REG.fingerprint, commit: sha("7") });
+    // r2 G11：发版冻结后智能体不能登记版本级检查（frozen），人可以
+    expect(await raw(env, "verify_register", { project: "h5player", release: "5.3.0", check: "V1", package_fingerprint: REMOTE_REG.fingerprint, commit: sha("7") })).toMatchObject({ ok: false, code: "frozen" });
+    const reg = await call(env, "verify_register", { project: "h5player", release: "5.3.0", check: "V1", package_fingerprint: REMOTE_REG.fingerprint, commit: sha("7") }, HUMAN);
     expect(reg.data).toMatchObject({ release: "5.3.0", check: "V1", min_runs: 5 });
     const f = await call(env, "release_check_fetch", { project: "h5player", version: "5.3.0", check: "V1", source: "remote", registration: reg.data.registration, run_ids: runs, debug_id: "dbg-b17" });
     expect(f.data).toMatchObject({ source: "remote", level: "sealed", outcome: "pass", verdict: { state: "pass", subject_ref: REMOTE_REG.fingerprint } });
@@ -122,14 +124,11 @@ describe("版本级检查走 Remote（绑候选包指纹）、豁免驳回、版
     const st = await call(env, "release_status", { project: "h5player", version: "5.3.0" });
     expect(st.data.waivers).toEqual([expect.objectContaining({ status: "rejected" })]);
     expect(st.data.blockers.map((b: { kind: string; ref: string }) => `${b.kind}:${b.ref}`)).toEqual(["version_check:V2"]);
-    // 版本级检查轮次：领取 / 续期 / 释放
+    // 精简改造 C1：发版冻结，版本级检查轮次的领取 / 续期 / 释放 / 汇报一律 frozen
     const a = { kind: "agent" as const, id: "sv" };
-    await call(env, "task_claim", { project: "h5player", task: "5.3.0 版本级检查", sessionId: "sv" }, a);
-    const rn = await call(env, "task_renew", { project: "h5player", task: "5.3.0", sessionId: "sv" }, a);
-    expect(rn.data.n).toBe(1);
-    expect(await raw(env, "task_renew", { project: "h5player", task: "5.3.0", sessionId: "other" }, { kind: "agent", id: "other" })).toMatchObject({ ok: false, code: "not_your_round" });
-    const rl = await call(env, "task_release", { project: "h5player", task: "5.3.0", sessionId: "sv", reason: "换人" }, a);
-    expect(rl.data.end_kind).toBe("release");
+    for (const [tool, extra] of [["task_claim", {}], ["task_renew", {}], ["task_release", { reason: "换人" }], ["round_report", { done: "x" }]] as const)
+      expect(await raw(env, tool, { project: "h5player", task: "5.3.0", sessionId: "sv", ...extra }, a)).toMatchObject({ ok: false, code: "frozen" });
+    expect(await raw(env, "task_claim", { project: "h5player", task: "5.3.0 版本级检查", sessionId: "sv" }, a)).toMatchObject({ ok: false, code: "frozen" });
   });
 });
 
