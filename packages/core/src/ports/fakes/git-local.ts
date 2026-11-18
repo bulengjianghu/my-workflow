@@ -58,6 +58,10 @@ export class FakeGitLocal implements GitLocalPort {
     const r = this.repo(repoPath);
     return r.modes.get(`${ref}:${file}`) ?? (r.files.has(`${ref}:${file}`) ? "100644" : null);
   }
+  async listFiles(repoPath: string, ref: string) {
+    const pre = `${ref}:`;
+    return [...this.repo(repoPath).files.keys()].filter((k) => k.startsWith(pre)).map((k) => k.slice(pre.length));
+  }
   async diffStat(repoPath: string, base: string, ref: string) {
     const f = this.repo(repoPath).changed.get(`${base}..${ref}`) ?? [];
     return { files: f.length, lines: f.length * 10 };

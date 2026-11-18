@@ -84,6 +84,17 @@ describe("code_snippet：本机仓库主干上的几行代码", () => {
     expect(tail).toMatchObject({ from: 36, to: 40, path: "src/lead/index.ts" });
   });
 
+  it("缩写路径按后缀唯一匹配；多个匹配报 bad_input 列出候选", async () => {
+    const s = (await call(env, "code_snippet", { path: "lead/index.ts", line: 3, context: 0 }, HUMAN)).data;
+    expect(s).toMatchObject({ path: "src/lead/index.ts", asked: "lead/index.ts", from: 3, to: 3 });
+    const g = env.deps.ports.gitLocal as unknown as { repo(p: string): { files: Map<string, string> } };
+    g.repo(REPO).files.set(`${SHA}:old/lead/index.ts`, "x\n");
+    expect(await raw(env, "code_snippet", { path: "lead/index.ts", line: 1 }, HUMAN)).toMatchObject({ ok: false, code: "bad_input", message: expect.stringContaining("能对上 2 个文件") });
+    g.repo(REPO).files.delete(`${SHA}:old/lead/index.ts`);
+    // 后缀要按整段路径对齐：ead/index.ts 不算 lead/index.ts
+    expect(await raw(env, "code_snippet", { path: "ead/index.ts", line: 1 }, HUMAN)).toMatchObject({ ok: false, code: "not_found" });
+  });
+
   it("路径越界一律拒：..、绝对路径、反斜杠、软链", async () => {
     for (const p of ["../etc/passwd", "src/../../etc/passwd", "/etc/passwd", "C:/x.ts", "~/x.ts", "src\\..\\x.ts", "a\0b"])
       expect(await raw(env, "code_snippet", { path: p, line: 1 }, HUMAN), p).toMatchObject({ ok: false, code: "bad_input" });

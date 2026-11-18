@@ -99,6 +99,11 @@ export class GitLocalCli implements GitLocalPort {
     return m ? m[1]! : null;
   }
 
+  async listFiles(repoPath: string, ref: string): Promise<string[]> {
+    const out = await this.git(repoPath, ["ls-tree", "-r", "-z", "--name-only", ref]);
+    return out.split("\0").filter(Boolean);
+  }
+
   async fileAt(repoPath: string, ref: string, file: string): Promise<Uint8Array | null> {
     return new Promise((resolve) => {
       execFile(

@@ -58,5 +58,7 @@ describe("code_snippet（真 git）", () => {
     expect((await err(codeSnippet(env.deps, project, { path: "../etc/hosts", line: 1 }))).code).toBe("bad_input");
     expect((await err(codeSnippet(env.deps, project, { path: path.join(repo, "src/a.ts"), line: 1 }))).code).toBe("bad_input");
     expect((await err(codeSnippet(env.deps, project, { path: "src/none.ts", line: 1 }))).code).toBe("not_found");
+    // 缩写路径在真 git 上也按后缀唯一匹配
+    expect(await codeSnippet(env.deps, project, { path: "a.ts", line: 1, context: 0 })).toMatchObject({ path: "src/a.ts", asked: "a.ts" });
   });
 });
