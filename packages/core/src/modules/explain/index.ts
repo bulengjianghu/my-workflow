@@ -54,6 +54,7 @@ export const explainLintTool = defineTool({
 
 export const glossaryGet = defineTool({
   name: "glossary_get",
+  expose: { mcp: false }, // 精简改造：只给人（CLI / HTTP 照旧）
   description: "看项目技术名词表（图解正文和图里都不该用的词 + 改用的大白话）。没配过返回默认表（is_default=true）。",
   input: z.object({ project: z.string() }),
   readOnly: true,

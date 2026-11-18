@@ -100,7 +100,7 @@ describe("round_report 的审核意见落表、check_status 文案", () => {
   });
 });
 
-describe("版本级检查走 Remote（绑候选包指纹）、豁免驳回、版本级轮次续期与释放", () => {
+describe("版本级检查走 Remote（绑候选包指纹）、豁免驳回、版本级轮次已冻结", () => {
   it("回归场景按场景定义里的断言判；候选包指纹相符 5/5 通过", async () => {
     await call(env, "scenario_upsert", { project: "h5player", code: "B-17", name: "切后台 20 秒回前台", remote_scenario: { assertions: REMOTE_REG.assertions, min_runs: 5 } }, HUMAN);
     const r202 = await task("R-202");
@@ -122,14 +122,11 @@ describe("版本级检查走 Remote（绑候选包指纹）、豁免驳回、版
     const st = await call(env, "release_status", { project: "h5player", version: "5.3.0" });
     expect(st.data.waivers).toEqual([expect.objectContaining({ status: "rejected" })]);
     expect(st.data.blockers.map((b: { kind: string; ref: string }) => `${b.kind}:${b.ref}`)).toEqual(["version_check:V2"]);
-    // 版本级检查轮次：领取 / 续期 / 释放
+    // 精简改造 C1：发版冻结，版本级检查轮次的领取 / 续期 / 释放 / 汇报一律 frozen
     const a = { kind: "agent" as const, id: "sv" };
-    await call(env, "task_claim", { project: "h5player", task: "5.3.0 版本级检查", sessionId: "sv" }, a);
-    const rn = await call(env, "task_renew", { project: "h5player", task: "5.3.0", sessionId: "sv" }, a);
-    expect(rn.data.n).toBe(1);
-    expect(await raw(env, "task_renew", { project: "h5player", task: "5.3.0", sessionId: "other" }, { kind: "agent", id: "other" })).toMatchObject({ ok: false, code: "not_your_round" });
-    const rl = await call(env, "task_release", { project: "h5player", task: "5.3.0", sessionId: "sv", reason: "换人" }, a);
-    expect(rl.data.end_kind).toBe("release");
+    for (const [tool, extra] of [["task_claim", {}], ["task_renew", {}], ["task_release", { reason: "换人" }], ["round_report", { done: "x" }]] as const)
+      expect(await raw(env, tool, { project: "h5player", task: "5.3.0", sessionId: "sv", ...extra }, a)).toMatchObject({ ok: false, code: "frozen" });
+    expect(await raw(env, "task_claim", { project: "h5player", task: "5.3.0 版本级检查", sessionId: "sv" }, a)).toMatchObject({ ok: false, code: "frozen" });
   });
 });
 

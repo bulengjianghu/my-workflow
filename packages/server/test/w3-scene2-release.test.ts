@@ -85,12 +85,8 @@ describe("场景二：5.2.8 发版", () => {
     ]);
     expect(c.next?.command).toBe("做 5.2.8 版本级检查");
 
-    // 智能体领取「5.2.8 版本级检查」（task_claim 填版本号）
-    const cl = await ok("task_claim", { project: "h5player", task: "5.2.8", sessionId: "sess-rel" });
-    expect(cl.data.package.segment).toMatchObject({ n: 1, label: "版本级检查" });
-    expect(cl.data.package.todo[0]).toBe(`V1 ↺B-07 长暂停恢复：在 5.2.8 候选包 ${CANDIDATE.slice(0, 6)} 上补跑回归场景 ↺B-07 长暂停恢复`);
-    const busy = await api("task_claim", { project: "h5player", task: "5.2.8", sessionId: "sess-other" });
-    expect(busy).toMatchObject({ ok: false, code: "round_busy" });
+    // 精简改造 C1：发版冻结，智能体不再能领取「5.2.8 版本级检查」
+    expect(await api("task_claim", { project: "h5player", task: "5.2.8", sessionId: "sess-rel" })).toMatchObject({ ok: false, code: "frozen" });
 
     // 先跑了 V1 / V2 / V4（一份 L3 冒烟报告，候选包指纹相符）
     env.deps.ports.localSmoke.put("/reports/rc2.json", l3([["b07-long-pause", "passed"], ["b11-first-frame", "passed"], ["smoke-play", "passed"], ["smoke-seek", "passed"]]));
@@ -142,13 +138,11 @@ describe("场景二：5.2.8 发版", () => {
     // 任务详情的发版关口
     expect((await ok("task_get", { task: "R-38" })).data.release).toEqual({ version: "5.2.8", status: "preparing" });
 
-    // 智能体在候选包上补跑 ↺B-14，汇报（只给报告位置）→ GIX 取证 → 0 阻塞
+    // 候选包上补跑 ↺B-14（版本级轮次已冻结，改由 release_check_fetch 直接取证）→ 0 阻塞
     env.deps.ports.localSmoke.put("/reports/rc2-b14.json", l3([["b14-live-delay", "passed"]]));
-    const rep = await ok("round_report", { project: "h5player", task: "5.2.8", sessionId: "sess-rel", done: "候选包 rc2 上补跑 ↺B-14", evidence: ["smoke:V3:/reports/rc2-b14.json"] });
-    expect(rep.data.auto_fetch.errors).toEqual([]);
-    expect(rep.data.auto_fetch.fetched[0]).toMatchObject({ check: "V3", outcome: "pass" });
-    expect(rep.data.status).toMatchObject({ ready: true, blocker_count: 0 });
-    expect(rep.next?.waiting_on).toBe("human");
+    expect(await api("round_report", { project: "h5player", task: "5.2.8", sessionId: "sess-rel", done: "候选包 rc2 上补跑 ↺B-14", evidence: ["smoke:V3:/reports/rc2-b14.json"] })).toMatchObject({ ok: false, code: "frozen" });
+    const v3 = await ok("release_check_fetch", { project: "h5player", version: "5.2.8", check: "V3", source: "local_smoke", path: "/reports/rc2-b14.json" });
+    expect(v3.data).toMatchObject({ outcome: "pass", verdict: { state: "pass" } });
     const s0 = await ok("release_status", { project: "h5player", version: "5.2.8" });
     expect(s0.data.summary).toBe(`0 阻塞 · 版本级检查 4 项全部通过 · 发版包指纹 ${CANDIDATE.slice(0, 6)}`);
 

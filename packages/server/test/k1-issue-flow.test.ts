@@ -32,7 +32,9 @@ describe("K1 工具表与一条 issue 的全流程", () => {
     const client = await mcp();
     try {
       const names = (await client.listTools()).tools.map((x) => x.name);
-      for (const n of ["ask_human", "checks_upsert", "milestone", "task_open", "plan_submit", "task_claim", "round_report", "gate_check", "trace", "attribution_propose"]) expect(names).toContain(n);
+      for (const n of ["ask_human", "checks_upsert", "milestone", "task_open", "plan_submit", "task_claim", "round_report", "gate_check"]) expect(names).toContain(n);
+      // 精简改造 B7 / C1–C3 / C5：只给人的工具不上 MCP
+      for (const n of ["trace", "attribution_propose", "rule_list", "rule_match", "scenario_upsert", "release_create", "release_status", "stats", "glossary_get"]) expect(names).not.toContain(n);
       for (const n of ["verify_submit", "defect_update", "intake_draft"]) expect(names.includes(n)).toBe(n === "intake_draft");
       expect(names).not.toContain("task_set_status"); // 只许人
     } finally {

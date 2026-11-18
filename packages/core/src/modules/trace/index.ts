@@ -16,6 +16,7 @@ const Proj = z.string().optional().describe("项目 key；只登记一个项目�
 
 export const traceTool = defineTool({
   name: "trace",
+  expose: { mcp: false }, // 精简改造：只给人（CLI / HTTP 照旧）
   description: [
     "溯源（可选工具：找到根因位置后想查来源时调）：GIX 对 file:line 做 git blame（有本机仓库用本机，否则 GitLab）→ 引入它的提交 → 合入请求 → 当时的任务 → 当时的检查项（含当时的判定与证据数），返回溯源链并落库（记一个执行节点「查来源」）。",
     "看完溯源链后调 attribution_propose 给归类建议（四类：有检查项仍漏 / 漏写检查项 / 原本就有 / 外部变化）。",
@@ -49,6 +50,7 @@ export const traceTool = defineTool({
 
 export const attributionPropose = defineTool({
   name: "attribution_propose",
+  expose: { mcp: false }, // 精简改造：只给人（CLI / HTTP 照旧）
   description: [
     "漏网归因建议（G11）。四类：missed_with_check 有检查项仍漏 / missing_check 漏写检查项 → 出「审批卡 · 规则变更」（归因结论与溯源链就是改规则的理由），默认把复现场景挂成回归场景（编号 = 缺陷 issue 号），人确认后补场景并改规则；",
     "preexisting 原本就有 → 直接入档并自动补回归场景；external 外部变化 → 直接入档。不给 trace_id 用本任务最近一次溯源。",

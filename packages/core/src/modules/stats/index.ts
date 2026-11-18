@@ -7,6 +7,7 @@ import { computeStats } from "./service.ts";
 
 export const statsTool = defineTool({
   name: "stats",
+  expose: { mcp: false }, // 精简改造：只给人（CLI / HTTP 照旧）
   description:
     "统计六个数（默认近 90 天）：首轮过门率、有证据的合入比例、验证复用省下的花费、漏网缺陷（归因来源占比）、绕过次数、问人与打回（方案期问过人的比例 vs 合入时被要改的比例），另给每任务耗时 / 花费分布。全部从事件流水、执行段、卡、证据、判定、门判、执行记录算，不靠人填。",
   input: z.object({

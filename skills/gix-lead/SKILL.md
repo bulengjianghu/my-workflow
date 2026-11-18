@@ -1,12 +1,12 @@
 ---
 name: gix-lead
 description: 把对话里冒出来的需求 / 缺陷原样录成 GIX 线索（原文 + 来源，不查代码、不加工），也用来改写、撤回、标重复、列线索。用户说「记一下 / 录成线索 / 提个缺陷 / 这个以后做 / 记到 GIX」，或讨论、会议、客户反馈、审核里出现不在当前任务范围内的新问题时使用。取代旧的 gix-signal。
-version: 4.0.0
+version: 4.1.0
 ---
 
 # gix-lead：录线索
 
-线索只是「有人提过这件事」的原始记录：**原文 + 来源**。不查代码、不判断范围——那是立项（`gix-intake`）的事。已经有 GitLab issue 的事不用录线索，直接「做 <项目#iid>」或 `gix-intake` 建任务。线索不进待确认，人不用拍板。
+线索只是「有人提过这件事」的原始记录：**原文 + 来源**。不查代码、不判断范围——那是立项（`gix-intake`）的事。已经有 GitLab issue 的事不用录线索，人要做就「做 <项目#iid>」或 `gix-intake` 建任务。**执行某个任务时发现的范围外问题**（含已有 issue 的小问题）：录成线索（`source_type: "during_work"`、`source_ref: "task:<项目#iid>"`，已有 issue 就把链接写进 `text`），等人立项——不要自己建任务、自己领。线索不进待确认，人不用拍板。
 
 工具在 MCP 服务 `gix3`（如 `mcp__gix3__lead_record`）。看不到这些工具 → 请人跑 `gix3 doctor`。
 
@@ -14,7 +14,7 @@ version: 4.0.0
 `GIX3_ACTOR="agent:<本会话 id>" ~/.gix3/bin/gix3 call <工具名> '<JSON 入参>'`
 写操作在服务不可达时自动进离线队列：恢复后任意一次 `gix3 call` 会自动补发，也可 `gix3 queue flush` 手动补发、`gix3 queue list` 看队列。**所有写调用都带 `sessionId` 入参**（lead_record / plan_submit / milestone / round_report / checks_upsert / evidence_fetch 等），记录人才不是「来路不明」。
 
-所有返回是 `{ ok, data, next }`；`ok:false` 时按 `hint` 办。**`next.text` 原样告诉人；有 `next.command` 就单独一行贴出来让人复制。**
+所有返回是 `{ ok, data, next }`；`ok:false` 时先看 `class`（`transient` 过一会重试 / `input` 改入参 / `unsupported` 告诉人）再按 `hint` 办。**`next.text` 原样告诉人；有 `next.command` 就单独一行贴出来让人复制。**
 
 ## 录一条：`lead_record`
 
@@ -46,7 +46,7 @@ version: 4.0.0
 
 ## 失败码
 
-- `lead_not_pending`：线索已并入任务 / 已撤回，不能改。告诉人去看对应任务（`task_get { project, task: "<项目#iid>" }`）。
+- `lead_not_pending`：线索已并入任务 / 已撤回，不能改。告诉人去看对应任务（`task_get { project, task: "<项目#iid>" }`，默认返回摘要）。
 - `not_found`：编号不对，`lead_list` 查一下。
 - `bad_input` 且提示「登记了不止一个项目」：带上 `project`（`project_list` 看有哪些）。
 - `no_project`：还没登记项目，请人 `gix3 project add <key> <gitlab_path> --repo <本机仓库路径>`。
