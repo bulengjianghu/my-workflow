@@ -214,8 +214,8 @@ async function seed() {
   ports.gitlab.seedMrChanges(GL_PATH, 298, ["src/demux/mp4/demuxer.ts", "src/demux/mp4/box.ts", "test/demux/mp4.test.ts"]);
   await report(496, "sess-496", 298, sha("4"), {
     review_findings: [
-      { text: "读文件头的循环里，找不到画面那一路时要不要报错", by_kind: "model", by: "GLM", conclusion: "wont_fix", detail: "保持原来静默跳过；报错会让只有声音的旧文件直接播不了" },
-      { text: "按类型找画面那一路时，先比类型再比编号", by_kind: "model", by: "GLM", conclusion: "fixed", fix_commit: sha("4") },
+      { text: "读文件头的循环里，找不到画面那一路时要不要报错", by_kind: "human", by: "演示审阅人", conclusion: "wont_fix", detail: "保持原来静默跳过；报错会让只有声音的旧文件直接播不了" },
+      { text: "按类型找画面那一路时，先比类型再比编号", by_kind: "human", by: "演示审阅人", conclusion: "fixed", fix_commit: sha("4") },
     ],
   });
   await judge(298, "sess-496");
@@ -242,7 +242,7 @@ async function seed() {
   await claim(501, "sess-501");
   seedCi({ deps } as never, { mrIid: 307, head: sha("2"), pipelineId: 8702, jobId: 98702, junit: junit("pass"), testFileSha: hex64("2") });
   ports.gitlab.seedMrChanges(GL_PATH, 307, ["src/player/resume/foreground.ts", "src/fhls/__tests__/foreground.test.ts"]);
-  await report(501, "sess-501", 307, sha("2"), { review_findings: [{ text: "3 秒这个门槛写成常量，别散在两处", by_kind: "model", by: "GLM", conclusion: "fixed", fix_commit: sha("2") }] });
+  await report(501, "sess-501", 307, sha("2"), { review_findings: [{ text: "3 秒这个门槛写成常量，别散在两处", by_kind: "human", by: "演示审阅人", conclusion: "fixed", fix_commit: sha("2") }] });
   await judge(307, "sess-501");
   await trail(501, "sess-501", "claude-opus", 100, 61000, 18.0);
 
@@ -280,7 +280,7 @@ async function seed() {
   ago(120);
   seedCi({ deps } as never, { mrIid: 306, head: sha("c"), pipelineId: 8812, jobId: 98812, junit: junit("pass"), testFileSha: hex64("7") });
   ports.gitlab.seedMrChanges(GL_PATH, 306, ["src/abr/controller.ts", "test/abr/controller.test.ts"]);
-  await report(505, "sess-505", 306, sha("c"), { review_findings: [{ text: "降档前要排除只慢一段的偶发情况", by_kind: "model", by: "GLM", conclusion: "fixed", fix_commit: sha("c") }] });
+  await report(505, "sess-505", 306, sha("c"), { review_findings: [{ text: "降档前要排除只慢一段的偶发情况", by_kind: "human", by: "演示审阅人", conclusion: "fixed", fix_commit: sha("c") }] });
   await judge(306, "sess-505");
   await trail(505, "sess-505", "claude-opus", 130, 48000, 14.2);
 
@@ -294,8 +294,8 @@ async function seed() {
   ports.gitlab.seedMrChanges(GL_PATH, 301, ["src/core/fhls/thumb.ts", "src/ui/seekbar/preview.ts"]);
   await report(488, "sess-488", 301, sha("d"), {
     review_findings: [
-      { text: "缩略图缓存没有上限", by_kind: "model", by: "GLM", conclusion: "fixed", fix_commit: "c3d4e5f" },
-      { text: "占位图在深色模式下太亮", by_kind: "model", by: "Opus", conclusion: "open" },
+      { text: "缩略图缓存没有上限", by_kind: "human", by: "演示审阅人", conclusion: "fixed", fix_commit: "c3d4e5f" },
+      { text: "占位图在深色模式下太亮", by_kind: "human", by: "演示审阅人", conclusion: "open" },
     ],
   });
   await judge(301, "sess-488");

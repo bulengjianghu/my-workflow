@@ -120,12 +120,10 @@ function lvGate(v,checks,comments,me){
       if(c&&c.human&&c.who==="你")m.push({k:"yours",lab:"你的意见",text:`「${c.t}」`,go:"cmt-"+i});
       else m.push({k:"cmt",lab:"意见没结论",text:c?`审核意见「${c.t}」还没结论`:(x.reason||"审核意见还没结论"),go:i>=0?"cmt-"+i:"comments"})}
     else if(x.kind==="dependency")m.push({k:"dep",lab:"依赖",text:`依赖 ${x.ref} 还没合入`,dep:lvRefKey(x.ref,v.project)});
-    else if(x.kind==="explain"||x.kind==="explain_check"){const xc0=lvExplainCheck(g.explain_check);
-      m.push({k:"audit",lab:x.state==="missing"?"图解":"图解核对",text:x.state==="missing"?`${x.reason||"还没交图解"}`:x.state==="env_error"?`图解文件读不到：${x.reason||""}`:`图解没通过核对：${(xc0&&xc0.why.join(" · "))||x.reason||""} · 已退回智能体`,go:"explain",hint:x.hint})}
     else m.push({k:"miss",lab:x.kind==="env"?"环境异常":"缺项",text:x.reason||x.ref||"",hint:x.hint});
   }
   const xc=lvExplainCheck(g.explain_check);
-  if(xc&&!xc.passed&&!m.some(x=>x.k==="audit"))m.push({k:"audit",lab:"图解核对",text:`图解没通过核对：${xc.why.join(" · ")||"—"} · 已退回智能体`,go:"explain"});
+  if(xc&&!xc.passed&&!m.some(x=>x.k==="audit"))m.push({k:"audit",lab:"图解核对",text:`图解核对没过（只提示，不拦门）：${xc.why.join(" · ")||"—"}`,go:"explain"});
   if(!m.length)m.push({k:"miss",lab:"还不能合",text:g.label||"还不能合"});
   if(m.some(x=>x.k==="yours"))return {k:"red",why:"等智能体处理你的意见",r:"yours",m};
   if(m.every(x=>x.k==="dep"))return {k:"red",why:"等依赖",r:"dep",m};

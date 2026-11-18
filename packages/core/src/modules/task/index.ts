@@ -17,7 +17,7 @@ const TaskArg = z.string().describe("任务：项目#issue号（如 media-platfo
 
 export const taskList = defineTool({
   name: "task_list",
-  description: "任务列表：按事实态（open 进行中 / waiting_human 等你 / in_review 审阅中 / merged / done / dropped / shelved）、类型筛；attention=true 只看需要留意（做完未推送 / 卡住 / 可能过期），mine=true 只看我做过或我建的。每行带现在在做什么、检查项小结、门、等你回答的发问。",
+  description: "任务列表：按事实态（open 进行中 / waiting_human 等你 / in_review 审阅中 / merged / done / dropped / shelved）、类型筛；attention=true 只看需要留意（卡住），mine=true 只看我做过或我建的。每行带现在在做什么、检查项小结、门、等你回答的发问。",
   input: z.object({
     project: Proj,
     state: z.array(TaskState).optional(),

@@ -44,7 +44,7 @@ export const ERROR_STATUS: Record<string, number> = {
 export const statusOf = (code: string): number => ERROR_STATUS[code] ?? 409;
 
 /** 错误码 → 分类：端口 / 内部错是 transient；unsupported 是能力不支持；其余业务错默认 input（改了输入或补了前提再调） */
-const CLASS_OF: Record<string, ErrorClass> = { port_error: "transient", internal: "transient", unsupported: "unsupported", no_ci: "unsupported" };
+const CLASS_OF: Record<string, ErrorClass> = { port_error: "transient", internal: "transient", unsupported: "unsupported", no_ci: "unsupported", frozen: "unsupported" };
 export const classOf = (code: string): ErrorClass => CLASS_OF[code] ?? "input";
 
 /** 服务层抛的业务错误；会被包成 ErrEnvelope。 */

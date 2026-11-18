@@ -111,7 +111,7 @@ export function buildPrompt(o: { project: Project; task: Task; n: number; sessio
     `任务：${ref}「${o.task.title}」`,
     `审核会话号：${o.sessionId} —— 你每次调用 gix3 工具都必须带 sessionId: "${o.sessionId}"，GIX 据此把你的意见归到这次审核。`,
     `当前目录是合入请求 !${o.mrIid} 头提交 ${o.commit} 的临时副本。改动：git diff ${o.project.default_branch}...HEAD（本机没有这个分支时用 origin/${o.project.default_branch}）。`,
-    `方案与检查项：gix3 的 task_get { project: "${o.project.key}", task: "${o.task.code}", sessionId: "${o.sessionId}" }（只读）。`,
+    `方案与检查项：gix3 的 task_get { project: "${o.project.key}", task: "${o.task.code}", detail: "full", sessionId: "${o.sessionId}" }（只读）。`,
     "只报阻塞问题：会导致错误结果、数据丢失、安全问题、违反已写明的契约或约束，或测试证明不了它声称的事。风格、命名、可选优化不报。",
     `每条阻塞问题调一次 gix3 的 review_finding_add { project: "${o.project.key}", task: "${o.task.code}", text: "[严重度·类别] 现象、位置（文件:行）、怎么复现、建议", by_kind: "model", by: "<你的模型名>", sessionId: "${o.sessionId}" }；第一条返回 batch 后，后面每条都带上这个 batch。`,
     o.previous
