@@ -27,6 +27,7 @@ const ruleView = (r: Rule) => ({
 
 export const ruleList = defineTool({
   name: "rule_list",
+  expose: { mcp: false }, // 精简改造：只给人（CLI / HTTP 照旧）
   description: "列出项目规则（改到哪里 / 必须有 / 什么时候验 / 来源 / 历史）与回归场景。",
   input: z.object({ project: Proj, include_retired: z.boolean().optional() }),
   readOnly: true,
@@ -64,6 +65,7 @@ async function changeRule(ctx: ToolCtx, project: string | undefined, ch: RuleCha
 
 export const ruleUpsert = defineTool({
   name: "rule_upsert",
+  expose: { mcp: false }, // 精简改造：只给人（CLI / HTTP 照旧）
   description: "新建或修改一条项目规则。人调用直接生效并记历史；智能体调用不改规则，而是出一张审批卡（规则变更）等人批。给 id 为修改，不给为新建。",
   input: z.object({ project: Proj, id: z.uuid().optional(), task: z.string().optional().describe("由哪个任务提出（智能体提时填）"), ...RuleBody }),
   http: { method: "POST", path: "/api/rules" },
@@ -77,6 +79,7 @@ export const ruleUpsert = defineTool({
 
 export const ruleRetire = defineTool({
   name: "rule_retire",
+  expose: { mcp: false }, // 精简改造：只给人（CLI / HTTP 照旧）
   description: "停用一条项目规则（必填理由）。人调用直接生效；智能体调用出审批卡。",
   input: z.object({ project: Proj, id: z.uuid(), reason: z.string().min(1), task: z.string().optional() }),
   async handler(ctx, i) {
@@ -86,6 +89,7 @@ export const ruleRetire = defineTool({
 
 export const ruleMatch = defineTool({
   name: "rule_match",
+  expose: { mcp: false }, // 精简改造：只给人（CLI / HTTP 照旧）
   description: "按路径（改动路径或影响范围 glob）算命中的规则与「必须有」清单；给 task 时再并上该任务的影响范围并对照它的检查项算缺项。",
   input: z.object({ project: Proj, paths: z.array(z.string()).default([]), task: z.string().optional() }),
   readOnly: true,
@@ -111,6 +115,7 @@ export const ruleMatch = defineTool({
 
 export const scenarioUpsert = defineTool({
   name: "scenario_upsert",
+  expose: { mcp: false }, // 精简改造：只给人（CLI / HTTP 照旧）
   description:
     "新建或修改回归场景（编号取来源缺陷号，如 B-07，显示为 ↺B-07）；可带 Remote 场景定义（assertions / min_runs，版本级检查按它判）/ 冒烟用例定义。人调用直接生效并记历史；智能体调用不改场景，而是出一张审批卡等人批（回归场景定义就是版本级检查的判据）。",
   input: z.object({
@@ -141,6 +146,7 @@ export const scenarioUpsert = defineTool({
 
 export const scenarioRetire = defineTool({
   name: "scenario_retire",
+  expose: { mcp: false }, // 精简改造：只给人（CLI / HTTP 照旧）
   description: "停用回归场景（必填理由）。人调用直接生效并记历史；智能体调用出审批卡等人批。",
   input: z.object({ project: Proj, code: z.string(), reason: z.string().min(1), task: z.string().optional() }),
   async handler(ctx, i) {

@@ -16,6 +16,7 @@ const Version = z.string().min(1).describe("版本号，如 5.2.8");
 
 export const releaseCreate = defineTool({
   name: "release_create",
+  expose: { mcp: false }, // 精简改造：只给人（CLI / HTTP 照旧）
   description: "圈定一次发版：版本号 + 候选包指纹（H5 = 交付 manifest 的 buildHash）+ 任务集合。GIX 同时建版本级检查：回归场景全集（每个在用回归场景一条 V1..）+ 发版冒烟，证据都绑候选包指纹。人或智能体代人调。",
   input: z.object({
     project: Proj,
@@ -36,6 +37,7 @@ export const releaseCreate = defineTool({
 
 export const releaseUpdate = defineTool({
   name: "release_update",
+  expose: { mcp: false }, // 精简改造：只给人（CLI / HTTP 照旧）
   description: "改一次发版：加 / 移出任务（移出本版可再加回）、换候选包（换了包版本级检查要在新包上重跑）。已标可发的版本改动后回到准备中。",
   input: z.object({
     project: Proj,
@@ -58,6 +60,7 @@ export const releaseUpdate = defineTool({
 
 export const releaseStatusTool = defineTool({
   name: "release_status",
+  expose: { mcp: false }, // 精简改造：只给人（CLI / HTTP 照旧）
   description:
     "发版就绪一览：每个任务的验收状态（未合入算阻塞，依赖未合入也算；合入后检查项按候选包指纹判六状态）、豁免（待批算阻塞）、版本级检查（回归场景全集 + 发版冒烟，六状态 + 证据级别 + 补跑指令）、阻塞清单（每项带证据编号与指引）。不给版本列出全部发版。",
   input: z.object({ project: Proj, version: Version.optional() }),
@@ -88,6 +91,7 @@ export const releaseStatusTool = defineTool({
 
 export const releaseWaiverRequest = defineTool({
   name: "release_waiver_request",
+  expose: { mcp: false }, // 精简改造：只给人（CLI / HTTP 照旧）
   description: "申请豁免：发版里某任务的某检查项（不给 check = 整个任务）这次不补，出「审批卡 · 豁免」等人批；批了才不算阻塞，待批期间算 1 项阻塞。",
   input: z.object({ project: Proj, version: Version, task: z.string(), check: z.string().optional(), reason: z.string().min(1) }),
   async handler(ctx, i) {
@@ -100,6 +104,7 @@ export const releaseWaiverRequest = defineTool({
 
 export const releaseCheckFetch = defineTool({
   name: "release_check_fetch",
+  expose: { mcp: false }, // 精简改造：只给人（CLI / HTTP 照旧）
   description:
     "让 GIX 去取某条版本级检查（V1..）的证据。source=remote：先 verify_register(release, check, 候选包指纹, commit) 拿登记号，跑完给 registration + run_ids（+ debug_id / export_dir），GIX 按登记的断言与次数（不低于回归场景定义）对候选包指纹判；source=local_smoke 给 check 与 L3 冒烟报告路径。证据一律绑候选包指纹，不转述结果；判据只来自回归场景定义，不接受调用方给断言。",
   input: z
@@ -126,6 +131,7 @@ export const releaseCheckFetch = defineTool({
 
 export const releaseMarkReady = defineTool({
   name: "release_mark_ready",
+  expose: { mcp: false }, // 精简改造：只给人（CLI / HTTP 照旧）
   description: "标记可发（只许人）：人经 CLI / 客户端（via=cli/ui）；智能体只能在人对话里明确说可发后，via=chat 并附人的原话。有阻塞时拒绝。",
   input: z.object({ project: Proj, version: Version, via: DecideVia, humanQuote: z.string().optional().describe("对话内确认时人的原话") }),
   http: { method: "POST", path: "/api/releases/mark-ready" },
