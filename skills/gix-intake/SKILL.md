@@ -1,7 +1,7 @@
 ---
 name: gix-intake
 description: 把事情变成 GIX 任务（任务 = GitLab issue）：已有 issue 直接 task_open 建任务（不出立项卡）；只有还没 issue 的线索才先看代码、写立项草稿（合并 / 拆分线索、任务模型、范围、轻重缓急、依赖），出立项卡请人确认要不要做、任务理解对不对，确认后 GIX 建 issue 并建任务。用户说「立项 / 给线索 L-n 立项 / 把这几条线索立成任务 / 把 media-platform#104 建成 GIX 任务」，或立项卡被「要改」需要重写时使用。
-version: 4.3.0
+version: 4.4.0
 ---
 
 # gix-intake：已有 issue 直接建任务；没 issue 的线索才出立项卡
@@ -16,9 +16,9 @@ version: 4.3.0
 
 ## 1. 已有 issue：直接建任务（不出卡）
 
-- **只在人要求时建任务**：人说了「把 #104 建成任务 / 做 #104」才建。你在执行别的任务时发现的问题（哪怕已有 issue、哪怕很小），录线索（`gix-lead`）或在汇报里提，等人决定，**不要自己 `task_open` 再自己领**。
+- **只在人要求时建任务**：人说了「把 #104 建成任务 / 做 #104」才建。你在执行别的任务时发现的问题（哪怕已有 issue、哪怕很小），录线索（`gix-lead`）或在汇报里提，等人决定，**不要自己 `task_open` 再自己领**。GIX 不硬拦，但智能体建的任务（`task_open` / `task_claim` 顺手建 / 不出卡的 `intake_draft`）都标「智能体自建」，进人的「等你」等人留着或不做。
 - 人给了 issue（`media-platform#104` / `#104` / issue 链接）：`task_open { project, task: "media-platform#104", kind?, depends_on? }`。`kind` 不给按标签判（bug / defect / 缺陷 / 故障 → 缺陷）。已建过就返回原任务；GitLab 上会留一条评论（GIX 任务页链接 + 状态）。
-- 线索其实对应一个已有 issue：`intake_draft` 带 `issue: { mode: "link", main: <iid>, related?: [...], parent?: <iid> }`，GIX 直接按那个 issue 建任务并并入线索，不出卡。
+- 线索其实对应一个已有 issue：`intake_draft` 带 `issue: { mode: "link", main: <iid>, related?: [...], parent?: <iid> }`，不出卡：那个 issue 还没任务就按它建任务并并入线索；**已经有任务（在做）就把线索并入它**（同 `lead_merge`：线索已并入、`scope.do` 追加到任务范围、时间线留痕、领任务的智能体收到通知；返回 `merged_into`）。只想并线索、不写草稿时直接 `lead_merge`（见 `gix-lead`）。已合入 / 不做 / 先放着的任务并不进（`task_closed`）。
 - 失败：`not_found`（GitLab 没有 / 已关闭）→ 核对编号；`port_error`（GitLab 不通）→ 告诉人切内网后再试。
 - 建好后把 `next`（通常是「做 media-platform#104」）告诉人。人要马上做就走 `gix-claim`（直接 `task_claim` 也会自动建任务，不必先调 `task_open`）。
 
@@ -27,6 +27,11 @@ version: 4.3.0
 ### 2.1 拿线索
 - 人点了名（「给 L-3、L-5 立项」）：就用这几条。
 - 没点名：`lead_list { project, status: ["pending"] }`，列给人挑；**不要替人挑**。
+
+### 2.1.1 攒批：小事并成一批再立项
+
+每个任务都有固定开销（领取、方案、检查项、交叉审核、合入门、人审一次），人的审核注意力也按任务算。立项前看看同主题、同一块代码的待立项线索能不能并成一批（`leads` 列多条），但一批别大到难审、难回退（一般不超过 6 条；超过 GIX 会在返回里提醒 `batch_note`）。
+`intake_draft` 返回 `batch_candidates`：本项目还没并进这批、也不在别的待定立项卡里的待立项线索，按文字相似或原文提到草稿 `paths` 里的同一块代码挑出来（`why` 写原因；立项卡上也带着）。逐条看：是同一批小事就加进 `leads`，带 `card: "K-n"`（刚出的、还没拍板的卡也行）重写，旧卡自动作废、新卡重新等人；不是就不管。
 
 ### 2.2 看代码（立项必须先看）
 在本机仓库读相关代码，回答：现象 / 目标对应哪块；大概会改哪些路径（glob）；有没有同一件事的其他线索；是不是其实两件事（要拆）；依赖哪个还没合入的任务（`task_list` 查）。命中哪些项目规则不用你查：建任务后交方案 / 检查项时 GIX 自动按规则补要求项。
@@ -132,7 +137,8 @@ parent.postMessage({type:"gix-height",h:document.body.scrollHeight},"*");
 
 ### 2.5 看返回
 - `data.card = "K-n"`：出了立项卡，**接着按 `gix-decide` 把卡原样摆给人**，人明确回答后才 `card_decide`。人不在 → 只把 `next`（`gix3 card K-n`）告诉人，结束。
-- `data.task` 不空、`card = null`：没出卡直接建了 issue + 任务（`skipped_reason` 写原因：线索已决定做 / 人明说就做 / 严重或线上回归 / 已有 issue），把 `task` 与 `next` 告诉人；`start_version` = 任务模型写成的开始档案版本（没带 `intent` 为 null）。
+- `data.task` 不空、`card = null`：没出卡直接建了 issue + 任务（`skipped_reason` 写原因：线索已决定做 / 人明说就做 / 严重或线上回归 / 已有 issue），把 `task` 与 `next` 告诉人；`start_version` = 任务模型写成的开始档案版本（没带 `intent` 为 null）。`merged_into` 不空 = issue 已有任务、线索并入了它（没建新任务，不写开始档案）。
+- `batch_candidates` 不空：按 2.1.1 看要不要并进这一批；`batch_note` 不空：这一批太大，考虑拆。
 - `intent_hint` 不空（判了 `ready` 却有 `inferred`）：按提示补出处或改判 `needs_alignment`；出了卡的带 `card` 重写一张。
 - 立项卡确认后 `next.command` 是「做 <项目#iid>」——由人决定何时做。
 - 立项卡被「要改」：按人的意见改草稿（任务模型也一起改，人说过的改成 `human` 来源），`intake_draft` **带 `card: "K-n"`**（被要改的那张）重写，出新卡再摆给人。旧卡自动作废（`void`，记 `replaced_by` 新卡号），不再占着线索；还要再改就带新卡号重写。说明图要随草稿一起重交。
@@ -140,7 +146,8 @@ parent.postMessage({type:"gix-height",h:document.body.scrollHeight},"*");
 
 ## 失败码
 
-- `lead_not_pending`：线索已并入 / 撤回，从 `leads` 里拿掉，或告诉人。
+- `lead_not_pending`：线索已并入 / 撤回，或在别的待定立项卡里，从 `leads` 里拿掉，或告诉人。线索在等人确认的立项卡里时不能 `lead_amend`：要改先改，再带那张卡重写。
+- `task_closed`：`link` 指向的 issue 已有任务但已合入 / 完成 / 不做 / 先放着，线索并不进去；要做就另立项（`mode: "create"`）。
 - `bad_input`：按 `hint` 改字段（常见：issue 号不存在、同一线索已在另一张待处理立项卡里、多项目没带 `project`）。
 - `port_error`：GitLab 不通（外网 403 等），建 issue / 读 issue 失败；立项卡仍待确认可重试，告诉人切内网。
 - `no_project`：还没登记项目，请人 `gix3 project add <key> <gitlab_path> --repo <本机仓库路径>`（或 `deploy/gix3.sh project add …`）。

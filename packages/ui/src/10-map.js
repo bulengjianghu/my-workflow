@@ -255,6 +255,8 @@ function lvTask(v,o){
     fb:{questions:(v.feedback&&v.feedback.questions)||[],rejects:(v.feedback&&v.feedback.rejects)||[]},
     planVer:plan?plan.version:null,
     state:v.state,status:v.status,
+    /* gix#10011：智能体自建（服务端 self_made；ack 为空 = 人还没看过，进「等你」） */
+    selfMade:v.self_made||null,
     _g:g,_v:v};
   return t;
 }
@@ -348,4 +350,19 @@ function lvRelease(r,project){
     waivers:(r.waivers||[]).map(w=>({id:w.card||w.id,task:lvRefKey(w.task,project),text:`${w.task||""} ${w.check||"整个任务"} 不补 · ${w.reason||""}`,st:w.state==="approved"||w.status==="approved"?"approved":w.state==="rejected"||w.status==="rejected"?"rejected":"pending"})),
     blockers:r.blockers||[],summary:r.summary||"",moved:[],marked:r.marked||null,planning:false,shipped:r.status==="released"?lvMd(r.marked&&r.marked.at):null,count:tasks.length,
     taskInfo:Object.fromEntries((r.tasks||[]).map(t=>[lvRefKey(t.code,project),t]))};
+}
+
+/* ── gix#10011 智能体自建（K-20 q1 = visible：不硬拦，标出来、人能留着或不做） ── */
+/** 任务行上的标签 */
+function lvSelfTag(t){
+  const m=t&&t.selfMade; if(!m)return "";
+  return `<span class="tg selfmade" title="${esc(`智能体建的任务（${m.via_label||"智能体建"} · ${m.by}）${m.ack?"，人已看过":"，等你看：留着或不做"}`)}">智能体自建</span>`;
+}
+/** 「等你」里的条目：智能体自建、人还没看过、仍在进行中的任务 */
+function lvSelfItems(tasks,now){
+  const n=now||Date.now();
+  return (tasks||[]).filter(t=>t.selfMade&&!t.selfMade.ack&&!t.merged&&!t.done&&!t.shelf&&!t.dropped).map(t=>({
+    id:"sm-"+t.key,kind:"self",grp:4,t,waited:Math.max(0,Math.round((n-Date.parse(t.selfMade.at||""))/60000))||0,lab:"智能体自建",
+    one:`智能体${t.selfMade.via_label?"（"+t.selfMade.via_label+"）":""}建的任务：留着让它做，还是不做（范围外的小事应录线索、攒批立项）`,
+    href:"#/waiting/sm-"+t.key,f:"intake"}));
 }

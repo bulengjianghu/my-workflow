@@ -1,7 +1,7 @@
 ---
 name: gix-claim
 description: '做 / 继续做一个 GIX 任务（任务 = GitLab issue，编号写 项目#iid）：task_claim 领任务包 → 开始：用人的语言写任务模型、判断信息齐不齐（不齐才找人对齐）→ 自己定做法 → 期间按需报节点、发问、交方案档案与图解、增改检查项、回答人的追问、记审核意见、取证 → 建合入请求并登记 → 让合入门变绿（不合入，人在 GitLab 点）。用户说「做 media-platform#104」「做 #104」「继续做 #104」「继续做 media-platform#104」「接手 / 开始做 GIX 任务」「有哪些 GIX 任务 / 领一个」时使用。'
-version: 4.6.1
+version: 4.7.0
 ---
 
 # gix-claim：领任务包 → 开始 → 自己做 → 必须上报的都报 → 让门变绿
@@ -30,6 +30,8 @@ GIX 只记账和判定，不派活、不规定做法。你领任务包，自己�
   - 上面这串没被替换成真实值（还是字面的 `${…}`）：`session_id` **不带**；`sessionId` 自己生成 `cc-<年月日时分>-<4 位随机>`，本会话一直用它。可选：当前目录只有你一个 Claude Code 会话时，`ls -t ~/.claude/projects/<当前目录把 / 和 . 换成 ->/*.jsonl | head -1` 的文件名（去掉 `.jsonl`）就是会话 id，可以当 `session_id`；拿不准就不带（只是费用记不到这个任务上，在汇报里说明）。
 
 ## 1. 领取：`task_claim { project, task, sessionId, session_id }`
+
+**任务只由人发起**：只领人让你做的（「做 #104」、人在等你 / 任务列表里点的）。执行中发现的范围外问题录线索（`gix-lead`），不要自己 `task_open` / `task_claim` 一个没人让你做的 issue。GIX 不硬拦：`task_claim` 一个还没建任务的 issue 会顺手建任务，这样建的任务（和你 `task_open` 建的）标「智能体自建」，进人的「等你」，人会决定留着还是不做。
 
 - 人没给编号（「有哪些任务 / 领一个」）：`task_list { project }`（或 `mine: true, sessionId`）列 `ref · title · state_label · now · next.text`，**让人挑，不替人挑**。
 - 先看新动静（可选）：`updates { project, sessionId }`，发问被回答、门判结果、提醒，和你相关的先告诉人；返回的 `questions`（人在审阅页的追问，`kind: "human_question"`）按「回答人的追问」一节答。
@@ -138,7 +140,8 @@ GIX 只记账和判定，不派活、不规定做法。你领任务包，自己�
 - 前提被推翻：复现结果和 issue 说的不一样、问题根本不在 issue 以为的地方；
 - 范围要变：要多做 / 少做，`out` 里的要做了；
 - 某条 `done` 取不到证据、要换判据或换验法；
-- 人在对话里改了要求。
+- 人在对话里改了要求；
+- 任务范围被追加：有人把线索并入了这个任务（`updates` 里「并入线索 L-n，范围追加 …」，`kind` 对应事件 `task.scope_append`；任务包 `task.scope.do` 和 `leads` 里也看得到）。
 
 做法：更新任务模型 → 交新一版 `phase: "start"`（基线随之换成当时的检查项）→ 按同一判据判 `readiness`，`needs_alignment` 就 blocking 发问。GIX 会在审阅页第一层标出「任务模型变了」和前后差异（只提示，不挡门）。**不要不吭声就换方向**；只是措辞更清楚、意思没变的，不必再交。因人的回答而改的，带 `asks` 关联那张卡。GIX 按「陈述（`part` + 文字）和来源、`readiness`」比两版：都没变的重交（例如只为更新检查项基线）不算变化。
 
@@ -157,7 +160,7 @@ GIX 只记账和判定，不派活、不规定做法。你领任务包，自己�
 | 人在对话里直接拍了板 / 给了要求 | `milestone`，`name` 如「人定：事件名」，`note` 写人的**原话**；汇报时进 `decisions` | 不要只留在对话里 |
 | 门前交叉审核 | `review_run`（第 7 节）：GIX 拉起另一种模型只读审核 | 你不拉起、不转述；每条意见都下结论 |
 | 有审核意见（人提的 / 换模型审的） | 审核者自己调 `review_finding_add`，执行者再调 `review_finding_conclude` | 每条都要有结论 |
-| 做着发现范围外的问题 | `lead_record`（`source_type: "during_work"`，`source_ref: "task:<项目#iid>"`，见 `gix-lead`） | 只录线索，等人立项；**不要自己建任务、自己领**（哪怕已有 issue、哪怕很小） |
+| 做着发现小问题 | 在本任务范围内：顺手改，写进方案 / 汇报；不在范围内：`lead_record`（`source_type: "during_work"`，`source_ref: "task:<项目#iid>"`，见 `gix-lead`，先看返回的相似线索 / 任务再决定新录、改写还是并入） | 只录线索，等人攒批立项；**不要自己建任务、自己领**（哪怕已有 issue、哪怕很小）——自建的任务会标「智能体自建」进人的「等你」 |
 | 有证据了 | `evidence_fetch` 或 `round_report.evidence`（第 8 节） | 只给「去哪取」，不写结果 |
 | 合入请求建好 / 推了新提交 | `round_report` 带 `mr_iid`、`mr_url`、`source_branch`、`head_sha`、`changed_paths`（第 9 节） | 不登记的合入请求合入门不认 |
 | 让门变绿 | `gate_check { project, mr_iid }`（第 9 节） | 门绿就停手，告诉人去审阅页 + GitLab；**不合入** |

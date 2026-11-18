@@ -166,12 +166,13 @@ function queue(){
   S.tasks.forEach(t=>{const g=gate(t);if((g.k==="green"||g.k==="re")&&!t.merged&&!g.legacy&&!lvLegacyGate(t))it.push({id:"rv-"+t.key,kind:"review",grp:2,t,waited:REVIEW_WAIT[t.num]||0,lab:"合入审阅",one:t.x&&t.x.summary?t.x.summary:t.title,href:`#/tasks/${t.key}?from=waiting`,f:"review",re:g.k==="re"})});
   Object.values(S.pol).forEach(p=>{if(S.polDone[p.id])return;const lab={intake:"立项",rule:"审批 · 规则变更",waiver:"审批 · 发版豁免",bypass:"绕过"}[p.kind];
     it.push({id:p.id,kind:p.kind,grp:p.kind==="intake"?4:5,p,waited:p.waited,lab,one:p.one,href:"#/waiting/"+p.id,f:p.kind==="intake"?"intake":"policy"})});
+  lvSelfItems(S.tasks).forEach(x=>{if(!S.polDone[x.id])it.push(x)});
   it.sort((a,b)=>a.grp-b.grp||b.waited-a.waited);
   return it;
 }
 function railHTML(sel){
   const q=queue();
-  return `<button class="rail-t" data-act="qopen" title="展开队列">≡<span class="count">${q.length}</span></button>${q.map(x=>{const ch={"ask-stop":"问","ask-go":"问",review:"审",intake:"项",rule:"批",waiver:"批",bypass:"绕"}[x.kind];return `<a class="ri ${x.id===sel?"on":""} ${x.kind==="ask-stop"?"stop":""}" href="${x.href}" title="${esc(x.lab)} · ${esc(x.t?x.t.ref+" "+x.t.title:x.p.title)}"><b>${ch}</b><small>${esc(x.t?String(x.t.ref).replace("media-platform","mp"):x.p.code)}</small><i>${esc(x.waited>=1440?Math.round(x.waited/1440)+" 天":x.waited>=60?Math.floor(x.waited/60)+" 时":x.waited+" 分")}</i></a>`}).join("")}`;
+  return `<button class="rail-t" data-act="qopen" title="展开队列">≡<span class="count">${q.length}</span></button>${q.map(x=>{const ch={"ask-stop":"问","ask-go":"问",review:"审",intake:"项",self:"建",rule:"批",waiver:"批",bypass:"绕"}[x.kind];return `<a class="ri ${x.id===sel?"on":""} ${x.kind==="ask-stop"?"stop":""}" href="${x.href}" title="${esc(x.lab)} · ${esc(x.t?x.t.ref+" "+x.t.title:x.p.title)}"><b>${ch}</b><small>${esc(x.t?String(x.t.ref).replace("media-platform","mp"):x.p.code)}</small><i>${esc(x.waited>=1440?Math.round(x.waited/1440)+" 天":x.waited>=60?Math.floor(x.waited/60)+" 时":x.waited+" 分")}</i></a>`}).join("")}`;
 }
 
 /* ════════ 覆盖：审阅页 ════════ */
@@ -537,6 +538,18 @@ function submitIntake(id){
     st.d==="revise"?{copy:`在 GIX 上给线索 ${p.lead} 立项`}:{});
   if(ok){delete AN[id];go(next?next.href:"#/waiting",true)}
 }
+function submitSelfMade(id){
+  const x=queue().find(i=>i.id===id); if(!x)return; const st=AN[id]||(AN[id]={}), t=x.t;
+  if(!st.d){st.hint="先选「留着」还是「不做」";render();return}
+  if(st.d==="drop"&&!(st.why||"").trim()){st.err=true;st.hint=null;render();setTimeout(()=>$("textarea[data-act=sm-why]")?.focus(),30);return}
+  if(S.offline){toast("GIX 服务连不上，提交暂时禁用",{bad:true});return}
+  const next=nextAfter(id), body={project:t.repo,task:t.ref,decision:st.d};if(st.d==="drop")body.reason=st.why.trim();
+  S.polDone[id]={d:st.d};delete AN[id];
+  api("task_self_made_ack",body)
+    .then(j=>{toast(j.next&&j.next.text||"已处理");S.handled.unshift({lab:"智能体自建",text:`${t.ref} ${t.title} → ${st.d==="keep"?"留着":"不做"}`,at:"刚刚"});return reload()})
+    .catch(e=>{delete S.polDone[id];toast(`没提交成功：${e.message}`,{bad:true,line2:e.hint||""});reload()});
+  go(next?next.href:"#/waiting",true);
+}
 function approvalCard(x){
   const p=x.p, st=AN[x.id]||(AN[x.id]={});
   const side=`<div class="decide"><div class="dq"><span class="lbl hum">批不批</span></div><div class="opts">${[["approve","批准",p.kind==="waiver"?`${p.release||"本版"} 豁免生效，阻塞 −1`:"规则立即生效，之后的判定按新规则算"],["reject","驳回","必填理由，记到提出方的过程里"]].map(([k,l,s])=>`<button class="opt ${st.d===k?"on":""}" data-act="ap-do" data-id="${x.id}" data-v="${k}"><span class="rd"></span><span class="grow"><b>${l}</b><small>${s}</small></span></button>`).join("")}</div>
@@ -600,7 +613,7 @@ function renderTasks(){
   const rows=list.map(t=>{const s=status(t),a=askOpen(t);
     const link=s==="merge"?`<a class="golink" href="#/tasks/${t.key}?from=waiting">等你合入 →</a>`:s==="answer"&&a?`<a class="golink" href="#/waiting/ask-${a.id}">等你回答 →</a>`:"";
     const wm=t.watch&&!t.merged?`<a class="wm" href="#/tasks/${t.key}" title="${esc(t.watch.d)}"><i>${t.watch.ic}</i>${esc(t.watch.t)}</a>`:"";
-    return `<tr class="click" tabindex="0" data-href="#/tasks/${t.key}" data-key="${t.key}"><td>${tyTag(t.type)}</td><td class="t"><div class="row wrap"><span class="tid">${esc(t.ref)}</span><span class="tt">${esc(t.title)}</span>${lvNeedsAlign(t.intent,askOpen(t))?`<a class="nalign" href="#/tasks/${t.key}" title="开始判断需要对齐，对齐发问还没回答">◐ 需要对齐</a>`:""}${wm}</div><small class="faint">${esc(t.repo)}</small></td>
+    return `<tr class="click" tabindex="0" data-href="#/tasks/${t.key}" data-key="${t.key}"><td>${tyTag(t.type)}</td><td class="t"><div class="row wrap"><span class="tid">${esc(t.ref)}</span><span class="tt">${esc(t.title)}</span>${lvSelfTag(t)}${lvNeedsAlign(t.intent,askOpen(t))?`<a class="nalign" href="#/tasks/${t.key}" title="开始判断需要对齐，对齐发问还没回答">◐ 需要对齐</a>`:""}${wm}</div><small class="faint">${esc(t.repo)}</small></td>
       <td class="stc">${stLabel(s)}${link}</td><td class="nowc">${esc(t.now)} <span class="faint">· ${esc(t.ago)}</span></td><td class="num nw">${esc(ckSum(t))}</td><td class="r num nw">${t.cost!=null?"约 "+yuan(t.cost):"—"}</td><td class="faint nw c-upd">${esc(lvAgo(t._v.updated_at||(t._v.now&&t._v.now.at)))}</td></tr>`}).join("");
   return `<div class="page lp"><div class="page-h"><div><h1>任务</h1><p class="concl-line"><b>${c.all}</b> 个任务 · <b>${c.moving}</b> 个在推进 · 等你合入 <b>${c.merge}</b> · 等你回答 <b>${c.answer}</b> · 还不能合 <b>${c.redAll}</b> · 需要留意 <b>${c.watch}</b></p></div></div>
     <div class="stk">${segHTML("tasks")}<div class="seg">${tab("","全部",c.all)}${tab("req","需求",c.req)}${tab("bug","缺陷",c.bug)}</div>
