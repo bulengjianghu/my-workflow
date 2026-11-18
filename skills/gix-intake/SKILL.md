@@ -1,12 +1,12 @@
 ---
 name: gix-intake
 description: 把事情变成 GIX 任务（任务 = GitLab issue）：已有 issue 直接 task_open 建任务（不出立项卡）；只有还没 issue 的线索才先看代码、写立项草稿（合并 / 拆分线索、范围、轻重缓急、依赖），出立项卡请人确认，确认后 GIX 建 issue 并建任务。用户说「立项 / 给线索 L-n 立项 / 把这几条线索立成任务 / 把 media-platform#104 建成 GIX 任务」，或立项卡被「要改」需要重写时使用。
-version: 4.0.0
+version: 4.1.0
 ---
 
 # gix-intake：已有 issue 直接建任务；没 issue 的线索才出立项卡
 
-工具在 MCP 服务 `gix3`；返回 `{ ok, data, next }`，失败按 `hint` 办；**`next.text` 原样告诉人，`next.command` 单独一行贴出来。**
+工具在 MCP 服务 `gix3`；返回 `{ ok, data, next }`，失败先看 `class`（`transient` 过一会重试 / `input` 改入参 / `unsupported` 告诉人）再按 `hint` 办；**`next.text` 原样告诉人，`next.command` 单独一行贴出来。**
 
 **没有 MCP / 工具调不通时（命令行兜底，L10）**：用 `~/.gix3/bin/gix3 call` 调同一接口、同一入参、同一返回：
 `GIX3_ACTOR="agent:<本会话 id>" ~/.gix3/bin/gix3 call <工具名> '<JSON 入参>'`
@@ -16,6 +16,7 @@ version: 4.0.0
 
 ## 1. 已有 issue：直接建任务（不出卡）
 
+- **只在人要求时建任务**：人说了「把 #104 建成任务 / 做 #104」才建。你在执行别的任务时发现的问题（哪怕已有 issue、哪怕很小），录线索（`gix-lead`）或在汇报里提，等人决定，**不要自己 `task_open` 再自己领**。
 - 人给了 issue（`media-platform#104` / `#104` / issue 链接）：`task_open { project, task: "media-platform#104", kind?, depends_on? }`。`kind` 不给按标签判（bug / defect / 缺陷 / 故障 → 缺陷）。已建过就返回原任务；GitLab 上会留一条评论（GIX 任务页链接 + 状态）。
 - 线索其实对应一个已有 issue：`intake_draft` 带 `issue: { mode: "link", main: <iid>, related?: [...], parent?: <iid> }`，GIX 直接按那个 issue 建任务并并入线索，不出卡。
 - 失败：`not_found`（GitLab 没有 / 已关闭）→ 核对编号；`port_error`（GitLab 不通）→ 告诉人切内网后再试。
@@ -28,7 +29,7 @@ version: 4.0.0
 - 没点名：`lead_list { project, status: ["pending"] }`，列给人挑；**不要替人挑**。
 
 ### 2.2 看代码（立项必须先看）
-在本机仓库读相关代码，回答：现象 / 目标对应哪块；大概会改哪些路径（glob）；有没有同一件事的其他线索；是不是其实两件事（要拆）；依赖哪个还没合入的任务（`task_list` 查）。可选：`rule_match { project, paths }` 看会命中哪些项目规则、要哪些检查。
+在本机仓库读相关代码，回答：现象 / 目标对应哪块；大概会改哪些路径（glob）；有没有同一件事的其他线索；是不是其实两件事（要拆）；依赖哪个还没合入的任务（`task_list` 查）。命中哪些项目规则不用你查：建任务后交方案 / 检查项时 GIX 自动按规则补要求项。
 
 ### 2.3 写草稿：`intake_draft`
 
@@ -77,4 +78,5 @@ version: 4.0.0
 
 - 不要替人确认立项卡，不要预选范围题。
 - 已有 issue 的不要再写立项草稿出卡。
+- 不要自己给执行中发现的范围外问题建任务、领任务。
 - 不要在立项时写方案、写代码。
