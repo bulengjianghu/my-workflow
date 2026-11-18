@@ -120,6 +120,8 @@ export const releaseCheckFetch = defineTool({
       path: z.string().optional(),
     })
     .strict(),
+  // 取证按调用那一刻的登记与候选包判：断线补发会绑到旧登记上，不入队（L-27）
+  noOfflineQueue: true,
   async handler(ctx, i) {
     const p = await resolveProject(ctx.deps.db, i.project);
     const rel = await getRelease(ctx.deps.db, p.id, i.version);

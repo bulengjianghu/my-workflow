@@ -72,13 +72,18 @@ describe("写调用带 sessionId，记录人不再是 anonymous（L10）", () =>
     expect(await recorderOf("L-4")).toBe("agent:zcode-x");
   });
 
-  it("GET /api/tools 返回工具清单（名称 + 是否只读）", async () => {
+  it("GET /api/tools 返回工具清单（名称 + 是否只读 + 断线不入队）", async () => {
     const r = await fetch(`${base}/api/tools`, { headers: { authorization: `Bearer ${TOKEN}` } });
-    const j = (await r.json()) as { ok: boolean; data: { tools: Array<{ name: string; readOnly: boolean }> } };
+    const j = (await r.json()) as { ok: boolean; data: { tools: Array<{ name: string; readOnly: boolean; noOfflineQueue?: boolean }> } };
     expect(j.ok).toBe(true);
-    const byName = new Map(j.data.tools.map((t) => [t.name, t.readOnly]));
-    expect(byName.get("lead_list")).toBe(true);
-    expect(byName.get("lead_record")).toBe(false);
+    const byName = new Map(j.data.tools.map((t) => [t.name, t]));
+    expect(byName.get("lead_list")).toMatchObject({ readOnly: true });
+    expect(byName.get("lead_record")).toMatchObject({ readOnly: false });
+    // ping 是连通探测：标只读，断线直接报错不入队（L-27）
+    expect(byName.get("ping")).toMatchObject({ readOnly: true });
+    // 判门 / 取证 / 本机跑检查：会写记录不能标只读，但断线不入队（按调用那一刻的提交判，补发会拿旧提交判出新结果）
+    for (const name of ["gate_check", "evidence_fetch", "check_run", "release_check_fetch"])
+      expect(byName.get(name)).toMatchObject({ readOnly: false, noOfflineQueue: true });
     expect(j.data.tools.length).toBeGreaterThan(10);
   });
 

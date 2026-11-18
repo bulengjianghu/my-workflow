@@ -10,6 +10,8 @@ export const ping = defineTool({
   description: "连通性自检：回显 echo、调用方身份与服务时间，并记一条审计事件。装机后第一步调它确认 MCP 已连上。",
   input: z.object({ echo: z.string().max(200).optional().describe("任意文字，原样返回") }),
   http: { method: "POST", path: "/api/ping" },
+  // 连通探测：重放没有意义，标只读——断线时 CLI 直接报不通，不入队（入队后补发会误报「连通成功」，L-27）
+  readOnly: true,
   async handler(ctx, input) {
     await runWrite(ctx.deps.db, ctx.actor, { action: "system.ping", requestId: ctx.requestId }, async (w) => {
       w.emit({ action: "system.ping", subjectType: "system", subjectId: "ping", payload: { echo: input.echo ?? null } });

@@ -69,8 +69,9 @@ export class GitLocalCli implements GitLocalPort {
   }
 
   async changedFiles(repoPath: string, base: string, ref: string): Promise<string[]> {
-    const out = await this.git(repoPath, ["diff", "--name-only", `${base}...${ref}`]);
-    return out.split("\n").map((s) => s.trim()).filter(Boolean);
+    // -z：名字用 NUL 分隔、永不加引号，中文等非 ASCII 路径不受 core.quotepath 影响（L-24）；-c 是兜底
+    const out = await this.git(repoPath, ["-c", "core.quotepath=off", "diff", "--name-only", "-z", `${base}...${ref}`]);
+    return out.split("\0").filter(Boolean);
   }
 
   async logSince(repoPath: string, ref: string, since: string): Promise<LocalCommitFiles[]> {

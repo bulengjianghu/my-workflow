@@ -52,6 +52,8 @@ export const evidenceFetch = defineTool({
     commit: z.string().optional(),
   }),
   http: { method: "POST", path: "/api/evidence/fetch" },
+  // CI / Remote / 冒烟都按调用那一刻登记的头提交与包取：断线补发会绑到旧提交上，不入队（L-27）
+  noOfflineQueue: true,
   async handler(ctx, i) {
     const { project, task } = await loadTask(ctx.deps.db, i.project, i.task);
     const need = (k: keyof typeof i, what: string) => {

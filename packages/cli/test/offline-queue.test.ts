@@ -29,7 +29,7 @@ const cfg = (baseUrl = "http://127.0.0.1:1") => ({ baseUrl, token: "tok", actor:
 const dead = { call: async () => { throw new Error("ECONNREFUSED"); } };
 const timeoutErr = { call: async () => { throw Object.assign(new Error("The operation was aborted due to timeout"), { code: "ABORT_ERR" }); } };
 
-const writeToolsCache = (tools: Array<{ name: string; readOnly: boolean }>) => {
+const writeToolsCache = (tools: Array<{ name: string; readOnly: boolean; noOfflineQueue?: boolean }>) => {
   mkdirSync(path.join(home, "cache"), { recursive: true });
   writeFileSync(path.join(home, "cache", "tools.json"), JSON.stringify({ fetched_at: new Date().toISOString(), tools }));
 };
@@ -86,6 +86,27 @@ describe("gix3 call：断线时写操作入队、读操作报错、超时不确�
     expect(code).toBe(1);
     expect(o.lines[0]).toContain("offline_read_only");
     expect(readQueue(qdir())).toHaveLength(0);
+  });
+
+  it("断线时判门、取证、本机跑检查直接报稍后重试，不入队（L-27）", async () => {
+    writeToolsCache([
+      { name: "gate_check", readOnly: false, noOfflineQueue: true },
+      { name: "evidence_fetch", readOnly: false, noOfflineQueue: true },
+      { name: "check_run", readOnly: false, noOfflineQueue: true },
+      { name: "milestone", readOnly: false },
+    ]);
+    for (const tool of ["gate_check", "evidence_fetch", "check_run"]) {
+      const o = out();
+      const code = await call.run([tool, "{}"], { client: dead, out: o.sink, config: cfg() });
+      expect(code).toBe(1);
+      expect(o.lines[0]).toContain("offline_no_queue");
+      expect(o.lines[0]).toContain("稍后重试");
+    }
+    expect(readQueue(qdir())).toHaveLength(0);
+    // 普通写工具照旧入队
+    const o2 = out();
+    expect(await call.run(["milestone", "{}"], { client: dead, out: o2.sink, config: cfg() })).toBe(0);
+    expect(readQueue(qdir())).toHaveLength(1);
   });
 
   it("超时（结果未知）：不入队、明确提示核对", async () => {
