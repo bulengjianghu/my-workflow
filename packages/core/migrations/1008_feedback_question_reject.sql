@@ -3,6 +3,7 @@
 -- feedback_reply：智能体的回答，只追加；视图取最新一条。
 -- feedback_reject：人打回，理由分类 direction 方向不对 / unclear 看不懂 / evidence 证据不足 / other 其他；
 --   在 MR 上另写一条备注（不动 GIX 门备注），写的结果记在 note_* 列；GitLab 写失败不影响这条记录。
+--   同一事务里记一条人的审核意见（finding_id）：未下结论的意见挡合入门，智能体下结论（修了 / 不改并说明）后按现有规则放行。
 
 create table feedback_question (
   id uuid primary key default gen_random_uuid(),
@@ -38,6 +39,7 @@ create table feedback_reject (
   text text not null,
   created_by text not null,
   created_at timestamptz not null default now(),
+  finding_id uuid references review_finding(id),
   note_id text,
   note_error text,
   note_at timestamptz

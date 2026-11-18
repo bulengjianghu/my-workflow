@@ -5,7 +5,7 @@ import { agent, call, HUMAN, raw, seedIssue, seedProject } from "../w1/helpers.t
 
 /**
  * 放行门追问 / 打回 / 开始判断校准（S7、S8；接口约定第 6 条）。
- * start_calibration 用到 P1 迁移 1007 的 plan_doc.phase / intent：本分支还没有，测试里自己补列（if not exists，集成后由 1007 提供）。
+ * start_calibration 用到 P1 迁移 1007 的 plan_doc.phase / intent（已从 start/integration 合入）。
  */
 
 const P = "media-platform";
@@ -131,6 +131,64 @@ describe("打回 review_reject", () => {
   });
 });
 
+describe("打回挡门：记人工审核意见、门判过的重判、下结论后恢复", () => {
+  const head = "e".repeat(40);
+  const S = "s705";
+  const gl = () => env.deps.ports.gitlab;
+  const judge = async () => {
+    env.clock.now = new Date(env.clock.now.getTime() + 60000);
+    return call(env, "gate_check", { project: P, mr_iid: 705, auto_fetch: false });
+  };
+  beforeAll(async () => {
+    seedIssue(env, 705, { title: "任务 705", path: GL });
+    await call(env, "task_claim", { task: `${P}#705`, sessionId: S }, agent(S));
+    await call(env, "checks_upsert", { task: `${P}#705`, checks: [{ name: "人工看", category: "manual", criteria: { text: "看一眼" } }] }, agent(S));
+    gl().seedMr(GL, { iid: 705, sha: head });
+    gl().seedMrChanges(GL, 705, ["src/a.ts"]);
+    gl().seedPipeline(GL, { id: 7051, sha: head, ref: "feat", status: "success", web_url: "https://gitlab.fake/p/7051", created_at: "2026-11-18T00:00:00Z", source: "push" }, [
+      { id: 705100, name: "unit", stage: "test", status: "success", pipeline_id: 7051, sha: head, web_url: "", finished_at: null },
+    ]);
+    await call(env, "round_report", { task: `${P}#705`, sessionId: S, done: "实现", mr_iid: 705, head_sha: head }, agent(S));
+    await call(env, "evidence_fetch", { project: P, task: "#705", source: "manual", check: "C1", outcome: "pass" }, HUMAN);
+  });
+
+  it("打回前门绿；打回后视图多一条未结论的人工意见，门自动重判变红（review_finding、who=agent）", async () => {
+    expect((await judge()).data.result).toBe("pass");
+    const r = await call(env, "review_reject", { project: P, task: "#705", reason: "direction", text: "要的是回看不是倍速" }, HUMAN);
+    expect(r.data.finding).toMatch(/^[0-9a-f-]{36}$/);
+    expect(r.data.regate).toMatchObject({ mr_iid: 705, result: "fail" });
+    expect(r.next.text).toContain("门已重判");
+
+    const v = (await call(env, "task_get", { project: P, task: "#705" }, HUMAN)).data;
+    const human = v.review_findings.filter((f: { by_kind: string }) => f.by_kind === "human");
+    expect(human).toEqual([expect.objectContaining({ id: r.data.finding, conclusion: "open", by: "human:qingkong", text: expect.stringContaining("【人打回 · 方向不对】要的是回看不是倍速") })]);
+    expect(v.feedback.rejects.at(-1)).toMatchObject({ reason: "direction", finding: { id: r.data.finding, conclusion: "open" } });
+
+    const g = await call(env, "gate_check", { project: P, mr_iid: 705, auto_fetch: false });
+    expect(g.data.result).not.toBe("pass");
+    expect(g.data.missing).toEqual([expect.objectContaining({ kind: "review_finding", ref: r.data.finding, who: "agent" })]);
+  });
+
+  it("同一原话再打回一次是新意见（不复用已下结论的那条）；智能体全部下结论后门恢复", async () => {
+    const first = (await call(env, "task_get", { project: P, task: "#705" }, HUMAN)).data.feedback.rejects.at(-1).finding.id;
+    await call(env, "review_finding_conclude", { project: P, finding: first, conclusion: "wont_fix", detail: "倍速是需求原文，已在 Q 里说明" }, agent(S));
+    const again = await call(env, "review_reject", { project: P, task: "#705", reason: "direction", text: "要的是回看不是倍速" }, HUMAN);
+    expect(again.data.finding).not.toBe(first);
+    expect(again.data.regate.result).toBe("fail");
+    await call(env, "review_finding_conclude", { project: P, finding: again.data.finding, conclusion: "fixed", fix_commit: head }, agent(S));
+    expect((await judge()).data.result).toBe("pass");
+    const f = await feedbackOf(env.db, await taskId(705));
+    expect(f.rejects.map((x) => x.finding?.conclusion)).toEqual(["wont_fix", "fixed"]);
+  });
+
+  it("门没判过的任务不重判（regate = null），意见照记", async () => {
+    const r = await call(env, "review_reject", { project: P, task: "#703", reason: "other", text: "再看看" }, HUMAN);
+    expect(r.data.regate).toBeNull();
+    const f = await feedbackOf(env.db, await taskId(703));
+    expect(f.rejects.at(-1)!.finding).toMatchObject({ conclusion: "open" });
+  });
+});
+
 describe("开始判断校准 start_calibration", () => {
   it("按第一版开始档案的 readiness 汇总方向打回比例", async () => {
     const doc = (tid: string, v: number, phase: string, readiness: string | null) =>
@@ -153,7 +211,7 @@ describe("开始判断校准 start_calibration", () => {
     expect(r.summary).toEqual({
       ready: { tasks: 2, rejected_direction: 1, ratio: 0.5 },
       needs_alignment: { tasks: 1, rejected_direction: 0, ratio: 0 },
-      no_start: { tasks: 1, rejected_direction: 0, ratio: 0 },
+      no_start: { tasks: 2, rejected_direction: 1, ratio: 0.5 }, // #703（证据不足）、#705（上面打回挡门用例里的方向打回）
     });
 
     const later = (await call(env, "start_calibration", { project: P, since: "2099-01-01T00:00:00Z" }, HUMAN)).data;

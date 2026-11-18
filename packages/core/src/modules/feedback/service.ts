@@ -6,6 +6,7 @@ import { forgeOf } from "../../forge/index.ts";
 import { GixError } from "../../tools/result.ts";
 import type { WriteScope } from "../../write/run-write.ts";
 import { reviewPageUrl } from "../gate/gitlab.ts";
+import { recordReportFindings } from "../review/service.ts";
 import { lockTask, projectById, taskRef, type TaskRow } from "../task/repo.ts";
 
 /**
@@ -100,7 +101,13 @@ export interface RejectRow {
   text: string;
   created_by: string;
   created_at: string;
+  /** 同一事务里记的人工审核意见（review_finding.id） */
+  finding_id: string;
 }
+
+/** 打回对应的审核意见原文：带理由分类和原话；末尾带打回记录号，保证每次打回都是一条新意见（同原文的意见会被复用） */
+export const rejectFindingText = (o: { reason: RejectReason; text: string; id: string }) =>
+  `【人打回 · ${REASON_LABEL[o.reason]}】${o.text}（打回记录 ${o.id.slice(0, 8)}；处理后用 review_finding_conclude 下结论：修了 fixed / 不改 wont_fix 并说明）`;
 
 /** 选 MR：给了就核对属于本任务；没给取本任务最近登记的一个（优先没关的）；没有 MR 返回 null（只记打回、不写备注） */
 async function pickMr(q: Queryable, task: TaskRow, mrIid?: number): Promise<number | null> {
@@ -113,16 +120,30 @@ async function pickMr(q: Queryable, task: TaskRow, mrIid?: number): Promise<numb
   return r.rows[0]?.mr_iid ?? null;
 }
 
-export async function createReject(w: WriteScope, taskId: string, i: { mr_iid?: number; reason: RejectReason; text: string }): Promise<RejectRow> {
+/**
+ * 打回：记打回 + 同一事务里记一条人的审核意见（走 review 模块的 recordReportFindings，来源 human），意见号回填打回记录。
+ * 未下结论的意见挡合入门（缺项 review_finding、who=agent），智能体下结论后门按现有规则放行。
+ */
+export async function createReject(w: WriteScope, deps: ServiceDeps, taskId: string, i: { mr_iid?: number; reason: RejectReason; text: string }): Promise<RejectRow> {
   const task = await lockTask(w.tx, taskId);
   const mr = await pickMr(w.tx, task, i.mr_iid);
-  const r = await w.tx.query<RejectRow>(
-    `insert into feedback_reject(project_id, task_id, mr_iid, reason, text, created_by) values ($1,$2,$3,$4,$5,$6)
-     returning id, task_id, mr_iid, reason, text, created_by, created_at`,
+  const ins = await w.tx.query<{ id: string }>(
+    "insert into feedback_reject(project_id, task_id, mr_iid, reason, text, created_by) values ($1,$2,$3,$4,$5,$6) returning id",
     [task.project_id, task.id, mr, i.reason, i.text, actorText(w.actor)],
   );
+  const id = ins.rows[0]!.id;
+  const round = await w.tx.query<{ id: string }>("select id from round where task_id = $1 order by (ended_at is null) desc, n desc limit 1", [task.id]);
+  // review_batch.round_id 可空（review_finding_add 没有执行段时也记 null）；recordReportFindings 的签名写成 string，这里照传
+  const [f] = await recordReportFindings(w, task, (round.rows[0]?.id ?? null) as string, [
+    { text: rejectFindingText({ reason: i.reason, text: i.text, id }), by_kind: "human", by: actorText(w.actor), conclusion: "open" },
+  ], deps.now());
+  const r = await w.tx.query<RejectRow>(
+    `update feedback_reject set finding_id = $2 where id = $1
+     returning id, task_id, mr_iid, reason, text, created_by, created_at, finding_id`,
+    [id, f!.id],
+  );
   const row = r.rows[0]!;
-  w.emit({ action: "review.reject", projectId: task.project_id, subjectType: "reject", subjectId: row.id, payload: { task_id: task.id, task: task.code, mr_iid: mr, reason: i.reason, text: i.text } });
+  w.emit({ action: "review.reject", projectId: task.project_id, subjectType: "reject", subjectId: row.id, payload: { task_id: task.id, task: task.code, mr_iid: mr, reason: i.reason, text: i.text, finding_id: f!.id } });
   return row;
 }
 
@@ -158,7 +179,7 @@ export async function writeRejectNote(deps: ServiceDeps, db: Queryable, rej: Rej
 
 export interface Feedback {
   questions: Array<{ code: string; text: string; anchor: Anchor | null; at: string; by: string; reply: { text: string; refs: string[]; at: string; by: string } | null }>;
-  rejects: Array<{ reason: RejectReason; text: string; at: string; by: string; mr_iid: number | null; note: { ok: boolean; id: string | null; error: string | null } | null }>;
+  rejects: Array<{ reason: RejectReason; text: string; at: string; by: string; mr_iid: number | null; finding: { id: string; conclusion: string } | null; note: { ok: boolean; id: string | null; error: string | null } | null }>;
 }
 
 /** 任务的追问（带最新回答）与打回，供任务视图接入（接口约定第 6 条） */
@@ -172,7 +193,8 @@ export async function feedbackOf(q: Queryable, taskId: string): Promise<Feedback
     [taskId],
   );
   const rs = await q.query(
-    "select reason, text, created_at as at, created_by as by, mr_iid, note_id, note_error, note_at from feedback_reject where task_id = $1 order by created_at, id",
+    `select r.reason, r.text, r.created_at as at, r.created_by as by, r.mr_iid, r.note_id, r.note_error, r.note_at, r.finding_id, f.conclusion as finding_conclusion
+       from feedback_reject r left join review_finding f on f.id = r.finding_id where r.task_id = $1 order by r.created_at, r.id`,
     [taskId],
   );
   return {
@@ -190,6 +212,7 @@ export async function feedbackOf(q: Queryable, taskId: string): Promise<Feedback
       at: x.at,
       by: x.by,
       mr_iid: x.mr_iid ?? null,
+      finding: x.finding_id ? { id: x.finding_id, conclusion: x.finding_conclusion } : null,
       note: x.note_at ? { ok: !!x.note_id, id: x.note_id ?? null, error: x.note_error ?? null } : null,
     })),
   };

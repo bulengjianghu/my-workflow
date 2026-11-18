@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { defineModule, defineTool } from "../../tools/define.ts";
 import { runWrite } from "../../write/run-write.ts";
+import { rejudgeIfJudged } from "../gate/service.ts";
 import { roundActor } from "../round/service.ts";
 import { projectById, resolveProject, resolveTask, taskById, taskRef } from "../task/repo.ts";
 import { Anchor, calibration, createQuestion, createReject, REASON_LABEL, RejectReason, replyQuestion, writeRejectNote } from "./service.ts";
@@ -66,7 +67,8 @@ export const reviewReject = defineTool({
   name: "review_reject",
   description:
     "人打回（放行门不放）：理由分类 direction 方向不对 / unclear 看不懂（追问了还不懂）/ evidence 证据不足 / other 其他，加原话。" +
-    "记一条打回记录，并在 MR 上另写一条「GIX 打回」备注（不动 GIX 合入门备注）；GitLab 写失败不影响记录。",
+    "记一条打回记录，同一事务里记一条人的审核意见（未下结论挡合入门，智能体 review_finding_conclude 下结论后放行）；门判过的任务自动重判。" +
+      "并在 MR 上另写一条「GIX 打回」备注（不动 GIX 合入门备注）；GitLab 写失败不影响记录。",
   input: z.object({
     project: Proj,
     task: TaskRef,
@@ -78,15 +80,21 @@ export const reviewReject = defineTool({
   expose: { mcp: false },
   async handler(ctx, i) {
     const t = await resolveTask(ctx.deps.db, i.task, i.project);
-    const rej = await runWrite(ctx.deps.db, ctx.actor, { action: "review.reject", projectId: t.project_id, requestId: ctx.requestId }, (w) => createReject(w, t.id, i));
+    const rej = await runWrite(ctx.deps.db, ctx.actor, { action: "review.reject", projectId: t.project_id, requestId: ctx.requestId }, (w) => createReject(w, ctx.deps, t.id, i));
     const task = await taskById(ctx.deps.db, t.id);
     const note = await writeRejectNote(ctx.deps, ctx.deps.db, rej, task);
+    // 门判过的任务：多了一条未结论的人工意见，重判让门变红（照 plan_submit / evidence_fetch）
+    const regate = await rejudgeIfJudged(ctx, t.id);
     const p = await projectById(ctx.deps.db, t.project_id);
     const ref = taskRef(p.key, task);
     const noteText = note.skipped ? "（本任务没登记合入请求，没写 MR 备注）" : note.ok ? `，已在 !${rej.mr_iid} 上写打回备注` : `；MR 备注没写上（${note.error}），打回已记`;
     return {
-      data: { task: ref, reason: rej.reason, reason_label: REASON_LABEL[rej.reason], text: rej.text, mr_iid: rej.mr_iid, at: rej.created_at, note },
-      next: { text: `已打回 ${ref}（${REASON_LABEL[rej.reason]}）${noteText}；领任务的智能体会在 updates 里看到`, waiting_on: "agent" },
+      data: { task: ref, reason: rej.reason, reason_label: REASON_LABEL[rej.reason], text: rej.text, mr_iid: rej.mr_iid, at: rej.created_at, finding: rej.finding_id, note, regate },
+      next: {
+        text: `已打回 ${ref}（${REASON_LABEL[rej.reason]}）${noteText}；记为人工审核意见 ${rej.finding_id.slice(0, 8)}，未下结论前挡合入门` +
+          (regate ? (regate.error ? `（门重判出错：${regate.error}）` : `，门已重判：${regate.result}`) : "") + "；领任务的智能体会在 updates 里看到",
+        waiting_on: "agent",
+      },
     };
   },
 });
