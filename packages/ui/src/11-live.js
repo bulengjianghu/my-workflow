@@ -38,16 +38,16 @@ async function loadAll(){
       LV.main=BOOT.project&&LV.projects.includes(BOOT.project)?BOOT.project:LV.projects[0]||null;
       const per=await Promise.all(LV.projects.map(async project=>{
         const P={project};
-        const [tl,cl,ll,rl,rs,st,gl]=await Promise.all([api("task_list",{...P,include_closed:true}),api("card_list",P),api("lead_list",P),api("rule_list",P),api("release_status",P),soft(api("stats",P)),soft(api("glossary_get",P))]);
+        // C1：发版冻结，界面不再读 release_status；规则只读（rule_list 读不到不影响别的页）
+        const [tl,cl,ll,rl,st,gl]=await Promise.all([api("task_list",{...P,include_closed:true}),api("card_list",P),api("lead_list",P),soft(api("rule_list",P)),soft(api("stats",P)),soft(api("glossary_get",P))]);
         const tasks=await Promise.all(tl.data.tasks.map(async row=>{
-          const v=(await api("task_get",{...P,task:row.ref})).data;
+          const v=(await api("task_get",{...P,task:row.ref,detail:"full"})).data;
           const hasCk=((v.checks&&v.checks.rule)||[]).length+((v.checks&&v.checks.agent)||[]).length;
           const [ev,ex]=await Promise.all([hasCk?soft(api("evidence_list",{...P,task:row.ref})).then(x=>x?x.data.evidence:[]):[],v.plan?explainBlock(v.plan.explain_url):null]);
           return {v,ev,ex};
         }));
         const cards=await Promise.all(cl.data.cards.map(c=>api("card_get",{...P,card:c.code}).then(x=>x.data)));
-        const rels=await Promise.all((rs.data.releases||[]).map(r=>api("release_status",{...P,version:r.version}).then(x=>x.data)));
-        return {project,tasks,cards,leads:ll.data.leads,rules:rl.data.rules,scen:rl.data.scenarios||[],rels,stats:st&&st.data,glossary:gl&&gl.data};
+        return {project,tasks,cards,leads:ll.data.leads,rules:rl?rl.data.rules:[],scen:rl?rl.data.scenarios||[]:[],rels:[],stats:st&&st.data,glossary:gl&&gl.data};
       }));
       const keep={answers:S.answers,polDone:S.polDone,handled:S.handled,notify:S.notify,serverMode:S.serverMode};
       const NS=Object.assign(seed(),keep,{offline:false});
@@ -155,7 +155,6 @@ function attention(t){
   });
   return out.slice(0,3);
 }
-function procLine(t){if(t.headline)return t.headline;return `${t.dur} · ${t.cost!=null?"约 "+yuan(t.cost):"花费 —"}${t.tok?" · "+t.tok:""} · 问过你 ${t.asked} 次 · ${t.rounds}`}
 function queue(){
   const it=[];
   (S.askList||[]).forEach(a=>{if(S.answers[a.id])return;const t=T(a.task);if(!t)return;
@@ -235,30 +234,85 @@ function nodeHTML(t,n,i){
   const hide=UI.procQA[t.key]&&!["ask","ans","review","you"].includes(n.k);
   return `<li class="nd ${n.k} ${hide?"hide":""}"><span class="ni">${k[0]}</span><div class="nb"><div class="nl"><span class="nt">${esc(n.t)}</span><span class="nk">${k[1]}</span><b>${esc(n.title)}</b>${n.note?`<span class="muted"> · ${esc(n.note)}</span>`:""}</div>${extra}</div></li>`;
 }
+/* ════ D3 审阅页三层：结论层（30 秒：门能不能合、缺什么、谁来补、要你做什么）→ 理由层（3 分钟：关键决策、问答原话、审核结论、改动范围）→ 下钻（≤ 2 次点击：证据、历史 / 废弃方案、执行记录） ════ */
+const cutT=(s,n)=>{s=String(s??"");return s.length>n?s.slice(0,n-1)+"…":s};
+const slD=x=>x>0?lvDur(x):"0";
+function whoTag(w){return w&&LV_WHO[w]?`<span class="who w-${w}">${esc(LV_WHO[w])}</span>`:""}
+function missHTML(t,g){
+  if(g.k!=="red")return "";
+  const by={};g.m.forEach(m=>{if(m.who)by[m.who]=(by[m.who]||0)+1});
+  const sumWho=Object.keys(by).length?` <small class="faint">${Object.entries(by).map(([w,n])=>`${LV_WHO[w]||w} ${n}`).join(" · ")}</small>`:"";
+  return `<div class="missl"><h3>还缺 ${g.m.length} 项${sumWho}</h3>${g.m.map(m=>{
+    const tag=`<span class="mtag m-${m.k}">${m.k==="miss"?"○ ":m.k==="fail"?"✕ ":m.k==="cmt"||m.k==="yours"?"◐ ":""}${esc(m.lab)}</span>`;
+    const act=m.ev?`data-act="ev" data-key="${t.key}" data-id="${m.ev}"`:m.dep?`data-act="go" data-href="#/tasks/${m.dep}"`:m.go?`data-act="scroll" data-to="${m.go}"`:"";
+    return `<button class="mi" ${act}>${tag}<span class="grow">${esc(cutT(m.text,140))}</span>${whoTag(m.who)}<span class="chev">›</span></button>`}).join("")}</div>`;
+}
+/* 理由层 */
+function whyHTML(t){
+  const parts=[];
+  const lastDec=t.decisions.length?t.decisions.filter(d=>d.n===t.decisions[t.decisions.length-1].n):[];
+  if(lastDec.length)parts.push(`<div class="why-b"><h3>关键决策 <small class="faint">第 ${lastDec[0].n} 段汇报${t.decisions.length>lastDec.length?` · 全部 ${t.decisions.length} 条在档案里`:""}</small></h3><ul class="bul2">${lastDec.slice(0,5).map(d=>`<li>${esc(cutT(d.text,160))}</li>`).join("")}</ul></div>`);
+  if(t.rejected.length)parts.push(`<div class="why-b"><h3>没选的方案</h3><ul class="bul2">${t.rejected.slice(0,3).map(r=>`<li><b>${esc(cutT(r.option,60))}</b>：${esc(cutT(r.why,120))}</li>`).join("")}</ul></div>`);
+  if(t.qa.length)parts.push(`<div class="why-b"><h3>问过你 ${t.qa.length} 次</h3>${t.qa.map(a=>`<div class="qa"><p class="q">问：${esc(a.q)}</p>${a.ans?`<p class="a">${esc(a.ans.by)}答：${a.ans.label?`<b>${esc(a.ans.label)}</b>`:""}${a.ans.quote&&a.ans.quote!==a.ans.label?` 「${esc(a.ans.quote)}」`:""}</p>`:`<p class="a pend">${a.mode==="proceeding"?"还没答（智能体先按建议做）":"还没答（停着等你）"} <a class="golink" href="#/waiting/ask-${esc(a.code)}">去回答 →</a></p>`}</div>`).join("")}</div>`);
+  const cm=t.comments||[];
+  if(cm.length){const cnt={};cm.forEach(c=>cnt[c.c]=(cnt[c.c]||0)+1);
+    parts.push(`<div class="why-b"><h3>审核意见 ${cm.length} 条</h3><p class="sm">${Object.entries(cnt).map(([k,n])=>`${n} 条${k}`).join(" · ")} <a class="tlink" href="#" data-act="scroll" data-to="comments">看结论 ›</a></p></div>`)}
+  if(t.files){const out=outScope(t);parts.push(`<div class="why-b"><h3>改动范围</h3><p class="sm">改了 ${t.files.length} 个文件 · ${out.length?`<b class="warnt">${out.length} 个方案没提</b>：${esc(out.slice(0,3).map(f=>f[0]).join("、"))}`:"都在方案写的影响范围里"} <a class="tlink" href="#" data-act="scroll" data-to="files">看文件 ›</a></p></div>`)}
+  if(!parts.length)return "";
+  return `<section class="card whycard" id="why"><div class="sec-h"><h2>为什么这样做</h2><small>决策、问答原话、审核结论、改动范围</small></div><div class="whyg">${parts.join("")}</div></section>`;
+}
+/* 耗时切片条（D2） */
+function sliceBar(sl,cs){
+  if(!sl||!sl.total_ms)return "";
+  const seg=[["agent",sl.agent_ms,"智能体在干活"],["human",sl.human_ms,"等人"],["ext",sl.external_ms,"等外部"],["unk",sl.unclassified_ms,"未归类"]].filter(x=>x[1]>0);
+  const pc=x=>Math.max(0.5,Math.round(x/sl.total_ms*1000)/10);
+  const det=[sl.human&&sl.human.ask_ms?`等你回答 ${lvDur(sl.human.ask_ms)}`:"",sl.human&&sl.human.merge_wait_ms?`门绿等合入 ${lvDur(sl.human.merge_wait_ms)}`:"",sl.external&&sl.external.gap_ms?`断连 / 无会话空档 ${lvDur(sl.external.gap_ms)}`:"",sl.external&&sl.external.runner_ms?`runner 在跑 ${lvDur(sl.external.runner_ms)}`:"",sl.external&&sl.external.review_ms?`交叉审核在跑 ${lvDur(sl.external.review_ms)}`:""].filter(Boolean).join(" · ");
+  const csZero=cs&&!(cs.read+cs.write+cs.cache_read+cs.cache_write);
+  const cost=cs&&!csZero?`<p class="xs muted">花费拆分（按价目表估，可能和上报的合计不一致）：读 ${yuan(cs.read)} · 写 ${yuan(cs.write)} · 缓存读 ${yuan(cs.cache_read)} · 缓存写 ${yuan(cs.cache_write)}${cs.partial?" · 有模型不在价目表，不全":""}</p>`:"";
+  return `<div class="slices"><div class="sbar">${seg.map(x=>`<i class="s-${x[0]}" style="width:${pc(x[1])}%" title="${x[2]} ${lvDur(x[1])}"></i>`).join("")}</div>
+    <p class="sm">${seg.map(x=>`<span class="sl"><i class="s-${x[0]}"></i>${x[2]} ${lvDur(x[1])}</span>`).join("")}</p>${det?`<p class="xs muted">${esc(det)}</p>`:""}${cost}
+    ${sl.note?`<p class="xs faint">口径：${esc(sl.note)}</p>`:""}</div>`;
+}
+function procLine(t){
+  const sl=t.slices;
+  if(sl&&sl.total_ms)return `总 ${lvDur(sl.total_ms)}（干活 ${slD(sl.agent_ms)} · 等人 ${slD(sl.human_ms)} · 等外部 ${slD(sl.external_ms)}${sl.unclassified_ms?` · 未归类 ${slD(sl.unclassified_ms)}`:""}）· ${t.cost!=null?"约 "+yuan(t.cost):"花费 —"} · 问过你 ${t.asked} 次 · ${t.rounds}`;
+  if(t.headline)return t.headline;
+  return `${t.dur} · ${t.cost!=null?"约 "+yuan(t.cost):"花费 —"}${t.tok?" · "+t.tok:""} · 问过你 ${t.asked} 次 · ${t.rounds}`;
+}
+/* 下钻：过程（时间线 + 执行记录）与档案（关键决策全部、废弃方案、历史版本） */
 function processHTML(t){
   const open=UI.rvOpen["proc-"+t.key]||CUR.anchor==="process";
   const nodes=t.tl.map((n,i)=>nodeHTML(t,n,i)).join("")||'<li class="nd stage"><span class="ni">◆</span><div class="nb"><div class="nl"><span class="muted">还没有记录</span></div></div></li>';
   const recent=!open&&gate(t).k==="none"&&t.tl.length?`<ol class="tl recent">${t.tl.slice(-2).map((n,i)=>nodeHTML(t,n,t.tl.length-Math.min(2,t.tl.length)+i)).join("")}</ol>`:"";
   const deps=(t.depsInfo||[]).map(d=>`依赖 ${T(d.key)?`<a href="#/tasks/${d.key}">${esc(T(d.key).ref)}</a>`:esc(d.ref)}（${d.merged?"已合入":"还没合入"}）`).concat((t.depBy||[]).map(d=>`被 <a href="#/tasks/${d}">${esc(T(d).ref)}</a> 依赖`)).join("；")||"无";
-  const rk=t.rel&&(S.rel[t.rel]?t.rel:Object.keys(S.rel).find(k=>k.endsWith(":"+t.rel)));
-  const rel=t.rel?`${esc(t.rel)}${rk?` · <a href="#/releases/${encodeURIComponent(rk)}">${esc(blockSentence(rk).replace(/：.*/,""))} →</a>`:""}`:esc(t.relTxt||"不进版本");
-  return `<section class="card pcard" id="process"><details class="fold" data-act="fold" data-k="proc-${t.key}" ${open?"open":""}><summary class="fsum"><b>过程</b><span class="muted">${esc(procLine(t))}</span></summary>
-    <div class="pbody"><div class="row xs"><button class="tlink" data-act="proc-qa" data-key="${t.key}">${UI.procQA[t.key]?"看全部节点":"只看问答与审核"}</button><span class="faint">从上往下是时间</span></div>
+  const sess=t.sessions.length?`<details class="fold sub" data-act="fold" data-k="sess-${t.key}" ${UI.rvOpen["sess-"+t.key]?"open":""}><summary class="sm">执行记录 · ${t.sessions.length} 个会话</summary>${t.sessions.map(x=>`<p class="sess">${esc(x.model)} · ${esc(x.at)} · ${esc(x.dur)} · ${x.cost!=null?"约 "+yuan(x.cost):"花费 —"}${x.summary?` · <span title="${esc(x.summary)}">${esc(cutT(x.summary,80))}</span>`:""}${x.path?`<br><span class="mono xs faint">${esc(x.path)}</span>`:""}</p>`).join("")}</details>`:`<p class="sess faint">还没有执行记录（执行端结束会话时自动上报）</p>`;
+  const hist=t.planHist.length?`<ul class="bul2">${t.planHist.slice().reverse().map(h=>`<li>v${h.ver} · ${esc(h.at)}${h.current?' <span class="srcb">当前版</span>':""} · ${esc(cutT(h.summary,100))}${h.url?` · ${extA("图解",h.url)}`:""}</li>`).join("")}</ul>`:'<span class="faint">还没交方案</span>';
+  const dec=t.decisions.length?`<ul class="bul2">${t.decisions.map(d=>`<li><span class="faint">第 ${d.n} 段</span> ${esc(d.text)}</li>`).join("")}</ul>`:'<span class="faint">汇报里没写决策</span>';
+  const rej=t.rejected.length?`<ul class="bul2">${t.rejected.map(r=>`<li><b>${esc(r.option)}</b>：${esc(r.why)}</li>`).join("")}</ul>`:'<span class="faint">没有</span>';
+  return `<section class="card pcard" id="process"><details class="fold" data-act="fold" data-k="proc-${t.key}" ${open?"open":""}><summary class="fsum"><b>过程与档案</b><span class="muted">${esc(procLine(t))}</span></summary>
+    <div class="pbody">${sliceBar(t.slices,t.costSplit)}
+    <div class="row xs"><button class="tlink" data-act="proc-qa" data-key="${t.key}">${UI.procQA[t.key]?"看全部节点":"只看问答与审核"}</button><span class="faint">从上往下是时间</span></div>
     <ol class="tl">${nodes}</ol>
-    ${t.sessions.length?t.sessions.map(x=>`<p class="sess">会话：${esc(x.model)} · ${esc(x.at)} · ${esc(x.dur)} · ${x.cost!=null?"约 "+yuan(x.cost):"花费 —"}${x.path?` · 本机 <span class="mono">${esc(x.path)}</span>`:""}${x.summary?` · ${esc(x.summary)}`:""} <span class="faint">（只显示摘要）</span></p>`).join(""):`<p class="sess">会话：${esc(t.model)} · ${esc(t.dur)} · 还没有执行记录 <span class="faint">（执行端结束会话时自动上报）</span></p>`}
+    ${sess}
     <h3 class="arch-h">档案</h3>
-    <dl class="kv"><dt>线索来源</dt><dd>${esc(t.src)}</dd><dt>关联 issue</dt><dd>${esc(t.links)}</dd><dt>命中的规则</dt><dd>${t.rules.length?t.rules.map(r=>`<a class="mono" href="#/rules?q=${encodeURIComponent(r)}&repo=${encodeURIComponent(t.repo)}">${esc(r)}</a>`).join(" + "):"无"}</dd>
-    <dt>依赖</dt><dd>${deps}</dd><dt>所在版本</dt><dd>${rel}</dd><dt>执行端</dt><dd>${esc(t.model)}</dd></dl></div></details>${recent}</section>`;
+    <dl class="kv"><dt>关键决策</dt><dd>${dec}</dd><dt>没选的方案</dt><dd>${rej}</dd><dt>方案各版</dt><dd>${hist}</dd>
+    <dt>线索来源</dt><dd>${esc(t.src)}</dd><dt>关联 issue</dt><dd>${esc(t.links)}</dd><dt>命中的规则</dt><dd>${t.rules.length?t.rules.map(r=>`<a class="mono" href="#/rules?q=${encodeURIComponent(r)}&repo=${encodeURIComponent(t.repo)}">${esc(r)}</a>`).join(" + "):"无"}</dd>
+    <dt>依赖</dt><dd>${deps}</dd><dt>执行端</dt><dd>${esc(t.model)}</dd></dl></div></details>${recent}</section>`;
 }
 function commentsHTML(t){
   const cm=t.comments||[]; if(!cm.length)return t.mr?`<section class="card cmcard" id="comments"><div class="sec-h"><h2>审核意见</h2><small>没有审核意见</small></div></section>`:"";
-  const has=cm.filter(c=>c.c!=="没结论").length;
-  const show=UI.cmtAll[t.key]?cm.map((c,i)=>[c,i]):cm.map((c,i)=>[c,i]).filter(([c])=>c.c!=="改了");
+  const has=cm.filter(c=>c.c!=="没结论").length, all=UI.cmtAll[t.key];
+  const show=all?cm.map((c,i)=>[c,i]):cm.map((c,i)=>[c,i]).filter(([c])=>c.c!=="改了");
   const folded=cm.length-show.length;
-  const concl=c=>c.c==="改了"?`<span class="cc ok">改了${c.commit?" · 提交 "+esc(c.commit):""}</span>`:c.c==="不改"?`<span class="cc warn">不改 · ${esc(c.why)}</span>`:c.c==="范围外"?`<span class="cc">范围外${c.lead?` → 线索 <a href="#/tasks/leads/${esc(c.lead)}">${esc(c.lead)}</a>`:""}</span>`:`<span class="cc bad">还没结论</span>`;
+  const concl=c=>c.c==="改了"?`<span class="cc ok">改了${c.commit?" · 提交 "+esc(c.commit):""}</span>`:c.c==="不改"?`<span class="cc warn">不改 · ${esc(cutT(c.why,80))}</span>`:c.c==="范围外"?`<span class="cc">范围外${c.lead?` → 线索 <a href="#/tasks/leads/${esc(c.lead)}">${esc(c.lead)}</a>`:""}</span>`:`<span class="cc bad">还没结论</span>`;
+  const line=(c,i)=>{const long=String(c.t).length>120,k="cm-"+t.key+i,op=UI.rvOpen[k];
+    return `<div class="cmt ${c.c==="没结论"?"open":""}" id="cmt-${i}"><span class="grow">「${esc(op||!long?c.t:cutT(lvPlain(c.t),120))}」${long?` <button class="tlink" data-act="node-cm" data-k="${k}">${op?"收起":"全文"}</button>`:""}<small class="faint"> · ${esc(c.who)}</small></span>${concl(c)}</div>`};
   return `<section class="card cmcard" id="comments"><div class="sec-h"><h2>审核意见 · ${cm.length} 条 · ${has} 条有结论</h2></div>
-    ${show.map(([c,i])=>`<div class="cmt ${c.c==="没结论"?"open":""}" id="cmt-${i}"><span class="grow">「${esc(c.t)}」<small class="faint"> · ${esc(c.who)}</small></span>${concl(c)}</div>`).join("")}
+    ${show.map(([c,i])=>line(c,i)).join("")||'<p class="sm muted pad">都改了</p>'}
     ${folded?`<button class="tlink" data-act="cmt-all" data-key="${t.key}">另 ${folded} 条已改 ▸</button>`:""}</section>`;
+}
+function reviewHTML(t,from){
+  return `<div class="rvp" data-key="${t.key}">${stickyHTML(t)}${conclHTML(t,from)}${whyHTML(t)}${explainHTML(t)}${checksHTML(t)}${commentsHTML(t)}${filesHTML(t)}${processHTML(t)}${mbarHTML(t)}</div>`;
 }
 /* 证据抽屉：只摆服务端真有的东西（来源、级别、验的哪一版、作业号 / 原始记录、事实摘要、用例） */
 function evHTML(t,c,focusChanged){
@@ -501,8 +555,8 @@ function renderRules(){
     const rs=S.rules.filter(r=>r.repo===repo);
     body=`${sugg.length?`<div class="card pad sugg"><h3>建议 · ${sugg.length} 条待批 <small class="faint">只读；批准 / 驳回在等你的审批卡里做</small></h3>${sugg.map(p=>`<div class="sugg2"><span><b>${esc(p.title)}</b> · ${esc(p.one)}</span><a class="golink" href="#/waiting/${p.id}">去批 →</a></div>`).join("")}</div>`:""}
       <div class="card"><table class="tbl rules"><thead class="sthead"><tr><th>改到哪里</th><th>必须有</th><th>什么时候验</th><th>来源</th><th class="r">近 30 天命中</th></tr></thead><tbody>
-      ${rs.map(r=>`<tr class="click ${kw&&r.paths.includes(kw)?"hl":""}" data-act="rule-edit" data-id="${r.id}" tabindex="0"><td class="mono">${esc(r.path)}</td><td>${esc(r.need)}</td><td>${esc(r.when)}</td><td class="sm">${esc(r.src)}${r.reason&&r.reason!=="手写"?`<br><small class="faint">${esc(r.reason)}</small>`:""}</td><td class="r num">${r.hits??'<span class="faint">—</span>'}</td></tr>`).join("")||'<tr><td colspan="5" class="muted">这个仓库还没有路径规则</td></tr>'}</tbody></table></div>
-      <p class="xs faint" style="margin-top:12px">也按方案里写的影响范围匹配；命中多条取并集。人手改直接生效、留历史；智能体提的改动走等你里的审批卡。</p>`;
+      ${rs.map(r=>`<tr class="${kw&&r.paths.includes(kw)?"hl":""}"><td class="mono">${esc(r.path)}</td><td>${esc(r.need)}</td><td>${esc(r.when)}</td><td class="sm">${esc(r.src)}${r.reason&&r.reason!=="手写"?`<br><small class="faint">${esc(r.reason)}</small>`:""}</td><td class="r num">${r.hits??'<span class="faint">—</span>'}</td></tr>`).join("")||'<tr><td colspan="5" class="muted">这个仓库还没有路径规则</td></tr>'}</tbody></table></div>
+      <p class="xs faint" style="margin-top:12px">也按方案里写的影响范围匹配；命中多条取并集。这里只读：规则由人用命令行 <span class="mono">gix3 call rule_upsert</span> 改（留历史），智能体不再改规则。</p>`;
   }else if(view==="scenarios"){
     const ss=SCENARIOS.filter(s=>s.repo===repo);
     body=`<div class="card"><table class="tbl"><thead class="sthead"><tr><th>场景</th><th>来源缺陷</th><th>平台</th><th>判据</th><th>最近一次</th><th>挂在哪</th></tr></thead><tbody>
@@ -511,7 +565,7 @@ function renderRules(){
   }else{
     body=`<div class="sizes">${[["一屏版","≤ 150 字","小改动","一句话 → 一张改前改后图 → 怎么证明的（一行）"],["标准版","≤ 600 字","多数改动","一句话 → 合入前请留意 → 问题 → 根因 / 目标 → 方案（含放弃的方案）→ 影响范围 → 怎么证明的（覆盖图）"],["大版","≤ 750 字（关键流程 ≤ 150）","风险高的改动","标准版 + 改前改后的关键流程时序图"]].map(s=>`<div class="card pad"><h3>${s[0]} <small class="faint">${s[1]}</small></h3><p class="muted sm">${s[2]}</p><p class="sm">${s[3]}</p></div>`).join("")}</div>
       <div class="card pad"><h3>怎么选大小（智能体自选，以图解模板为准）</h3><p class="sm">一屏版：一句话说得清、只碰一处、没有要人权衡的取舍 · 标准版：默认 · 大版：风险高的路径，或问题跟先后顺序有关 · 拿不准往大选，不许为省字往小选</p><p class="xs faint">GIX 只核「该有的部分都有、字数不超」，不替人判断选得对不对。</p></div>
-      <div class="rgrid2"><div class="card pad"><h3>自动核对四项</h3><ul class="bul2"><li>该有的部分都有</li><li>字数不超</li><li>不用技术名词</li><li>能点到证据和代码</li></ul><p class="xs faint">不合格退回智能体改；「讲没讲清楚」留给人审阅时判断。</p>
+      <div class="rgrid2"><div class="card pad"><h3>自动核对四项</h3><ul class="bul2"><li>该有的部分都有</li><li>字数不超</li><li>不用技术名词</li><li>能点到证据和代码</li></ul><p class="xs faint">核对只提示、不拦合入；「讲没讲清楚」留给人审阅时判断。</p>
         <p class="sm" style="margin-top:12px">近 30 天核对退回 <b>—</b> 次</p></div>
       ${glossaryCard(repo)}</div>`;
   }
@@ -560,62 +614,36 @@ function mxCell(v){
   const o={ok:'<span class="mxo ok">●</span>',na:'<span class="faint">—</span>',post:'<span class="faint">· 合入后</span>',waiver:'<span class="chg">豁免</span>'};
   return o[v]||esc(v);
 }
+/* C1：发版冻结——入口隐藏；直接打开旧链接时说明一句，不再显示就绪矩阵 */
 function renderReleases(){
-  const ver=CUR.parts[1]?decodeURIComponent(CUR.parts[1]):null;
-  const wvLink=r=>{const w=r.waivers.find(x=>x.st==="pending");return w?`#/waiting/wv-${w.id}`:null};
-  if(!ver){
-    const vs=Object.keys(S.rel).sort((a,b)=>b.localeCompare(a,undefined,{numeric:true}));
-    const rows=vs.map(k=>{const r=S.rel[k],b=blockSplit(k);const vc=r.vchk.length?`${r.vchk.filter(v=>v.st==="ok").length} / ${r.vchk.length} 通过`:"—";const wl=wvLink(r);
-      return `<tr class="click" data-href="#/releases/${encodeURIComponent(k)}" tabindex="0"><td><b>${esc(k)}</b></td><td>${esc(r.st)}</td><td class="r num">${r.tasks.length}</td><td class="r num">${r.status!=="preparing"?"—":`<b class="${b.n?"badt":"okt"}">${b.n}</b>`}</td><td>${vc}</td><td>${wl?`<a class="golink" href="${wl}">待你批 ${r.waivers.filter(w=>w.st==="pending").length} 个豁免 →</a>`:'<span class="faint">—</span>'}</td></tr>`}).join("");
-    const cur=vs.find(k=>S.rel[k].status==="preparing");
-    return `<div class="page"><div class="page-h"><div><h1>发版</h1><p class="concl-line">${cur?`${esc(cur)} ${esc(blockSentence(cur))}`:"没有准备中的版本"}</p></div></div><div class="card"><table class="tbl"><thead><tr><th>版本</th><th>状态</th><th class="r">任务数</th><th class="r">阻塞</th><th>版本级检查</th><th>待你批</th></tr></thead><tbody>${rows||'<tr><td colspan="6" class="muted">还没有版本</td></tr>'}</tbody></table></div></div>`;
-  }
-  const r=S.rel[ver]; if(!r)return `<div class="page"><p>没有版本 ${esc(ver)}</p></div>`;
-  const tasks=r.tasks.map(T).filter(Boolean);
-  const b=blockers(ver), bs=r.status==="preparing"?blockSentence(ver):r.st, wl=wvLink(r);
-  const mx=tasks.map(t=>{const row=r.mx[t.key]||["na","na","na","na","na","na"];
-    const dep=(t.depsInfo||[]).filter(d=>!d.merged);
-    return `<tr><td class="mxf"><a href="#/tasks/${t.key}"><span class="tid">${esc(t.ref)}</span> ${esc(t.title)}</a>${dep.length?`<br><small class="warnt">依赖 ${esc(dep[0].ref)} 未合入</small>`:""}</td><td>${gateTag(gate(t),true)}</td>${row.map(v=>`<td class="c">${mxCell(v)}</td>`).join("")}<td class="r">${t.merged||r.status!=="preparing"?"":`<button class="btn sm ghost" data-act="move-out" data-ver="${esc(ver)}" data-key="${t.key}">移出本版</button>`}</td></tr>`}).join("");
-  const vok=r.vchk.filter(v=>v.st==="ok").length;
-  return `<div class="page"><div class="page-h"><div><h1>${esc(ver)} 就绪一览</h1><p class="concl-line">${tasks.length} 个任务 · <b class="${b.length?"badt":"okt"}">${esc(bs)}</b></p></div><div class="sp row"><a class="sm" href="#/stats">看统计 →</a>${r.status==="preparing"?`<button class="btn primary" data-act="mark-ok" data-ver="${esc(ver)}" ${b.length?"disabled":""} data-submit>标记可发</button>`:""}</div></div>
-    <div class="cbar ${b.length?"bad":"ok"}">${esc(bs)}${wl?` · <a class="golink" href="${wl}">去批豁免</a>`:""}</div>
-    <div class="card"><div class="tw"><table class="tbl mx"><thead><tr><th>任务</th><th>门</th>${MXCOL.map(c=>`<th class="c">${c==="自动测试"?"单测":c}</th>`).join("")}<th></th></tr></thead><tbody>${mx||'<tr><td colspan="9" class="muted">没有任务</td></tr>'}</tbody></table></div><p class="xs faint pad16">「改前红」一列等服务端给出改前红 / 改后绿的汇总后再填，现在显示「—」。</p></div>
-    <div class="card pad" id="vchk" style="margin-top:16px"><div class="sec-h"><h3>版本级检查 · ${vok} / ${r.vchk.length} 通过</h3><small>验的是 ${esc(ver)} ${esc(r.rc)}</small></div>
-      <table class="tbl"><thead><tr><th>编号</th><th>检查</th><th>类别</th><th>状态</th><th>证据</th><th>说明</th><th></th></tr></thead><tbody>${r.vchk.map(v=>`<tr><td class="mono">${esc(v.id)}</td><td>${esc(v.name)}</td><td class="sm">${esc(v.cat)}</td><td>${stTag(v.st)}</td><td>${tierTag(v.tier)}</td><td class="sm">${esc(v.note)}</td><td>${v.st!=="ok"&&v.cmd?`<button class="btn sm" data-act="copy-vchk" data-name="${esc(v.cmd)}">复制补跑指令</button>`:""}</td></tr>`).join("")||'<tr><td colspan="7" class="muted">还没有版本级检查</td></tr>'}</tbody></table>
-      <p class="xs faint">GIX 不跑检查；候选包换了要在新包上重跑。</p></div>
-    <div class="rgrid2" style="margin-top:16px"><div class="card pad"><h3>阻塞项 · ${b.length}</h3><ol class="blk">${b.map(x=>`<li>${x.k==="task"?`<a href="#/tasks/${x.task}">${esc(x.text)}</a> — ${esc(x.why)}`:x.k==="waiver"?`${esc(x.text)}${x.id?` → <a class="golink" href="#/waiting/${x.id}">去批</a>`:""}`:`${esc(x.text)}${x.cmd?` → <button class="tlink" data-act="copy-vchk" data-name="${esc(x.cmd)}">复制补跑指令</button>`:""}`}</li>`).join("")||"<li>没有阻塞</li>"}</ol></div>
-      <div class="card pad"><h3>豁免</h3>${r.waivers.map(w=>`<p class="sm">${esc(w.text)} · ${w.st==="pending"?'<span class="chg">待批</span>':w.st==="approved"?'<span class="okt">已批</span>':'<span class="badt">已驳回</span>'}</p>`).join("")||'<p class="sm faint">没有</p>'}</div></div></div>`;
+  return `<div class="page"><div class="empty"><h2>发版已冻结</h2><p class="muted">精简改造后 GIX 只管「证据 → 判定 → 合入门 → 人在 GitLab 合入」；版本就绪矩阵、版本级检查、发版豁免暂不在界面维护。</p><p><a class="golink" href="#/tasks">去任务 →</a></p></div></div>`;
 }
+/* C4 / C5：统计只留花费与耗时（含 D2「谁在等」切片）；首轮过门率、验证复用、漏网、绕过、问人与打回不再展示 */
 function renderStats(){
-  const q=CUR.qs, dim=q.get("dim")||"attribution", repo=q.get("repo")||LV.main||"";
-  const s=LV.stats[repo];
-  const pct=x=>x==null?"—":`${x}%`;
-  const head=`<div class="page-h"><div><h1>统计</h1><p class="concl-line">${s?`${esc(repo)} · ${esc(lvMd(s.window.since).slice(0,5))} – ${esc(lvMd(s.window.until).slice(0,5))}（近 90 天）· 只看不改`:"没读到统计"}</p></div></div>
-    <div class="stk"><select class="sel" data-act="stats-repo" aria-label="仓库">${repoOpts(repo)}</select><select class="sel" aria-label="视图"><option>内置视图</option><option disabled>让 AI 定制视图…（二期）</option></select></div>`;
-  if(!s)return `<div class="page">${head}</div>`;
-  const ids=a=>`#/tasks?from=stats&ids=${(a||[]).map(x=>String(x&&x.task||x).replace(/^.*#/,"")).join(",")}`;
-  const ar=s.ask_vs_rework||null, vr=s.verify_reuse||null, cd=s.cost_distribution||null;
-  const ESC={missed_with_check:"有检查项仍漏",missing_check:"漏写检查项",preexisting:"原本就有",external:"外部变化",pending:"还没归因",unattributed:"没归因"};
-  const cards=[
-    ["首轮过门率",pct(s.first_round_pass.rate),`${s.first_round_pass.passed} / ${s.first_round_pass.total}`,s.first_round_pass.note,s.first_round_pass.failed_tasks?.length?ids(s.first_round_pass.failed_tasks):null],
-    ["有证据的合入",pct(s.merged_with_final_evidence.rate),`${s.merged_with_final_evidence.with_evidence} / ${s.merged_with_final_evidence.merged}`,s.merged_with_final_evidence.note,null],
-    ["验证复用省下的花费",vr&&vr.saved_cny!=null?"约 "+yuan(vr.saved_cny):"—",vr?`复用 ${vr.reused} 次 · 省 ${vr.saved_device_runs} 次真机`:"—",vr?vr.note:"",null],
-    ["漏网缺陷",String(s.escapes.total),"近 90 天",Object.entries(s.escapes.by_category).filter(([,n])=>n).map(([k,n])=>`${ESC[k]||k} ${n}`).join(" · ")||"没有",s.escapes.items.length?ids(s.escapes.items.map(x=>x.task)):null],
-    ["绕过次数",String(s.bypass.count),`${s.bypass.count} / ${s.bypass.merged}`,(s.bypass.mrs||[]).map(x=>"!"+x).join("、")||"没有",null],
-    ["问人与打回",ar?`${pct(ar.asked_in_plan.rate)} ／ ${pct(ar.reworked_at_merge.rate)}`:"—",ar?`问人 ${ar.asked_in_plan.tasks} / ${ar.tasks} · 打回 ${ar.reworked_at_merge.tasks} / ${ar.tasks}`:"—",ar?ar.note:"",ar&&(ar.reworked_at_merge.items||[]).length?ids(ar.reworked_at_merge.items):null]];
-  const cardH=cards.map(c=>`<div class="mcard"><small>${esc(c[0])}</small>${c[4]?`<a class="big dl" href="${c[4]}">${esc(c[1])}</a>`:`<span class="big">${esc(c[1])}</span>`}<span class="n">${esc(c[2])}</span><p>${esc(c[3]||"")}</p></div>`).join("");
-  const tabs=[["attribution","归因"],["model","模型"],["cost","花费分布"],["release","版本"],["change","改动类型"]];
-  let tbl="";
+  const q=CUR.qs, dim=q.get("dim")==="model"?"model":"task", repo=q.get("repo")||LV.main||"";
+  const s=LV.stats[repo], cd=s&&s.cost_distribution;
   const ms=x=>x==null?"—":lvDur(x), cy=x=>x==null?"—":yuan(x);
-  if(dim==="attribution")tbl=`<table class="tbl"><thead><tr><th>归因</th><th class="r">漏网</th><th>任务</th></tr></thead><tbody>${Object.entries(s.escapes.by_category).map(([k,n])=>`<tr><td>${ESC[k]||k}</td><td class="r num">${n}</td><td class="sm">${esc(s.escapes.items.filter(x=>x.category===k).map(x=>x.task).join("、"))}</td></tr>`).join("")}<tr class="sum"><td>合计</td><td class="r">${s.escapes.total}</td><td></td></tr></tbody></table>`;
-  else if(dim==="model")tbl=cd&&(cd.by_model||[]).length?`<table class="tbl"><thead><tr><th>模型</th><th class="r">会话</th><th class="r">输出 token</th><th class="r">花费</th></tr></thead><tbody>${cd.by_model.map(m=>`<tr><td>${esc(m.model)}</td><td class="r num">${m.sessions}</td><td class="r num">${m.output_tokens}</td><td class="r num">${cy(m.cost_cny)}</td></tr>`).join("")}</tbody></table>`:'<p class="sm faint">— 还没有执行记录</p>';
-  else if(dim==="cost"){const it=(cd&&cd.items)||[];
-    tbl=`<p class="sm" style="margin-bottom:12px">${cd&&cd.tasks?`${cd.tasks} 个任务有执行记录 · 耗时中位 ${ms(cd.duration_ms&&cd.duration_ms.p50)}、九成 ≤ ${ms(cd.duration_ms&&cd.duration_ms.p90)} · 花费中位 ${cy(cd.cost_cny&&cd.cost_cny.p50)}、九成 ≤ ${cy(cd.cost_cny&&cd.cost_cny.p90)}`:"还没有执行记录"}</p>
-      ${it.length?`<table class="tbl"><thead><tr><th>任务</th><th>耗时</th><th>花费</th><th class="r">会话</th></tr></thead><tbody>${it.map(x=>{const key=lvRefKey(x.task,repo),t=T(key);return `<tr class="click" data-href="#/tasks/${key}" tabindex="0"><td><span class="tid">${esc(t?t.ref:x.task)}</span> ${esc(t?t.title:"")}</td><td>${ms(x.duration_ms)}</td><td>${cy(x.cost_cny)}${x.partial?' <small class="faint">部分</small>':""}</td><td class="r num">${x.sessions}</td></tr>`}).join("")}</tbody></table>`:""}${cd&&cd.note?`<p class="xs faint">${esc(cd.note)}</p>`:""}`}
-  else tbl=`<p class="sm faint">— 统计接口还没给这个维度</p>`;
+  const head=`<div class="page-h"><div><h1>花费与耗时</h1><p class="concl-line">${s?`${esc(repo)} · ${esc(lvMd(s.window.since).slice(0,5))} – ${esc(lvMd(s.window.until).slice(0,5))}（近 90 天）· 只看不改`:"没读到统计"}</p></div></div>
+    <div class="stk"><select class="sel" data-act="stats-repo" aria-label="仓库">${repoOpts(repo)}</select></div>`;
+  if(!s||!cd)return `<div class="page">${head}</div>`;
+  const sl=cd.slices, cs=cd.cost_split;
+  const tot=sl?sl.agent_ms+sl.human_ms+sl.external_ms+sl.unclassified_ms:0;
+  const cards=[
+    ["有执行记录的任务",String(cd.tasks),"",""],
+    ["耗时中位 / 九成",`${ms(cd.duration_ms&&cd.duration_ms.p50)}`,`九成 ≤ ${ms(cd.duration_ms&&cd.duration_ms.p90)}`,"第一次领取 → 合入（没合入算到最后一段结束）"],
+    ["花费合计",cy(cd.cost_cny&&cd.cost_cny.sum),`中位 ${cy(cd.cost_cny&&cd.cost_cny.p50)} · 最多 ${cy(cd.cost_cny&&cd.cost_cny.max)}`,"按价目表估算"],
+    ["智能体干活占比",tot?`${Math.round(sl.agent_ms/tot*100)}%`:"—",tot?`干活 ${ms(sl.agent_ms)} / 总 ${ms(tot)}`:"",""]];
+  const cardH=cards.map(c=>`<div class="mcard"><small>${esc(c[0])}</small><span class="big">${esc(c[1])}</span><span class="n">${esc(c[2])}</span><p>${esc(c[3])}</p></div>`).join("");
+  const all=sl?sliceBar(Object.assign({total_ms:tot,note:cd.slices_note},sl),cs):"";
+  let tbl;
+  if(dim==="model")tbl=(cd.by_model||[]).length?`<table class="tbl"><thead><tr><th>模型</th><th class="r">会话</th><th class="r">输出 token</th><th class="r">花费</th></tr></thead><tbody>${cd.by_model.map(m=>`<tr><td>${esc(m.model||"—")}</td><td class="r num">${m.sessions}</td><td class="r num">${m.output_tokens}</td><td class="r num">${cy(m.cost_cny)}</td></tr>`).join("")}</tbody></table>`:'<p class="sm faint">还没有执行记录</p>';
+  else{const it=cd.items||[];
+    tbl=it.length?`<div class="tw"><table class="tbl"><thead><tr><th>任务</th><th>总耗时</th><th>干活</th><th>等人</th><th>等外部</th><th>未归类</th><th>花费</th><th title="按价目表估">读 / 写 / 缓存（估）</th><th class="r">会话</th></tr></thead><tbody>${it.map(x=>{const key=lvRefKey(x.task,repo),t=T(key),z=x.slices,c=x.cost_split;
+      return `<tr class="click" data-href="#/tasks/${key}" tabindex="0"><td><span class="tid">${esc(t?t.ref:x.task)}</span> ${esc(t?cutT(t.title,24):"")}</td><td>${ms(x.duration_ms)}</td><td>${z?slD(z.agent_ms):"—"}</td><td>${z?slD(z.human_ms):"—"}</td><td>${z?slD(z.external_ms):"—"}</td><td>${z?slD(z.unclassified_ms):"—"}</td><td>${cy(x.cost_cny)}${x.partial?' <small class="faint">部分</small>':""}</td><td class="xs">${c&&(c.read+c.write+c.cache_read+c.cache_write)?`${cy(c.read)} / ${cy(c.write)} / ${cy(c.cache_read+c.cache_write)}`:'<span class="faint">—</span>'}</td><td class="r num">${x.sessions}</td></tr>`}).join("")}</tbody></table></div>`:'<p class="sm faint">还没有执行记录</p>';}
+  const tabs=[["task","按任务"],["model","按模型"]];
   return `<div class="page">${head}<div class="mcards">${cardH}</div>
-    <div class="card" style="margin-top:16px"><div class="tabs">${tabs.map(([k,l])=>`<a class="${dim===k?"on":""}" href="#/stats?dim=${k}&repo=${encodeURIComponent(repo)}">${l}</a>`).join("")}</div><div class="pad16">${tbl}</div></div>
-    <details class="fold" style="margin-top:16px"><summary>指标与维度说明</summary><div class="sm muted" style="padding:8px 0 0 16px">${esc(s.first_round_pass.note||"")}<br>${esc((ar&&ar.note)||"")}<br>0 样本写「—」。</div></details></div>`;
+    ${all?`<div class="card pad16" style="margin-top:16px"><h3 style="margin-bottom:8px">时间花在哪 · 合计</h3>${all}</div>`:""}
+    <div class="card" style="margin-top:16px"><div class="tabs">${tabs.map(([k,l])=>`<a class="${dim===k?"on":""}" href="#/stats?dim=${k}&repo=${encodeURIComponent(repo)}">${l}</a>`).join("")}</div><div class="pad16">${tbl}${cd.note?`<p class="xs faint">${esc(cd.note)}</p>`:""}</div></div></div>`;
 }
 function sideHTML(){
   const c=qcounts(), on=CUR.page, from=CUR.qs.get("from")==="waiting";
@@ -625,13 +653,13 @@ function sideHTML(){
   return `<div class="brand"><div class="logo">GIX</div><div class="lbl-t"><b>GIX</b><small>${esc(LV.projects.join(" · ")||"—")}</small></div></div>
     <button class="new-btn" data-act="new" title="新建（N）">${ICON.plus}<span class="lbl-t">新建</span><kbd class="lbl-t">N</kbd></button>
     <nav class="nav">${nav("#/waiting","inbox","等你",on==="waiting"||from,`<span class="count ${c.all?"":"zero"}" id="badge">${c.all}</span>`)}${nav("#/tasks","tasks","任务",on==="tasks"&&!from)}${nav("#/rules","rules","规则",on==="rules",sugg?'<span class="gdot" title="有待批的规则建议"></span>':"")}
-    <div class="nav-sep lbl-t">不常用</div>${nav("#/releases","releases","发版",on==="releases")}${nav("#/stats","stats","统计",on==="stats")}</nav>
+    <div class="nav-sep lbl-t">不常用</div>${nav("#/stats","stats","统计",on==="stats")}</nav>
     <div class="side-foot"><a class="svc" href="#/settings/conn" title="服务状态">${svc.map(([n,ok])=>`<span><i class="dot ${ok===false?"bad":""}" ${ok==null?'style="opacity:.3"':""}></i><span class="lbl-t">${n}</span></span>`).join("")}</a>
     <div class="nav">${nav("#/settings/conn","settings","设置",on==="settings")}</div></div>`;
 }
 function palItems(qs){
   const q=qs.trim().toLowerCase(), c=qcounts(), it=[];
-  it.push({g:"页面",t:`等你 · ${c.all} 件`,href:"#/waiting"},{g:"页面",t:"任务",href:"#/tasks"},{g:"页面",t:"线索",href:"#/tasks/leads"},{g:"页面",t:"规则",href:"#/rules"},{g:"页面",t:"规则 · 图解标准",href:"#/rules?view=explain"},{g:"页面",t:"发版",href:"#/releases"},{g:"页面",t:"统计",href:"#/stats"},{g:"页面",t:"设置",href:"#/settings/conn"});
+  it.push({g:"页面",t:`等你 · ${c.all} 件`,href:"#/waiting"},{g:"页面",t:"任务",href:"#/tasks"},{g:"页面",t:"线索",href:"#/tasks/leads"},{g:"页面",t:"规则",href:"#/rules"},{g:"页面",t:"规则 · 图解标准",href:"#/rules?view=explain"},{g:"页面",t:"统计",href:"#/stats"},{g:"页面",t:"设置",href:"#/settings/conn"});
   S.tasks.forEach(t=>it.push({g:"任务（issue）",t:`${t.ref} ${t.title}`,r:STATUS[status(t)],href:"#/tasks/"+t.key}));
   S.tasks.filter(t=>t.mr).forEach(t=>it.push({g:"合入请求",t:`${t.mr} → ${t.ref} ${t.title}`,href:"#/tasks/"+t.key}));
   S.leads.forEach(l=>it.push({g:"线索",t:`${l.id} ${l.q.slice(0,30)}`,href:"#/tasks/leads/"+l.id}));
@@ -711,7 +739,7 @@ function liveAct(a,d,el,e,t){
 document.addEventListener("input",e=>{const el=e.target;if(el.dataset&&el.dataset.act==="rf-reason"&&RF)RF.reason=el.value});
 document.addEventListener("change",e=>{const el=e.target,a=el.dataset&&el.dataset.act;
   if(a==="rf-cat"&&RF){if(el.checked)RF.cats.add(el.dataset.c);else RF.cats.delete(el.dataset.c)}
-  else if(a==="stats-repo")go(`#/stats?repo=${encodeURIComponent(el.value)}&dim=${CUR.qs.get("dim")||"attribution"}`);
+  else if(a==="stats-repo")go(`#/stats?repo=${encodeURIComponent(el.value)}&dim=${CUR.qs.get("dim")||"task"}`);
 });
 
 /* ════════ 启动 ════════ */

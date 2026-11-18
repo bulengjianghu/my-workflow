@@ -50,7 +50,7 @@ describe("场景三：漏网回流", () => {
     expect(tr.data.chain.map((s: { kind: string }) => s.kind)).toEqual(["line", "commit", "mr", "task", "checks"]);
     expect(tr.data).toMatchObject({ origin_task: "R-22", mr_iid: 250, commit: sha("e") });
     expect(tr.data.origin_checks).toEqual([expect.objectContaining({ code: "C1", category: "unit" })]);
-    expect((await ok("task_get", { task: B })).data.process.milestones.map((m: { name: string }) => m.name)).toEqual(["复现", "查来源"]);
+    expect((await ok("task_get", { task: B, detail: "full" })).data.process.milestones.map((m: { name: string }) => m.name)).toEqual(["复现", "查来源"]);
 
     // 建议「漏写检查项」→ 直接出审批卡 · 规则变更（不出归因卡）
     const ap = await ok("attribution_propose", { task: B, category: "missing_check", note: "R-22 只有单测，没要求 iPhone 真机", rule: { paths: ["src/fhls/foreground*"], must_have: [{ category: "iphone" }] } });

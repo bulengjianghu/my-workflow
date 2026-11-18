@@ -795,6 +795,18 @@ body.fs .side,body.fs .top,body.fs .tabbar{display:none} body.fs .app{grid-templ
   .purpose h2{font-size:16px}
   .sizes{grid-template-columns:1fr}
 }
+
+/* 精简改造 D3 / D2：谁来补、理由层、耗时切片 */
+.who{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:4px;font-size:11px;font-weight:600;white-space:nowrap;flex:none;background:var(--agent-soft);color:var(--agent)}
+.who.w-human{background:var(--human-soft);color:var(--human)} .who.w-gix{background:var(--warn-soft);color:var(--warn)}
+.whycard{padding:16px 20px} .whycard .whyg{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px 24px}
+.why-b h3{font-size:13px;color:var(--fg-2);margin-bottom:4px} .why-b .bul2{margin:0;padding-left:18px;font-size:13px}
+.qa{font-size:13px;margin:4px 0 8px} .qa .q{color:var(--fg-2)} .qa .a{margin-top:2px} .qa .a.pend{color:var(--warn)}
+.slices{margin:4px 0 12px} .sbar{display:flex;height:10px;border-radius:5px;overflow:hidden;background:var(--surface-3);margin-bottom:6px}
+.sbar i,.sl i{display:inline-block} .sl{margin-right:14px;white-space:nowrap} .sl i{width:9px;height:9px;border-radius:2px;margin-right:4px;vertical-align:0}
+.s-agent{background:var(--accent)} .s-human{background:var(--human)} .s-ext{background:var(--warn)} .s-unk{background:var(--mid)}
+details.fold.sub>summary{cursor:pointer;color:var(--fg-2);margin:8px 0 4px}
+@media (max-width:760px){.whycard .whyg{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
@@ -812,7 +824,7 @@ body.fs .side,body.fs .top,body.fs .tabbar{display:none} body.fs .app{grid-templ
   </div>
 </div>
 <nav class="tabbar" id="tabbar"></nav>
-<div class="morepop" id="morepop"><a href="#/releases">发版</a><a href="#/stats">统计</a><a href="#" data-act="drill">演练</a><a href="#/settings/conn">设置</a></div>
+<div class="morepop" id="morepop"><a href="#/stats">统计</a><a href="#" data-act="drill">演练</a><a href="#/settings/conn">设置</a></div>
 <div class="scrim" id="drScrim" data-act="close-drawer"></div>
 <aside class="drawer" id="drawer" role="dialog" aria-modal="true" inert></aside>
 <div class="scrim modal-scrim" id="mdScrim" data-act="modal-cancel"></div>

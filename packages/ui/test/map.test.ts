@@ -8,7 +8,7 @@ import { SRC_DIR } from "../src/build.ts";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const M: any = (() => {
   const ctx = vm.createContext({});
-  vm.runInContext(`${readFileSync(path.join(SRC_DIR, "10-map.js"), "utf8")}\n;globalThis.__M={lvTask,lvGate,lvCheck,lvAsk,lvPolicy,lvLead,lvRelease,lvExplainCheck,lvExplainBlock,lvExplainPath,lvRefKey,lvCost,lvTokens,lvTimeline,lvComments,lvDur};`, ctx);
+  vm.runInContext(`${readFileSync(path.join(SRC_DIR, "10-map.js"), "utf8")}\n;globalThis.__M={lvTask,lvGate,lvCheck,lvAsk,lvPolicy,lvLead,lvRelease,lvExplainCheck,lvExplainBlock,lvExplainPath,lvRefKey,lvCost,lvTokens,lvTimeline,lvComments,lvDur,lvPlain};`, ctx);
   return (ctx as { __M: unknown }).__M;
 })();
 
@@ -168,5 +168,37 @@ describe("卡、线索、发版、图解数据块", () => {
     expect(M.lvExplainPath("http://127.0.0.1:7331/explain/media-platform/104/v2")).toBe("media-platform/104/v2");
     expect(M.lvRefKey("media-platform#104", "h5player")).toBe("media-platform-104");
     expect(M.lvRefKey("#505", "h5player")).toBe("h5player-505");
+  });
+});
+
+describe("精简改造：缺项谁来补、耗时切片、档案（D2 / D3）", () => {
+  it("门缺项带 who 原样带出；流水线缺项单独标", () => {
+    const v = view({ gate: { state: "fail", label: "还不能合", head_sha: "c".repeat(40), missing: [
+      { kind: "check", ref: "C2", state: "missing", reason: "没有证据", who: "agent" },
+      { kind: "pipeline", reason: "流水线失败", who: "gix" },
+    ] } });
+    const t = M.lvTask(v, { me: "me", now: NOW });
+    expect(t._g.m.map((m: { lab: string; who?: string }) => [m.lab, m.who])).toEqual([["缺证据", "agent"], ["流水线", "gix"]]);
+  });
+  it("切片、花费拆分、关键决策、废弃方案、方案各版、问答原话；会话摘要去掉 markdown", () => {
+    const base = view();
+    const v = view({
+      plan: { ...base.plan, rejected: [{ option: "**固定档位**", why: "弱网下卡顿" }] },
+      plan_history: [{ version: 1, summary: "先试", explain_url: "http://127.0.0.1:7331/explain/h5player/505/v1", created_at: "2026-11-16T10:20:00Z" }, { version: 3, summary: "网变慢时自动降一档", explain_url: "http://127.0.0.1:7331/explain/h5player/505/v3", created_at: "2026-11-16T10:40:00Z" }],
+      process: { ...base.process,
+        summary: { ...base.process.summary, slices: { total_ms: 10, agent_ms: 4, human_ms: 3, external_ms: 2, unclassified_ms: 1 }, cost_split: { read: 1, write: 2, cache_read: 3, cache_write: 4, partial: false } },
+        segments: [{ n: 1, actor: "agent:s1", report: { decisions: ["- 用 **两段** 判定"] } }],
+        sessions: [{ ...base.process.sessions[0], summary: "## 做完\n- **改了** `abr`" }],
+        asks: [{ code: "K-2", question: "降档要提示吗？", mode: "blocking", status: "confirmed", asked_at: "2026-11-16T10:50:00Z", options: [], answer: { option_label: "不提示", quote: "不用", by: "human:me", at: "2026-11-16T11:00:00Z" } }],
+      },
+    });
+    const t = M.lvTask(v, { me: "me", now: NOW });
+    expect(t.slices.agent_ms).toBe(4);
+    expect(t.costSplit.write).toBe(2);
+    expect(t.decisions).toEqual([{ n: 1, text: "用 两段 判定" }]);
+    expect(t.rejected).toEqual([{ option: "固定档位", why: "弱网下卡顿" }]);
+    expect(t.planHist.map((h: { ver: number; current: boolean; file: string }) => [h.ver, h.current, h.file])).toEqual([[1, false, "h5player/505/v1"], [3, true, "h5player/505/v3"]]);
+    expect(t.qa[0]).toMatchObject({ q: "降档要提示吗？", ans: { label: "不提示", quote: "不用", by: "你" } });
+    expect(t.sessions[0].summary).toBe("做完 改了 abr");
   });
 });

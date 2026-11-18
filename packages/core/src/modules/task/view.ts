@@ -1,5 +1,6 @@
 import type { ServiceDeps } from "../../context.ts";
 import { processHeadline, trailCost, trailsOf } from "../trail/service.ts";
+import { taskCostSplit, taskSlices } from "../trail/slices.ts";
 import type { Queryable } from "../../db/pool.ts";
 import type { Project } from "../../domain/entities.ts";
 import { latestPlanDoc, planDocView, planHistory } from "../plan/service.ts";
@@ -277,6 +278,10 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   if (gate.state === "stale") attention.push({ kind: "new_commits", text: `合入请求在门判后又有新提交（${String(gate.judged_head_sha).slice(0, 8)} → ${String(head).slice(0, 8)}），证据要按新提交重判`, mr_iid: gate.mr_iid });
   if ("head_note" in gate && gate.head_note) attention.push({ kind: "head_unverified", text: `最近一次门判${gate.head_note}：GitLab 恢复后重跑 gate_check 核对`, head_source: gate.head_source });
   for (const r of reminders) attention.push({ kind: r.kind, text: (r.detail as { text?: string }).text ?? r.kind, since: r.first_seen });
+  // D3：同一句话只出现一次（门判提示与提醒可能同文）
+  const seenText = new Set<string>();
+  const uniq = attention.filter((a) => (seenText.has(String(a.text)) ? false : (seenText.add(String(a.text)), true)));
+  attention.splice(0, attention.length, ...uniq);
 
   // 过程时间线：节点、发问与回答原话、审核轮次与结论、门的变化、方案各版、合入
   const timeline: Array<{ at: string; kind: string; text: string; [k: string]: unknown }> = [];
@@ -292,8 +297,8 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     const key = `${g.result}|${g.head_source ? "rec" : "gl"}`;
     if (key === lastGate) continue;
     lastGate = key;
-    const note = headNote(g.head_source);
-    timeline.push({ at: g.created_at, kind: "gate", text: `${g.result === "pass" ? `门：通过（${String(g.head_sha).slice(0, 8)}）` : `门：还不能合（缺 ${(g.missing as unknown[]).length} 项）`}${note ? `；${note}` : ""}`, result: g.result, mr_iid: g.mr_iid, head_sha: g.head_sha, head_source: g.head_source ?? null });
+    // D3：「头提交未经 GitLab 实时核对」不再拼进每条文字（门那里只说一次），这里只留标记
+    timeline.push({ at: g.created_at, kind: "gate", text: g.result === "pass" ? `门：通过（${String(g.head_sha).slice(0, 8)}）` : `门：还不能合（缺 ${(g.missing as unknown[]).length} 项）`, result: g.result, mr_iid: g.mr_iid, head_sha: g.head_sha, head_source: g.head_source ?? null, head_unverified: !!g.head_source });
   }
   for (const m of mrs.filter((x) => x.state === "merged" && x.merged_at)) timeline.push({ at: m.merged_at, kind: "merge", text: `合入 !${m.mr_iid}`, mr_iid: m.mr_iid });
   for (const e of statusEvents.filter((x) => ["dropped", "shelved", "open"].includes(String(x.payload.to)))) timeline.push({ at: e.at, kind: "status", text: `${e.payload.to}：${e.payload.reason}`, to: e.payload.to });
@@ -303,7 +308,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
       const run = pl.run as { commands?: string[] } | null;
       timeline.push({ at: e.at, kind: "check_run_set", text: run ? `${pl.check} 执行命令${pl.from ? "改为" : "登记为"}：${(run.commands ?? []).join(" && ")}` : `${pl.check} 去掉了执行命令`, check: pl.check, run, by: e.actor });
     } else if (e.action === "runner.consent_ask") timeline.push({ at: e.at, kind: "runner_consent", text: `${pl.check} 的命令有副作用（${(pl.side_effects as string[] | undefined)?.join("、") ?? ""}），发问 ${pl.card} 等人同意`, check: pl.check, card: pl.card });
-    else timeline.push({ at: e.at, kind: "runner_run", text: `本机 runner ${pl.run} 跑 ${pl.check} @ ${String(pl.commit).slice(0, 8)}：${RUN_OUTCOME[String(pl.outcome)] ?? pl.outcome}（${pl.reason}）${pl.head_note ? `；${pl.head_note}` : ""}`, check: pl.check, run: pl.run, outcome: pl.outcome, evidence_id: pl.evidence_id });
+    else timeline.push({ at: e.at, kind: "runner_run", text: `本机 runner ${pl.run} 跑 ${pl.check} @ ${String(pl.commit).slice(0, 8)}：${RUN_OUTCOME[String(pl.outcome)] ?? pl.outcome}（${pl.reason}）`, check: pl.check, run: pl.run, outcome: pl.outcome, evidence_id: pl.evidence_id, head_unverified: !!pl.head_note });
   }
   timeline.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 
@@ -312,6 +317,9 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   const askedInPlan = asks.some((a) => a.before_mr === true);
   const durationMs = first && end ? Date.parse(end) - Date.parse(first) : null;
   const cost = await trailCost(q, t.id);
+  // D2：耗时按「谁在等」切片 + 花费按读 / 写 / 缓存拆
+  const slices = await taskSlices(q, t.id, first, end);
+  const costSplit = await taskCostSplit(q, t.id, deps.config.pricing);
   const next = await computeNext(q, t);
   const conclusion = plan?.summary ?? null;
 
@@ -346,6 +354,8 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
       summary: {
         started_at: first, ended_at: end, duration_ms: durationMs, asks: asks.length, review_rounds: review.rounds.length, segments: segments.length,
         cost, // K2：执行记录合计（没有执行记录为 null）
+        slices, // D2：智能体干活 / 等人 / 等外部 / 未归类（口径见 slices.note）
+        cost_split: costSplit, // D2：花费按读 / 写 / 缓存拆（元）
         headline: processHeadline({ duration_ms: durationMs, cny: cost?.cny ?? null, asks: asks.length, review_rounds: review.rounds.length }),
       },
       sessions: await trailsOf(q, t.id), // K2：会话摘要 + 本机路径
@@ -360,5 +370,49 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     now: milestones.length ? { text: milestones[milestones.length - 1]!.name, at: milestones[milestones.length - 1]!.created_at } : null,
     next: { ...next, claim_command: claimCommand(ref, segments.length > 0) },
     review_findings: review.findings,
+  };
+}
+
+/* ───────── task_get 摘要（精简改造 B4 / 接口约定 1） ───────── */
+
+const cut = (s: unknown, n: number) => {
+  if (s === null || s === undefined) return null;
+  const x = String(s).replace(/\s+/g, " ").trim();
+  return x.length > n ? `${x.slice(0, n - 1)}…` : x;
+};
+
+/**
+ * task_get detail=summary：智能体默认拿这个（目标 ≤ 8KB）。只放「现在能不能合、缺什么、谁来补、下一步」要的东西：
+ * 基本信息、state / now、门（结果 + 缺项，缺项原样带 who）、检查项小结、未答发问、最新方案一句话、attention、next、耗时切片。
+ * 方案全文、证据、时间线、审核意见原文、档案 → detail=full。
+ */
+export function taskSummary(v: Awaited<ReturnType<typeof taskView>>) {
+  const g = v.gate as Record<string, unknown> & { missing?: unknown[]; checks?: Record<string, unknown> };
+  const checks = [...v.checks.rule, ...v.checks.agent];
+  const sum = v.process.summary;
+  return {
+    detail: "summary" as const,
+    ref: v.ref, project: v.project, code: v.code, issue_iid: v.issue_iid, title: v.title, kind: v.kind,
+    status: v.status, state: (v as Record<string, unknown>).state, state_label: (v as Record<string, unknown>).state_label ?? null,
+    page_url: v.page_url, issue_url: v.issue.url,
+    mr: v.mr ? { iid: v.mr.iid, state: v.mr.state, head_sha: v.mr.head_sha, source_branch: v.mr.source_branch } : null,
+    gate: {
+      state: g.state, label: g.label, mr_iid: g.mr_iid, head_sha: g.head_sha, judged_head_sha: g.judged_head_sha, at: g.at,
+      head_note: (g.head_note as string | null | undefined) ?? null,
+      checks: g.checks ? { passed: g.checks.passed, total: g.checks.total, state: g.checks.state } : null,
+      missing: ((g.missing ?? []) as Array<Record<string, unknown>>).map((m) => ({
+        kind: m.kind, ref: m.ref ?? null, state: m.state ?? null, reason: cut(m.reason, 160), hint: cut(m.hint, 160),
+        ...(m.who !== undefined ? { who: m.who } : {}),
+      })),
+    },
+    checks: checks.map((c) => ({ code: c.code, name: cut(c.name, 60), category: c.category, when: c.when, source: c.source, state: c.state, ...(c.state !== "pass" && c.reason ? { reason: cut(c.reason, 120) } : {}) })),
+    asks_open: v.process.asks.filter((a) => a.status === "pending").map((a) => ({ code: a.code, mode: a.mode, question: cut(a.question, 200), suggestion: a.suggestion ? a.suggestion.option : null, asked_at: a.asked_at })),
+    plan: v.plan ? { version: (v.plan as Record<string, unknown>).version, summary: cut(v.conclusion, 240), explain_url: (v.plan as Record<string, unknown>).explain_url ?? null } : null,
+    attention: v.attention.map((a) => ({ kind: a.kind, text: cut(a.text, 200) })),
+    review: { rounds: v.process.review_rounds.length, open: v.review_findings.filter((f) => f.conclusion === "open").length },
+    time: { duration_ms: sum.duration_ms, headline: sum.headline, slices: sum.slices ? { agent_ms: sum.slices.agent_ms, human_ms: sum.slices.human_ms, external_ms: sum.slices.external_ms, unclassified_ms: sum.slices.unclassified_ms } : null },
+    now: v.now,
+    next: v.next,
+    more: "方案全文、证据、过程时间线、审核意见原文、档案：task_get 带 detail: \"full\"",
   };
 }
