@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { blocking } from "../explain/lint.ts";
 import type { ServiceDeps } from "../../context.ts";
 import { actorText } from "../../domain/actor.ts";
 import type { PlanDoc } from "../../domain/entities.ts";
@@ -41,7 +42,7 @@ export function planDocView(cfg: ServiceDeps["config"], projectKey: string, t: P
     created_at: d.created_at,
   };
   const lint = (d.explain_lint ?? null) as LintResult | null;
-  const check = lint ? { ok: lint.ok, size: lint.size, words: lint.words, limit: lint.limit, problems: lint.problems.length } : null;
+  const check = lint ? { ok: lint.ok, size: lint.size, words: lint.words, limit: lint.limit, problems: lint.problems.filter(blocking).length } : null;
   return full ? { ...base, explain_lint: lint, body: d.body, rejected: d.rejected, ask_codes: d.ask_codes, legacy: d.legacy } : { ...base, explain_check: check };
 }
 

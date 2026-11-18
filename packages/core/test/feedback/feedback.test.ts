@@ -133,11 +133,9 @@ describe("打回 review_reject", () => {
 
 describe("开始判断校准 start_calibration", () => {
   it("按第一版开始档案的 readiness 汇总方向打回比例", async () => {
-    // 本分支还没有 P1 的迁移 1007：补上 phase / intent 两列
-    await env.db.query("alter table plan_doc add column if not exists phase text not null default 'plan', add column if not exists intent jsonb");
     const doc = (tid: string, v: number, phase: string, readiness: string | null) =>
-      env.db.query("insert into plan_doc(task_id, version, body, phase, intent, created_by) values ($1, $2, '档案', $3, $4, 'agent:x')", [
-        tid, v, phase, readiness ? { statements: [], readiness, reason: "r" } : null,
+      env.db.query("insert into plan_doc(task_id, version, body, phase, intent, checks_baseline, created_by) values ($1, $2, '档案', $3, $4, $5, 'agent:x')", [
+        tid, v, phase, readiness ? { statements: [], readiness, reason: "r" } : null, readiness ? JSON.stringify([]) : null,
       ]);
     await doc(await taskId(701), 1, "start", "ready"); // ready，打回 unclear
     await doc(await taskId(702), 1, "plan", null);

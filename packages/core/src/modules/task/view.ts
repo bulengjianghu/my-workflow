@@ -39,6 +39,7 @@ const GATE_LABEL: Record<string, string> = {
 
 import { headNote, type HeadSource } from "../gate/head.ts";
 import { forgeOf, localBaseUrl } from "../../forge/index.ts";
+import { feedbackOf, type Feedback } from "../feedback/service.ts";
 const RUN_OUTCOME: Record<string, string> = { pass: "通过", fail: "未通过", env_error: "环境异常", incomplete: "证据不完整" };
 export async function issueOf(deps: ServiceDeps, project: Project, t: TaskRow) {
   if (!t.issue_iid) return { iid: null, url: null, title: t.title, description: null, labels: [], assignees: [], state: null, fetched: false };
@@ -244,6 +245,11 @@ function checkChangeText(c: ChecksDiff["changed"][number]): string {
 }
 
 /** 两版任务模型差异的一句话 */
+/** 两版任务模型之间是否真有变化（陈述增删、换来源、判断变化）；只是重交（例如领取后补检查项基线）不算 */
+function intentChanged(d: ReturnType<typeof intentDiff>): boolean {
+  return d.added.length > 0 || d.removed.length > 0 || d.resourced.length > 0 || d.readiness !== null;
+}
+
 function intentChangeText(a: IntentView, b: IntentView): { text: string; diff: ReturnType<typeof intentDiff> } {
   const d = intentDiff(a, b);
   const parts: string[] = [];
@@ -262,7 +268,7 @@ export function startAttention(s: Awaited<ReturnType<typeof startOf>>): Array<Re
     const a = h[h.length - 2]!;
     const b = h[h.length - 1]!;
     const c = intentChangeText(a, b);
-    out.push({ kind: "intent_changed", text: c.text, from: a, to: b, diff: c.diff, versions: h.map((x) => x.version) });
+    if (intentChanged(c.diff)) out.push({ kind: "intent_changed", text: c.text, from: a, to: b, diff: c.diff, versions: h.map((x) => x.version) });
   }
   const d = s.checks_diff;
   if (d) {
@@ -281,17 +287,21 @@ export function startAttention(s: Awaited<ReturnType<typeof startOf>>): Array<Re
 
 export type Deviation = { kind: "intent_changed" | "check_removed" | "check_changed" | "check_moved" | "plan_changed" | "ask_unanswered" | "out_of_scope" | "self_reported" | "human_question"; text: string; ref?: string; at?: string };
 
-/** 偏离清单（S6 第二层）：把各类偏离合成一个列表，前端直接渲染。human_question 先留类型，由集成时接 feedbackOf（P5） */
+/** 偏离清单（S6 第二层）：把各类偏离合成一个列表，前端直接渲染。human_question = 人的追问还没回答（feedbackOf，P5） */
 export function deviationsOf(o: {
   start: Awaited<ReturnType<typeof startOf>>;
   plans: Array<{ version: number; summary: string | null; created_at: string }>;
   asks: Array<{ code: string; question: string; status: string; mode: string; asked_at: string }>;
   outside: string[];
   selfReported: Array<{ code: string; name: string; at: string }>;
+  questions?: Feedback["questions"];
 }): Deviation[] {
   const out: Deviation[] = [];
   const h = o.start.intent_history;
-  for (let k = 1; k < h.length; k++) out.push({ kind: "intent_changed", text: intentChangeText(h[k - 1]!, h[k]!).text, ref: `v${h[k]!.version}`, at: h[k]!.at });
+  for (let k = 1; k < h.length; k++) {
+    const c = intentChangeText(h[k - 1]!, h[k]!);
+    if (intentChanged(c.diff)) out.push({ kind: "intent_changed", text: c.text, ref: `v${h[k]!.version}`, at: h[k]!.at });
+  }
   const d = o.start.checks_diff;
   if (d) {
     for (const r of d.removed) out.push({ kind: "check_removed", text: `${r.code}「${r.name}」被删了（基线 v${d.baseline_version}）`, ref: r.code });
@@ -305,6 +315,7 @@ export function deviationsOf(o: {
     out.push({ kind: "ask_unanswered", text: `智能体先按建议做了、你没回答过：${a.question}`, ref: a.code, at: a.asked_at });
   if (o.outside.length) out.push({ kind: "out_of_scope", text: `改到了方案没提的地方：${o.outside.slice(0, 5).join("、")}${o.outside.length > 5 ? ` 等 ${o.outside.length} 个文件` : ""}`, ref: o.outside[0] });
   for (const c of o.selfReported) out.push({ kind: "self_reported", text: `${c.code}「${c.name}」最新证据只是自述`, ref: c.code, at: c.at });
+  for (const qn of (o.questions ?? []).filter((x) => !x.reply)) out.push({ kind: "human_question", text: `你的追问还没回答：${qn.text}`, ref: qn.code, at: qn.at });
   return out;
 }
 
@@ -416,6 +427,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   attention.splice(0, attention.length, ...uniq);
 
   // 过程时间线：节点、发问与回答原话、审核轮次与结论、门的变化、方案各版、合入
+  const feedback = await feedbackOf(q, t.id);
   const timeline: Array<{ at: string; kind: string; text: string; [k: string]: unknown }> = [];
   for (const m of milestones) timeline.push({ at: m.created_at, kind: "milestone", text: m.name, note: m.note, actor: m.actor });
   for (const d of history) timeline.push({ at: d.created_at, kind: "plan", text: `方案 v${d.version}`, version: d.version, explain_url: planDocView(deps.config, p.key, t, d, false).explain_url, by: d.created_by });
@@ -448,6 +460,11 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     } else if (e.action === "runner.consent_ask") timeline.push({ at: e.at, kind: "runner_consent", text: `${pl.check} 的命令有副作用（${(pl.side_effects as string[] | undefined)?.join("、") ?? ""}），发问 ${pl.card} 等人同意`, check: pl.check, card: pl.card });
     else timeline.push({ at: e.at, kind: "runner_run", text: `本机 runner ${pl.run} 跑 ${pl.check} @ ${String(pl.commit).slice(0, 8)}：${RUN_OUTCOME[String(pl.outcome)] ?? pl.outcome}（${pl.reason}）`, check: pl.check, run: pl.run, outcome: pl.outcome, evidence_id: pl.evidence_id, head_unverified: !!pl.head_note });
   }
+  for (const qn of feedback.questions) {
+    timeline.push({ at: qn.at, kind: "human_question", text: qn.text, question: qn.code, anchor: qn.anchor, by: qn.by });
+    if (qn.reply) timeline.push({ at: qn.reply.at, kind: "question_reply", text: qn.reply.text, question: qn.code, refs: qn.reply.refs, by: qn.reply.by });
+  }
+  for (const r of feedback.rejects) timeline.push({ at: r.at, kind: "reject", text: `打回（${r.reason}）：${r.text}`, reason: r.reason, mr_iid: r.mr_iid, by: r.by });
   timeline.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 
   // Codex r2 G8：起止与 stats cost_distribution 同一个计算（trail/slices.ts taskWindow）
@@ -487,7 +504,9 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     /** S2：相对最新开始档案基线的检查项差异（没有开始档案为 null） */
     checks_diff: start.checks_diff,
     /** S6：偏离清单（只提示） */
-    deviations: deviationsOf({ start, plans: history, asks, outside: outside.map((f) => f.path), selfReported: await selfReportedOf(q, t.id) }),
+    deviations: deviationsOf({ start, plans: history, asks, outside: outside.map((f) => f.path), selfReported: await selfReportedOf(q, t.id), questions: feedback.questions }),
+    /** S7：人的追问（带最新回答）与打回 */
+    feedback,
     checks: {
       rule: groups.rule,
       agent: groups.agent,

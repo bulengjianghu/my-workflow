@@ -228,13 +228,13 @@ describe("流水线作业状态逐类判（Codex 审核 F1 / F2 / F3）", () => 
 });
 
 describe("S5：不再按改动规模核篇幅；名词表按项目配、只作建议", () => {
-  it("改了 6 个文件交一屏版 → 图解核对通过（改动规模只回显），门里不提示图解；标准版夹具引用了任务里没有的检查项 → 只报引用", async () => {
+  it("改了 6 个文件交一屏版 → 图解核对通过（不再取改动规模），门里不提示图解；标准版夹具引用了任务里没有的检查项 → 只报引用", async () => {
     const head = sha("c");
     const files = ["a", "b", "c", "d", "e", "f"].map((x) => `src/timeshift/${x}.ts`);
     const { A, task } = await setup(106, 309, head, files);
     gl().seedMrLines(GL, 309, 240);
     const p = await call(env, "plan_submit", { task, body: "x", impact_paths: ["src/timeshift/**"], explain_html: minimalExplainHtml({ checks: ["C1"] }) }, A);
-    expect(p.data.explain_lint).toMatchObject({ ok: true, problems: [], limit: null, changes: { files: 6, lines: 240 } });
+    expect(p.data.explain_lint).toMatchObject({ ok: true, problems: [], limit: null, changes: null });
     const g = await call(env, "gate_check", { project: P, mr_iid: 309 });
     expect(kindsOf(g)).toEqual([]);
     expect(g.data.result).toBe("pass");

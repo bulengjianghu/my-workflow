@@ -8,7 +8,6 @@ import { probeChecks } from "./probe.ts";
 import { explainUrl, resolveExplain, taskSlug } from "./explain.ts";
 import { Rejected, submitPlan } from "./service.ts";
 import { Intent } from "./start.ts";
-import { openMrChanges } from "../explain/service.ts";
 import { lintSummary } from "../explain/lint.ts";
 import { rejudgeIfJudged } from "../gate/service.ts";
 
@@ -44,9 +43,8 @@ export const planSubmit = defineTool({
   async handler(ctx, i) {
     const t0 = await resolveTask(ctx.deps.db, i.task, i.project);
     const ex = await resolveExplain(i);
-    const lintChanges = ex ? await openMrChanges(ctx.deps, t0.id) : null;
     const out = await runWrite(ctx.deps.db, ctx.actor, { action: "plan.submit", projectId: t0.project_id, requestId: ctx.requestId }, (w) =>
-      submitPlan(w, ctx.deps, t0.id, { ...i, explain_html: ex?.html, explain_sha256: ex?.sha256, lint_changes: lintChanges }),
+      submitPlan(w, ctx.deps, t0.id, { ...i, explain_html: ex?.html, explain_sha256: ex?.sha256, lint_changes: null }),
     );
     // 门判过的任务：图解变了要重判（commit status 跟着变）
     const regate = await rejudgeIfJudged(ctx, t0.id);
