@@ -1,5 +1,5 @@
 import type { Queryable } from "../../db/pool.ts";
-import { SLICE_NOTE, splitCost, taskSlices } from "../trail/slices.ts";
+import { SLICE_NOTE, splitCost, taskSlices, type CostSplit, type Slices } from "../trail/slices.ts";
 import type { PricingConfig } from "../trail/pricing.ts";
 
 /**
@@ -109,6 +109,17 @@ async function verifyReuse(q: Queryable, w: StatsWindow, remoteRunCny: number | 
   };
 }
 
+export interface CostItem {
+  task: string;
+  duration_ms: number | null;
+  cost_cny: number | null;
+  partial: boolean;
+  tokens: { input: number; output: number };
+  sessions: number;
+  slices: { agent_ms: number; human_ms: number; external_ms: number; unclassified_ms: number; human: Slices["human"]; external: Slices["external"] } | null;
+  cost_split: CostSplit | null;
+}
+
 /** ⑦ 每任务耗时 / 花费分布（K2，X15）：窗口内有执行记录的任务；耗时口径同审阅页（第一次领取 → 合入或最后一段结束） */
 async function costDistribution(q: Queryable, w: StatsWindow, pricing?: PricingConfig) {
   const r = await q.query<{ id: string; code: string; cny: number | null; output: number; input: number; sessions: number; partial: boolean; first: string | null; end_at: string | null }>(
@@ -124,7 +135,7 @@ async function costDistribution(q: Queryable, w: StatsWindow, pricing?: PricingC
     [w.projectId, w.since, w.until, w.until],
   );
   const iso = (v: string | Date | null) => (v === null ? null : v instanceof Date ? v.toISOString() : String(v));
-  const items = [];
+  const items: CostItem[] = [];
   for (const x of r.rows) {
     // D2：每任务耗时按「谁在等」切片、花费按读 / 写 / 缓存拆（口径同审阅页 process.summary）
     const sl = await taskSlices(q, x.id, iso(x.first), iso(x.end_at));
