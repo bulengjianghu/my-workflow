@@ -62,10 +62,11 @@ export interface CreateFromIssueOpts {
   via: "open" | "claim" | "intake" | "card";
 }
 
-/** 按 issue 建任务（同项目同 issue 已有任务就返回它）。必须在写事务里调。 */
+/**
+ * 按 issue 建任务（同项目同 issue 已有任务就返回它，created=false，线索不动——由调用方决定是否并入）。必须在写事务里调。
+ * 先插后查（on conflict do nothing）：没有「查无任务 → 插入」之间的竞争窗口（Codex RV-18c38571 9b9c2398 / RV-4902afc2 1acba243）。
+ */
 export async function createTaskFromIssue(w: WriteScope, deps: ServiceDeps, project: Project, issue: GlIssue, o: CreateFromIssueOpts): Promise<{ task: TaskRow; created: boolean }> {
-  const ex = await w.tx.query("select * from task where project_id = $1 and issue_iid = $2", [project.id, issue.iid]);
-  if (ex.rows[0]) return { task: TaskRow.parse(ex.rows[0]), created: false };
   const kind = o.kind ?? kindFromLabels(issue.labels);
   const r = await w.tx.query(
     `insert into task(project_id, no, code, kind, title, issue_iid, issue_url, summary, scope, priority, priority_reason, severity, impact_paths, status, created_by, created_via)

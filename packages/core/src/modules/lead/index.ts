@@ -152,9 +152,16 @@ export const leadWithdraw = defineTool({
   description: "撤回一条待立项线索（必填理由，如「业务已改需求」）。",
   input: z.object({ project: Proj, lead: z.string(), reason: z.string().min(1).describe("撤回理由（必填）") }),
   async handler(ctx, i) {
-    const lead = await resolveLead(ctx.deps.db, i.lead, i.project);
-    pendingOnly(lead, "撤回");
-    const out = await runWrite(ctx.deps.db, ctx.actor, { action: "lead.withdraw", projectId: lead.project_id, requestId: ctx.requestId }, async (w) => {
+    const lead0 = await resolveLead(ctx.deps.db, i.lead, i.project);
+    const out = await runWrite(ctx.deps.db, ctx.actor, { action: "lead.withdraw", projectId: lead0.project_id, requestId: ctx.requestId }, async (w) => {
+      // 锁住线索再复核：不会把刚并入 / 刚出卡的线索改成撤回（Codex RV-4902afc2 b132d6cb）
+      const [lead] = (await lockLeads(w, [lead0.id])) as [Lead];
+      pendingOnly(lead, "撤回");
+      const inCard = (await w.tx.query<{ code: string }>(
+        "select code from card where project_id = $1 and type = 'intake' and status in ('pending','revise') and payload->'draft'->'lead_codes' ? $2 limit 1",
+        [lead.project_id, lead.code],
+      )).rows[0];
+      if (inCard) throw new GixError("lead_not_pending", `${lead.code} 在立项卡 ${inCard.code} 里，不能撤回`, `等 ${inCard.code} 拍板，或带 card: ${inCard.code} 重写时去掉它`);
       const r = await w.tx.query("update lead set status = 'withdrawn', withdraw_reason = $2, updated_at = now() where id = $1 returning *", [lead.id, i.reason]);
       w.emit({ action: "lead.withdraw", projectId: lead.project_id, subjectType: "lead", subjectId: lead.id, payload: { lead: lead.code, reason: i.reason } });
       return Lead.parse(r.rows[0]);

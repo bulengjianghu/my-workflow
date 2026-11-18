@@ -157,18 +157,28 @@ async function depsOf(w: WriteScope, project: Project, refs: string[]): Promise<
   return out;
 }
 
-async function buildTask(w: WriteScope, deps: ServiceDeps, project: Project, d: Draft, issue: { iid: number; title: string; description: string; state: "opened" | "closed"; labels: string[]; web_url: string; milestone: string | null }, plan: IssuePlan, via: "intake" | "card" = "intake") {
+/**
+ * 按 issue 建任务并并入线索。issue 已有任务（别处抢先建了：link 的 issue，或刚建的新 issue 被 task_open 抢建）时，
+ * 在同一事务里把线索并进那个任务（范围追加、依赖补上），返回 merged —— 不会出现「立项成功、线索仍待立项」（Codex RV-4902afc2 2d581a3d）。
+ * ownCard：本次立项自己占着线索的那张卡（确认中的卡 / 被重写的旧卡），并入时不算别处占用。
+ */
+async function buildTask(w: WriteScope, deps: ServiceDeps, project: Project, d: Draft, issue: { iid: number; title: string; description: string; state: "opened" | "closed"; labels: string[]; web_url: string; milestone: string | null }, plan: IssuePlan, via: "intake" | "card" = "intake", ownCard: string | null = null) {
   const leads = d.lead_codes.length ? (await w.tx.query("select * from lead where project_id = $1 and code = any($2) order by no for update", [project.id, d.lead_codes])).rows as Lead[] : [];
   const { task, created } = await createTaskFromIssue(w, deps, project, issue, {
     kind: d.kind, leads, dependsOn: await depsOf(w, project, d.depends_on), summary: d.summary, scope: d.scope, priority: d.priority, severity: d.severity, paths: d.paths, via,
   });
-  // issue 在这期间已被别处建成任务（查无任务之后、建任务之前的竞争）：createTaskFromIssue 返回已有任务、不动线索 → 转并入（Codex RV-efa4919b fbc14ae1）
-  if (!created) return { task, created, leads };
+  // issue 已被别处建成任务：createTaskFromIssue 返回已有任务、不动线索 → 同一事务里转并入（Codex RV-efa4919b fbc14ae1）
+  if (!created) {
+    const merged = await mergeLeadsIntoTask(w, project, task, leads, d.scope.do, ownCard);
+    for (const dep of await depsOf(w, project, d.depends_on))
+      if (dep.id !== task.id) await w.tx.query("insert into task_dependency(task_id, depends_on) values ($1, $2) on conflict do nothing", [task.id, dep.id]);
+    return { task: merged.task, created, leads, merged };
+  }
   if (plan.mode === "link") {
     for (const iid of plan.related ?? []) await w.tx.query("insert into task_issue(task_id, role, issue_iid) values ($1, 'related', $2) on conflict do nothing", [task.id, iid]);
     if (plan.parent) await w.tx.query("insert into task_issue(task_id, role, issue_iid) values ($1, 'parent', $2) on conflict do nothing", [task.id, plan.parent]);
   }
-  return { task, created, leads };
+  return { task, created, leads, merged: null };
 }
 
 /** 重写成功（出新卡 / 直接建任务 / 并入已有任务）：旧卡作废（status=void + replaced_by / rewritten_by），不再占着线索、不再进「等你」 */
@@ -194,6 +204,10 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i: IntakeInp
     if (old.type !== "intake" || !["revise", "pending"].includes(old.status)) throw new GixError("bad_input", `${old.code} 不是还没确认的立项卡`, "只有「要改」或还在等人确认的立项卡能重写");
   }
   const project = old ? (await tx.query("select * from project where id = $1", [old.project_id])).rows[0] as Project : await resolveProject(tx, i.project);
+  // 草稿线索 + 判重涉及的线索一次按编号锁齐，后面再改 duplicate_of 不会打乱锁序（Codex RV-4902afc2 15610227）
+  const preIds: string[] = [];
+  for (const code of new Set([...i.leads, ...(i.duplicates ?? []).flatMap((x) => [x.lead, x.of])])) preIds.push((await resolveLead(tx, code, project.key)).id);
+  await lockLeads(w, preIds);
   const leads = await leadsOf(w, project, i.leads, old?.code ?? null);
   await depsOf(w, project, i.depends_on ?? []);
   for (const d of i.duplicates ?? []) {
@@ -232,9 +246,9 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i: IntakeInp
       throw e;
     });
     if (!iss) throw new GixError("bad_input", `GitLab 上没有 issue #${i.issue.main}`, "核对 issue 号，或改成 issue.mode=create（出立项卡，确认后新建 issue）");
-    const b = await buildTask(w, deps, project, draft, iss, i.issue);
-    if (!b.created) {
-      const m = await mergeLeadsIntoTask(w, project, b.task, leads, i.scope.do, old?.code ?? null);
+    const b = await buildTask(w, deps, project, draft, iss, i.issue, "intake", old?.code ?? null);
+    if (b.merged) {
+      const m = b.merged;
       await voidOld(w, project, old, m.ref);
       return {
         task: m.task, card: null, skipped_reason: `#${iss.iid} 已有任务 ${m.ref}：线索 ${m.leads.join("、")} 并入它，范围追加 ${m.added.length} 条`, split_leads: split,
@@ -255,7 +269,15 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i: IntakeInp
   if (i.kind === "defect" && i.severity === "online_regression") skip.push("线上回归缺陷");
   if (skip.length) {
     const iss = await createIssueNow(deps, project, draft, leads);
-    const { task } = await buildTask(w, deps, project, draft, iss, i.issue);
+    const b = await buildTask(w, deps, project, draft, iss, i.issue, "intake", old?.code ?? null);
+    if (b.merged) {
+      await voidOld(w, project, old, b.merged.ref);
+      return {
+        task: b.task, card: null, skipped_reason: `新 issue #${iss.iid} 被别处抢先建了任务 ${b.merged.ref}：线索并入它`, split_leads: split,
+        issue: { iid: iss.iid, url: iss.web_url || null }, start_version: null, intent_hint: null, ...extra, merged_into: { task: b.merged.ref, added: b.merged.added },
+      };
+    }
+    const task = b.task;
     const start_version = await intakeStartDoc(w, deps, task, i.intent);
     await voidOld(w, project, old, taskRef(project.key, task));
     return { task, card: null, skipped_reason: skip.join("；"), split_leads: split, issue: { iid: iss.iid, url: iss.web_url || null }, start_version, intent_hint: i.intent ? intentHint(i.intent) : null, ...extra };
@@ -310,10 +332,11 @@ export async function confirmIntake(w: WriteScope, deps: ServiceDeps, card: Card
   const leads = await lockLeads(w, ids);
   for (const l of leads) if (l.status !== "pending") throw new GixError("lead_not_pending", `${l.code} 已是「${l.status}」`, "线索在别处被处理了；立项卡驳回后重新立项");
   const iss = await createIssueNow(deps, project, d, leads);
-  const { task } = await buildTask(w, deps, project, d, iss, card.payload.issue as IssuePlan, "card");
+  const b = await buildTask(w, deps, project, d, iss, card.payload.issue as IssuePlan, "card", card.code);
+  const task = b.task;
   await w.tx.query("update card set task_id = $2 where id = $1", [card.id, task.id]);
-  // S3：立项卡上的任务模型 = 任务第一版开始档案（旧卡没有 intent 块：不写）
-  const intent = card.payload.intent ? Intent.parse({ statements: (card.payload.intent as Intent).statements, readiness: (card.payload.intent as Intent).readiness, reason: (card.payload.intent as Intent).reason }) : null;
+  // S3：立项卡上的任务模型 = 任务第一版开始档案（旧卡没有 intent 块：不写）；被抢建、线索并入别人建的任务时不改它的开始档案
+  const intent = !b.merged && card.payload.intent ? Intent.parse({ statements: (card.payload.intent as Intent).statements, readiness: (card.payload.intent as Intent).readiness, reason: (card.payload.intent as Intent).reason }) : null;
   const start_version = await intakeStartDoc(w, deps, task, intent);
   return { task_id: task.id, task: taskRef(project.key, task), issue: { iid: iss.iid, url: iss.web_url || null }, start_version };
 }
