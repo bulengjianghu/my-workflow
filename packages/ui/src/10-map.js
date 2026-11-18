@@ -203,8 +203,8 @@ function lvAsk(c,taskKey,now){
   const a=c.ask||{}, sug=a.suggestion||null, opts=a.options||[];
   const ri=sug?opts.findIndex(o=>o.id===sug.option):-1;
   return {id:c.code,task:taskKey,mode:c.mode==="proceeding"?"go":"stop",waited:c.waited_minutes??lvMins(c.created_at,now),q:a.question||c.title,
-    bg:a.context||"",why:a.why_human||"",opts:opts.map((x,i)=>({t:x.label,oid:x.id,after:i===ri&&sug.reason?`建议理由：${sug.reason}`:"",rec:i===ri?1:0})),
-    recIdx:ri>=0?ri:0,hasRec:ri>=0,ph:opts.length?"可选":"写下你的回答",explain:lvExplainPath(c.explain_url),explainUrl:c.explain_url||null,beforeMr:!!a.before_mr};
+    bg:a.context||"",why:a.why_human||"",opts:opts.map((x,i)=>({t:x.label,oid:x.id,after:i===ri&&sug.reason?`建议理由：${sug.reason}`:"",rec:i===ri?1:0,effect:x.effect||"",cost:x.change_cost||""})),
+    recIdx:ri>=0?ri:0,hasRec:ri>=0,ph:opts.length?"可选":"写下你的回答",explain:lvExplainPath(c.explain_url),explainUrl:c.explain_url||null,beforeMr:!!a.before_mr,rev:a.reversible||null};
 }
 
 function lvMustTxt(m){return (m||[]).map(x=>x.category==="regression"&&x.scenario?`↺${x.scenario}`:(x.label||LV_CAT[x.category]||x.category)).join(" · ")||"无"}
