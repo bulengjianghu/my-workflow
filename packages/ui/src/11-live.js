@@ -432,34 +432,41 @@ function answerAsk(id,agree){
 }
 function intakeCard(x){
   const p=x.p, st=AN[x.id]||(AN[x.id]={}), d=p.draft||{};
+  const qs=((p._c&&p._c.questions)||[]).filter(q=>(q.options||[]).length), qa=st.qa||{};
   const DO=[["go","立项","新建 issue，按 issue 建任务"],["revise","要改","必填意见，智能体按意见重写立项草稿"],["shelf","先放着","线索状态改为「先放着」"],["no","不做","必填理由，线索状态改为「不做」"]];
   const btn={go:"立项",revise:"要改",shelf:"先放着",no:"不做"}[st.d]||"立项";
   const need=st.d==="no"||st.d==="revise";
-  const side=`<div class="decide"><div class="dq"><span class="lbl hum">① 要不要做</span></div><div class="opts">${DO.map(([k,l2,s])=>`<button class="opt ${st.d===k?"on":""}" data-act="in-do" data-id="${x.id}" data-v="${k}"><span class="rd"></span><span class="grow"><b>${l2}</b><small>${s}</small></span></button>`).join("")}</div>
+  /* 范围题（取舍）：立项前每题都要选；建议只显示、不预选 */
+  const qhtml=qs.map(q=>{const sug=q.suggestion||null, so=sug?(q.options.find(o=>o.id===sug.option)||null):null;
+    return `<div class="dq" style="margin-top:14px"><span class="lbl hum">范围题</span> <b>${esc(q.text)}</b></div><div class="opts">${q.options.map(o=>`<button class="opt ${qa[q.id]===o.id?"on":""}" data-act="in-q" data-id="${x.id}" data-q="${esc(q.id)}" data-v="${esc(o.id)}"><span class="rd"></span><span class="grow"><b>${esc(o.label)}</b>${so&&so.id===o.id?`<small>建议选这个：${esc(sug.reason||"")}</small>`:""}</span></button>`).join("")}</div>`}).join("");
+  const side=`<div class="decide"><div class="dq"><span class="lbl hum">要不要做</span></div><div class="opts">${DO.map(([k,l2,s])=>`<button class="opt ${st.d===k?"on":""}" data-act="in-do" data-id="${x.id}" data-v="${k}"><span class="rd"></span><span class="grow"><b>${l2}</b><small>${s}</small></span></button>`).join("")}</div>
       ${need?`<label class="f">${st.d==="no"?"不做的理由":"要改什么"}（必填）</label><textarea class="ta ${st.err?"err":""}" data-act="in-why" data-id="${x.id}">${esc(st.why||"")}</textarea>${st.err?'<span class="errtxt">写一句理由</span>':""}`:""}
-      <div class="after"><b>确认后会发生</b><p>· ${p.issueMode==="create"?"新建 issue，线索原文写进描述":"关联已有 issue"}，按 issue 建任务</p><p>· 线索 ${esc(p.lead)} 状态改为「已并入」</p>${p.intent?"<p>· 左边的任务模型成为新任务的第一版开始档案；智能体领取后信息齐备就直接开工，不再问一遍</p>":""}</div></div>
+      ${st.d==="go"||!st.d?qhtml:""}
+      <div class="after"><b>确认后会发生</b><p>· ${p.issueMode==="create"?"新建 issue，线索原文写进描述":"关联已有 issue"}，按 issue 建任务</p><p>· 线索 ${esc(p.lead)} 状态改为「已并入」</p>${p.intent?"<p>· 左边的任务模型成为新任务的第一版开始档案</p>":""}${qs.length?"<p>· 你对范围题的选择记在卡上，领任务的智能体开工前按它更新任务模型</p>":""}</div></div>
       ${hintLine(x.id)}${abar(x,st.d?"已选 "+btn:"未选",`<button class="btn human" data-act="in-submit" data-id="${x.id}" data-submit>${btn} <kbd>⌘↵</kbd></button>`)}`;
   const leads=(p.leads||[]).map(l=>`<div class="leadq"><span class="srct">${esc(LV_SRC[l.source_type]||l.source_type||"")}</span><blockquote>${esc(l.text)}</blockquote><a class="xs" href="#/tasks/leads/${esc(l.code)}">${esc(l.code)} ↗</a><span class="when">${esc(lvMd(l.created_at))} · ${esc(lvWho(l.recorder,ME))}</span></div>`).join("");
-  const pr=p.priority?`<p><b>${esc({high:"高",medium:"中",low:"低"}[p.priority.level]||p.priority.level||"—")}</b></p><p class="muted sm">${esc(p.priority.reason||"")}</p>`:'<p class="muted">—</p>';
-  /* S3：第一层两块——① 要不要做（授权 + 轻重缓急，只有线索才有）② 任务模型（推断就地标出，整张确认；涉及取舍的才在右侧出题） */
+  const pr=p.priority?`<b>${esc({high:"高",medium:"中",low:"低"}[p.priority.level]||p.priority.level||"—")}</b> <span class="muted sm">${esc(p.priority.reason||"")}</span>`:'<span class="muted">—</span>';
   const au=p.authorize||{};
   const scope=`<p><b>做：</b>${esc((p.scope.do||[]).join("；")||"—")}</p><p><b>不做：</b>${esc((p.scope.not||[]).join("；")||"—")}</p>`;
-  const main=`<div class="ablk"><div class="bh"><b>① 要不要做</b><small>有没有人决定要做、轻重缓急</small></div><div class="bb">
-      ${leads||'<p class="muted">—</p>'}
-      <dl class="kv"><dt>整合</dt><dd>${esc(p.one)} · 判为重复：${(p.dups||[]).length?esc(p.dups.map(x=>x.code||x).join("、")):"无"}${(p.split||[]).length?` · 拆出 ${esc(p.split.map(x=>x.code||x.title||x).join("、"))}`:""}</dd>
-      <dt>轻重缓急</dt><dd>${pr}</dd><dt>issue</dt><dd>确认后<b>${p.issueMode==="create"?"新建 issue":"关联已有 issue"}</b></dd><dt>依赖</dt><dd class="${(au.depends_on||p.deps||[]).length?"":"muted"}">${esc((au.depends_on||p.deps||[]).join("、")||"无")}</dd></dl></div></div>
-    <div class="ablk"><div class="bh"><b>② 任务模型</b><small>做什么、不做什么、怎么算做到 · 每条标出处 · 推断的醒目标出</small></div><div class="bb">
+  /* 先建心智模型：一句话 → 任务模型（推断就地标出）→ 要不要做（轻重缓急 / 依赖）→ 线索原文折叠下钻 */
+  const main=`<div class="ablk"><div class="bh"><b>这件事</b><small>一句话</small></div><div class="bb"><p>${esc(p.one)}</p></div></div>
+    <div class="ablk"><div class="bh"><b>任务模型</b><small>每条标出处，标「推断」的要你确认</small></div><div class="bb">
       ${p.intent?intentCard(null,{intent:p.intent,noVer:true,title:"任务模型（立项草稿）",inferred:p.intent.inferred,hint:p.intent.hint}):`<div class="card pad"><h3>范围 <small class="faint">（这张卡是旧格式，没有任务模型）</small></h3>${scope}</div>`}
-      ${p.intent?'<p class="xs faint">确认后这份任务模型原样成为任务的第一版开始档案（GIX 自动写入，记「立项卡确认」）。</p>':""}</div></div>`;
+      ${p.intent?'<p class="xs faint">确认后这份任务模型原样成为任务的第一版开始档案。</p>':""}</div></div>
+    <div class="ablk"><div class="bh"><b>要不要做</b><small>轻重缓急、依赖、来自哪些线索</small></div><div class="bb">
+      <dl class="kv"><dt>轻重缓急</dt><dd>${pr}</dd><dt>issue</dt><dd>确认后<b>${p.issueMode==="create"?"新建 issue":"关联已有 issue"}</b></dd><dt>依赖</dt><dd class="${(au.depends_on||p.deps||[]).length?"":"muted"}">${esc((au.depends_on||p.deps||[]).join("、")||"无")}</dd>${(p.dups||[]).length||(p.split||[]).length?`<dt>整合</dt><dd>${(p.dups||[]).length?`判为重复：${esc(p.dups.map(x=>x.code||x).join("、"))}`:""}${(p.split||[]).length?` · 拆出 ${esc(p.split.map(x=>x.code||x.title||x).join("、"))}`:""}</dd>`:""}</dl>
+      ${leads?`<details class="fold"><summary>线索原文（${(p.leads||[]).length} 条：${esc(p.lead)}）</summary>${leads}</details>`:""}</div></div>`;
   return `<div class="acard">${cardHead(x,`${tyTag(p.type)}<h2>${esc(p.title)}</h2>`,`${esc(p.project||"")} · 来自 ${esc(p.lead)} · 已等 ${waitTxt(p.waited)}`)}<div class="ac-grid"><div class="ac-main stack">${main}</div><aside class="ac-side ${UI.sheet?"open":""}"><button class="sheet-h" data-act="sheet">要不要做 · ${btn} <small>${UI.sheet?"收起":"点开"}</small></button>${side}</aside></div></div>`;
 }
 function submitIntake(id){
   const x=queue().find(i=>i.id===id); if(!x)return; const st=AN[id]||(AN[id]={}), p=x.p;
   if(!st.d){st.hint="先选「做不做」";render();return}
   if((st.d==="no"||st.d==="revise")&&!(st.why||"").trim()){st.err=true;st.hint=null;render();setTimeout(()=>$("textarea[data-act=in-why]")?.focus(),30);return}
+  const qs=((p._c&&p._c.questions)||[]).filter(q=>(q.options||[]).length), qa=st.qa||{};
+  if(st.d==="go"){const miss=qs.find(q=>!qa[q.id]);if(miss){st.hint=`先回答范围题：${miss.text}`;render();return}}
   const next=nextAfter(id);
   const dec={go:"confirm",revise:"revise",shelf:"shelve",no:"reject"}[st.d];
-  const body={decision:dec};if(st.why&&st.why.trim())body.reason=st.why.trim();
+  const body={decision:dec};if(st.why&&st.why.trim())body.reason=st.why.trim();if(st.d==="go"&&qs.length)body.answers=Object.assign({},qa);
   const msg={go:`已立项 · ${p.title}`,revise:`已退回重写 · ${p.title}`,shelf:`已先放着 ${p.lead}`,no:`已标为不做 ${p.lead}`}[st.d];
   const ok=deferCard(p.code,p.project,body,msg,()=>{S.polDone[id]={d:st.d};S.handled.unshift({lab:"立项",text:`${p.lead} ${p.title} → ${({go:"立项",revise:"要改",shelf:"先放着",no:"不做"})[st.d]}`,at:"刚刚"})},
     st.d==="revise"?{copy:`在 GIX 上给线索 ${p.lead} 立项`}:{});

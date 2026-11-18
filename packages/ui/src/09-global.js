@@ -313,6 +313,7 @@ document.addEventListener("click",e=>{
     case "ask-agree":answerAsk(d.id,true);break;
     case "sheet":UI.sheet=!UI.sheet;render();break;
     case "in-do":{const st=AN[d.id]||(AN[d.id]={});st.d=d.v;st.hint=null;st.err=false;render();break}
+    case "in-q":{const st=AN[d.id]||(AN[d.id]={});st.qa=Object.assign({},st.qa,{[d.q]:d.v});st.hint=null;render();break}
     case "in-scope":{const st=AN[d.id]||(AN[d.id]={});st.s=+d.v;render();break}
     case "in-submit":submitIntake(d.id);break;
     case "ap-do":{const st=AN[d.id]||(AN[d.id]={});st.d=d.v;st.hint=null;st.err=false;render();break}

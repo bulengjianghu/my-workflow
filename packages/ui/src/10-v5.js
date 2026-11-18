@@ -22,7 +22,7 @@ function intentSentence(i){
 function intentRows(i,t,o={}){
   return PART_ORDER.map(p=>{const ss=(i.statements||[]).filter(s=>s.part===p);if(!ss.length)return "";
     return `<div class="igrp"><div class="ipart">${PART[p]}</div><div class="ilist">${ss.map((s,j)=>{const inf=s.source&&s.source.kind==="inferred";const anc=`intent:${p}${j+1}`;
-      return `<div class="istmt ${inf?"inf":""}">${inf?'<span class="infm">推断</span>':""}<span class="grow">${esc(s.text)}</span>${srcTag(s.source)}${o.ask&&t?qBtn(t,anc):""}</div>${o.ask&&t?qThread(t,anc):""}`}).join("")}</div></div>`}).join("");
+      return `<div class="istmt ${inf?"inf":""}">${inf?'<span class="infm">推断</span>':""}<span class="grow">${esc(s.text)}</span>${inf?"":srcTag(s.source)}${o.ask&&t?qBtn(t,anc):""}</div>${o.ask&&t?qThread(t,anc):""}`}).join("")}</div></div>`}).join("");
 }
 function intentCard(t,o={}){
   const i=o.intent||(t&&t.intent); if(!i)return "";
