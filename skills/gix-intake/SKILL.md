@@ -89,16 +89,16 @@ version: 4.3.0
   - 不用技术黑话（不写函数名、表名、接口名），用人的话写环节名。
   - 一屏能看完：宽度自适应，高度不超过约 420px；不要滚动、不要交互。
 - **怎么交**：`explain_html` 直接带 HTML，或先写到本机文件再给 `explain_path`（绝对路径，`.html`，≤ 2MB），二选一。重写卡时新卡用新交的图，旧卡的图不带过去（不再需要图就不带）。
-- 图里要发 `gix-height` 高度回报（下例最后一行），否则界面按默认高度显示。明暗两种主题都要看得清：颜色用 CSS 变量，跟 `prefers-color-scheme` 和地址里的 `?theme=dark|light` 走。
+- 图里要发 `gix-height` 高度回报（下例最后一行），否则界面按默认高度显示。明暗两种主题都要看得清：颜色用 CSS 变量，跟 `prefers-color-scheme` 和地址里的 `?theme=dark|light` 走；背景留透明，并按主题声明 `color-scheme`（不声明的话暗色界面里图会是一块白底）。
 
 最小示例（纯内联 SVG）：
 
 ```html
 <!doctype html><html><head><meta charset="utf-8"><title>任务说明图</title>
 <style>
-:root{--fg:#1f2328;--mut:#656d76;--box:#f6f8fa;--ok:#1a7f37;--bad:#cf222e}
-@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--fg:#e6edf3;--mut:#8d96a0;--box:#161b22;--ok:#3fb950;--bad:#f85149}}
-:root[data-theme=dark]{--fg:#e6edf3;--mut:#8d96a0;--box:#161b22;--ok:#3fb950;--bad:#f85149}
+:root{color-scheme:light;--fg:#1f2328;--mut:#656d76;--box:#f6f8fa;--ok:#1a7f37;--bad:#cf222e}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--fg:#e6edf3;--mut:#8d96a0;--box:#161b22;--ok:#3fb950;--bad:#f85149}}
+:root[data-theme=dark]{color-scheme:dark;--fg:#e6edf3;--mut:#8d96a0;--box:#161b22;--ok:#3fb950;--bad:#f85149}
 body{margin:0;font:14px/1.5 -apple-system,"PingFang SC",sans-serif;color:var(--fg);background:transparent}
 svg{display:block;width:100%;height:auto;max-height:420px}
 .b{fill:var(--box);stroke:var(--mut)} .ok{stroke:var(--ok)} .bad{stroke:var(--bad);stroke-dasharray:6 4}

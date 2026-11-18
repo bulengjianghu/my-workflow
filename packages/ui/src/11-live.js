@@ -430,8 +430,69 @@ function answerAsk(id,agree){
   },changed?{line2:"智能体按建议做的部分可能要改",copy:`继续做 ${t.ref}：${o.t}`}:{copy:`继续做 ${t.ref}`});
   if(ok){delete AN[id];go(next?next.href:"#/waiting",true)}
 }
+/* ── 立项卡证据下钻：出处短标签可点 → 右侧抽屉看线索原文 / 本机仓库主干代码 / 人说的原话 ── */
+let INCTX=null;   // 当前在看的立项卡（出处下钻按它找线索原文、项目）
+const SNIP={};    // 代码片段缓存：project|path|a|b → 结果或 {err}
+function srcDrill(s){
+  s=s||{}; const k=s.kind||"", ref=String(s.ref||""), toks=lvRefTokens(ref);
+  const P=INCTX?esc(INCTX.project||""):"";
+  const tok=t=>t.k==="code"?`<a href="#" data-act="src-code" data-p="${P}" data-path="${esc(t.path)}" data-a="${t.a}" data-b="${t.b}" title="${esc(t.path)}:${t.a}${t.b!==t.a?"-"+t.b:""}">${esc(lvShortPath(t.path))}</a>`
+    :t.k==="lead"?`<a href="#" data-act="src-lead" data-p="${P}" data-code="${esc(t.code)}">${esc(t.code)}</a>`
+    :`<a href="#/waiting/in-${esc(t.code)}">${esc(t.code)}</a>`;
+  /* 线索出处只露线索号；代码露「代码 · 文件」；人说的露「你说的 · 线索号/卡号」；没拆出可点的就点类型看原文 */
+  const lab=k==="lead"&&toks.length?"":esc(SRCK[k]||k||"—");
+  const head=lab?(toks.length||!ref?`<b>${lab}</b>`:`<a href="#" data-act="src-text" data-k="${esc(k)}" data-ref="${esc(ref)}"><b>${lab}</b></a>`):"";
+  return `<span class="isrc isx k-${esc(k)}" title="${esc(ref)}">${head}${head&&toks.length?" · ":""}${toks.map(tok).join(" · ")}</span>`;
+}
+/* 线索原文：卡上底部折叠区和抽屉共用这一段 */
+function leadQuoteHTML(l,o={}){
+  return `<div class="leadq"><span class="srct">${esc(LV_SRC[l.source_type]||l.source_type||"")}</span><blockquote>${esc(l.text||"")}</blockquote>${o.inDrawer?"<span></span>":`<a class="xs" href="#" data-act="src-lead" data-p="${esc((INCTX&&INCTX.project)||l.project||"")}" data-code="${esc(l.code)}">${esc(l.code)}</a>`}<span class="when">${esc(lvMd(l.created_at))} · ${esc(lvWho(l.recorder,ME))}${l.source_ref?` · <span title="${esc(l.source_ref)}">${esc(o.inDrawer?l.source_ref:cutT(l.source_ref,48))}</span>`:""}</span></div>`;
+}
+function drHead(title,sub,to){
+  if(DR.mode&&DR.mode!=="new"&&DR.cur&&JSON.stringify(DR.cur)!==JSON.stringify(to))DR.hist.push(DR.cur);
+  const hist=DR.hist.slice();
+  return {hist,html:(hist.length?`<button class="drback" data-act="dr-back">${ICON.back} 返回</button>`:"")+`<div class="dr-h"><div class="grow"><h3>${title}</h3>${sub?`<div class="sub">${sub}</div>`:""}</div><button class="iconbtn dr-x" data-act="close-drawer" aria-label="关闭">${ICON.x}</button></div>`};
+}
+function findLead(project,code){
+  for(const id in S.pol){const p=S.pol[id];if(p.kind==="intake"&&(!project||p.project===project)){const l=(p.leads||[]).find(x=>x.code===code);if(l)return l}}
+  return null;
+}
+async function openLeadDr(project,code){
+  let l=findLead(project,code);
+  const to={k:"lead",project,code}, {hist,html}=drHead(`线索 ${esc(code)}`,"",to);
+  const paint=body=>{openDrawer(html+`<div class="dr-b">${body}</div>`,"lead",{cls:"narrow"});DR.hist=hist;DR.cur=to};
+  const show=l=>paint(`<p class="xs faint">${l.kind==="defect"?"缺陷":"需求"}线索 · 原文全文</p>${leadQuoteHTML(l,{inDrawer:true})}<p><a href="#/tasks/leads/${esc(l.code)}" data-act="close-drawer-go" data-href="#/tasks/leads/${esc(l.code)}">去线索页 ›</a></p>`);
+  if(l){show(l);return}
+  paint('<p class="muted sm">读取线索原文…</p>');
+  try{const j=await api("lead_list",project?{project}:{});l=(j.data.leads||[]).find(x=>x.code===code);
+    if(DR.cur&&DR.cur.k==="lead"&&DR.cur.code===code)l?show(l):paint(`<p class="muted">没找到线索 ${esc(code)}（可能在别的项目）</p>`)}
+  catch(e){if(DR.cur&&DR.cur.k==="lead"&&DR.cur.code===code)paint(`<p class="errtxt">读不到线索：${esc(e.message)}</p>`)}
+}
+async function openSnipDr(project,path,a,b){
+  const key=`${project}|${path}|${a}|${b}`, range=`${a}${b!==a?"–"+b:""}`;
+  const to={k:"snip",project,path,a,b}, {hist,html}=drHead(`代码 <span class="mono">${esc(lvShortPath(path))}:${esc(range)}</span>`,`<span class="mono">${esc(path)}</span>`,to);
+  const paint=body=>{openDrawer(html+`<div class="dr-b">${body}</div>`,"snip",{cls:"wide"});DR.hist=hist;DR.cur=to};
+  const show=r=>{
+    if(r.err){paint(`<p class="errtxt">${esc(r.err)}</p>${r.hint?`<p class="sm muted">${esc(r.hint)}</p>`:""}`);return}
+    const body=r.lines.map(l=>`<div class="ln ${l.hit?"hl":""}"><i>${l.n}</i>${esc(l.text)}</div>`).join("");
+    paint(`<div class="code"><div class="code-h"><span class="p">${esc(r.path)}</span><span>${esc(r.from)}–${esc(r.to)} / 共 ${esc(r.total_lines)} 行</span><span>${esc(r.ref)} · 提交 <span class="mono">${esc(lvShort(r.commit))}</span></span></div><div class="code-b">${body}</div></div>
+      <p class="xs faint">本机仓库当前主干上的内容（不是写草稿那一刻的快照）；命中行高亮，上下各带 4 行${r.asked&&r.asked!==r.path?`；出处写的是「${esc(r.asked)}」，按文件名对上了这个文件`:""}。</p>`)};
+  if(SNIP[key]){show(SNIP[key]);return}
+  paint('<p class="muted sm">读取代码…</p>');
+  try{SNIP[key]=(await api("code_snippet",{...(project?{project}:{}),path,line:a,end:b})).data}
+  catch(e){SNIP[key]={err:e.message,hint:e.hint||""};}
+  if(DR.cur&&DR.cur.k==="snip"&&DR.cur.path===path&&DR.cur.a===a)show(SNIP[key]);
+}
+function openSrcText(kind,ref){
+  const to={k:"src",kind,ref}, {hist,html}=drHead(`出处 · ${esc(SRCK[kind]||kind)}`,"",to);
+  openDrawer(html+`<div class="dr-b"><blockquote class="srcq">${esc(ref)}</blockquote><p class="xs faint">${kind==="human"?"人在别处说过的话（卡上的回答 / 对话 / 决策）；写草稿的智能体记的原文。":"写草稿的智能体记的出处原文。"}</p></div>`,"src",{cls:"narrow"});
+  DR.hist=hist;DR.cur=to;
+}
+function reopenDr(c){if(c.k==="lead")openLeadDr(c.project,c.code);else if(c.k==="snip")openSnipDr(c.project,c.path,c.a,c.b);else if(c.k==="src")openSrcText(c.kind,c.ref)}
+
 function intakeCard(x){
   const p=x.p, st=AN[x.id]||(AN[x.id]={}), d=p.draft||{};
+  INCTX={project:p.project,id:x.id};
   const qs=((p._c&&p._c.questions)||[]).filter(q=>(q.options||[]).length), qa=st.qa||{};
   const DO=[["go","立项","新建 issue，按 issue 建任务"],["revise","要改","必填意见，智能体按意见重写立项草稿"],["shelf","先放着","线索状态改为「先放着」"],["no","不做","必填理由，线索状态改为「不做」"]];
   const btn={go:"立项",revise:"要改",shelf:"先放着",no:"不做"}[st.d]||"立项";
@@ -442,19 +503,23 @@ function intakeCard(x){
   const side=`<div class="decide"><div class="dq"><span class="lbl hum">要不要做</span></div><div class="opts">${DO.map(([k,l2,s])=>`<button class="opt ${st.d===k?"on":""}" data-act="in-do" data-id="${x.id}" data-v="${k}"><span class="rd"></span><span class="grow"><b>${l2}</b><small>${s}</small></span></button>`).join("")}</div>
       ${need?`<label class="f">${st.d==="no"?"不做的理由":"要改什么"}（必填）</label><textarea class="ta ${st.err?"err":""}" data-act="in-why" data-id="${x.id}">${esc(st.why||"")}</textarea>${st.err?'<span class="errtxt">写一句理由</span>':""}`:""}
       ${st.d==="go"||!st.d?qhtml:""}
-      <div class="after"><b>确认后会发生</b><p>· ${p.issueMode==="create"?"新建 issue，线索原文写进描述":"关联已有 issue"}，按 issue 建任务</p><p>· 线索 ${esc(p.lead)} 状态改为「已并入」</p>${p.intent?"<p>· 左边的任务模型成为新任务的第一版开始档案</p>":""}${qs.length?"<p>· 你对范围题的选择记在卡上，领任务的智能体开工前按它更新任务模型</p>":""}</div></div>
+      <div class="after"><b>确认后会发生</b><p>· ${p.issueMode==="create"?"新建 issue，线索原文写进描述":"关联已有 issue"}，按 issue 建任务</p><p>· 线索 ${esc(p.lead)} 状态改为「已并入」</p>${p.intent?"<p>· 左边的任务模型原样成为新任务的第一版开始档案</p>":""}${qs.length?"<p>· 你对范围题的选择记在卡上，领任务的智能体开工前按它更新任务模型</p>":""}</div></div>
       ${hintLine(x.id)}${abar(x,st.d?"已选 "+btn:"未选",`<button class="btn human" data-act="in-submit" data-id="${x.id}" data-submit>${btn} <kbd>⌘↵</kbd></button>`)}`;
-  const leads=(p.leads||[]).map(l=>`<div class="leadq"><span class="srct">${esc(LV_SRC[l.source_type]||l.source_type||"")}</span><blockquote>${esc(l.text)}</blockquote><a class="xs" href="#/tasks/leads/${esc(l.code)}">${esc(l.code)} ↗</a><span class="when">${esc(lvMd(l.created_at))} · ${esc(lvWho(l.recorder,ME))}</span></div>`).join("");
+  const leads=(p.leads||[]).map(l=>leadQuoteHTML(l)).join("");
   const pr=p.priority?`<b>${esc({high:"高",medium:"中",low:"低"}[p.priority.level]||p.priority.level||"—")}</b> <span class="muted sm">${esc(p.priority.reason||"")}</span>`:'<span class="muted">—</span>';
   const au=p.authorize||{};
   const scope=`<p><b>做：</b>${esc((p.scope.do||[]).join("；")||"—")}</p><p><b>不做：</b>${esc((p.scope.not||[]).join("；")||"—")}</p>`;
-  /* 先建心智模型：一句话 → 任务模型（推断就地标出）→ 要不要做（轻重缓急 / 依赖）→ 线索原文折叠下钻 */
-  const main=`<div class="ablk"><div class="bh"><b>这件事</b><small>一句话</small></div><div class="bb"><p>${esc(p.one)}</p></div></div>
-    <div class="ablk"><div class="bh"><b>任务模型</b><small>每条标出处，标「推断」的要你确认</small></div><div class="bb">
-      ${p.intent?intentCard(null,{intent:p.intent,noVer:true,title:"任务模型（立项草稿）",inferred:p.intent.inferred,hint:p.intent.hint}):`<div class="card pad"><h3>范围 <small class="faint">（这张卡是旧格式，没有任务模型）</small></h3>${scope}</div>`}
-      ${p.intent?'<p class="xs faint">确认后这份任务模型原样成为任务的第一版开始档案。</p>':""}</div></div>
+  /* 「这件事」太长只露前两行，可展开（技能要求 summary ≤ 两句） */
+  const longOne=String(p.one||"").length>90;
+  const one=`<p class="one2 ${longOne&&!st.oneOpen?"clamp":""}">${esc(p.one)}</p>${longOne?`<button class="tlink" data-act="in-one" data-id="${x.id}">${st.oneOpen?"收起 ▴":"展开全文 ▾"}</button>`:""}`;
+  /* 任务说明图：一句话下面直接看；没有图不留空块 */
+  const pic=p.explain?`<div class="ixwrap">${xslot(p.explain,"full","ix",true)}<div class="ixbar"><span class="xs faint">任务说明图 · 智能体画的整体流程，细节以下面的任务模型为准</span><a class="sp xs" href="/explain/${esc(p.explain)}" target="_blank" rel="noopener">新窗口打开 ${ICON.ext}</a></div></div>`:"";
+  /* 先建心智模型：一句话 + 说明图 → 任务模型（推断就地标出，出处可点开看原文）→ 要不要做（轻重缓急 / 依赖）→ 线索原文折叠 */
+  const main=`<div class="ablk"><div class="bh"><b>这件事</b><small>一句话</small></div><div class="bb">${one}${pic}</div></div>
+    <div class="ablk"><div class="bh"><b>任务模型</b><small>每条标出处，点出处看原文；标「推断」的要你确认</small></div><div class="bb">
+      ${p.intent?intentCard(null,{intent:p.intent,noVer:true,noTitle:true,inferred:p.intent.inferred,hint:p.intent.hint,src:srcDrill,minor:["done","how"]}):`<div class="card pad"><h3>范围 <small class="faint">（这张卡是旧格式，没有任务模型）</small></h3>${scope}</div>`}</div></div>
     <div class="ablk"><div class="bh"><b>要不要做</b><small>轻重缓急、依赖、来自哪些线索</small></div><div class="bb">
-      <dl class="kv"><dt>轻重缓急</dt><dd>${pr}</dd><dt>issue</dt><dd>确认后<b>${p.issueMode==="create"?"新建 issue":"关联已有 issue"}</b></dd><dt>依赖</dt><dd class="${(au.depends_on||p.deps||[]).length?"":"muted"}">${esc((au.depends_on||p.deps||[]).join("、")||"无")}</dd>${(p.dups||[]).length||(p.split||[]).length?`<dt>整合</dt><dd>${(p.dups||[]).length?`判为重复：${esc(p.dups.map(x=>x.code||x).join("、"))}`:""}${(p.split||[]).length?` · 拆出 ${esc(p.split.map(x=>x.code||x.title||x).join("、"))}`:""}</dd>`:""}</dl>
+      <dl class="kv"><dt>轻重缓急</dt><dd>${pr}</dd><dt>依赖</dt><dd class="${(au.depends_on||p.deps||[]).length?"":"muted"}">${esc((au.depends_on||p.deps||[]).join("、")||"无")}</dd>${(p.dups||[]).length||(p.split||[]).length?`<dt>整合</dt><dd>${(p.dups||[]).length?`判为重复：${esc(p.dups.map(x=>x.code||x.lead||x).join("、"))}`:""}${(p.split||[]).length?` · 拆出 ${esc(p.split.map(x=>x.code||x.title||x).join("、"))}`:""}</dd>`:""}</dl>
       ${leads?`<details class="fold"><summary>线索原文（${(p.leads||[]).length} 条：${esc(p.lead)}）</summary>${leads}</details>`:""}</div></div>`;
   return `<div class="acard">${cardHead(x,`${tyTag(p.type)}<h2>${esc(p.title)}</h2>`,`${esc(p.project||"")} · 来自 ${esc(p.lead)} · 已等 ${waitTxt(p.waited)}`)}<div class="ac-grid"><div class="ac-main stack">${main}</div><aside class="ac-side ${UI.sheet?"open":""}"><button class="sheet-h" data-act="sheet">要不要做 · ${btn} <small>${UI.sheet?"收起":"点开"}</small></button>${side}</aside></div></div>`;
 }
@@ -739,6 +804,12 @@ function renderSettings(){
 /* ════════ 全局动作里绑死示例数据的分支 ════════ */
 function liveAct(a,d,el,e,t){
   switch(a){
+    /* 立项卡证据下钻 */
+    case "src-lead":openLeadDr(d.p||null,d.code);return true;
+    case "src-code":openSnipDr(d.p||null,d.path,+d.a,+d.b);return true;
+    case "src-text":openSrcText(d.k,d.ref);return true;
+    case "in-one":{const st=AN[d.id]||(AN[d.id]={});st.oneOpen=!st.oneOpen;render();return true}
+    case "dr-back":{const c=DR.hist[DR.hist.length-1];if(!c||!["lead","snip","src"].includes(c.k))return false;DR.hist.pop();const hist=DR.hist.slice();DR.mode=null;DR.cur=null;reopenDr(c);DR.hist=hist;return true}
     case "ext":toast(`${d.what||"这个链接"}：服务端没给地址`);return true;
     case "reset":case "reconnect":toast("重新读取…");reload();return true;
     case "sim-offline":case "sim-commit":case "sim-merge":case "drill":case "drill-next":case "drill-prev":case "drill-restart":case "drill-exit":toast("真实界面里没有演示开关");return true;

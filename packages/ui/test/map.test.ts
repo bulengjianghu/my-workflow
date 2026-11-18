@@ -8,7 +8,7 @@ import { SRC_DIR } from "../src/build.ts";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const M: any = (() => {
   const ctx = vm.createContext({});
-  vm.runInContext(`${readFileSync(path.join(SRC_DIR, "10-map.js"), "utf8")}\n;globalThis.__M={lvJudgeDev,lvNeedsAlign,lvCheckMark,lvValTxt,lvTask,lvGate,lvCheck,lvAsk,lvPolicy,lvLead,lvRelease,lvExplainCheck,lvExplainBlock,lvExplainPath,lvRefKey,lvCost,lvTokens,lvTimeline,lvComments,lvDur,lvPlain};`, ctx);
+  vm.runInContext(`${readFileSync(path.join(SRC_DIR, "10-map.js"), "utf8")}\n;globalThis.__M={lvJudgeDev,lvNeedsAlign,lvCheckMark,lvValTxt,lvTask,lvGate,lvCheck,lvAsk,lvPolicy,lvLead,lvRelease,lvExplainCheck,lvExplainBlock,lvExplainPath,lvRefKey,lvRefTokens,lvShortPath,lvCost,lvTokens,lvTimeline,lvComments,lvDur,lvPlain};`, ctx);
   return (ctx as { __M: unknown }).__M;
 })();
 
@@ -300,6 +300,23 @@ describe("开始门与放行门（S1–S7）", () => {
       ["stage", "开始档案 v1（需要对齐）"], ["you", "你追问 Q-1"], ["ans", "智能体（s1）回复 Q-1"], ["you", "你打回 · 看不懂"]]);
     expect(tl[3].quote).toBe("看不懂");
   });
+  it("出处 ref 拆成可点的几段：线索 / 卡 / 代码行，复合写法各自拆出；长路径只留两段", () => {
+    expect(M.lvRefTokens("L-32 讨论结论")).toEqual([{ k: "lead", code: "L-32" }]);
+    expect(M.lvRefTokens("L-28；lead/index.ts:32")).toEqual([{ k: "lead", code: "L-28" }, { k: "code", path: "lead/index.ts", a: 32, b: 32 }]);
+    expect(M.lvRefTokens("packages/core/src/modules/round/index.ts:46-55；task/index.ts:81")).toEqual([
+      { k: "code", path: "packages/core/src/modules/round/index.ts", a: 46, b: 55 },
+      { k: "code", path: "task/index.ts", a: 81, b: 81 },
+    ]);
+    expect(M.lvRefTokens("K-12 里你说的，见 L-3、L-3")).toEqual([{ k: "card", code: "K-12" }, { k: "lead", code: "L-3" }]);
+    expect(M.lvRefTokens("11-18 开始门改造拍板（决策 ST-D0）")).toEqual([]);
+    expect(M.lvRefTokens("../etc/passwd:1")).toEqual([]);
+    expect(M.lvRefTokens(undefined)).toEqual([]);
+    expect(M.lvShortPath("packages/core/src/modules/lead/index.ts")).toBe("lead/index.ts");
+    expect(M.lvShortPath("a.ts")).toBe("a.ts");
+    const p = M.lvPolicy({ code: "K-2", type: "intake", title: "立项", explain_url: "http://127.0.0.1:7331/explain/gix/intake/K-2", payload: { draft: { lead_codes: [] } } }, "me");
+    expect(p).toMatchObject({ explain: "gix/intake/K-2", explainUrl: "http://127.0.0.1:7331/explain/gix/intake/K-2" });
+  });
+
   it("立项卡带 intake 两块", () => {
     const p = M.lvPolicy({ code: "K-9", type: "intake", title: "立项", payload: { draft: { lead_codes: ["L-35"], title: "首帧口径" } }, intake: { authorize: { leads: [], priority: "medium", depends_on: [] }, intent: { statements: [], readiness: "needs_alignment", reason: "回补没说", inferred: 1 } } }, "me");
     expect(p.authorize.priority).toBe("medium");

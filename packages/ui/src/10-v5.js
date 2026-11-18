@@ -21,13 +21,14 @@ function intentSentence(i){
 }
 function intentRows(i,t,o={}){
   return PART_ORDER.map(p=>{const ss=(i.statements||[]).filter(s=>s.part===p);if(!ss.length)return "";
-    return `<div class="igrp"><div class="ipart">${PART[p]}</div><div class="ilist">${ss.map((s,j)=>{const inf=s.source&&s.source.kind==="inferred";const anc=`intent:${p}${j+1}`;
-      return `<div class="istmt ${inf?"inf":""}">${inf?'<span class="infm">推断</span>':""}<span class="grow">${esc(s.text)}</span>${inf?"":srcTag(s.source)}${o.ask&&t?qBtn(t,anc):""}</div>${o.ask&&t?qThread(t,anc):""}`}).join("")}</div></div>`}).join("");
+    /* o.src：立项卡用可点的短出处（srcDrill）；o.minor：这几部分视觉上次一级（立项卡的「怎么算做到」「大致怎么做」）。审阅页不传，行为不变 */
+    return `<div class="igrp ${(o.minor||[]).includes(p)?"minor":""}"><div class="ipart">${PART[p]}</div><div class="ilist">${ss.map((s,j)=>{const inf=s.source&&s.source.kind==="inferred";const anc=`intent:${p}${j+1}`;
+      return `<div class="istmt ${inf?"inf":""}">${inf?'<span class="infm">推断</span>':""}<span class="grow">${esc(s.text)}</span>${inf?"":(o.src?o.src(s.source):srcTag(s.source))}${o.ask&&t?qBtn(t,anc):""}</div>${o.ask&&t?qThread(t,anc):""}`}).join("")}</div></div>`}).join("");
 }
 function intentCard(t,o={}){
   const i=o.intent||(t&&t.intent); if(!i)return "";
   const n=o.inferred??infN(i), H=t&&t.intentH||[];
-  return `<div class="icard ${o.flat?"flat":""}"><div class="ihead"><b>${esc(o.title||"任务模型")}</b>${o.noVer?"":`<span class="faint xs">开始档案 v${esc(i.version)}${H.length>1?` · 共 ${H.length} 版`:""} · ${esc(lvMd(i.at))} · ${readyWho(i)}</span>`}<span class="sp"></span>${readyTag(i)}</div>
+  return `<div class="icard ${o.flat?"flat":""}"><div class="ihead">${o.noTitle?"":`<b>${esc(o.title||"任务模型")}</b>`}${o.noVer?"":`<span class="faint xs">开始档案 v${esc(i.version)}${H.length>1?` · 共 ${H.length} 版`:""} · ${esc(lvMd(i.at))} · ${readyWho(i)}</span>`}<span class="sp"></span>${readyTag(i)}</div>
     <p class="ireason xs">${i.readiness==="ready"?"判断：":"为什么要对齐："}${esc(i.reason||"—")}${n?` · <b class="warnt">${n} 条是推断的</b>`:" · 每条都有出处"}${o.hint?` · <span class="warnt">${esc(o.hint)}</span>`:""}</p>
     ${intentRows(i,t,o)}${o.foot||""}</div>`;
 }
