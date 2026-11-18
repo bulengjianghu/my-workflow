@@ -30,6 +30,8 @@ import { module as capability } from "./capability/index.ts";
 import { module as runner } from "./runner/index.ts";
 // 本地托管（决策 LF-D4）
 import { module as forge } from "./forge/index.ts";
+// 放行门追问 / 打回 / 校准（S7、S8）
+import { module as feedback } from "./feedback/index.ts";
 
 /**
  * 全部模块。W0 已把每个模块的 index.ts 建好并在这里登记，W1/W2/W3 只改各自模块目录，不改本文件。
@@ -45,6 +47,7 @@ export const MODULES: readonly GixModule[] = [
   explain,
   runner,
   forge,
+  feedback,
 ];
 
 /** 全部工具（查重：工具名、HTTP 别名都必须唯一）。 */
