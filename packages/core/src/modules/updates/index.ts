@@ -1,10 +1,14 @@
 import { z } from "zod";
 import { actorText } from "../../domain/actor.ts";
 import { defineModule, defineTool } from "../../tools/define.ts";
+import { REASON_LABEL, type RejectReason, unansweredFor } from "../feedback/service.ts";
 
-/** 我关心的新动静：我领过 / 我建的任务上，别人做的事（发问被回答、卡被确认 / 驳回 / 作废、事实变化、证据取到、合入门、提醒）。读 event 表。 */
+/**
+ * 我关心的新动静：我领过 / 我建的 / 我追问过的任务上，别人做的事（发问被回答、卡被确认 / 驳回 / 作废、事实变化、证据取到、合入门、提醒、人追问 / 打回）。读 event 表。
+ * 人追问的事件带 kind = human_question；另给 questions：我正领着的任务上还没回答的追问（不受 since 影响，答了就不再出现）。
+ */
 
-const WATCH = ["card.create", "card.decide", "card.void", "task.status", "task.create", "round.expire", "milestone.add", "plan.submit", "checks.upsert", "check.rule_added"];
+const WATCH = ["card.create", "card.decide", "card.void", "task.status", "task.create", "round.expire", "milestone.add", "plan.submit", "checks.upsert", "check.rule_added", "question.ask", "question.reply"];
 const PREFIX = ["evidence.", "gate.", "reminder.", "verdict.", "review.", "release.", "trace."];
 
 const DECISION_LABEL: Record<string, string> = { confirm: "已确认", revise: "要改", shelve: "先放着", reject: "不做 / 驳回" };
@@ -26,6 +30,12 @@ function textOf(e: { action: string; payload: Record<string, unknown>; actor: st
       return `${e.task ?? ""} 第 ${p.n} 段到期`;
     case "milestone.add":
       return `${e.task ?? ""} 节点「${p.name}」`;
+    case "question.ask":
+      return `${e.task ?? ""} 人追问 ${p.question}（${e.actor}）：${p.text}`;
+    case "question.reply":
+      return `${e.task ?? ""} 追问 ${p.question} 已回答（${e.actor}）：${p.text}`;
+    case "review.reject":
+      return `${e.task ?? ""} 被打回（${REASON_LABEL[p.reason as RejectReason] ?? p.reason}，${e.actor}）：${p.text}`;
     default:
       return `${e.task ?? ""} ${e.action}`;
   }
@@ -33,7 +43,7 @@ function textOf(e: { action: string; payload: Record<string, unknown>; actor: st
 
 export const updates = defineTool({
   name: "updates",
-  description: "我关心的新动静：我领取过 / 我建的任务（和线索）上别人做的事——发问被回答（原话）、卡被确认 / 驳回、任务事实变化、节点、证据取到、合入门结果、提醒。带 since（上次返回的 cursor）只取更新的。",
+  description: "我关心的新动静：我领取过 / 我建的任务（和线索）上别人做的事——发问被回答（原话）、卡被确认 / 驳回、任务事实变化、节点、证据取到、合入门结果、提醒、人在审阅页追问（kind=human_question）/ 打回。带 since（上次返回的 cursor）只取更新的。questions 是你正领着的任务上还没回答的追问，用 question_reply 回答。",
   input: z.object({
     project: z.string().optional(),
     sessionId: z.string().optional().describe("智能体带自己的会话 id"),
@@ -49,6 +59,7 @@ export const updates = defineTool({
          union select r.task_id::text from round r where r.actor = $1 and r.task_id is not null
          union select c.task_id::text from card c where c.created_by = $1 and c.task_id is not null
          union select l.merged_into::text from lead l where l.recorder = $1 and l.merged_into is not null
+         union select fq.task_id::text from feedback_question fq where fq.created_by = $1
        )
        select e.id, e.at, e.actor, e.action, e.subject_type, e.subject_id, e.payload, t.code as task
        from event e
@@ -61,11 +72,20 @@ export const updates = defineTool({
        order by e.id desc limit $3`,
       [me, i.since ?? null, i.limit, i.project ?? null, WATCH, PREFIX.map((x) => `${x}%`)],
     );
-    const events = r.rows.reverse().map((e) => ({ id: e.id, at: e.at, actor: e.actor, action: e.action, task: e.task, text: textOf(e), payload: e.payload }));
+    const events = r.rows.reverse().map((e) => ({
+      id: e.id, at: e.at, actor: e.actor, action: e.action, ...(e.action === "question.ask" ? { kind: "human_question" as const } : {}),
+      task: e.task, text: textOf(e), payload: e.payload,
+    }));
+    const questions = await unansweredFor(ctx.deps.db, me, i.project ?? null);
     const cursor: string = events.length
       ? String(events[events.length - 1]!.id)
       : (i.since ?? (await ctx.deps.db.query<{ m: string }>("select coalesce(max(id), 0)::text as m from event")).rows[0]!.m);
-    return { data: { me, events, cursor } };
+    return {
+      data: { me, events, cursor, questions },
+      ...(questions.length
+        ? { next: { text: `有 ${questions.length} 条人追问没回答（${questions.map((x) => `${x.task} ${x.question}`).join("、")}）：用 question_reply 回答，附证据链接`, waiting_on: "agent" as const } }
+        : {}),
+    };
   },
 });
 
