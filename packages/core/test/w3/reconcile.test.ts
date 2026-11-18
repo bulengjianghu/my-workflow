@@ -108,11 +108,16 @@ describe("在途对账", () => {
     env.deps.ports.gitlab.seedMr(GL, { iid: 21, sha: "b".repeat(40), state: "merged", merged_at: hoursBefore(2), title: "直接合了" });
     const out = await run();
     expect(out[0]!.bypass_scan).toBeNull(); // 前面几次已扫过（不到 24 小时）
+    // 精简改造 B6：没设「门已强制」不扫
+    const off = await reconcileAll(env.deps, {}, { project: "h5player", forceBypass: true });
+    expect(off[0]!.bypass_scan).toMatchObject({ skipped: "not_enforced", bypassed: [] });
+    await env.db.query("update project set gate_enforced_at = now() - interval '30 days' where key = 'h5player'");
     const forced = await reconcileAll(env.deps, {}, { project: "h5player", forceBypass: true });
-    // !21 直接合入；!11（#101）合入时也没过合入门 —— 两个都出绕过卡
-    expect((forced[0]!.bypass_scan as { bypassed: Array<{ mr_iid: number }> }).bypassed.map((b) => b.mr_iid).sort()).toEqual([11, 21]);
+    // !11（#101）合入时没过合入门 → 绕过卡；!21 没关联 GIX 任务 → 只记未纳管合入，不出卡
+    expect((forced[0]!.bypass_scan as { bypassed: Array<{ mr_iid: number }>; unmanaged: number }).bypassed.map((b) => b.mr_iid)).toEqual([11]);
+    expect((forced[0]!.bypass_scan as { unmanaged: number }).unmanaged).toBe(1);
     const r = await open("gate_bypass");
-    expect(r.map((x) => x.dedupe_key).sort()).toEqual([`!11@${"a".repeat(40)}`, `!21@${"b".repeat(40)}`]);
+    expect(r.map((x) => x.dedupe_key)).toEqual([`!11@${"a".repeat(40)}`]);
     expect(r.every((x) => typeof x.card_id === "string")).toBe(true);
     for (const x of r) {
       const card = (await env.db.query("select code from card where id = $1", [x.card_id])).rows[0].code;

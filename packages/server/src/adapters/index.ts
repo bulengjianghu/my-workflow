@@ -24,6 +24,7 @@ export function createPorts(config: ResolvedConfig): Ports {
     runner: new LocalRunner(),
     reviewer: new LocalReviewer({
       mcpUrl: `http://127.0.0.1:${config.port}/mcp`,
+      token: config.token,
       timeoutSec: config.review.timeoutMinutes * 60,
       codexBin: config.review.codexBin,
       claudeBin: config.review.claudeBin,

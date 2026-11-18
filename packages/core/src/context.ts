@@ -42,23 +42,9 @@ export interface ServiceDeps {
   now(): Date;
 }
 
-/**
- * GIX 拉起的审核者（review_run，gix#10006）用这一次专用的令牌调来时，服务端认出的那一次审核。
- * 身份由令牌证明（不是入参自报）；只放行 REVIEW_RUN_TOOLS。
- */
-export interface ReviewRunCaller {
-  id: string;
-  taskId: string;
-  sessionId: string;
-}
-
-/** 审核者令牌能调的工具：看任务、记意见、交完成回执 */
-export const REVIEW_RUN_TOOLS: readonly string[] = ["task_get", "review_finding_add", "review_done"];
-
 /** 一次工具调用的上下文。 */
 export interface ToolCtx {
   deps: ServiceDeps;
   actor: Actor;
   requestId: string | null;
-  reviewRun?: ReviewRunCaller;
 }

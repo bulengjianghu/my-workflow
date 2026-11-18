@@ -94,7 +94,7 @@ describe("runner：GitLab 不通时退回 GIX 记录的头提交", () => {
 });
 
 describe("合入门：GitLab 不通时按回退的头提交判定", () => {
-  it("判定照常、改动文件改用本机 git diff；门判标明未经 GitLab 实时核对；回写 GitLab 失败照报不改判定；审阅页看得到", async () => {
+  it("判定照常、改动文件改用本机 git diff；门判标明未经 GitLab 实时核对；流水线取不到 → 缺项 pipeline（who=gix）；回写 GitLab 失败照报不改判定；审阅页看得到", async () => {
     await setup("B-306", 706, { reported: sha("6") });
     env.deps.ports.gitLocal.repo(REPO).changed.set(`origin/main..${sha("6")}`, ["src/a.ts"]);
     gitlabDown();
@@ -106,7 +106,9 @@ describe("合入门：GitLab 不通时按回退的头提交判定", () => {
     expect(g.data).toMatchObject({ head_sha: sha("6"), head_source: { source: "gix_record", record: "task_mr", changes_from: "local" } });
     expect(g.data.head_note).toMatch(/头提交未经 GitLab 实时核对/);
     expect(g.data.missing.filter((m: { kind: string }) => m.kind === "env")).toEqual([]);
-    expect(g.data.result).toBe("pass");
+    // 精简改造 D1：GitLab 不通读不到 MR 流水线 → 只缺这一项，归 GIX / 环境
+    expect(g.data.missing).toEqual([expect.objectContaining({ kind: "pipeline", state: "env_error", who: "gix" })]);
+    expect(g.data.result).toBe("fail");
     expect(g.next.text).toMatch(/^【头提交未经 GitLab 实时核对/);
     expect(g.data.gitlab.status.ok).toBe(false);
     const row = (await env.db.query(`select head_source from gate_decision where id = $1`, [g.data.gate_decision_id])).rows[0];

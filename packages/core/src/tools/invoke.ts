@@ -1,18 +1,21 @@
 import { z } from "zod";
-import { REVIEW_RUN_TOOLS, type ToolCtx } from "../context.ts";
+import type { ToolCtx } from "../context.ts";
 import { PortError } from "../ports/index.ts";
 import type { AnyToolDef } from "./define.ts";
 import { GixError, type Envelope } from "./result.ts";
 
-/** 把任意异常转成失败信封（pg 约束冲突 → conflict；端口错 → port_error；其他 → internal）。 */
+/**
+ * 把任意异常转成失败信封（pg 约束冲突 → conflict；端口错 → port_error；其他 → internal）。
+ * 精简改造 D1：信封带 class——GixError 按码推或自带；PortError / internal 为 transient；约束冲突为 input。
+ */
 export function toErrEnvelope(e: unknown): Envelope<never> & { ok: false } {
-  if (e instanceof GixError) return { ok: false, code: e.code, message: e.message, hint: e.hint };
-  if (e instanceof PortError) return { ok: false, code: "port_error", message: `${e.port}：${e.message}`, hint: "外部服务出错，稍后重试；持续失败请人看服务日志" };
+  if (e instanceof GixError) return { ok: false, code: e.code, message: e.message, hint: e.hint, class: e.cls };
+  if (e instanceof PortError) return { ok: false, code: "port_error", message: `${e.port}：${e.message}`, hint: "外部服务出错，稍后重试；持续失败请人看服务日志", class: "transient" };
   const pgCode = (e as { code?: unknown })?.code;
-  if (pgCode === "23505") return { ok: false, code: "conflict", message: `重复：${(e as Error).message}`, hint: "对象已存在或已在途，先查询现状再决定" };
+  if (pgCode === "23505") return { ok: false, code: "conflict", message: `重复：${(e as Error).message}`, hint: "对象已存在或已在途，先查询现状再决定", class: "input" };
   if (pgCode === "23514" || pgCode === "23503" || pgCode === "22P02")
-    return { ok: false, code: "bad_input", message: `数据不合约束：${(e as Error).message}`, hint: "检查入参取值与引用的编号" };
-  return { ok: false, code: "internal", message: (e as Error)?.message ?? String(e), hint: "服务内部错误，请人看服务日志" };
+    return { ok: false, code: "bad_input", message: `数据不合约束：${(e as Error).message}`, hint: "检查入参取值与引用的编号", class: "input" };
+  return { ok: false, code: "internal", message: (e as Error)?.message ?? String(e), hint: "服务内部错误，请人看服务日志", class: "transient" };
 }
 
 /** 会话号上限：够长且防滥用；轮次身份同量级 */
@@ -24,12 +27,6 @@ const SESSION_ID_MAX = 120;
  */
 function takeSessionActor(def: AnyToolDef, ctx: ToolCtx, raw: unknown): unknown {
   if (ctx.actor.kind !== "agent" || !raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
-  // 审核者令牌已定死身份（gix#10006）：入参 sessionId 不能改它，只剥掉
-  if (ctx.reviewRun) {
-    const { sessionId: _s, ...rest } = raw as Record<string, unknown>;
-    const shape = (def.input as unknown as { shape?: Record<string, unknown> }).shape;
-    return shape && "sessionId" in shape ? raw : rest;
-  }
   const shape = (def.input as unknown as { shape?: Record<string, unknown> }).shape;
   if (shape && "sessionId" in shape) return raw;
   const sid = (raw as { sessionId?: unknown }).sessionId;
@@ -42,14 +39,12 @@ function takeSessionActor(def: AnyToolDef, ctx: ToolCtx, raw: unknown): unknown 
 
 /** HTTP 与 MCP 共用的调用入口：校验调用方 → 校验入参 → 执行 → 包信封。 */
 export async function invokeTool(def: AnyToolDef, ctx: ToolCtx, raw: unknown): Promise<Envelope> {
-  if (ctx.reviewRun && !REVIEW_RUN_TOOLS.includes(def.name))
-    return { ok: false, code: "forbidden", message: `审核者令牌不能调 ${def.name}`, hint: `只能调：${REVIEW_RUN_TOOLS.join(" / ")}` };
   if (def.actors && !def.actors.includes(ctx.actor.kind))
-    return { ok: false, code: "forbidden", message: `${def.name} 不允许 ${ctx.actor.kind} 调用`, hint: `只允许：${def.actors.join(" / ")}` };
+    return { ok: false, code: "forbidden", message: `${def.name} 不允许 ${ctx.actor.kind} 调用`, hint: `只允许：${def.actors.join(" / ")}`, class: "unsupported" };
   raw = takeSessionActor(def, ctx, raw);
   const parsed = (def.input as z.ZodType).safeParse(raw ?? {});
   if (!parsed.success)
-    return { ok: false, code: "bad_input", message: `参数不合契约：${z.prettifyError(parsed.error)}`, hint: `按 ${def.name} 的入参说明改正后重试` };
+    return { ok: false, code: "bad_input", message: `参数不合契约：${z.prettifyError(parsed.error)}`, hint: `按 ${def.name} 的入参说明改正后重试`, class: "input" };
   try {
     const out = await def.handler(ctx, parsed.data);
     if (!out.next) return { ok: true, data: out.data };

@@ -83,7 +83,7 @@ describe("round_report 的审核意见落表、check_status 文案", () => {
     const st = await call(env, "check_status", { project: "h5player", task: "R-201", mr_iid: 401 });
     expect(st.next.text).toBe("缺证据 1 项：C2");
     const g = await call(env, "gate_check", { project: "h5player", mr_iid: 401 });
-    expect(g.data.missing.map((m: { kind: string }) => m.kind).sort()).toEqual(["check", "explain", "review_finding"]); // K3：没交图解也是缺项
+    expect(g.data.missing.map((m: { kind: string }) => m.kind).sort()).toEqual(["check", "review_finding"]); // 精简改造 B1：没交图解不再是缺项
     // 下一轮汇报带上结论 → 补结论，不重复记
     await env.db.query(`insert into round(task_id, n, actor, expires_at) values ($1,2,'agent:s2', now() + interval '2 hours')`, [id]);
     await call(env, "round_report", { project: "h5player", task: "R-201", sessionId: "s2", done: "改了", review_findings: [{ text: "计时器没清", by_kind: "model", by: "gpt", conclusion: "fixed", fix_commit: sha("4") }] }, { kind: "agent", id: "s2" });
@@ -96,7 +96,7 @@ describe("round_report 的审核意见落表、check_status 文案", () => {
       ]),
     );
     const g2 = await call(env, "gate_check", { project: "h5player", mr_iid: 401 });
-    expect(g2.data.missing.map((m: { kind: string; ref: string }) => `${m.kind}:${m.ref}`)).toEqual(["explain:图解", "check:C2"]);
+    expect(g2.data.missing.map((m: { kind: string; ref: string }) => `${m.kind}:${m.ref}`)).toEqual(["check:C2"]);
   });
 });
 

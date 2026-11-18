@@ -6,6 +6,7 @@ import { allocNo } from "../../db/numbering.ts";
 import { GixError, notFound } from "../../tools/result.ts";
 import { runWrite, type WriteScope } from "../../write/run-write.ts";
 import { loadTask } from "../evidence/repo.ts";
+import { runningRunBySession } from "./run.ts";
 
 /** 审核意见：只记事实与结论；未结论的意见挡合入门（G8）。 */
 
@@ -28,12 +29,11 @@ export interface AddInput {
 const ANONYMOUS = "anonymous";
 
 /**
- * 审核者会话（gix#10006）：
- * - GIX 拉起的审核者拿这一次专用的令牌调来（ctx.reviewRun）：身份由令牌证明 → identity_verified，提示词 / 执行端取服务端记录；
- * - 其余调用方：会话号取调用方身份（入参 sessionId → actor agent:<id>），是自报的，只算「已登记」。
+ * 审核者会话（gix#10006；精简改造 B2 去掉专用令牌）：会话号一律取调用方身份（入参 sessionId → actor agent:<id>）。
+ * 会话号等于本任务正在审的 review_run.session_id（GIX 随提示词下发）→ 意见归到那次审核（identity_verified = 关联上 GIX 拉起的审核），
+ * 提示词 / 执行端取服务端记录；否则是自报的，只算「已登记」。
  */
 export function reviewerSessionOf(ctx: ToolCtx): string {
-  if (ctx.reviewRun) return ctx.reviewRun.sessionId;
   if (ctx.actor.kind !== "agent" || !ctx.actor.id || ctx.actor.id === ANONYMOUS)
     throw new GixError("bad_input", "模型审核要带审核者自己的会话号", "审核者调用 review_finding_add 时带 sessionId（审核者自己的会话号，不是执行者的）");
   return ctx.actor.id;
@@ -43,12 +43,10 @@ export async function addFinding(ctx: ToolCtx, i: AddInput) {
   const { project, task } = await loadTask(ctx.deps.db, i.project, i.task);
   return runWrite(ctx.deps.db, ctx.actor, { action: "review.add", projectId: project.id, requestId: ctx.requestId }, async (w) => {
     const round = await w.tx.query(`select id, session_id from round where task_id = $1 order by (ended_at is null) desc, n desc limit 1`, [task.id]);
-    // 审核者令牌只能给它那一次审核的任务记意见，审核结束后令牌作废
-    const launched = ctx.reviewRun
-      ? (await w.tx.query<{ prompt: string; reviewer: string }>(`select prompt, reviewer from review_run where id = $1 and task_id = $2 and status = 'running'`, [ctx.reviewRun.id, task.id])).rows[0]
-      : null;
-    if (ctx.reviewRun && !launched) throw new GixError("forbidden", "这次审核的令牌不能给这个任务记意见（或审核已结束）", "只给拉起你的那个任务记意见");
-    if (ctx.reviewRun && i.by_kind !== "model") throw new GixError("bad_input", "GIX 拉起的审核者只记模型审核意见", "by_kind 填 model");
+    // 按审核会话号关联到本任务正在审的那一次（B2：不再要求专用令牌）
+    const sid = ctx.actor.kind === "agent" ? ctx.actor.id : "";
+    const launched = sid.startsWith("review-") ? await runningRunBySession(w.tx, task.id, sid) : null;
+    if (launched && i.by_kind !== "model") throw new GixError("bad_input", "GIX 拉起的审核者只记模型审核意见", "by_kind 填 model");
     let batch = i.batch;
     if (batch) {
       // 追加：锁住这一轮，只许同一审核者、同一种意见、还没收尾时追加（否则意见和原话对不上）
@@ -68,7 +66,7 @@ export async function addFinding(ctx: ToolCtx, i: AddInput) {
       // GIX 拉起的审核结束后由 GIX 补完整原话；审核者中途给的不算收尾（否则后面的意见追加不进来）
       const rawOutput = launched ? undefined : i.raw_output;
       if (model && (!reviewerExecutor || !prompt))
-        throw new GixError("bad_input", "模型审核必须记录审核者执行端和提示词", "新建模型审核轮次时带 reviewer_executor、prompt（和 sessionId）；原始输出可同时带 raw_output，或审核结束后由执行者用 review_batch_finalize 补");
+        throw new GixError("bad_input", "模型审核必须记录审核者执行端和提示词", "新建模型审核轮次时带 reviewer_executor、prompt（和 sessionId）；原始输出可同时带 raw_output（有就存，没有不挡门）");
       const identityVerified = !!launched;
       // 审核者会话号与本任务任何一段执行的会话号相同 → 同会话审核（只标注，不拒）
       const same = reviewerSession

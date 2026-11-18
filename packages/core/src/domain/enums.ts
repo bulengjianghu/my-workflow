@@ -56,7 +56,8 @@ export const EvidenceLevel = z.enum(["independent", "sealed", "runner", "self_re
 /** 本机 runner 一次执行的状态：等人同意（有副作用）/ 人不同意 / 在跑 / 跑完 / 中断（服务重启等） */
 export const RunnerRunStatus = z.enum(["awaiting_consent", "declined", "running", "done", "aborted"]);
 /** gix#10006 / L-25 交叉审核拉起 */
-export const ReviewRunStatus = z.enum(["running", "done", "failed", "aborted"]);
+/** waived = 最近一次没审成、人决定这次不审（精简改造 B2） */
+export const ReviewRunStatus = z.enum(["running", "done", "failed", "aborted", "waived"]);
 export const ReviewerKindEnum = z.enum(["codex", "claude", "glm"]);
 /** 证据结果：通过 / 不通过 / 不完整 / 环境异常 */
 export const EvidenceOutcome = z.enum(["pass", "fail", "incomplete", "env_error"]);
