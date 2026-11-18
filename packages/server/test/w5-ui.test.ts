@@ -77,4 +77,18 @@ describe("W5 界面托管", () => {
     const { allTools } = await import("@gix3/core");
     expect(allTools().find((x) => x.name === "code_snippet")?.expose?.mcp).toBe(false);
   });
+  it("立项卡 v3 范围题对比图：/explain/<项目>/intake/<K-n>/<题号> 取 compare_html；没图的题 404；任务说明图路由不受影响", async () => {
+    const { ok } = t;
+    const l = (await ok("lead_record", { project: "h5player", kind: "requirement", text: "对比图样例", source_type: "conversation" })).data.code;
+    const cmp = "<!doctype html><meta charset=utf-8><p>两条时间线。</p>";
+    const opt = (id: string) => ({ id, label: `做法 ${id}`, effect: "10:00 出卡，14:00 有人看到", pros: "快", cons: "吵" });
+    const q = (id: string, extra = {}) => ({ id, text: "要不要提醒你？", situation: "立项卡一直挂着没人看，提醒会打断你", options: [opt("a"), opt("b")], wrong_cost: "不严重，随时能改", ...extra });
+    const d = await ok("intake_draft", { project: "h5player", kind: "requirement", title: "带对比图", leads: [l], summary: "x", scope: { do: ["x"] }, priority: { level: "low", reason: "x" }, issue: { mode: "create" }, questions: [q("q1", { compare_html: cmp }), q("q2")] });
+    const r = await fetch(`${t.base}/explain/h5player/intake/${d.data.card}/q1`);
+    expect(r.status).toBe(200);
+    expect(await r.text()).toBe(cmp);
+    expect((await fetch(`${t.base}/explain/h5player/intake/${d.data.card}/q2`)).status).toBe(404);
+    expect((await fetch(`${t.base}/explain/h5player/intake/${d.data.card}/q9`)).status).toBe(404);
+    expect((await fetch(`${t.base}/explain/h5player/intake/${d.data.card}`)).status).toBe(404); // 没附任务说明图
+  });
 });
