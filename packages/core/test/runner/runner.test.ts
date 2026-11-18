@@ -4,7 +4,11 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { invokeTool } from "../../src/tools/invoke.ts";
 import { createTestEnv, type TestEnv } from "../../src/testing/index.ts";
 import { checksUpsert } from "../../src/modules/plan/index.ts";
-import { checkRun, checkRunStatus } from "../../src/modules/runner/index.ts";
+import { checkRun, checkRunStatus, runnerAllow, runnerGrantList, runnerRevoke } from "../../src/modules/runner/index.ts";
+import { effectCovered } from "../../src/modules/runner/grant.ts";
+import { allTools } from "../../src/modules/registry.ts";
+
+const TOOLS = new Map(allTools().map((t) => [t.name, t]));
 import { checkStatus } from "../../src/modules/verdict/index.ts";
 import { evidenceFetch } from "../../src/modules/evidence/index.ts";
 import { gateCheckTool } from "../../src/modules/gate/index.ts";
@@ -279,6 +283,77 @@ describe("副作用（会出声）要人明确同意", () => {
     const r = await runAndWait("B-213", human);
     expect(r.data).toMatchObject({ status: "done", outcome: "pass" });
     expect(r.data.consent).toMatchObject({ by: "human:qingkong", via: "direct" });
+  });
+});
+
+describe("副作用常驻授权（精简改造 B3）", () => {
+  const LOUD = { commands: ["node scripts/player-smoke.mjs"], side_effects: ["会出声"] };
+  const TWO = { commands: ["node scripts/player-smoke.mjs"], side_effects: ["会出声", "改系统音量"] };
+
+  it("关键词相等或被包含即覆盖", () => {
+    expect(effectCovered("会出声", "出声")).toBe(true);
+    expect(effectCovered("出声", "出声")).toBe(true);
+    expect(effectCovered("改系统音量", "出声")).toBe(false);
+    expect(effectCovered("会出声", " ")).toBe(false);
+  });
+
+  it("只给人：智能体调授权工具 forbidden，且不上 MCP", async () => {
+    expect(await callRaw(runnerAllow, { project: "h5player", effect: "出声", reason: "x" })).toMatchObject({ ok: false, code: "forbidden" });
+    expect(await callRaw(runnerGrantList, { project: "h5player" })).toMatchObject({ ok: false, code: "forbidden" });
+    expect(await callRaw(runnerRevoke, { grant: "RG-00000000" })).toMatchObject({ ok: false, code: "forbidden" });
+    for (const n of ["runner_allow", "runner_grant_list", "runner_revoke"]) expect(TOOLS.get(n)?.expose?.mcp).toBe(false);
+    for (const n of ["check_run", "check_run_status"]) expect(TOOLS.get(n)?.expose?.mcp).not.toBe(false);
+  });
+
+  it("检查项级授权覆盖 → 智能体调直接跑、consent 记 standing + 授权号、事件留痕；别的检查项 / 任务不覆盖；撤销后又出发问卡", async () => {
+    await setup("B-220", 520, sha("1"), { category: "local_smoke", run: LOUD });
+    await setup("B-221", 521, sha("2"), { category: "local_smoke", run: LOUD });
+    expect(await callRaw(runnerAllow, { project: "h5player", effect: "出声", check: "C1", reason: "x" }, human)).toMatchObject({ ok: false, code: "bad_input" });
+    const g = await call(runnerAllow, { project: "h5player", effect: "出声", task: "B-220", check: "c1", reason: "冒烟要放声音，本机静音跑" }, human);
+    expect(g.data).toMatchObject({ grant: expect.stringMatching(/^RG-[0-9a-f]{8}$/), check: "C1", effect: "出声", granted_by: "human:qingkong", check_exists: true, revoked_at: null });
+
+    const r = await runAndWait("B-220");
+    expect(r.data).toMatchObject({ status: "done", outcome: "pass", card: null });
+    expect(r.data.consent).toMatchObject({ via: "standing", grant: g.data.grant, by: "human:qingkong" });
+    const ev = (await env.db.query(`select facts from evidence where id = $1`, [r.data.evidence_id])).rows[0];
+    expect(ev.facts.consent).toMatchObject({ via: "standing", grant: g.data.grant });
+
+    // 别的任务不覆盖 → 出发问卡
+    const other = await call(checkRun, { project: "h5player", task: "B-221", check: "C1" });
+    expect(other.data.status).toBe("awaiting_consent");
+
+    // 撤销 → 又要问
+    const rv = await call(runnerRevoke, { grant: g.data.grant, reason: "不要了" }, human);
+    expect(rv.data.revoked_by).toBe("human:qingkong");
+    expect(await callRaw(runnerRevoke, { grant: g.data.grant }, human)).toMatchObject({ ok: false, code: "conflict" });
+    tick();
+    const again = await call(checkRun, { project: "h5player", task: "B-220", check: "C1" });
+    expect(again.data.status).toBe("awaiting_consent");
+
+    const list = await call(runnerGrantList, { project: "h5player" }, human);
+    expect(list.data.grants.map((x: { grant: string }) => x.grant)).not.toContain(g.data.grant);
+    const all = await call(runnerGrantList, { project: "h5player", include_revoked: true }, human);
+    expect(all.data.grants.find((x: { grant: string }) => x.grant === g.data.grant)).toMatchObject({ revoked_at: expect.any(String) });
+    const gid = (await env.db.query(`select id from runner_grant where id::text like $1`, [`${g.data.grant.slice(3)}%`])).rows[0].id;
+    const evs = (await env.db.query(`select action from event where subject_type = 'runner_grant' and subject_id = $1 order by id`, [gid])).rows;
+    expect(evs.map((e: { action: string }) => e.action)).toEqual(["runner.grant", "runner.revoke"]);
+  });
+
+  it("全项目授权 + 多个副作用：全部覆盖才直接跑；之前没答的同意卡作废、复用那条执行", async () => {
+    await setup("B-222", 522, sha("3"), { category: "local_smoke", run: TWO });
+    const g1 = await call(runnerAllow, { project: "h5player", effect: "出声", reason: "全项目可放声" }, human);
+    // 只覆盖一个 → 仍发问
+    const a = await call(checkRun, { project: "h5player", task: "B-222", check: "C1" });
+    expect(a.data.status).toBe("awaiting_consent");
+    const g2 = await call(runnerAllow, { project: "h5player", effect: "音量", task: "B-222", reason: "本任务可改音量" }, human);
+    tick();
+    const b = await call(checkRun, { project: "h5player", task: "B-222", check: "C1", wait_seconds: 30 });
+    expect(b.data).toMatchObject({ status: "done", outcome: "pass", run: a.data.run });
+    expect(b.data.consent).toMatchObject({ via: "standing", grant: g1.data.grant });
+    expect(b.data.consent.grants.map((x: { grant: string }) => x.grant)).toEqual([g1.data.grant, g2.data.grant]);
+    expect((await env.db.query(`select status from card where code = $1`, [a.data.card])).rows[0].status).toBe("void");
+    await call(runnerRevoke, { grant: g1.data.grant }, human);
+    await call(runnerRevoke, { grant: g2.data.grant }, human);
   });
 });
 

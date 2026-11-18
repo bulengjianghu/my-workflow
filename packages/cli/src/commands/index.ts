@@ -8,9 +8,10 @@ import { ping } from "./ping.ts";
 import { project } from "./project.ts";
 import { queue } from "./queue.ts";
 import { run } from "./run.ts";
+import { runner } from "./runner.ts";
 import { review } from "./review.ts";
 import { mr } from "./mr.ts";
 import type { Command } from "./types.ts";
 
 /** 全部子命令；新增命令各写一个文件再登记到这里。 */
-export const COMMANDS: readonly Command[] = [ping, call, queue, cards, card, decide, doctor, project, capability, glossary, run, review, mr];
+export const COMMANDS: readonly Command[] = [ping, call, queue, cards, card, decide, doctor, project, capability, glossary, run, runner, review, mr];
