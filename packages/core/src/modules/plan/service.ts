@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { ServiceDeps } from "../../context.ts";
 import { actorText } from "../../domain/actor.ts";
-import { PlanDoc } from "../../domain/entities.ts";
+import type { PlanDoc } from "../../domain/entities.ts";
 import type { Queryable } from "../../db/pool.ts";
 import { GixError } from "../../tools/result.ts";
 import type { WriteScope } from "../../write/run-write.ts";
@@ -10,21 +10,24 @@ import { ensureRuleChecks } from "./checks.ts";
 import { explainUrl, firstSentence, saveExplain, taskSlug } from "./explain.ts";
 import { lintForTask } from "../explain/service.ts";
 import type { LintResult } from "../explain/lint.ts";
+import { insertStartDoc, intentHint, nextDocVersion, PlanDocRow, type Intent } from "./start.ts";
 
 /**
  * 方案档案（K1，X3）：plan_submit = 上报 / 更新方案，可多次调，每次追加一版（只追加、不锁定、不出卡）。
  * 合入审阅取最新版；历次版本在过程里看。
+ * 开始门（1007）：phase=start 的版本是「开始档案」（任务模型 + 检查项基线，见 start.ts），与方案档案共用表和版本序号；
+ * latestPlanDoc / planHistory 只取 phase=plan（门判、审阅、规则路径都只认方案档案）。
  */
 
 export const Rejected = z.object({ option: z.string().min(1).describe("放弃的方案"), why: z.string().min(1).describe("为什么放弃") });
 
-export const latestPlanDoc = async (q: Queryable, taskId: string): Promise<PlanDoc | null> => {
-  const r = await q.query("select * from plan_doc where task_id = $1 order by version desc limit 1", [taskId]);
-  return r.rows[0] ? PlanDoc.parse(r.rows[0]) : null;
+export const latestPlanDoc = async (q: Queryable, taskId: string): Promise<PlanDocRow | null> => {
+  const r = await q.query("select * from plan_doc where task_id = $1 and phase = 'plan' order by version desc limit 1", [taskId]);
+  return r.rows[0] ? PlanDocRow.parse(r.rows[0]) : null;
 };
 
-export const planHistory = async (q: Queryable, taskId: string): Promise<PlanDoc[]> =>
-  (await q.query("select * from plan_doc where task_id = $1 order by version", [taskId])).rows.map((x) => PlanDoc.parse(x));
+export const planHistory = async (q: Queryable, taskId: string): Promise<PlanDocRow[]> =>
+  (await q.query("select * from plan_doc where task_id = $1 and phase = 'plan' order by version", [taskId])).rows.map((x) => PlanDocRow.parse(x));
 
 /** 对外的方案档案一版 */
 export function planDocView(cfg: ServiceDeps["config"], projectKey: string, t: Pick<TaskRow, "issue_iid" | "code">, d: PlanDoc, full = true) {
@@ -43,8 +46,11 @@ export function planDocView(cfg: ServiceDeps["config"], projectKey: string, t: P
 }
 
 export interface PlanSubmitInput {
-  body: string;
-  impact_paths: string[];
+  /** 开始门：start = 开始档案（必须带 intent，body / impact_paths 可省）；默认 plan */
+  phase?: "start" | "plan";
+  intent?: Intent;
+  body?: string;
+  impact_paths?: string[];
   summary?: string;
   rejected?: Array<z.infer<typeof Rejected>>;
   asks?: string[];
@@ -54,7 +60,19 @@ export interface PlanSubmitInput {
   lint_changes?: { files: number; lines: number | null } | null;
 }
 
-export async function submitPlan(w: WriteScope, deps: ServiceDeps, taskId: string, i: PlanSubmitInput): Promise<{ doc: PlanDoc; rule_added: string[]; lint: LintResult | null }> {
+export async function submitPlan(
+  w: WriteScope,
+  deps: ServiceDeps,
+  taskId: string,
+  i: PlanSubmitInput,
+): Promise<{ doc: PlanDocRow; rule_added: string[]; lint: LintResult | null; hint: string | null }> {
+  const phase = i.phase ?? "plan";
+  if (phase === "start" && !i.intent) throw new GixError("bad_input", "phase=start 要带 intent（任务模型）", "intent = { statements: [{ part, text, source: { kind, ref? } }], readiness, reason }");
+  if (phase === "plan") {
+    if (i.intent) throw new GixError("bad_input", "intent 只用于开始档案", "写任务模型带 phase: \"start\"；方案档案不带 intent");
+    if (!i.body?.trim()) throw new GixError("bad_input", "方案档案要有正文 body", "body 写问题 / 根因或目标 / 改哪里不改哪里；只写任务模型用 phase: \"start\"");
+    if (!i.impact_paths?.length) throw new GixError("bad_input", "方案档案要有影响范围 impact_paths", "impact_paths 至少一条 glob，如 src/fhls/foreground*");
+  }
   const task = await lockTask(w.tx, taskId);
   if (["done", "dropped", "shelved"].includes(task.status))
     throw new GixError("task_closed", `${task.code} 已是「${task.status}」，不再收方案`, "要接着做先让人把任务改回进行中（task_set_status）");
@@ -66,15 +84,24 @@ export async function submitPlan(w: WriteScope, deps: ServiceDeps, taskId: strin
     if (!c.rows[0]) throw new GixError("bad_input", `${code} 不是 ${task.code} 的发问卡`, "asks 填这个任务上 ask_human 返回的卡号 K-n");
     asks.push(code);
   }
-  const n = ((await w.tx.query<{ v: number }>("select coalesce(max(version), 0)::int as v from plan_doc where task_id = $1", [task.id])).rows[0]!.v) + 1;
+  const n = await nextDocVersion(w.tx, task.id);
   const explainPath = i.explain_html ? await saveExplain(deps.config, project.key, taskSlug(task), n, i.explain_html) : null;
   const summary = i.summary?.trim() || (i.explain_html ? firstSentence(i.explain_html) : null);
+  if (phase === "start") {
+    // 先补规则要求项，再快照基线（基线 = 开始时的完整约定）；规则路径只认方案档案与任务影响范围，开始档案不参与
+    const rule_added = await ensureRuleChecks(w, task);
+    const doc = await insertStartDoc(w, deps, task, {
+      intent: i.intent!, body: i.body, impact_paths: i.impact_paths, summary, asks, explain_path: explainPath, explain_sha256: i.explain_sha256 ?? null, version: n, created_by: actorText(w.actor),
+    });
+    const lint = i.explain_html ? await backfillLint(w, task, doc, i) : null;
+    return { doc, rule_added, lint, hint: intentHint(i.intent!) };
+  }
   const r = await w.tx.query(
     `insert into plan_doc(task_id, version, body, summary, explain_path, explain_sha256, impact_paths, rejected, ask_codes, created_by, created_at)
      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning *`,
     [task.id, n, i.body, summary, explainPath, i.explain_sha256 ?? null, i.impact_paths, JSON.stringify(i.rejected ?? []), asks, actorText(w.actor), deps.now().toISOString()],
   );
-  const doc = PlanDoc.parse(r.rows[0]);
+  const doc = PlanDocRow.parse(r.rows[0]);
   w.emit({
     action: "plan.submit",
     projectId: task.project_id,
@@ -84,13 +111,15 @@ export async function submitPlan(w: WriteScope, deps: ServiceDeps, taskId: strin
   });
   await w.tx.query("update task set updated_at = now() where id = $1", [task.id]);
   const rule_added = await ensureRuleChecks(w, task);
-  // K3（X7）：规则要求项补上后再核图解（引用的检查项要存在），结果回填进这一版（plan_doc 唯一允许的一次更新）
-  let lint: LintResult | null = null;
-  if (i.explain_html) {
-    lint = await lintForTask(w.tx, task, i.explain_html, i.lint_changes ?? null);
-    await w.tx.query("update plan_doc set explain_lint = $2 where id = $1", [doc.id, JSON.stringify(lint)]);
-    doc.explain_lint = lint as unknown as Record<string, unknown>;
-    w.emit({ action: "explain.lint", projectId: task.project_id, subjectType: "plan_doc", subjectId: doc.id, payload: { task: task.code, version: n, ok: lint.ok, size: lint.size, words: lint.words, limit: lint.limit, problems: lint.problems.map((p) => p.kind) } });
-  }
-  return { doc, rule_added, lint };
+  const lint = i.explain_html ? await backfillLint(w, task, doc, i) : null;
+  return { doc, rule_added, lint, hint: null };
+}
+
+/** K3（X7）：规则要求项补上后再核图解（引用的检查项要存在），结果回填进这一版（plan_doc 唯一允许的一次更新） */
+async function backfillLint(w: WriteScope, task: TaskRow, doc: PlanDoc, i: PlanSubmitInput): Promise<LintResult> {
+  const lint = await lintForTask(w.tx, task, i.explain_html!, i.lint_changes ?? null);
+  await w.tx.query("update plan_doc set explain_lint = $2 where id = $1", [doc.id, JSON.stringify(lint)]);
+  doc.explain_lint = lint as unknown as Record<string, unknown>;
+  w.emit({ action: "explain.lint", projectId: task.project_id, subjectType: "plan_doc", subjectId: doc.id, payload: { task: task.code, version: doc.version, ok: lint.ok, size: lint.size, words: lint.words, limit: lint.limit, problems: lint.problems.map((p) => p.kind) } });
+  return lint;
 }
