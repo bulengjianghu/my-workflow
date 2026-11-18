@@ -3,7 +3,7 @@
    原型第 4 版的渲染与交互原样保留；这里做三件事（沿用 W5-D1）：
    1. 数据层：调 /api/tools/<name>（同源，令牌与身份由服务端注入 window.GIX3_BOOT），用 10-map.js 换算成原型 S 的形状；
    2. 覆盖原型里绑死示例数据的函数（同名 function 声明在后面的脚本里覆盖前面的）；
-   3. 写操作只调现有工具：card_decide via=ui（乐观移除 + 5 秒撤销，到期才提交，W5-D3）、review_reject + review_finding_add + gate_check（「打回」）、review_question（「追问」）、
+   3. 写操作只调现有工具：card_decide via=ui（乐观移除 + 5 秒撤销，到期才提交，W5-D3）、review_reject（「打回」，服务端顺带记审核意见并重判门）、review_question（「追问」）、
       lead_record / lead_withdraw / lead_mark_duplicate、rule_upsert、release_mark_ready、task_open。合入由人在 GitLab 点，界面只跳链接。 */
 const BOOT=window.GIX3_BOOT||{};
 const ME=String(BOOT.actor||"human:me").replace(/^human:/,"");
@@ -382,8 +382,8 @@ function mergeLocal(t){
     .then(j=>{toast(`已合入 ${t.mr}`,{line2:j.next&&j.next.text||""});return reload()})
     .catch(e=>toast(`合入没成：${e.message}`,{bad:true,line2:e.hint||""}));
 }
-/* 「打回」（S7，取代「要改」）：先选理由（方向不对 / 看不懂 / 证据不足 / 其他）再写一句。5 秒撤销窗口到期后：
-   review_reject 记打回并在合入请求上另写备注；再 review_finding_add 记成人的审核意见、gate_check 重判 → 门变红「等智能体处理你的意见」 */
+/* 「打回」（S7，取代「要改」）：先选理由（方向不对 / 看不懂 / 证据不足 / 其他）再写一句。5 秒撤销窗口到期后只调 review_reject：
+   服务端在同一事务里记打回、记一条人的审核意见并重判门（门变红「等智能体处理你的意见」），另在合入请求上写备注；界面随后刷新任务视图 */
 function submitChange(key){
   const t=T(key), txt=(UI.chgText[key]||"").trim(), r=UI.rej[key];
   if(!r){UI.rejErr[key]=true;render();return}
@@ -396,8 +396,7 @@ function submitChange(key){
       t._g={k:"red",why:"等智能体处理你的意见",r:"yours",m:[{k:"yours",lab:"你的意见",text:`「${txt}」`,go:"cmt-"+(t.comments.length-1)}]};UI.chg[key]=false;UI.chgText[key]="";UI.chgErr[key]=false;UI.rej[key]=null;UI.rejErr[key]=false},
     {onUndo:()=>{UI.chg[key]=snapUI.o;UI.chgText[key]=snapUI.t;UI.rej[key]=snapUI.r},
      onExpire:()=>api("review_reject",{project,task:t.code,reason:r,text:txt,...(mr?{mr_iid:mr}:{})})
-       .then(j=>{if(j.next&&j.next.text)toast(j.next.text);return api("review_finding_add",{project,task:t.code,text:`［打回 · ${lab}］${txt}`,by_kind:"human",by:"你"})})
-       .then(()=>mr?soft(api("gate_check",{project,mr_iid:mr,auto_fetch:false})):null).then(()=>reload())
+       .then(j=>{if(j.next&&j.next.text)toast(j.next.text);return reload()})
        .catch(e=>{toast(`打回没记上：${e.message}`,{bad:true});reload()})});
 }
 
