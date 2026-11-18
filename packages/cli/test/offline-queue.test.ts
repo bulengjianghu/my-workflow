@@ -129,6 +129,15 @@ describe("gix3 call：断线时写操作入队、读操作报错、超时不确�
     expect(readQueue(qdir())).toHaveLength(0);
   });
 
+  it("带 URL 分隔符的工具名一律不调、不入队（审核 RV-34f8d78e 高）", async () => {
+    const o = out();
+    // 在线也不调：拼进请求路径会路由到分隔符前的那个工具
+    expect(await call.run(["gate_check?", "{}"], { client: dead, out: o.sink, config: cfg() })).toBe(2);
+    expect(o.lines[0]).toContain("bad_input");
+    expect(o.lines[0]).toContain("工具名不合法");
+    expect(readQueue(qdir())).toHaveLength(0);
+  });
+
   it("超时（结果未知）：不入队、明确提示核对", async () => {
     writeToolsCache([{ name: "milestone", readOnly: false }]);
     const o = out();
@@ -265,6 +274,16 @@ describe("gix3 queue：并发补发不重复不丢条、拒收与结果未知如
     expect(received).toEqual(["milestone"]); // gate_check 没发出去
     expect(lines.join("\n")).toContain("f1 gate_check：不补发");
     expect(lines.join("\n")).toContain("丢弃 1");
+    expect(readQueue(qdir())).toHaveLength(0);
+  });
+
+  it("队列里工具名不合法的条目补发时丢弃不发送（审核 RV-34f8d78e 高）", async () => {
+    await start();
+    enqueue(qdir(), { id: "g1", tool: "gate_check?", input: { project: "demo", mr_iid: 1 }, actor: "agent:cc-q", queued_at: "2026-11-17T00:00:09.000Z" });
+    const { code, lines } = await flushCmd();
+    expect(code).toBe(0);
+    expect(received).toEqual([]); // 没有任何 POST
+    expect(lines.join("\n")).toContain("g1 gate_check?：不补发（工具名不合法）");
     expect(readQueue(qdir())).toHaveLength(0);
   });
 

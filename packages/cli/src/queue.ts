@@ -22,6 +22,10 @@ export const FLUSH_MAX = 20;
  */
 export const NO_REPLAY_TOOLS: ReadonlySet<string> = new Set(["ping", "gate_check", "evidence_fetch", "check_run", "release_check_fetch"]);
 
+/** 工具名只能是 snake_case 标识符：带 ?、#、/ 等 URL 分隔符的名字拼进请求路径仍会路由到分隔符前的那个工具，
+ * 还会绕过上面的不补发名单（`gate_check?` 不在集合里、POST /api/tools/gate_check? 却执行 gate_check，审核 RV-34f8d78e）。 */
+export const isLegalToolName = (tool: string): boolean => /^[a-z][a-z0-9_]*$/.test(tool);
+
 export interface QueuedCall {
   id: string;
   tool: string;
@@ -145,6 +149,12 @@ export async function flushQueue(dir: string, post: QueuePost, out: (line: strin
     if (networkDown || sent >= max) break;
     const claimed = claimQueued(dir, item.id);
     if (!claimed) continue; // 别的进程正在处理这条
+    if (!isLegalToolName(item.tool)) {
+      settleClaimed(dir, claimed, false);
+      out(`${item.id} ${item.tool}：不补发（工具名不合法），已丢弃`);
+      dropped++;
+      continue;
+    }
     if (NO_REPLAY_TOOLS.has(item.tool)) {
       settleClaimed(dir, claimed, false);
       out(`${item.id} ${item.tool}：不补发（断线重放会误报或拿旧提交判出新结果），已丢弃，请等服务恢复后重新发起`);

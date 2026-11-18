@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import type { ClientConfig, Envelope } from "../client.ts";
 import { loadClientConfig } from "../client.ts";
-import { enqueue, flushQueue, NO_REPLAY_TOOLS, queueDirPath, readQueue, type QueuedCall } from "../queue.ts";
+import { enqueue, flushQueue, isLegalToolName, NO_REPLAY_TOOLS, queueDirPath, readQueue, type QueuedCall } from "../queue.ts";
 import type { Command, CommandEnv } from "./types.ts";
 
 /** 工具清单缓存有效期；断线时过期缓存也照用（聊胜于无），服务可达时自动刷新 */
@@ -126,6 +126,11 @@ export const call: Command = {
     const [tool, jsonArg] = rest;
     if (!tool) {
       (env.out)(usage);
+      return 2;
+    }
+    // 工具名只能是 snake_case 标识符：带 URL 分隔符的名字会打到别的路由、绕过不补发名单（审核 RV-34f8d78e）
+    if (!isLegalToolName(tool)) {
+      env.out(JSON.stringify({ ok: false, code: "bad_input", message: `工具名不合法：${tool}`, hint: "gix3 call 只认 snake_case 工具名（如 task_claim）" }));
       return 2;
     }
     let input: Record<string, unknown> = {};
