@@ -877,6 +877,22 @@ details.fold.sub>summary{cursor:pointer;color:var(--fg-2);margin:8px 0 4px}
 .ablk>.bh b{font-size:15px} .ablk>.bh small{color:var(--fg-3);font-size:12px}
 .ablk>.bb{padding:10px 16px 14px;display:flex;flex-direction:column;gap:10px}
 .ablk .kv{grid-template-columns:96px 1fr}
+/* 立项卡 v2：一句话两行折叠、任务说明图、可点的短出处、次要部分降一级 */
+.one2{margin:0;font-size:14px;line-height:1.6}
+.one2.clamp{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.one2+.tlink{align-self:flex-start;margin-top:-6px}
+.ixwrap{border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--surface-2)}
+.ixwrap .xslot.ix{padding:8px 8px 0}
+.ixwrap .xslot.ix iframe.xframe{max-height:min(440px,60vh)}
+.ixbar{display:flex;align-items:center;gap:8px;padding:4px 10px 6px;border-top:1px solid var(--line);background:var(--surface)}
+.ixbar a{display:inline-flex;align-items:center;gap:4px}
+.isrc.isx{max-width:240px}
+.isrc.isx a{color:var(--fg-2);text-decoration:underline dotted;text-underline-offset:2px}
+.isrc.isx a:hover{color:var(--fg)}
+.igrp.minor .istmt{font-size:12.5px;color:var(--fg-2)}
+.igrp.minor .ipart{color:var(--fg-3);opacity:.85}
+.leadq blockquote{white-space:pre-wrap}
+.srcq{margin:0 0 8px;padding-left:12px;border-left:3px solid var(--line-2);white-space:pre-wrap}
 .scopeq{margin:4px 0 0 0;padding:6px 10px;border-radius:6px;background:var(--human-soft);font-size:12px;color:var(--human);font-weight:600}
 /* 图解标准（原则 + 示例） */
 .prin{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}

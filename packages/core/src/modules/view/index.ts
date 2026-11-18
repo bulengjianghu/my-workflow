@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { defineModule, defineTool } from "../../tools/define.ts";
-import { resolveTask } from "../task/repo.ts";
+import { resolveProject, resolveTask } from "../task/repo.ts";
+import { CodeSnippetInput, codeSnippet } from "./code.ts";
 
 /**
  * 客户端界面补的只读工具（W5）：任务检查项页签「看证据」要的证据明细。
@@ -27,4 +28,17 @@ export const evidenceList = defineTool({
   },
 });
 
-export const module = defineModule({ name: "view", owner: "W5", tools: [evidenceList] });
+/** 立项卡证据下钻：看本机仓库主干上的几行代码（只读、只给人：界面抽屉用） */
+export const codeSnippetTool = defineTool({
+  name: "code_snippet",
+  expose: { mcp: false },
+  description: "看项目本机仓库（登记的 local_repo_path）当前主干上某文件的几行代码（带上下文、命中行标出、注明提交）。路径只认仓库内相对路径，最多 200 行。",
+  input: CodeSnippetInput,
+  readOnly: true,
+  async handler(ctx, i) {
+    const p = await resolveProject(ctx.deps.db, i.project);
+    return { data: await codeSnippet(ctx.deps, p, i) };
+  },
+});
+
+export const module = defineModule({ name: "view", owner: "W5", tools: [evidenceList, codeSnippetTool] });

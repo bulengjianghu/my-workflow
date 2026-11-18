@@ -13,6 +13,8 @@ interface RepoState {
   log: Map<string, LocalCommitFiles[]>;
   /** `${ref}:${file}` → 内容 */
   files: Map<string, string>;
+  /** `${ref}:${file}` → 树条目模式（没灌时：files 里有就是 100644） */
+  modes: Map<string, string>;
   /** `${ancestor}..${ref}` 是祖先 */
   ancestors: Set<string>;
   /** 下一次 mergeInto 的结果（不给 = 成功：合入提交 = 源 sha 的哈希，目标分支 refs 改指它） */
@@ -26,7 +28,7 @@ export class FakeGitLocal implements GitLocalPort {
 
   repo(path: string): RepoState {
     let r = this.repos.get(path);
-    if (!r) this.repos.set(path, (r = { branches: [], refs: new Map(), between: new Map(), changed: new Map(), blame: new Map(), log: new Map(), files: new Map(), ancestors: new Set(), nextMerge: null, merges: [] }));
+    if (!r) this.repos.set(path, (r = { branches: [], refs: new Map(), between: new Map(), changed: new Map(), blame: new Map(), log: new Map(), files: new Map(), modes: new Map(), ancestors: new Set(), nextMerge: null, merges: [] }));
     return r;
   }
 
@@ -51,6 +53,14 @@ export class FakeGitLocal implements GitLocalPort {
   async fileAt(repoPath: string, ref: string, file: string) {
     const t = this.repo(repoPath).files.get(`${ref}:${file}`);
     return t === undefined ? null : new TextEncoder().encode(t);
+  }
+  async entryMode(repoPath: string, ref: string, file: string) {
+    const r = this.repo(repoPath);
+    return r.modes.get(`${ref}:${file}`) ?? (r.files.has(`${ref}:${file}`) ? "100644" : null);
+  }
+  async listFiles(repoPath: string, ref: string) {
+    const pre = `${ref}:`;
+    return [...this.repo(repoPath).files.keys()].filter((k) => k.startsWith(pre)).map((k) => k.slice(pre.length));
   }
   async diffStat(repoPath: string, base: string, ref: string) {
     const f = this.repo(repoPath).changed.get(`${base}..${ref}`) ?? [];

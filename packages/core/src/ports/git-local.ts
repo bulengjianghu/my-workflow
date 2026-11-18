@@ -71,4 +71,8 @@ export interface GitLocalPort extends GitLocalForgePort {
   blameLine(repoPath: string, file: string, line: number, ref?: string): Promise<LocalCommit | null>;
   /** ref 上 since（ISO）之后的提交及其改动文件（新在前）；W3 加，决策 W3-D5 */
   logSince(repoPath: string, ref: string, since: string): Promise<LocalCommitFiles[]>;
+  /** ref 上某路径的树条目模式（100644 普通文件 / 100755 可执行 / 120000 符号链接 / 040000 目录 / 160000 子模块）；没有返回 null。代码片段用来拒符号链接 */
+  entryMode(repoPath: string, ref: string, file: string): Promise<string | null>;
+  /** ref 上全部文件的仓库内路径（git ls-tree -r）；代码片段把缩写路径（如 lead/index.ts）按后缀唯一匹配时用 */
+  listFiles(repoPath: string, ref: string): Promise<string[]>;
 }

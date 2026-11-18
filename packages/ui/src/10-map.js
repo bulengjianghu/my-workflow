@@ -271,12 +271,28 @@ function lvAsk(c,taskKey,now){
 function lvMustTxt(m){return (m||[]).map(x=>x.category==="regression"&&x.scenario?`↺${x.scenario}`:(x.label||LV_CAT[x.category]||x.category)).join(" · ")||"无"}
 function lvRuleTxt(r){if(!r)return "";return `${(r.paths||[]).join(" ")} → 必须有 ${lvMustTxt(r.must_have)}${r.run_when?" · "+(LV_WHEN[r.run_when]||r.run_when):""}`}
 
+/* 出处 ref 拆成可点的几段（立项卡证据下钻）：线索 L-n、卡 K-n、代码 path:行 / path:起-止；其余文字留在原文里。
+   例：「L-28；lead/index.ts:32」→ [{k:"lead",code:"L-28"},{k:"code",path:"lead/index.ts",a:32,b:32}] */
+function lvRefTokens(ref){
+  const out=[], seen=new Set(), re=/\b([LK])-(\d+)\b|((?:[A-Za-z0-9_@.+-]+\/)*[A-Za-z0-9_@+-][A-Za-z0-9_@.+-]*\.[A-Za-z0-9]+):(\d+)(?:\s*[-–]\s*(\d+))?/g;
+  let m; const s=String(ref||"");
+  while((m=re.exec(s))){
+    let t;
+    if(m[1])t={k:m[1]==="L"?"lead":"card",code:`${m[1]}-${m[2]}`};
+    else{const a=+m[4],b=m[5]?+m[5]:a;if(m[3].includes(".."))continue;t={k:"code",path:m[3],a,b:Math.max(a,b)}}
+    const key=t.k==="code"?`${t.path}:${t.a}-${t.b}`:t.code; if(seen.has(key))continue; seen.add(key); out.push(t);
+  }
+  return out;
+}
+/* 长路径只留最后两段：packages/core/src/modules/lead/index.ts → lead/index.ts */
+function lvShortPath(p){const a=String(p||"").split("/").filter(Boolean);return a.length>2?a.slice(-2).join("/"):a.join("/")}
+
 /* 立项 / 审批 / 绕过卡 → 原型 S.pol 一条 */
 function lvPolicy(c,me){
   const p=c.payload||{}, base={id:c.code,code:c.code,waited:c.waited_minutes||0,_c:c};
   if(c.type==="intake"){const d=p.draft||{};
     const ib=c.intake||null;
-    return Object.assign(base,{kind:"intake",authorize:ib&&ib.authorize||null,intent:ib&&ib.intent||p.intent||null,lead:(d.lead_codes||[]).join("、")||"—",leads:p.leads||[],title:d.title||c.title,type:d.kind==="defect"?"bug":"req",one:d.summary||p.summary||c.title,draft:d,scope:d.scope||p.scope||{},priority:d.priority||p.priority||null,deps:d.depends_on||[],issueMode:(p.issue&&p.issue.mode)||"create",split:p.split_out||[],dups:p.duplicates||[]})}
+    return Object.assign(base,{kind:"intake",authorize:ib&&ib.authorize||null,intent:ib&&ib.intent||p.intent||null,lead:(d.lead_codes||[]).join("、")||"—",leads:p.leads||[],title:d.title||c.title,type:d.kind==="defect"?"bug":"req",one:d.summary||p.summary||c.title,draft:d,scope:d.scope||p.scope||{},priority:d.priority||p.priority||null,deps:d.depends_on||[],issueMode:(p.issue&&p.issue.mode)||"create",split:p.split_out||[],dups:p.duplicates||[],explain:lvExplainPath(c.explain_url),explainUrl:c.explain_url||null})}
   if(c.type==="bypass"){const q=(c.questions||[])[0]||null;
     return Object.assign(base,{kind:"bypass",title:c.title,waitedTxt:`已等 ${c.waited_minutes||0} 分钟`,one:c.reason_text||"门没有记录就在 GitLab 合入了",q,mr:p.mr_iid||null,paths:p.paths||[],who:p.merged_by||"—",at:lvMd(p.merged_at),commit:lvShort(p.head_sha)})}
   const waiver=!!p.waiver_id;
