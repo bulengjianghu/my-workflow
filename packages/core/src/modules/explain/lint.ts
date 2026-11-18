@@ -190,6 +190,20 @@ interface DataBlock {
 }
 
 /** 数据块（没有或解析不了返回 null） */
+/**
+ * 「列宽塌掉」（gix#10011 plan-v5 的「动了哪里」）：ul.checks 的每行按三列排（编号 44px / 类别 104px / 说明），
+ * 一行不以检查项编号（data-ref="check:" 或 class="no"）开头，内容就落进窄列。返回这样的行数。
+ */
+export function squeezedChecks(html: string): number {
+  let n = 0;
+  for (const ul of html.matchAll(/<ul\b[^>]*class\s*=\s*["'][^"']*\bchecks\b[^"']*["'][^>]*>([\s\S]*?)<\/ul>/gi))
+    for (const li of ul[1]!.matchAll(/<li\b[^>]*>\s*(<[^>]+>)?/gi)) {
+      const first = li[1] ?? "";
+      if (!/data-ref\s*=\s*["']check:/i.test(first) && !/class\s*=\s*["'][^"']*\bno\b/i.test(first)) n++;
+    }
+  return n;
+}
+
 export function explainDataBlock(html: string): DataBlock | null {
   const d = parse(html).dataBlock;
   if (!d) return null;
@@ -244,6 +258,8 @@ export function lintExplain(html: string, ctx: LintContext): LintResult {
   if (!R.hasContent) P("template", "页面上没有能看的内容（没有文字、图或图片）");
   if (R.external.length) P("template", "引了外部资源（审阅页离线也要能看，样式、图、脚本都内联）：" + [...new Set(R.external)].join("；"));
   if (!/gix-height/.test(R.scripts.join("\n"))) P("template", "没有高度回报脚本（postMessage gix-height）：审阅页靠它把图解撑开，从参考示例拷头脚本");
+  const squeezed = squeezedChecks(html);
+  if (squeezed) P("template", `${squeezed} 行套用了「怎么证明」的检查项列表（ul.checks：编号 / 类别 / 说明三列，第一列只有 44px），却不以检查项编号开头，文字会挤进窄列（每行五六个字）：「动了哪里」改用 ul.areas（见 TEMPLATE.md）`);
 
   /* 3 技术名词（只作建议）：正文和图里的字都查；长词优先，同一处只报一次 */
   const terms = compileGlossary(ctx.glossary);

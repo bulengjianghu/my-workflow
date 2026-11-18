@@ -232,6 +232,22 @@ export class GitLabHttp implements GitLabPort {
     }
     return { files: diffs.length, lines: unknown ? null : lines };
   }
+  /** 放行门：逐文件增删行（diff 被截断的文件行数给 null） */
+  async getMrFileStats(projectPath: string, iid: number): Promise<Array<{ path: string; added: number | null; removed: number | null }> | null> {
+    const diffs = await this.mrDiffs(projectPath, iid);
+    if (!diffs) return null;
+    return diffs.map((d) => {
+      const path = String(d.deleted_file ? d.old_path : (d.new_path ?? d.old_path));
+      if (typeof d.diff !== "string" || (!d.diff && (d.too_large || d.collapsed))) return { path, added: null, removed: null };
+      let added = 0;
+      let removed = 0;
+      for (const l of d.diff.split("\n")) {
+        if (l.startsWith("+") && !l.startsWith("+++")) added++;
+        else if (l.startsWith("-") && !l.startsWith("---")) removed++;
+      }
+      return { path, added, removed };
+    });
+  }
   async updateMrNote(projectPath: string, iid: number, noteId: number, body: string): Promise<GlNote | null> {
     const r = await this.req("PUT", `/projects/${this.pid(projectPath)}/merge_requests/${iid}/notes/${noteId}`, { body: { body } });
     if (!r) return null;

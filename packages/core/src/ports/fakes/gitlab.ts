@@ -22,6 +22,7 @@ interface ProjectState {
   files: Map<string, GlFileMeta>;
   /** MR iid → 改动路径；或要抛的错误信息 */
   mrChanges: Map<number, string[] | { error: string }>;
+  mrFileStats: Map<number, Array<{ path: string; added: number | null; removed: number | null }>>;
   /** MR iid → 改动行数（K3） */
   mrLines: Map<number, number>;
   /** sha → 提交状态（同名后写覆盖前写；K3） */
@@ -45,6 +46,7 @@ const empty = (): ProjectState => ({
   commitMrs: new Map(),
   files: new Map(),
   mrChanges: new Map(),
+  mrFileStats: new Map(),
   mrLines: new Map(),
   statuses: new Map(),
   mrPipelines: new Map(),
@@ -121,6 +123,10 @@ export class FakeGitLab implements GitLabPort {
   seedMrChanges(path: string, iid: number, paths: string[]): void {
     this.p(path).mrChanges.set(iid, paths);
   }
+  /** 灌 MR 逐文件增删行（放行门「动了哪里」）；没灌时按改动路径给 null 行数 */
+  seedMrFileStats(path: string, iid: number, stats: Array<{ path: string; added: number | null; removed: number | null }>): void {
+    this.p(path).mrFileStats.set(iid, stats);
+  }
   /** 让 getMrChanges 抛 PortError（模拟外网取不到） */
   failMrChanges(path: string, iid: number, error: string): void {
     this.p(path).mrChanges.set(iid, { error });
@@ -170,6 +176,15 @@ export class FakeGitLab implements GitLabPort {
     if (c && !Array.isArray(c)) throw new PortError("gitlab", c.error);
     if (!s.mrs.has(iid)) return null;
     return c ? [...c] : [];
+  }
+  async getMrFileStats(path: string, iid: number) {
+    this.log("getMrFileStats", path, iid);
+    const s = this.p(path);
+    if (!s.mrs.has(iid)) return null;
+    const st = s.mrFileStats.get(iid);
+    if (st) return st.map((x) => ({ ...x }));
+    const c = s.mrChanges.get(iid);
+    return (Array.isArray(c) ? c : []).map((p) => ({ path: p, added: null, removed: null }));
   }
   async addMrNote(path: string, iid: number, body: string): Promise<GlNote> {
     this.log("addMrNote", path, iid, body);

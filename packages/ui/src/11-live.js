@@ -317,7 +317,11 @@ function commentsHTML(t){
     ${folded?`<button class="tlink" data-act="cmt-all" data-key="${t.key}">另 ${folded} 条已改 ▸</button>`:""}</section>`;
 }
 function reviewHTML(t,from){
-  /* S6：三层——先看懂（任务和方案）→ 再对照（约定 vs 现在）→ 要细查（原始记录） */
+  /* 放行门四层（RG-D*，10-x-release.js）：顶部常驻条 → 结果 + 图解 + 要你看 → 可展开（动了哪里 / 检查项 / 审核）→ 证据 */
+  return releaseGateHTML(t,from);
+}
+/* S6 三层版（RG 之前），留作对照，不再挂到路由上 */
+function reviewHTMLv1(t,from){
   const ly=(n,title,sub)=>`<div class="lyh" id="layer${n}"><b>${title}</b><span>${sub}</span></div>`;
   return `<div class="rvp" data-key="${t.key}">${stickyHTML(t)}
     ${ly(1,"① 先看懂：任务和方案","这个任务要做什么、方案怎么做；要你判断的地方就地标出")}${conclHTML(t,from)}${explainHTML(t)}${whyHTML(t)}
@@ -817,6 +821,7 @@ function renderSettings(){
 
 /* ════════ 全局动作里绑死示例数据的分支 ════════ */
 function liveAct(a,d,el,e,t){
+  if(rgAct(a,d,el,e,t))return true;   /* 放行门四层（10-x-release.js） */
   switch(a){
     /* 立项卡证据下钻 */
     case "src-lead":openLeadDr(d.p||null,d.code);return true;
