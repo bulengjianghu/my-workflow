@@ -4,7 +4,7 @@ import { latestPlanDoc, planDocView, planHistory } from "../plan/service.ts";
 import { ruleHitsFor, taskPaths } from "../rule/service.ts";
 import { dependencies, projectById, taskRef, type TaskRow } from "../task/repo.ts";
 import { taskStateOf } from "../task/state.ts";
-import { asksOf, checkGroups, issueOf, milestonesOf, reviewRounds } from "../task/view.ts";
+import { asksOf, checkGroups, issueOf, milestonesOf, reviewRounds, startOf } from "../task/view.ts";
 import type { RoundRow } from "./service.ts";
 import { capabilitySummaries } from "../capability/service.ts";
 import { localWorkGuide } from "../../forge/index.ts";
@@ -16,6 +16,7 @@ import { localWorkGuide } from "../../forge/index.ts";
  */
 
 export const MUST_REPORT = [
+  "plan_submit phase=start：领取后、动手前写开始档案（任务模型：现在 / 做完 / 不做 / 怎么算做到，每条标来源）；有推断或没回答的取舍就 ask_human（blocking）找人对齐。中途前提被推翻再写一版",
   "plan_submit：上报 / 更新方案档案（正文、影响范围、图解、放弃的方案），方案变了就再报一版",
   "checks_upsert：随时增改检查项；规则要求的 GIX 自动补、删不掉",
   "milestone：做到一个节点就报一下（名字自己起，如「复现完成」「方案 v2」「换模型复审」）",
@@ -29,6 +30,7 @@ export async function buildTaskPackage(q: Queryable, deps: ServiceDeps, task: Ta
   const ref = taskRef(p.key, task);
   const leads = await q.query("select l.code, l.kind, l.text, l.source_type, l.source_ref from task_lead tl join lead l on l.id = tl.lead_id where tl.task_id = $1 order by l.no", [task.id]);
   const plan = await latestPlanDoc(q, task.id);
+  const start = await startOf(q, task.id);
   const groups = await checkGroups(q, deps, task);
   const hits = await ruleHitsFor(q, task.project_id, await taskPaths(q, task.id));
   const prev = await q.query("select n, actor, end_kind, report, claimed_at, ended_at from round where task_id = $1 and n < $2 order by n desc limit 1", [task.id, round.n]);
@@ -42,6 +44,10 @@ export async function buildTaskPackage(q: Queryable, deps: ServiceDeps, task: Ta
     task: { ref, project: p.key, issue_iid: task.issue_iid, title: task.title, kind: task.kind, status: task.status, ...(await taskStateOf(q, task)), summary: task.summary, scope: task.scope, priority: task.priority, severity: task.severity },
     issue: await issueOf(deps, p, task),
     leads: leads.rows,
+    /** 开始门：最新开始档案的任务模型（没有为 null：先写开始档案）与它的检查项基线 */
+    intent: start.intent,
+    checks_baseline: start.checks_baseline,
+    checks_diff: start.checks_diff,
     plan: plan ? planDocView(deps.config, p.key, task, plan) : null,
     plan_history: (await planHistory(q, task.id)).map((d) => planDocView(deps.config, p.key, task, d, false)),
     checks: groups.all,

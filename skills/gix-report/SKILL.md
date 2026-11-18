@@ -1,7 +1,7 @@
 ---
 name: gix-report
 description: GIX 执行段收尾汇报（round_report，结束这一段）：做了什么、新增决策、还剩什么、合入请求（登记到任务）、证据位置（CI 流水线 / Remote 作业号 / 冒烟报告路径）、审核意见及结论、遗留。建好或更新合入请求后、门绿后、一段告一段落、发了 blocking 发问要等人、要中断或交给别人、会话要结束时使用；非 Claude Code 执行端还要手动 trail_report 报 token / 耗时。
-version: 4.3.0
+version: 4.4.0
 ---
 
 # gix-report：执行段收尾
@@ -18,16 +18,25 @@ version: 4.3.0
 ## 汇报前先补齐（都要在 GIX 里，不能只留在对话里）
 
 - 关键节点都报过 `milestone` 了吗（复现完成 / 方案 v2 / 换模型复审 / 合入请求已建 / 门绿…）？
-- 方案变了交新一版 `plan_submit` 了吗？（图解可选；`explain_lint` 只是提示，字数超了不用凑。）
+- 开始门过了吗？任务包里没有开始档案时，交了 `plan_submit { phase: "start", intent }` 吗（见 `gix-claim`「开始」一节）？判的是 `needs_alignment` 的，blocking 发问发了吗？
+- 执行中有没有偏离：前提被推翻、范围变了、某条「做到」验不了、人改了要求？有就交了新一版开始档案吗（「重新进入开始门」）？删过检查项、放宽过判据的，原因写进方案档案了吗？
+- 方案变了交新一版 `plan_submit` 了吗？（图解按需；`explain_lint` 只有引用和页面问题要改，名词提示是建议。）
+- 人在审阅页的追问（`updates` 里 `human_question`）都用 `question_reply` 答了吗？
 - 人在对话里拍的板、提的要求记了吗（`milestone` 写原话，汇报写进 `decisions`）？
 - 做着发现的范围外问题录成线索了吗（`gix-lead`，`source_type: "during_work"`）？在 `remaining` 里提一句线索号；不要自己建任务、自己领。
 
 ## 写什么：`round_report`
 
+`decisions` 里写清两类和开始门有关的事，用人的话：
+- **开始判断**：判的 `ready` 还是 `needs_alignment`、为什么；对齐了的写哪张卡、人怎么定的。任务包已有开始档案、核对后仍成立的，写一句「沿用开始档案 v<n>」。
+- **偏离**：任务模型改过几版、为什么改、人知不知道（哪张卡）；删了哪些检查项、放宽了哪些判据、原因。没有偏离就不写。
+
 ```jsonc
 { "project": "media-platform", "task": "media-platform#104", "sessionId": "${CLAUDE_SESSION_ID}",   // 和领取时同一个
   "done": "这一段做了什么（几句话，事实）",
-  "decisions": ["事件名用 timeshift:enter（K-3 人选的）", "放弃定时轮询：耗电"],
+  "decisions": ["开始判断：ready，目标和检查项都有出处（或：needs_alignment → K-2 人确认了 1 秒口径）",
+                "偏离：复现发现问题不在下载而在解画面，开始档案改到 v3（K-4 人确认）",
+                "事件名用 timeshift:enter（K-3 人选的）", "放弃定时轮询：耗电"],
   "remaining": "还剩什么 / 遗留；下次从哪接",
   // 有合入请求就带这一组（登记合入请求 ↔ 任务；合入门只认登记过的）：
   "mr_iid": 512, "mr_url": "https://gitlab.iptco.me/<组>/<项目>/-/merge_requests/512",

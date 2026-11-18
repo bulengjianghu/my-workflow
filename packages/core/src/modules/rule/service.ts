@@ -23,7 +23,7 @@ export async function ruleHitsFor(q: Queryable, projectId: string, paths: readon
 export async function taskPaths(q: Queryable, taskId: string, changedPaths: readonly string[] = []): Promise<string[]> {
   const t = await taskById(q, taskId);
   const pv = await q.query<{ impact_paths: string[] }>(
-    "select impact_paths from plan_doc where task_id = $1 order by version desc limit 1",
+    "select impact_paths from plan_doc where task_id = $1 and phase = 'plan' order by version desc limit 1",
     [taskId],
   );
   return [...new Set([...t.impact_paths, ...(pv.rows[0]?.impact_paths ?? []), ...changedPaths])];

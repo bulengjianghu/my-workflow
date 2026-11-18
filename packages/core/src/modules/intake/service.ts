@@ -10,6 +10,8 @@ import { insertLead } from "../lead/index.ts";
 import { createTaskFromIssue } from "../task/create.ts";
 import { resolveCard, resolveLead, resolveProject, resolveTask, taskRef, type CardRow, type TaskRow } from "../task/repo.ts";
 import { forgeOf } from "../../forge/index.ts";
+import { ensureRuleChecks } from "../plan/checks.ts";
+import { insertStartDoc, Intent, intentHint } from "../plan/start.ts";
 
 /**
  * 立项（K1，X2 / X9）：只给还没有 issue 的线索用。
@@ -17,7 +19,12 @@ import { forgeOf } from "../../forge/index.ts";
  * - issue.mode = create：出立项卡；人确认后 GIX 建 issue、再按 issue 建任务。
  *   线索已决定做 / 人在对话里明说就做 / 严重或线上回归缺陷：不出卡，直接建 issue + 任务。
  * 立项卡不挂任务（还没有 issue 就没有任务），草稿全部放在卡的 payload 里；「要改」后带 card 重写。
+ * 开始门（S3）：草稿可带 intent（任务模型，结构同 plan_submit phase=start）。立项卡 payload 分两块：authorize（要不要做、轻重缓急）和 intent；
+ * 建成任务后（卡确认，或不出卡直接建）这份任务模型自动写成任务的第一版开始档案（created_by = system:intake），领取后信息齐备就不再重复对齐。
  */
+
+/** 立项写的开始档案署名 */
+export const INTAKE_ACTOR = "system:intake";
 
 export const IssuePlan = z.discriminatedUnion("mode", [
   z.object({ mode: z.literal("create").describe("确认后新建 issue") }),
@@ -47,6 +54,10 @@ export const IntakeInput = z.object({
   issue: IssuePlan,
   questions: z.array(CardQuestion).max(2).optional().describe("范围题 0–2 个（选项 + 建议与理由，不预选）"),
   decided_reason: z.string().optional().describe("人在对话里明说就做时，照抄人的原话（不出立项卡）"),
+  intent: Intent.optional().describe(
+    "任务模型（同 plan_submit phase=start 的 intent）：{ statements: [{ part: now|goal|out|done|how, text, source: { kind: issue|lead|code|rule|human|inferred, ref? } }], readiness, reason }。" +
+      "立项卡第二块就是它（推断项就地标注）；建成任务后自动成为第一版开始档案",
+  ),
 });
 export type IntakeInput = z.infer<typeof IntakeInput>;
 
@@ -56,6 +67,17 @@ export interface IntakeResult {
   skipped_reason: string | null;
   split_leads: string[];
   issue: { iid: number; url: string | null } | null;
+  /** 建任务时写的开始档案版本（没带 intent 为 null） */
+  start_version: number | null;
+  /** readiness=ready 却有推断来源的提示（不拒） */
+  intent_hint: string | null;
+}
+
+/** 建成任务后把立项时的任务模型写成第一版开始档案（先补规则要求项，再快照基线） */
+async function intakeStartDoc(w: WriteScope, deps: ServiceDeps, task: TaskRow, intent: Intent | null | undefined): Promise<number | null> {
+  if (!intent) return null;
+  await ensureRuleChecks(w, task);
+  return (await insertStartDoc(w, deps, task, { intent, created_by: INTAKE_ACTOR })).version;
 }
 
 /** 立项卡上存的草稿（确认时据此建 issue + 任务） */
@@ -153,7 +175,8 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i: IntakeInp
     });
     if (!iss) throw new GixError("bad_input", `GitLab 上没有 issue #${i.issue.main}`, "核对 issue 号，或改成 issue.mode=create（出立项卡，确认后新建 issue）");
     const task = await buildTask(w, deps, project, draft, iss, i.issue);
-    return { task, card: null, skipped_reason: `已有 issue #${iss.iid}，直接成任务`, split_leads: split, issue: { iid: iss.iid, url: iss.web_url || null } };
+    const start_version = await intakeStartDoc(w, deps, task, i.intent);
+    return { task, card: null, skipped_reason: `已有 issue #${iss.iid}，直接成任务`, split_leads: split, issue: { iid: iss.iid, url: iss.web_url || null }, start_version, intent_hint: i.intent ? intentHint(i.intent) : null };
   }
 
   const skip: string[] = [];
@@ -165,7 +188,8 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i: IntakeInp
   if (skip.length) {
     const iss = await createIssueNow(deps, project, draft, leads);
     const task = await buildTask(w, deps, project, draft, iss, i.issue);
-    return { task, card: null, skipped_reason: skip.join("；"), split_leads: split, issue: { iid: iss.iid, url: iss.web_url || null } };
+    const start_version = await intakeStartDoc(w, deps, task, i.intent);
+    return { task, card: null, skipped_reason: skip.join("；"), split_leads: split, issue: { iid: iss.iid, url: iss.web_url || null }, start_version, intent_hint: i.intent ? intentHint(i.intent) : null };
   }
   const card = await createCard(w, {
     projectId: project.id,
@@ -184,14 +208,22 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i: IntakeInp
       severity: i.severity ?? null,
       issue: i.issue,
       rewrite_of: old?.code ?? null,
+      // 开始门（S3）：第一层两块。authorize = 要不要做（线索才有）+ 轻重缓急；intent = 任务模型（推断项就地标注，范围题在 questions）
+      authorize: {
+        leads: leads.map((l) => ({ code: l.code, kind: l.kind, text: l.text, source_type: l.source_type, decided: l.decided })),
+        priority: i.priority,
+        severity: i.severity ?? null,
+        depends_on: draft.depends_on,
+      },
+      intent: i.intent ? { ...i.intent, inferred: i.intent.statements.filter((s) => s.source.kind === "inferred").length, hint: intentHint(i.intent) } : null,
     },
   });
   if (old) await tx.query("update card set payload = payload || $2::jsonb where id = $1", [old.id, JSON.stringify({ rewritten_by: card.code })]);
-  return { task: null, card, skipped_reason: null, split_leads: split, issue: null };
+  return { task: null, card, skipped_reason: null, split_leads: split, issue: null, start_version: null, intent_hint: i.intent ? intentHint(i.intent) : null };
 }
 
 /** 立项卡确认：建 issue → 按 issue 建任务（并入线索、依赖）。返回 effects（含 task_id）。 */
-export async function confirmIntake(w: WriteScope, deps: ServiceDeps, card: CardRow): Promise<{ task_id: string; task: string; issue: { iid: number; url: string | null } }> {
+export async function confirmIntake(w: WriteScope, deps: ServiceDeps, card: CardRow): Promise<{ task_id: string; task: string; issue: { iid: number; url: string | null }; start_version: number | null }> {
   const project = (await w.tx.query("select * from project where id = $1", [card.project_id])).rows[0] as Project;
   const d = card.payload.draft as Draft;
   const leads = d.lead_codes.length ? (await w.tx.query("select * from lead where project_id = $1 and code = any($2) order by no", [project.id, d.lead_codes])).rows as Lead[] : [];
@@ -199,7 +231,10 @@ export async function confirmIntake(w: WriteScope, deps: ServiceDeps, card: Card
   const iss = await createIssueNow(deps, project, d, leads);
   const task = await buildTask(w, deps, project, d, iss, card.payload.issue as IssuePlan);
   await w.tx.query("update card set task_id = $2 where id = $1", [card.id, task.id]);
-  return { task_id: task.id, task: taskRef(project.key, task), issue: { iid: iss.iid, url: iss.web_url || null } };
+  // S3：立项卡上的任务模型 = 任务第一版开始档案（旧卡没有 intent 块：不写）
+  const intent = card.payload.intent ? Intent.parse({ statements: (card.payload.intent as Intent).statements, readiness: (card.payload.intent as Intent).readiness, reason: (card.payload.intent as Intent).reason }) : null;
+  const start_version = await intakeStartDoc(w, deps, task, intent);
+  return { task_id: task.id, task: taskRef(project.key, task), issue: { iid: iss.iid, url: iss.web_url || null }, start_version };
 }
 
 /** 立项卡「先放着」/「不做」：线索 parked / rejected。 */

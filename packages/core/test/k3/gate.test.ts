@@ -76,9 +76,14 @@ describe("门读 MR 流水线、图解只提示；commit status 与 MR 备注写
 
   it("交了核对没过的图解 → plan_submit 返回问题清单、不拦；门判过的任务自动重判：仍红（只因流水线）、图解只进 attention、同一条备注被改", async () => {
     tick();
-    const bad = minimalExplainHtml({ summary: "时移进出时对外发通知，缓冲区不动。" });
+    // S5：技术名词只作建议，不让核对没过；引用了任务里没有的检查项 C9 才算没过
+    const bad = minimalExplainHtml({ summary: "时移进出时对外发通知，缓冲区不动。", checks: ["C9"] });
     const p = await call(env, "plan_submit", { task: `${P}#104`, body: "在时移切换点发事件", impact_paths: ["src/timeshift/**"], explain_html: bad }, agent("sess-104"));
-    expect(p.data.explain_lint).toMatchObject({ ok: false, size: "one_screen", problems: [expect.objectContaining({ kind: "term", word: "缓冲区", use: "攒着的画面（存货）" })] });
+    expect(p.data.explain_lint).toMatchObject({ ok: false, size: "one_screen", limit: null });
+    expect(p.data.explain_lint.problems).toEqual([
+      expect.objectContaining({ kind: "ref", detail: expect.stringContaining("不存在的检查项 C9") }),
+      expect.objectContaining({ kind: "term", word: "缓冲区", use: "攒着的画面（存货）", advice: true }),
+    ]);
     expect(p.next.text).toContain("核对没过");
     expect(p.data.regate).toMatchObject({ result: "fail", mr_iid: 307, missing: 1 });
     const last = (await env.db.query("select missing, explain_check from gate_decision where mr_iid = 307 order by created_at desc limit 1")).rows[0];
@@ -92,7 +97,9 @@ describe("门读 MR 流水线、图解只提示；commit status 与 MR 备注写
     expect(v.gate.explain_check).toMatchObject({ ok: false, source: "gate", plan_version: 1, size: "one_screen" });
     expect(v.gate.missing).toEqual([expect.objectContaining({ kind: "pipeline" })]);
     const g = await call(env, "gate_check", { project: P, mr_iid: 307, auto_fetch: false });
-    expect(g.data.attention).toContainEqual(expect.objectContaining({ kind: "explain", ref: "图解 v1", text: expect.stringContaining("缓冲区") }));
+    const ex = g.data.attention.find((a: { kind: string }) => a.kind === "explain");
+    expect(ex).toMatchObject({ ref: "图解 v1", text: expect.stringContaining("C9") });
+    expect(ex.text).not.toContain("缓冲区"); // 用词建议不进门里的提示
   });
 
   it("流水线重跑通过（gix-gate 自己还在等不算）+ 再交一版图解 → 自动重判变绿：status=success、同一条备注改成通过；task_get 有 explain_check 与 gitlab", async () => {
@@ -100,7 +107,7 @@ describe("门读 MR 流水线、图解只提示；commit status 与 MR 备注写
     pl(2, head, [["unit", "success"], ["gix-gate", "running"]]);
     const good = minimalExplainHtml({ summary: "进入和退出时移时对外发通知。其余不变。", checks: ["C1"] });
     const lint = await call(env, "explain_lint", { task: `${P}#104`, explain_html: good }, agent("sess-104"));
-    expect(lint.data).toMatchObject({ ok: true, size: "one_screen", changes: { files: 1 } });
+    expect(lint.data).toMatchObject({ ok: true, size: "one_screen", limit: null, changes: null }); // S5：试跑不再取 MR 改动规模
     const p = await call(env, "plan_submit", { task: `${P}#104`, body: "在时移切换点发事件", impact_paths: ["src/timeshift/**"], explain_html: good }, agent("sess-104"));
     expect(p.data).toMatchObject({ version: 2, explain_lint: { ok: true }, regate: { result: "pass", mr_iid: 307, missing: 0 } });
     expect(status(head)).toMatchObject({ state: "success", description: expect.stringContaining("GIX 门：通过") });
@@ -220,37 +227,37 @@ describe("流水线作业状态逐类判（Codex 审核 F1 / F2 / F3）", () => 
   });
 });
 
-describe("篇幅下限按 MR 实际改动核；名词表按项目配", () => {
-  it("改了 6 个文件却交一屏版 → 门里图解核对报篇幅太小，只作提示不挡门；交标准版夹具就不再报下限", async () => {
+describe("S5：不再按改动规模核篇幅；名词表按项目配、只作建议", () => {
+  it("改了 6 个文件交一屏版 → 图解核对通过（不再取改动规模），门里不提示图解；标准版夹具引用了任务里没有的检查项 → 只报引用", async () => {
     const head = sha("c");
     const files = ["a", "b", "c", "d", "e", "f"].map((x) => `src/timeshift/${x}.ts`);
     const { A, task } = await setup(106, 309, head, files);
     gl().seedMrLines(GL, 309, 240);
     const p = await call(env, "plan_submit", { task, body: "x", impact_paths: ["src/timeshift/**"], explain_html: minimalExplainHtml({ checks: ["C1"] }) }, A);
-    expect(p.data.explain_lint.problems).toEqual([expect.objectContaining({ kind: "size_floor", detail: expect.stringContaining("改动 6 个文件 / 240 行") })]);
+    expect(p.data.explain_lint).toMatchObject({ ok: true, problems: [], limit: null, changes: null });
     const g = await call(env, "gate_check", { project: P, mr_iid: 309 });
     expect(kindsOf(g)).toEqual([]);
     expect(g.data.result).toBe("pass");
     expect(g.data.pipeline).toMatchObject({ state: "none" }); // 头提交没有流水线：不出缺项
-    expect(g.data.attention).toContainEqual(expect.objectContaining({ kind: "explain" }));
-    expect(g.data.explain_check).toMatchObject({ ok: false, changes: { files: 6, lines: 240 }, problems: [expect.objectContaining({ kind: "size_floor" })] });
-    // 标准版夹具（引用 C1–C4）：检查项不在任务里 → 核对仍不过，但不再是篇幅问题
+    expect(g.data.attention.map((a: { kind: string }) => a.kind)).not.toContain("explain");
+    expect(g.data.explain_check).toMatchObject({ ok: true, limit: null, changes: { files: 6, lines: 240 }, problems: [] });
+    // 标准版夹具（引用 C1–C4）：C2–C4 不在任务里 → 核对不过，只因引用
     const std = readFileSync(path.join(FIX, "standard-ok.html"), "utf8");
     const p2 = await call(env, "plan_submit", { task, body: "x", impact_paths: ["src/timeshift/**"], explain_html: std }, A);
-    expect(p2.data.explain_lint.problems.map((x: { kind: string }) => x.kind)).not.toContain("size_floor");
+    expect([...new Set(p2.data.explain_lint.problems.map((x: { kind: string }) => x.kind))]).toEqual(["ref"]);
     expect(p2.data.explain_lint.problems).toContainEqual(expect.objectContaining({ kind: "ref", detail: expect.stringContaining("C2") }));
   });
 
-  it("glossary_set（人）加词 → 图解用了这个词核对就报，带「改用」；reset 回默认表；智能体不能改", async () => {
+  it("glossary_set（人）加词 → 图解用了这个词核对给建议（advice，不影响 ok），带「改用」；reset 回默认表；智能体不能改", async () => {
     expect(await raw(env, "glossary_set", { project: P, add: [{ word: "起播", use: "开始播放" }] }, agent("x"))).toMatchObject({ ok: false });
     const s = await call(env, "glossary_set", { project: P, add: [{ word: "起播", use: "开始播放" }], remove: ["关口"] }, HUMAN);
     expect(s.data).toMatchObject({ is_default: false });
     expect(s.data.entries).toContainEqual({ word: "起播", use: "开始播放" });
     expect(s.data.entries.map((e: { word: string }) => e.word)).not.toContain("关口");
     const r = await call(env, "explain_lint", { project: P, explain_html: minimalExplainHtml({ summary: "起播快了。" }) });
-    expect(r.data.problems).toEqual([{ kind: "term", word: "起播", use: "开始播放", detail: "用了技术名词「起播」，改用：开始播放" }]);
+    expect(r.data).toMatchObject({ ok: true, problems: [{ kind: "term", word: "起播", use: "开始播放", detail: "用了技术名词「起播」，可以改用：开始播放", advice: true }] });
     // 默认表不认这个词
-    expect((await call(env, "explain_lint", { explain_html: minimalExplainHtml({ summary: "起播快了。" }) })).data.ok).toBe(true);
+    expect((await call(env, "explain_lint", { explain_html: minimalExplainHtml({ summary: "起播快了。" }) })).data.problems).toEqual([]);
     const g = await call(env, "glossary_get", { project: P });
     expect(g.data.count).toBe(s.data.count);
     const back = await call(env, "glossary_set", { project: P, reset: true }, HUMAN);
