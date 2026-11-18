@@ -64,17 +64,19 @@ describe("审核会话号关联（/mcp）", () => {
       const sid = { sessionId: req.sessionId };
       const add = sc(await c.callTool({ name: "review_finding_add", arguments: { project: "h5player", task: "B-402", text: "[高] 一条", by_kind: "model", by: "gpt", ...sid } }));
       const get = sc(await c.callTool({ name: "task_get", arguments: { project: "h5player", task: "B-402", ...sid } }));
+      // ping 经 runWrite 记审计事件：不是只读工具，审核会话要保持拒绝（审核 RV-438384f2 第 1 条）
+      const pinged = sc(await c.callTool({ name: "ping", arguments: { echo: "x", ...sid } }));
       const conclude = sc(await c.callTool({ name: "review_finding_conclude", arguments: { project: "h5player", finding: add.data.finding, conclusion: "wont_fix", detail: "自己关", ...sid } }));
       const report = sc(await c.callTool({ name: "round_report", arguments: { project: "h5player", task: "B-402", summary: "x", ...sid } }));
       const cross = sc(await c.callTool({ name: "review_finding_add", arguments: { project: "h5player", task: "B-403", text: "串任务", by_kind: "model", reviewer_executor: "codex", prompt: "p", ...sid } }));
       const done = sc(await c.callTool({ name: "review_done", arguments: { project: "h5player", task: "B-402", findings: 1, summary: "一条", ...sid } }));
       await c.close();
-      seen = { get: get.ok, conclude: conclude.code, report: report.code, cross: cross.code, done: done.ok };
+      seen = { get: get.ok, ping: pinged.code, conclude: conclude.code, report: report.code, cross: cross.code, done: done.ok };
       return { output: "原话" };
     });
     const r = await t.ok("review_run", { project: "h5player", task: "B-402", wait_seconds: 10, sessionId: "exec-402" }, "agent:anonymous");
     expect(r.data).toMatchObject({ status: "done", findings: 1, open: 1 });
-    expect(seen).toEqual({ get: true, conclude: "forbidden", report: "forbidden", cross: "review_session_mismatch", done: true });
+    expect(seen).toEqual({ get: true, ping: "forbidden", conclude: "forbidden", report: "forbidden", cross: "review_session_mismatch", done: true });
     const c = await mcp(t.base);
     const late = sc(await c.callTool({ name: "review_finding_add", arguments: { project: "h5player", task: "B-402", text: "迟到", by_kind: "model", reviewer_executor: "codex", prompt: "p", sessionId: r.data.session_id } }));
     await c.close();

@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import type { ClientConfig, Envelope } from "../client.ts";
 import { loadClientConfig } from "../client.ts";
-import { enqueue, flushQueue, queueDirPath, readQueue, type QueuedCall } from "../queue.ts";
+import { enqueue, flushQueue, NO_REPLAY_TOOLS, queueDirPath, readQueue, type QueuedCall } from "../queue.ts";
 import type { Command, CommandEnv } from "./types.ts";
 
 /** 工具清单缓存有效期；断线时过期缓存也照用（聊胜于无），服务可达时自动刷新 */
@@ -105,7 +105,8 @@ async function flushQuietly(env: CommandEnv, cfg: ClientConfig): Promise<void> {
   if (!readQueue(dir).length) return;
   try {
     const r = await flushQueue(dir, (item) => postQueued(cfg, item), (line) => (env.err ?? ((l: string) => console.error(l)))(`离线队列补发 ${line}`));
-    (env.err ?? ((l: string) => console.error(l)))(`离线队列补发完成：发出 ${r.sent}（拒收 ${r.rejected}）、剩 ${r.left} 条${r.networkDown ? "（服务仍不可达，剩余下次再试）" : ""}`);
+    const dropped = r.dropped ? `、丢弃 ${r.dropped}` : "";
+    (env.err ?? ((l: string) => console.error(l)))(`离线队列补发完成：发出 ${r.sent}（拒收 ${r.rejected}）${dropped}、剩 ${r.left} 条${r.networkDown ? "（服务仍不可达，剩余下次再试）" : ""}`);
   } catch {
     /* 补发失败不挡本次调用 */
   }
@@ -172,6 +173,11 @@ export const call: Command = {
     // 超时：请求可能已被服务端处理完，结果未知——不自动入队（重放有重复执行风险；审核 66486bf3【中】）
     if (isTimeoutError(netErr)) {
       offline("offline_timeout", `请求超时，${tool} 的结果未知：服务可能已在处理`, `先核对服务端是否已执行（task_get / list 类工具）；确信未执行再强制入队：gix3 call --queue ${tool} '<json>'（自担重复风险）`);
+      return 1;
+    }
+    // ping 与判门 / 取证 / 本机跑检查重放有害：CLI 内置兜底，不依赖清单缓存（升级前的旧缓存没有标记也拦）、--queue 也不放行（审核 RV-438384f2 高×2）
+    if (NO_REPLAY_TOOLS.has(tool)) {
+      offline("offline_no_queue", `服务不可达，GIX 不通，稍后重试。${tool} 不入队（重放没有意义或会拿旧提交判出新结果）`, "等服务恢复后再调一次");
       return 1;
     }
 

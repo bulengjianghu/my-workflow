@@ -79,8 +79,8 @@ describe("写调用带 sessionId，记录人不再是 anonymous（L10）", () =>
     const byName = new Map(j.data.tools.map((t) => [t.name, t]));
     expect(byName.get("lead_list")).toMatchObject({ readOnly: true });
     expect(byName.get("lead_record")).toMatchObject({ readOnly: false });
-    // ping 是连通探测：标只读，断线直接报错不入队（L-27）
-    expect(byName.get("ping")).toMatchObject({ readOnly: true });
+    // ping 是连通探测：不标只读（readOnly 会放宽审核会话权限），用断线不入队标记（L-27 / 审核 RV-438384f2）
+    expect(byName.get("ping")).toMatchObject({ readOnly: false, noOfflineQueue: true });
     // 判门 / 取证 / 本机跑检查：会写记录不能标只读，但断线不入队（按调用那一刻的提交判，补发会拿旧提交判出新结果）
     for (const name of ["gate_check", "evidence_fetch", "check_run", "release_check_fetch"])
       expect(byName.get(name)).toMatchObject({ readOnly: false, noOfflineQueue: true });
