@@ -52,7 +52,8 @@ export async function issueOf(deps: ServiceDeps, project: Project, t: TaskRow) {
 
 /** 检查项 + 当前判定（六状态），按来源分组；含「测试首次失败后被改过」标记与情形逐用例结果（gix#10002） */
 export async function checkGroups(q: Queryable, deps: ServiceDeps, t: TaskRow) {
-  const g = await taskGateVerdicts(q, deps, t.id);
+  // Codex r5 J4：合入前检查项按最近有效门判选中的流水线核 CI 证据，与门缺项一致
+  const g = await taskGateVerdicts(q, deps, t.id, { matchGate: true });
   const rows = (
     await q.query(
       `select c.id, c.code, c.name, c.category, s.code as scenario_ref, c.run_when as "when", c.required_level, c.criteria, c.needs_red_first, c.test_draft,

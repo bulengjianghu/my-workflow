@@ -6,7 +6,7 @@ import type { GitLabPort, GlPipeline } from "../ports/gitlab.ts";
  *   - head_pipeline.sha = 绑定头提交 → 普通 MR 流水线，用它；
  *   - sha 不等 → 只有确认它是「这个 MR 的合并结果流水线」才用（受测 SHA = 临时合并提交），两条都要满足：
  *     1. 属于这个 MR：流水线 ref 是该 MR 的合并引用 `refs/merge-requests/<iid>/merge` 或 `/train`；
- *        流水线对象没带 ref 时，调 MR 流水线列表确认这条流水线 id 在列表里（列表项带 ref 时也要是合并引用）；
+ *        流水线对象没带 ref 时，调 MR 流水线列表找这条流水线，列表项的 ref 必须是合并引用（列表项也没 ref = 没有归属证明，不认；r5 G2）；
  *     2. 由头提交合出来：该提交的父提交里有绑定头提交（GET repository/commits/:sha 的 parent_ids）。
  *     只看父提交不够：旧 push 流水线（ref 是分支名）所在提交的父提交恰好是当前头时也会满足（r4 G2）。
  *   - 都不满足（旧头的流水线、和该 MR 无关的流水线、取不到提交详情）→ 不用 head_pipeline；
@@ -51,8 +51,10 @@ export async function mergeResultMismatch(gl: GitLabPort, path: string, pl: Pick
   if (!ref) {
     const listed = (await gl.listMrPipelines(path, mrIid)).find((p) => p.id === pl.id);
     if (!listed) return `流水线没带 ref，也不在 MR !${mrIid} 的流水线列表里`;
-    // 列表项带 ref 时也要是合并引用；列表项也没 ref 时归属已由 MR 流水线列表确认
-    if (listed.ref && !isMrMergeRef(listed.ref, mrIid)) return `流水线的 ref 是 ${listed.ref}，不是 MR !${mrIid} 的合并引用`;
+    // r5 G2：列表项也要带 ref 且是该 MR 的合并引用——MR 流水线列表里也有该 MR 的普通分支流水线（push / detached），
+    // 只凭「在列表里 + 父提交含头提交」证明不了它是合并结果（旧普通流水线的提交恰好以当前头为父时也满足），两边都没 ref = 没有归属证明，不认
+    if (!listed.ref) return `流水线没带 ref，MR !${mrIid} 流水线列表里的这一项也没带 ref，证明不了是该 MR 的合并结果流水线`;
+    if (!isMrMergeRef(listed.ref, mrIid)) return `流水线的 ref 是 ${listed.ref}，不是 MR !${mrIid} 的合并引用`;
   } else if (!isMrMergeRef(ref, mrIid)) return `流水线的 ref 是 ${ref}，不是 MR !${mrIid} 的合并引用（refs/merge-requests/${mrIid}/merge 或 /train）`;
   if (!(await isMergeResultOf(gl, path, pl.sha, sourceSha))) return `流水线提交 ${lc(pl.sha).slice(0, 8)} 的父提交里没有头提交 ${lc(sourceSha).slice(0, 8)}`;
   return null;

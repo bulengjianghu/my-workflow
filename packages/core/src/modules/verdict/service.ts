@@ -29,6 +29,21 @@ export interface Subject {
    * 不给（undefined）= 不按流水线核（取证后即时判定、check_status 等不经门的地方）。其他来源不受影响。
    */
   ciTestedSha?: string | null;
+  /**
+   * Codex 审核 r5 H2：本次合入门选中的流水线 id。给了（含 null）时，source = ci 的证据还要来自这条流水线（证据 facts.pipeline_id，
+   * 缺时按 job_ref `ci:pipeline/<id>/…` 解析）才算数——重跑得到新流水线、受测 SHA 不变时，旧流水线的证据不算。
+   * null = 这次没选出流水线；不给 = 不核流水线 id。与 ciTestedSha 一起给。
+   */
+  ciPipelineId?: number | null;
+}
+
+/** CI 证据来自哪条流水线：facts.pipeline_id 优先，没有时解析 job_ref（ci:pipeline/<id>[/job/<id>]）；都没有 = null */
+export function ciEvidencePipelineId(row: { facts?: unknown; job_ref?: unknown }): number | null {
+  const f = (row.facts ?? {}) as Record<string, unknown>;
+  const n = Number(f.pipeline_id);
+  if (f.pipeline_id !== undefined && f.pipeline_id !== null && Number.isInteger(n) && n > 0) return n;
+  const m = /^ci:pipeline\/(\d+)(?:\/|$)/.exec(String(row.job_ref ?? ""));
+  return m ? Number(m[1]) : null;
 }
 
 export interface CheckVerdict {
@@ -141,13 +156,22 @@ export async function judgeCheck(q: Queryable, check: CheckRow, subj: Subject, o
   const crit = criteriaHashOf(check);
   // r4 H2：门判时 CI 证据要对上本次选中流水线的受测 SHA（目标分支推进使合并结果从 M1 变 M2，M1 上的证据不算）
   const ciWant = subj.ciTestedSha === undefined ? undefined : subj.ciTestedSha === null ? null : subj.ciTestedSha.toLowerCase();
-  const ciOff: Array<{ tested: string | null }> = [];
+  // r5 H2：还要来自本次选中的那条流水线（重跑 = 新流水线 id、受测 SHA 不变，旧流水线的证据不算）
+  const plWant = subj.ciPipelineId;
+  const ciOff: Array<{ tested: string | null; pipeline: number | null; why: "sha" | "pipeline" }> = [];
   const ciMatches = (row: Record<string, unknown>): boolean => {
-    if (ciWant === undefined || row.source !== "ci") return true;
+    if (row.source !== "ci" || (ciWant === undefined && plWant === undefined)) return true;
     const tested = String(row.tested_sha ?? row.commit_sha ?? "").toLowerCase() || null;
-    if (ciWant !== null && tested === ciWant) return true;
-    ciOff.push({ tested });
-    return false;
+    const pipeline = ciEvidencePipelineId(row);
+    if (ciWant !== undefined && (ciWant === null || tested !== ciWant)) {
+      ciOff.push({ tested, pipeline, why: "sha" });
+      return false;
+    }
+    if (plWant !== undefined && (plWant === null || pipeline !== plWant)) {
+      ciOff.push({ tested, pipeline, why: "pipeline" });
+      return false;
+    }
+    return true;
   };
   const own = (
     await q.query(
@@ -176,12 +200,16 @@ export async function judgeCheck(q: Queryable, check: CheckRow, subj: Subject, o
 
   if (counting.length === 0) {
     if (ciOff.length) {
-      const was = ciOff[0]!.tested ? `测的是 ${ciOff[0]!.tested.slice(0, 8)}` : "没记受测提交";
+      const o0 = ciOff[0]!;
+      const was = o0.tested ? `测的是 ${o0.tested.slice(0, 8)}` : "没记受测提交";
+      const from = o0.pipeline ? `来自流水线 #${o0.pipeline}` : "没记来自哪条流水线";
       return out(
         "missing",
-        ciWant === null
+        ciWant === null || plWant === null
           ? `这次门判没选出 MR 流水线，CI 证据（${ciOff.length} 条）对不上，不算数`
-          : `CI 证据（${ciOff.length} 条）${was}，不是本次门判选中流水线的受测提交 ${ciWant!.slice(0, 8)}（目标分支推进 / 流水线换了），要按这条流水线重新取证`,
+          : o0.why === "sha"
+            ? `CI 证据（${ciOff.length} 条）${was}，不是本次门判选中流水线的受测提交 ${ciWant!.slice(0, 8)}（目标分支推进 / 流水线换了），要按这条流水线重新取证`
+            : `CI 证据（${ciOff.length} 条）${from}，不是本次门判选中的流水线 #${plWant}（流水线重跑 / 换了，受测提交相同也不算），要按这条流水线重新取证`,
         [],
         refs,
       );

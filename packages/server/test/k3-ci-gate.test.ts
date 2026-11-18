@@ -8,7 +8,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import YAML from "yaml";
 
 /**
- * K3（X8）CI 模板脚本 deploy/ci/gix-gate.mjs：用假 GitLab API 跑通 success / failed / pending 超时 / 令牌错。
+ * K3（X8）CI 模板脚本 deploy/ci/gix-gate.mjs：用假 GitLab API 跑通 success / failed / pending 超时 / 令牌错；
+ * r5 J1：合入请求流水线里只认身份标记（mr / pipeline / tested）对得上这次作业的状态。
  */
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../deploy/ci/gix-gate.mjs");
@@ -102,6 +103,81 @@ describe("gix-gate.mjs", () => {
     const r = await run({ CI_COMMIT_SHA: MERGED, CI_MERGE_REQUEST_SOURCE_BRANCH_SHA: HEAD });
     expect(r.code).toBe(0);
     expect(seen.at(-1)!.url).toContain(`/commits/${HEAD}/statuses`);
+  });
+
+  // Codex 审核 r5 J1：合入请求流水线里只认身份标记对得上这次作业的状态（mr / pipeline / 受测提交）
+  describe("合入请求流水线：只认这次作业的判定（身份标记）", () => {
+    const mark = (mr: number, pl: number | "-", tested: string) => `[gix mr=${mr} pipeline=${pl} tested=${tested}]`;
+    const mrJob = { CI_MERGE_REQUEST_IID: "12", CI_PIPELINE_ID: "300", CI_COMMIT_SHA: MERGED, CI_MERGE_REQUEST_SOURCE_BRANCH_SHA: HEAD };
+
+    it("同一源头 SHA 上旧合并结果流水线（M1、#200）的绿灯 → 不认，等到超时退出 1", async () => {
+      statuses.set(HEAD, [{ id: 20, name: "gix/gate", status: "success", description: `GIX 门：通过（版本 x） ${mark(12, 200, "e".repeat(12))}`, target_url: null }]);
+      const r = await run(mrJob);
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("GIX 还没判这条流水线");
+      expect(r.out).toContain("判的是流水线 #200，不是本流水线 #300");
+      expect(r.out).not.toContain("通过：");
+    });
+
+    it("别的 MR 在同一源头 SHA 上的绿灯 → 不认", async () => {
+      statuses.set(HEAD, [{ id: 21, name: "gix/gate", status: "success", description: `GIX 门：通过 ${mark(13, 300, MERGED.slice(0, 12))}`, target_url: null }]);
+      const r = await run(mrJob);
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("是 MR !13 的判定，不是本 MR !12");
+    });
+
+    it("没标记的旧状态 / 流水线号对但受测提交不对 / GIX 没选出流水线 → 都不认", async () => {
+      statuses.set(HEAD, [
+        { id: 22, name: "gix/gate", status: "success", description: "GIX 门：通过（版本 x）", target_url: null },
+        { id: 23, name: "gix/gate", status: "success", description: `GIX 门：通过 ${mark(12, 300, "d".repeat(12))}`, target_url: null },
+        { id: 24, name: "gix/gate", status: "success", description: `GIX 门：通过 ${mark(12, "-", "-")}`, target_url: null },
+      ]);
+      const r = await run(mrJob);
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("没有 GIX 身份标记");
+      expect(r.out).toContain("受测提交");
+      expect(r.out).toContain("没选出流水线");
+    });
+
+    it("本次的绿灯在别人的更新状态之下 → 跳过别人的、认本次的，退出 0（合并结果流水线：tested 是 CI_COMMIT_SHA 前缀）", async () => {
+      statuses.set(HEAD, [
+        { id: 30, name: "gix/gate", status: "success", description: `GIX 门：通过（版本 c3） ${mark(12, 300, MERGED.slice(0, 12))}`, target_url: "http://x/ui/#/tasks/mp-12" },
+        { id: 31, name: "gix/gate", status: "failed", description: `GIX 门：还不能合，缺 1 项 ${mark(13, 301, MERGED.slice(0, 12))}`, target_url: null },
+      ]);
+      const r = await run(mrJob);
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("通过：GIX 门：通过（版本 c3）");
+      expect(r.out).toContain("只认 MR !12 流水线 #300 的判定");
+    });
+
+    it("本次的红灯 → 退出 1；最新一条是判定中（无论谁的）→ 先等", async () => {
+      statuses.set(HEAD, [{ id: 40, name: "gix/gate", status: "failed", description: `GIX 门：还不能合，缺 2 项：检查项 C2 ${mark(12, 300, MERGED.slice(0, 12))}`, target_url: null }]);
+      let r = await run(mrJob);
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("门还不能合：GIX 门：还不能合，缺 2 项：检查项 C2");
+      statuses.set(HEAD, [
+        { id: 41, name: "gix/gate", status: "success", description: `GIX 门：通过 ${mark(12, 300, MERGED.slice(0, 12))}`, target_url: null },
+        { id: 42, name: "gix/gate", status: "pending", description: "GIX 正在判定合入门", target_url: null },
+      ]);
+      r = await run({ ...mrJob, GIX_GATE_TIMEOUT_SECONDS: "1" });
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("GIX 判定中（pending）");
+    });
+
+    it("普通 MR 流水线（没有合并结果）：tested = 源头 SHA = CI_COMMIT_SHA，标记对上 → 退出 0；先没有本次的、中途 GIX 判完 → 退出 0", async () => {
+      statuses.set(HEAD, [{ id: 50, name: "gix/gate", status: "success", description: `GIX 门：通过 ${mark(12, 199, HEAD.slice(0, 12))}`, target_url: null }]);
+      setTimeout(() => statuses.set(HEAD, [...statuses.get(HEAD)!, { id: 51, name: "gix/gate", status: "success", description: `GIX 门：通过 ${mark(12, 300, HEAD.slice(0, 12))}`, target_url: null }]), 500);
+      const r = await run({ CI_MERGE_REQUEST_IID: "12", CI_PIPELINE_ID: "300", CI_COMMIT_SHA: HEAD, GIX_GATE_TIMEOUT_SECONDS: "8" });
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("GIX 还没判这条流水线");
+      expect(r.out).toContain("通过：GIX 门：通过");
+    });
+
+    it("合入请求流水线缺 CI_PIPELINE_ID → 退出 1", async () => {
+      const r = await run({ CI_MERGE_REQUEST_IID: "12", CI_PIPELINE_ID: "" });
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("缺 CI_PIPELINE_ID");
+    });
   });
 
   it("令牌没配 / 被拒 → 退出 1 并说清要什么权限", async () => {

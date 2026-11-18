@@ -110,7 +110,7 @@ describe("G2：合并结果流水线要确认属于该 MR", () => {
     expect(g.data.result).toBe("fail");
   });
 
-  it("head_pipeline 没带 ref：在 MR 流水线列表里且父提交含头提交 → 用（合并结果）；不在列表里 → 不用", async () => {
+  it("head_pipeline 没带 ref：不在列表里 → 不用；在列表里但列表项也没 ref → 不用（r5 G2）；列表项 ref 是合并引用且父提交含头提交 → 用（合并结果）", async () => {
     const A = sha("6");
     const M = sha("7");
     await setup(805, A);
@@ -123,7 +123,14 @@ describe("G2：合并结果流水线要确认属于该 MR", () => {
     expect(g.data.pipeline).toMatchObject({ pipeline_id: 907, via: "sha", head_pipeline_skipped: expect.stringContaining("不在 MR !805 的流水线列表里") });
     expect(g.data.result).toBe("pass");
     expect(gl().calls.some((c) => c.method === "listMrPipelines" && c.args[1] === 805)).toBe(true);
+    // r5 G2：挂进 MR 流水线列表、但列表项也没带 ref → 没有归属证明，仍不用
     gl().seedMrPipelines(GL, 805, [908]);
+    tick();
+    g = await call(env, "gate_check", { project: P, mr_iid: 805, auto_fetch: false });
+    expect(g.data.pipeline).toMatchObject({ pipeline_id: 907, via: "sha", head_pipeline_skipped: expect.stringContaining("列表里的这一项也没带 ref") });
+    expect(g.data.result).toBe("pass");
+    // 列表项带合并引用（head_pipeline 对象本身仍没 ref）→ 用
+    gl().p(GL).pipelines.find((p) => p.id === 908)!.ref = "refs/merge-requests/805/merge";
     tick();
     g = await call(env, "gate_check", { project: P, mr_iid: 805, auto_fetch: false });
     expect(g.data.pipeline).toMatchObject({ pipeline_id: 908, via: "head_pipeline", pipeline_sha: M, state: "failed" });

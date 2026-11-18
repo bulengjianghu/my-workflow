@@ -3,8 +3,8 @@
 GIX 服务端暂不部署（11-16 拍板 4），CI runner 连不到跑在开发机上的 GIX。过渡做法：
 
 1. 智能体对合入请求跑 `gate_check`（之后取证、交新方案时 GIX 会自动重判）。
-2. GIX 判完给合入请求的**头提交**写提交状态 `gix/gate`：`success`（门绿）/ `failed`（还不能合，描述里写缺几项）/ `pending`（判定中）；链接指向合入审阅页。同时在合入请求上写一条 GIX 备注（结果 + 缺项清单 + 审阅页链接），之后每次重判都改这一条。
-3. 项目 CI 里的 `gix-gate` job 读这个提交状态，`success` 才通过。
+2. GIX 判完给合入请求的**头提交**写提交状态 `gix/gate`：`success`（门绿）/ `failed`（还不能合，描述里写缺几项）/ `pending`（判定中）；链接指向合入审阅页。描述末尾带这次判定的身份标记（见下「只认这次的判定」）。同时在合入请求上写一条 GIX 备注（结果 + 缺项清单 + 审阅页链接），之后每次重判都改这一条。
+3. 项目 CI 里的 `gix-gate` job 读这个提交状态，**是这条流水线的判定**且 `success` 才通过。
 4. 人看审阅页，在 GitLab 点合入。智能体不合入。
 
 放行权在人，强制在 GitLab，判定在 GIX。
@@ -14,7 +14,7 @@ GIX 服务端暂不部署（11-16 拍板 4），CI runner 连不到跑在开发�
 | 文件 | 拷到项目里的位置 | 作用 |
 |---|---|---|
 | `gix-gate.gitlab-ci.yml` | `.gitlab/gix-gate.yml` | 一个 job `gix-gate`，只在合入请求流水线里跑（`stage: .post`，镜像 `node:22-bookworm`） |
-| `gix-gate.mjs` | `.gitlab/gix-gate.mjs` | 查头提交上最新一条 `gix/gate`：success 退出 0；failed / canceled 退出 1；pending / 还没有就每 20 秒查一次，600 秒还没结果退出 1。只用 Node 内置 `fetch`，不装依赖 |
+| `gix-gate.mjs` | `.gitlab/gix-gate.mjs` | 查头提交上 GIX 对**这条流水线**的 `gix/gate`：success 退出 0；failed / canceled 退出 1；pending / 还没有这次的判定就每 20 秒查一次，600 秒还没结果退出 1。只用 Node 内置 `fetch`，不装依赖 |
 
 项目 `.gitlab-ci.yml` 加：
 
@@ -24,6 +24,20 @@ include:
 ```
 
 不用改 `stages`：`gix-gate` 在 GitLab 内置的 `.post` 阶段，总在流水线所有阶段之后才跑（`.post` 不用写进 `stages`）。合并结果流水线里脚本查的是 `CI_MERGE_REQUEST_SOURCE_BRANCH_SHA`（合入请求源分支的头提交，GIX 判的就是它），不是 GitLab 临时生成的合并提交。
+
+### 只认这次的判定（身份标记）
+
+`gix/gate` 挂在源头提交上、按名字取。同一个源头提交上可能有别的判定：目标分支前进后新的合并结果流水线（受测的临时合并提交变了）、流水线重跑（新流水线号）、另一个合入请求用了同一个源头提交。为了不读到别人的绿灯，GIX 写状态时在描述末尾加一段身份标记：
+
+```
+GIX 门：通过（版本 c3d4c36f），等人看审阅页后在 GitLab 合入 [gix mr=12 pipeline=3456 tested=0123456789ab]
+```
+
+- `mr`：判的合入请求号；`pipeline`：GIX 这次判的流水线号；`tested`：那条流水线实际受测提交的前 12 位（合并结果流水线是临时合并提交）。GIX 那次没选出流水线时写 `-`。
+- 描述总长不超过 GitLab 的 255 字符上限：标记永远完整，超长时截前面的人可读文字。
+- `gix-gate.mjs` 在合入请求流水线里（有 `CI_MERGE_REQUEST_IID`）只认终态状态里 `mr` = `CI_MERGE_REQUEST_IID`、`pipeline` = `CI_PIPELINE_ID`、`tested` 是 `CI_COMMIT_SHA` 前缀的那条；别的流水线 / 别的合入请求 / 没有标记（旧版 GIX 写的）一律当「还没有这次的判定」继续等，超时失败。最新一条是 `pending` / `running` 时不管是谁的都先等（GIX 正在判）。
+- 不在合入请求流水线里跑（模板不会这样，只有手动接入时）：没有 MR 身份可核，认最新一条。
+- 升级后第一次：提交上已有的旧状态没有标记，job 会等；让智能体对合入请求重跑一次 `gate_check`，GIX 按新格式重写即可。
 
 ### 为什么必须是终末阶段
 
@@ -67,4 +81,5 @@ GIX 用开发机上的 GitLab 令牌（`glab` 登录的那个，或 `~/.gix3/con
 
 - **门后来变绿了，job 还是红的**：job 在其余阶段都跑完后开始，最多等 600 秒。GIX 重判变绿后，在流水线里点 `gix-gate` 的「重试」即可（或推新提交，GIX 会对新头提交重判）。
 - **推了新提交**：新头提交上还没有 `gix/gate`，job 会等；让智能体重跑 `gate_check`。
+- **job 一直说「GIX 还没判这条流水线」**：提交上有 `gix/gate`，但判的是别的流水线（目标分支前进后的新合并结果流水线、重跑出来的新流水线）或别的合入请求。GIX 判门时按合入请求当前的流水线判；等这条流水线其余作业跑完后让智能体重跑 `gate_check`，再点 job 的「重试」。
 - **人绕过门合入了**：GIX 每天的绕过核对会发现「已合入的合入请求没有对应头提交的通过记录」，出绕过卡给人处理。

@@ -64,7 +64,8 @@ describe("门读 MR 流水线、图解只提示；commit status 与 MR 备注写
     const writes = gl().calls.filter((c) => c.method === "setCommitStatus").map((c) => (c.args[2] as { state: string }).state);
     expect(writes).toEqual(["pending", "failed"]);
     expect(status(head)).toMatchObject({ name: "gix/gate", state: "failed", target_url: "http://127.0.0.1:7331/ui/#/tasks/media-platform-104" });
-    expect(status(head)!.description).toBe(`GIX 门：还不能合，缺 1 项：流水线 流水线 @${head.slice(0, 8)}`);
+    // r5 J1：描述末尾带门判身份标记（MR / 所选流水线 / 受测提交）
+    expect(status(head)!.description).toBe(`GIX 门：还不能合，缺 1 项：流水线 流水线 @${head.slice(0, 8)} [gix mr=307 pipeline=1 tested=${head.slice(0, 12)}]`);
     const notes = gl().notesOf(GL, 307);
     expect(notes).toHaveLength(1);
     expect(notes[0]!.body).toContain("**GIX 合入门**：还不能合");

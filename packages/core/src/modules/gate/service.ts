@@ -135,6 +135,8 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
   const ciPick = pipeline && "pick" in pipeline ? pipeline.pick : null;
   /** 门判核 CI 证据用的受测 SHA：本地托管不核（没有 CI）；没选出流水线 = null（CI 证据一律不算） */
   const ciTestedSha: string | null | undefined = isLocalForge(project) ? undefined : ciPick?.pipeline ? ciPick.tested_sha : null;
+  /** r5 H2：门判核 CI 证据还要来自这条流水线（重跑 = 新流水线 id、受测 SHA 不变）；取值规则同 ciTestedSha */
+  const ciPipelineId: number | null | undefined = isLocalForge(project) ? undefined : ciPick?.pipeline ? ciPick.pipeline.id : null;
   /** GitLab 不通 / 头提交走回退 → 流水线读不到（不是「确实没有流水线」）：走 CI 的单测缺证据归 gix */
   const ciUnavailable = !isLocalForge(project) && (pipeline?.missing as { state?: string } | undefined)?.state === "env_error";
 
@@ -224,7 +226,7 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
     }
 
   const verdicts: CheckVerdict[] = [];
-  for (const c of checks) verdicts.push(await judgeCheck(deps.db, c, { headSha: head, packageFp, ciTestedSha }, curFp.has(c.id) ? { currentTestFp: curFp.get(c.id)?.fingerprint ?? null } : {}));
+  for (const c of checks) verdicts.push(await judgeCheck(deps.db, c, { headSha: head, packageFp, ciTestedSha, ciPipelineId }, curFp.has(c.id) ? { currentTestFp: curFp.get(c.id)?.fingerprint ?? null } : {}));
 
   const missingRule: MissingRuleItem[] = await w2Hooks().missingByRule(deps.db, task.id, { changedPaths });
 
@@ -267,9 +269,13 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
       if (fp && fp.fingerprint !== c.test_fingerprint) await noteTestChanged(w, project, task, c, fp, head);
     }
     for (const v of verdicts) await persistVerdict(w, v, deps.now());
+    // Codex 审核 r5 I2：门判先后只看 created_at（发布时「是否最新」、读最近有效门判都按它比）——在任务锁内取
+    // max(现在, 该任务 / 该 MR + 头提交上一条门判 created_at + 1ms)，同毫秒落库的两条也严格有先后，不会并列
     const r = await w.tx.query(
       `insert into gate_decision(project_id, task_id, mr_iid, head_sha, package_fingerprint, result, missing, explain_check, created_by, created_at, head_source, rules_version, pipeline)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) returning *`,
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,
+         greatest($10::timestamptz, coalesce((select max(g.created_at) + interval '1 millisecond' from gate_decision g where g.task_id = $2 or (g.project_id = $1 and g.mr_iid = $3 and g.head_sha = $4)), $10::timestamptz)),
+         $11,$12,$13) returning *`,
       [
         project.id,
         task.id,
@@ -300,7 +306,7 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
   });
 
   // K3（X8）：判完回写 GitLab（commit status gix/gate + MR 上同一条 GIX 备注）；写失败不改判定，记事件
-  const gitlab = await publishGate(deps, project, { taskId: task.id, decisionId: decision.id, mrIid: i.mr_iid, head, pass, version, missing, url, pending });
+  const gitlab = await publishGate(deps, project, { taskId: task.id, decisionId: decision.id, mrIid: i.mr_iid, head, pass, version, missing, url, pending, pipelineId: ciPick?.pipeline?.id ?? null, testedSha: ciPick?.pipeline ? ciPick.tested_sha : null });
 
   return {
     decision,
@@ -433,6 +439,8 @@ export interface PipelineView {
 interface PipelineItem {
   name: string;
   status: string;
+  /** Codex 审核 r5 J2：下游流水线按流水线分类（只有 success 算过，整条 skipped 不放行），作业 / 触发作业按作业分类 */
+  kind: "job" | "pipeline";
 }
 
 const classify = (st: string): "passed" | "failed" | "running" | "manual" | "unknown" =>
@@ -461,7 +469,7 @@ export function excludedExplaining(pipelineStatus: string, excluded: Array<{ nam
  * - 选流水线：见 forge/mr-pipeline.ts resolveMrPipeline（与 CI 自动取证共用）——head_pipeline 的 sha = 头提交，或它是合并结果且父提交里有头提交才用；
  *   否则取头提交上最新一条非 external 流水线（external = 提交状态挂出来的，含 GIX 自己写的 gix/gate）。
  * - 算状态：普通作业 + 下游触发作业（bridge）一起，先去掉 gix-gate 自己和所有 allow_failure 作业（不管什么状态），同名重试只看最新；
- *   触发作业的下游流水线不是 success 时按下游流水线的状态再算一项。其余项——
+ *   触发作业的下游流水线不是 success 时按下游流水线的状态再算一项（按流水线分类：整条 skipped 不算过，r5 J2）。其余项——
  *   有 failed / canceled → 失败（agent）；有必需 manual → 阻塞（human，优先于在跑：人不点，后面的作业永远不跑）；
  *   有在跑 / 排队 → 在跑（agent）；有不认识的状态 → 不放行（gix）；全部 success / skipped → 再看流水线自身状态：
  *   流水线自身非 success 时，只有被排除作业（gix-gate、allow_failure）的状态能解释流水线状态（见 excludedExplaining）才照样过；
@@ -509,21 +517,28 @@ export async function pipelineOf(
     const bridges = latestOf(bridges0);
     const excludedOf = (j: { name: string; allow_failure?: boolean }) => j.name === GATE_JOB_NAME || !!j.allow_failure;
     const items: PipelineItem[] = [];
-    for (const j of jobs) if (!excludedOf(j)) items.push({ name: j.name, status: j.status });
+    for (const j of jobs) if (!excludedOf(j)) items.push({ name: j.name, status: j.status, kind: "job" });
     for (const b of bridges) {
       if (excludedOf(b)) continue;
-      items.push({ name: b.name, status: b.status });
+      items.push({ name: b.name, status: b.status, kind: "job" });
       const d = b.downstream_pipeline;
-      if (d && d.status !== "success") items.push({ name: `${b.name}（下游流水线 #${d.id}）`, status: d.status });
+      if (d && d.status !== "success") items.push({ name: `${b.name}（下游流水线 #${d.id}）`, status: d.status, kind: "pipeline" });
     }
-    const named = (c: ReturnType<typeof classify>) => items.filter((x) => classify(x.status) === c).map((x) => x.name);
+    const itemClass = (x: PipelineItem) => (x.kind === "pipeline" ? pipelineClass(x.status) : classify(x.status));
+    const named = (c: ReturnType<typeof pipelineClass>) => items.filter((x) => itemClass(x) === c).map((x) => x.name);
     const failed = named("failed");
+    /** r5 J2：必需触发作业的下游流水线整条被跳过——必需的下游验证一次都没跑，不能当通过 */
+    const skippedDown = named("skipped");
     const manual = named("manual");
     const running = named("running");
-    const unknown = items.filter((x) => classify(x.status) === "unknown").map((x) => `${x.name}（${x.status}）`);
+    const unknown = items.filter((x) => itemClass(x) === "unknown").map((x) => `${x.name}（${x.status}）`);
     if (failed.length) {
       const view: PipelineView = { ...base, state: "failed", failed_jobs: failed };
       return { view, missing: miss("failed", ` 有作业失败 / 被取消：${failed.join("、")}`, `看 ${pl.web_url} 修好后推提交（或在 GitLab 重试 job），再 gate_check`, "agent"), pick };
+    }
+    if (skippedDown.length) {
+      const view: PipelineView = { ...base, state: "failed", failed_jobs: skippedDown };
+      return { view, missing: miss("skipped", ` 必需触发作业的下游流水线整条被跳过：${skippedDown.join("、")}，下游验证没跑，不能当通过`, `看 ${pl.web_url}：让下游流水线的必需作业真正跑起来（检查下游 CI 规则 / 重新触发），跑过后再 gate_check`, "agent"), pick };
     }
     if (manual.length) {
       const view: PipelineView = { ...base, state: "blocked", failed_jobs: [] };

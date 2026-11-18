@@ -210,6 +210,18 @@ export async function startReview(ctx: ToolCtx, i: StartReviewInput): Promise<Re
     throw new GixError("bad_input", `项目 ${project.key} 没登记本机仓库`, `人用 gix3.sh project add ${project.key} <gitlab_path> <本机仓库> 登记后再审`);
   const mrIid = i.mr_iid ?? (await latestTaskMr(ctx.deps.db, task.id))?.mr_iid ?? null;
   if (!mrIid) throw new GixError("bad_input", "还没有合入请求，不知道审哪个提交", "先建合入请求并登记（本地托管用 mr_open），再调 review_run");
+  if (i.mr_iid !== undefined) {
+    // Codex r5 J3：显式给的 MR 必须登记在本任务名下（task_mr），否则会把别的任务的 MR 审核记到本任务、带进本任务的合入门
+    const own = await ctx.deps.db.query<{ task_id: string; code: string }>(
+      `select tm.task_id, t.code from task_mr tm join task t on t.id = tm.task_id where tm.project_id = $1 and tm.mr_iid = $2`,
+      [project.id, i.mr_iid],
+    );
+    const o = own.rows[0];
+    if (!o)
+      throw new GixError("bad_input", `合入请求 !${i.mr_iid} 没登记到任何任务，不能当 ${task.code} 的审核对象`, `先用 round_report（带 mr_iid）把 !${i.mr_iid} 登记到 ${task.code}（本地托管用 mr_open），或不带 mr_iid 审本任务最近的合入请求`);
+    if (o.task_id !== task.id)
+      throw new GixError("bad_input", `合入请求 !${i.mr_iid} 登记在 ${o.code} 名下，不是 ${task.code} 的`, `审 ${task.code} 自己的合入请求：不带 mr_iid（取最近登记的），或改成登记在 ${task.code} 名下的 MR 号`);
+  }
 
   await reapStale(ctx, task.id);
   const callerSession = ctx.actor.kind === "agent" && ctx.actor.id !== "anonymous" ? ctx.actor.id : null;

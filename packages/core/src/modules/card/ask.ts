@@ -44,6 +44,11 @@ export interface AskInput {
 }
 
 export async function createAsk(w: WriteScope, deps: ServiceDeps, taskId: string, i: AskInput, sessionActor: string): Promise<CardRow> {
+  // Codex r5 J5：选项 id 必须唯一（按原样、大小写敏感比较）——重复时说明按 id 存会互相覆盖，人点了第二项回读成第一项；新建与替换（replaces）都走这里
+  const seen = new Set<string>();
+  const dup = [...new Set((i.options ?? []).map((o) => o.id).filter((id) => (seen.has(id) ? true : (seen.add(id), false))))];
+  if (dup.length)
+    throw new GixError("bad_input", `选项 id 重复：${dup.map((d) => JSON.stringify(d)).join("、")}`, "每个选项给不同的 id（如 a / b / c），label 写人看的说法；改好后重发（要替换还没答的卡带 replaces）");
   const task = await lockTask(w.tx, taskId);
   if (["done", "dropped", "shelved"].includes(task.status)) throw new GixError("task_closed", `${task.code} 已是「${task.status}」`, "关了的任务不发问");
   if (i.mode === "proceeding" && !i.suggestion)

@@ -30,10 +30,33 @@ export const reviewPageUrl = (deps: ServiceDeps, projectKey: string, t: { code: 
 
 const cut = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 
-export function statusDescription(pass: boolean, missing: GateMissingLike[], version: string): string {
-  if (pass) return `GIX 门：通过（版本 ${version}），等人看审阅页后在 GitLab 合入`;
-  const items = missing.map((m) => `${KIND_TEXT[m.kind] ?? m.kind} ${m.ref}`).join("、");
-  return cut(`GIX 门：还不能合，缺 ${missing.length} 项：${items}`, 255);
+/** GitLab 提交状态 description 长度上限（字符） */
+export const STATUS_DESCRIPTION_MAX = 255;
+
+/**
+ * 门判身份（Codex 审核 r5 J1）：`gix/gate` 挂在源头 SHA 上、按名字取，同一源头 SHA 上别的合并结果流水线 / 别的 MR 的判定会串过来。
+ * GIX 在描述末尾写一段可机读标记 `[gix mr=<iid> pipeline=<所选流水线 id|-> tested=<受测 SHA 前 12 位|->]`，
+ * deploy/ci/gix-gate.mjs 在合入请求流水线里只认 mr = CI_MERGE_REQUEST_IID、pipeline = CI_PIPELINE_ID、tested 是 CI_COMMIT_SHA 前缀的那条。
+ * 格式改了要同步改 gix-gate.mjs 的 parseGateMarker。
+ */
+export interface GateStatusIdent {
+  mrIid: number;
+  /** 本次门判所选流水线 id；没选出流水线（本地托管 / 没有流水线 / 读不到）为 null */
+  pipelineId: number | null;
+  /** 所选流水线的受测 SHA（合并结果流水线 = 临时合并提交）；没选出为 null */
+  testedSha: string | null;
+}
+export const gateStatusMarker = (i: GateStatusIdent): string =>
+  `[gix mr=${i.mrIid} pipeline=${i.pipelineId ?? "-"} tested=${i.testedSha ? i.testedSha.toLowerCase().slice(0, 12) : "-"}]`;
+
+export function statusDescription(pass: boolean, missing: GateMissingLike[], version: string, ident?: GateStatusIdent): string {
+  const text = pass
+    ? `GIX 门：通过（版本 ${version}），等人看审阅页后在 GitLab 合入`
+    : `GIX 门：还不能合，缺 ${missing.length} 项：${missing.map((m) => `${KIND_TEXT[m.kind] ?? m.kind} ${m.ref}`).join("、")}`;
+  if (!ident) return cut(text, STATUS_DESCRIPTION_MAX);
+  // 标记放末尾、先给它留位：人可读的结果文字超长时截它，标记永远完整
+  const mark = gateStatusMarker(ident);
+  return `${cut(text, STATUS_DESCRIPTION_MAX - mark.length - 1)} ${mark}`;
 }
 
 export function mrNoteBody(o: { pass: boolean; head: string; version: string; missing: GateMissingLike[]; url: string; at: string }): string {
@@ -105,7 +128,20 @@ async function newerDecision(q: Queryable, decisionId: string, projectId: string
 export async function publishGate(
   deps: ServiceDeps,
   project: Project,
-  o: { taskId: string; decisionId: string; mrIid: number; head: string; pass: boolean; version: string; missing: GateMissingLike[]; url: string; pending?: { ok: boolean; error?: string } },
+  o: {
+    taskId: string;
+    decisionId: string;
+    mrIid: number;
+    head: string;
+    pass: boolean;
+    version: string;
+    missing: GateMissingLike[];
+    url: string;
+    pending?: { ok: boolean; error?: string };
+    /** r5 J1：本次门判所选流水线（写进状态描述的身份标记；不给 = 没选出流水线） */
+    pipelineId?: number | null;
+    testedSha?: string | null;
+  },
 ): Promise<GitlabSync> {
   const gl = forgeOf(deps, project);
   const at = deps.now().toISOString();
@@ -122,7 +158,7 @@ export async function publishGate(
       sync.note = { ok: false, id: null, skipped: true };
     } else {
       try {
-        await gl.setCommitStatus(project.gitlab_path, o.head, { name: GATE_STATUS_NAME, state, description: statusDescription(o.pass, o.missing, o.version), target_url: o.url });
+        await gl.setCommitStatus(project.gitlab_path, o.head, { name: GATE_STATUS_NAME, state, description: statusDescription(o.pass, o.missing, o.version, { mrIid: o.mrIid, pipelineId: o.pipelineId ?? null, testedSha: o.testedSha ?? null }), target_url: o.url });
       } catch (e) {
         sync.status = { ok: false, state, sha: o.head, error: (e as Error).message, hint: STATUS_RETRY_HINT };
       }
