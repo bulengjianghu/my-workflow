@@ -29,7 +29,7 @@ const cfg = (baseUrl = "http://127.0.0.1:1") => ({ baseUrl, token: "tok", actor:
 const dead = { call: async () => { throw new Error("ECONNREFUSED"); } };
 const timeoutErr = { call: async () => { throw Object.assign(new Error("The operation was aborted due to timeout"), { code: "ABORT_ERR" }); } };
 
-const writeToolsCache = (tools: Array<{ name: string; readOnly: boolean }>) => {
+const writeToolsCache = (tools: Array<{ name: string; readOnly: boolean; noOfflineQueue?: boolean }>) => {
   mkdirSync(path.join(home, "cache"), { recursive: true });
   writeFileSync(path.join(home, "cache", "tools.json"), JSON.stringify({ fetched_at: new Date().toISOString(), tools }));
 };
@@ -80,11 +80,61 @@ describe("gix3 call：断线时写操作入队、读操作报错、超时不确�
   });
 
   it("只读工具断线：不入队、退出码 1", async () => {
-    writeToolsCache([{ name: "milestone", readOnly: false }, { name: "ping", readOnly: true }]);
+    writeToolsCache([{ name: "milestone", readOnly: false }, { name: "task_get", readOnly: true }]);
     const o = out();
-    const code = await call.run(["ping", "{}"], { client: dead, out: o.sink, config: cfg() });
+    const code = await call.run(["task_get", "{}"], { client: dead, out: o.sink, config: cfg() });
     expect(code).toBe(1);
     expect(o.lines[0]).toContain("offline_read_only");
+    expect(readQueue(qdir())).toHaveLength(0);
+  });
+
+  it("断线时判门、取证、本机跑检查直接报稍后重试，不入队（L-27）", async () => {
+    writeToolsCache([
+      { name: "gate_check", readOnly: false, noOfflineQueue: true },
+      { name: "evidence_fetch", readOnly: false, noOfflineQueue: true },
+      { name: "check_run", readOnly: false, noOfflineQueue: true },
+      { name: "milestone", readOnly: false },
+    ]);
+    for (const tool of ["gate_check", "evidence_fetch", "check_run"]) {
+      const o = out();
+      const code = await call.run([tool, "{}"], { client: dead, out: o.sink, config: cfg() });
+      expect(code).toBe(1);
+      expect(o.lines[0]).toContain("offline_no_queue");
+      expect(o.lines[0]).toContain("稍后重试");
+    }
+    expect(readQueue(qdir())).toHaveLength(0);
+    // 普通写工具照旧入队
+    const o2 = out();
+    expect(await call.run(["milestone", "{}"], { client: dead, out: o2.sink, config: cfg() })).toBe(0);
+    expect(readQueue(qdir())).toHaveLength(1);
+  });
+
+  it("升级前的旧缓存 / 无缓存 / --queue 也拦住重放有害的调用（审核 RV-438384f2 高）", async () => {
+    // 升级前的缓存：ping、gate_check 都标成写操作、没有 noOfflineQueue 标记
+    writeToolsCache([{ name: "ping", readOnly: false }, { name: "gate_check", readOnly: false }]);
+    for (const tool of ["ping", "gate_check"]) {
+      const o = out();
+      expect(await call.run([tool, "{}"], { client: dead, out: o.sink, config: cfg() })).toBe(1);
+      expect(o.lines[0]).toContain("offline_no_queue");
+    }
+    expect(readQueue(qdir())).toHaveLength(0);
+    // 完全没有缓存：内置名单兜底；--queue 强制也不放行
+    rmSync(path.join(home, "cache", "tools.json"));
+    const o1 = out();
+    expect(await call.run(["evidence_fetch", "{}"], { client: dead, out: o1.sink, config: cfg() })).toBe(1);
+    expect(o1.lines[0]).toContain("offline_no_queue");
+    const o2 = out();
+    expect(await call.run(["--queue", "check_run", "{}"], { client: dead, out: o2.sink, config: cfg() })).toBe(1);
+    expect(o2.lines[0]).toContain("offline_no_queue");
+    expect(readQueue(qdir())).toHaveLength(0);
+  });
+
+  it("带 URL 分隔符的工具名一律不调、不入队（审核 RV-34f8d78e 高）", async () => {
+    const o = out();
+    // 在线也不调：拼进请求路径会路由到分隔符前的那个工具
+    expect(await call.run(["gate_check?", "{}"], { client: dead, out: o.sink, config: cfg() })).toBe(2);
+    expect(o.lines[0]).toContain("bad_input");
+    expect(o.lines[0]).toContain("工具名不合法");
     expect(readQueue(qdir())).toHaveLength(0);
   });
 
@@ -212,6 +262,28 @@ describe("gix3 queue：并发补发不重复不丢条、拒收与结果未知如
     const { code, lines } = await flushCmd();
     expect(code).toBe(0);
     expect(lines.join("\n")).toContain("结果未知");
+    expect(readQueue(qdir())).toHaveLength(0);
+  });
+
+  it("升级前入队的判门条目补发时丢弃不发送、写工具照常补发（审核 RV-438384f2 高）", async () => {
+    await start();
+    enqueue(qdir(), item("f1", "gate_check"));
+    enqueue(qdir(), item("f2", "milestone"));
+    const { code, lines } = await flushCmd();
+    expect(code).toBe(0);
+    expect(received).toEqual(["milestone"]); // gate_check 没发出去
+    expect(lines.join("\n")).toContain("f1 gate_check：不补发");
+    expect(lines.join("\n")).toContain("丢弃 1");
+    expect(readQueue(qdir())).toHaveLength(0);
+  });
+
+  it("队列里工具名不合法的条目补发时丢弃不发送（审核 RV-34f8d78e 高）", async () => {
+    await start();
+    enqueue(qdir(), { id: "g1", tool: "gate_check?", input: { project: "demo", mr_iid: 1 }, actor: "agent:cc-q", queued_at: "2026-11-17T00:00:09.000Z" });
+    const { code, lines } = await flushCmd();
+    expect(code).toBe(0);
+    expect(received).toEqual([]); // 没有任何 POST
+    expect(lines.join("\n")).toContain("g1 gate_check?：不补发（工具名不合法）");
     expect(readQueue(qdir())).toHaveLength(0);
   });
 

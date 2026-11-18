@@ -24,6 +24,8 @@ export const gateCheckTool = defineTool({
     auto_fetch: z.boolean().optional().describe("判之前先自动取证（默认 true）"),
   }),
   http: { method: "POST", path: "/api/gate/check" },
+  // 判的是调用那一刻的头提交：断线补发会拿旧提交判出新结果，不入队（L-27）
+  noOfflineQueue: true,
   async handler(ctx, i) {
     const r = await gateCheck(ctx, i);
     const pass = r.decision.result === "pass";

@@ -15,6 +15,17 @@ export const QUEUE_LIMIT = 100;
 /** 单次补发上限：防服务刚恢复时一次压进一串写操作 */
 export const FLUSH_MAX = 20;
 
+/**
+ * 断线重放有害的调用，CLI 内置兜底：升级前的旧缓存没有新标记、甚至没有缓存时也拦（审核 RV-438384f2 高×2，L-27）。
+ * ping 是连通探测，补发会误报「连通成功」；gate_check / evidence_fetch / check_run / release_check_fetch
+ * 按调用那一刻的合入请求与提交判、取，补发会拿旧提交判出新结果。
+ */
+export const NO_REPLAY_TOOLS: ReadonlySet<string> = new Set(["ping", "gate_check", "evidence_fetch", "check_run", "release_check_fetch"]);
+
+/** 工具名只能是 snake_case 标识符：带 ?、#、/ 等 URL 分隔符的名字拼进请求路径仍会路由到分隔符前的那个工具，
+ * 还会绕过上面的不补发名单（`gate_check?` 不在集合里、POST /api/tools/gate_check? 却执行 gate_check，审核 RV-34f8d78e）。 */
+export const isLegalToolName = (tool: string): boolean => /^[a-z][a-z0-9_]*$/.test(tool);
+
 export interface QueuedCall {
   id: string;
   tool: string;
@@ -115,6 +126,8 @@ export interface FlushOutcome {
   rejected: number;
   /** 其中「结果未知」（超时 / 非 JSON 响应）的条数：已从队列移除，提示人工核对 */
   unknown: number;
+  /** 重放有害的调用（ping / 判门 / 取证 / 本机跑检查，多为升级前旧版入队的）：不发送、已丢弃 */
+  dropped: number;
   /** 还留在队列里的条数 */
   left: number;
   /** 是否因连接层失败而停（认领过的条目已放回） */
@@ -123,17 +136,31 @@ export interface FlushOutcome {
 
 export type QueuePost = (item: QueuedCall) => Promise<{ networkFail: boolean; unknown?: boolean; text: string }>;
 
-/** 按序补发：每条先原子认领，连接层失败即停（剩余与已认领条目都留在队列）；每次最多 FLUSH_MAX 条。 */
+/** 按序补发：每条先原子认领，连接层失败即停（剩余与已认领条目都留在队列）；每次最多 FLUSH_MAX 条。
+ * 重放有害的调用（NO_REPLAY_TOOLS，多为升级前旧版入队的）不发送，丢弃并提示重新发起。 */
 export async function flushQueue(dir: string, post: QueuePost, out: (line: string) => void, max = FLUSH_MAX): Promise<FlushOutcome> {
   const items = readQueue(dir);
   let sent = 0;
   let rejected = 0;
   let unknown = 0;
+  let dropped = 0;
   let networkDown = false;
   for (const item of items) {
     if (networkDown || sent >= max) break;
     const claimed = claimQueued(dir, item.id);
     if (!claimed) continue; // 别的进程正在处理这条
+    if (!isLegalToolName(item.tool)) {
+      settleClaimed(dir, claimed, false);
+      out(`${item.id} ${item.tool}：不补发（工具名不合法），已丢弃`);
+      dropped++;
+      continue;
+    }
+    if (NO_REPLAY_TOOLS.has(item.tool)) {
+      settleClaimed(dir, claimed, false);
+      out(`${item.id} ${item.tool}：不补发（断线重放会误报或拿旧提交判出新结果），已丢弃，请等服务恢复后重新发起`);
+      dropped++;
+      continue;
+    }
     const r = await post(item);
     if (r.networkFail) {
       settleClaimed(dir, claimed, true);
@@ -146,7 +173,7 @@ export async function flushQueue(dir: string, post: QueuePost, out: (line: strin
     if (r.unknown) unknown++;
     else if (!r.text.startsWith("已送达")) rejected++;
   }
-  return { sent, rejected, unknown, left: readQueue(dir).length, networkDown };
+  return { sent, rejected, unknown, dropped, left: readQueue(dir).length, networkDown };
 }
 
 /** 测试与运维兜底：整个队列目录连 .claim 一起删（只在测试里用） */

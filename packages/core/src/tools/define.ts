@@ -24,6 +24,8 @@ export interface ToolDef<I extends z.ZodType = z.ZodType, O = unknown> {
   input: I;
   http?: { method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; path: string };
   readOnly?: boolean;
+  /** 断线时 CLI 不入离线队列、直接报「GIX 不通，稍后重试」：给按调用那一刻的合入请求 / 提交来判、来取的调用用（gate_check、evidence_fetch、check_run）——补发会拿旧提交判出新结果；它们会写记录，不能简单标只读（L-27） */
+  noOfflineQueue?: boolean;
   /** 允许的调用方；默认全部 */
   actors?: ReadonlyArray<Actor["kind"]>;
   /** 暴露面；默认 MCP 与 HTTP 都有 */

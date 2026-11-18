@@ -54,6 +54,8 @@ export const checkRun = defineTool({
     })
     .strict(),
   http: { method: "POST", path: "/api/runner/run" },
+  // 跑的是调用那一刻 MR 头提交的干净检出：断线补发会替旧提交跑出证据，不入队（L-27）
+  noOfflineQueue: true,
   async handler(ctx, i) {
     const r = await startRun(ctx, i);
     let view = r.view;

@@ -87,4 +87,18 @@ describe("本机仓库适配器（真 git，带超时）", () => {
     expect(log.map((c) => [c.title, c.files])).toEqual([["加 b", ["src/b.ts"]], ["初始", ["src/a.ts"]]]);
     await expect(g.listBranches(path.join(dir, "nope"))).rejects.toThrow(/gitLocal|git/);
   });
+
+  it("改动文件里的中文路径原样返回（L-24）", async () => {
+    git("checkout", "-q", "feat/R-7-x");
+    mkdirSync(path.join(dir, "docs"), { recursive: true });
+    writeFileSync(path.join(dir, "docs/决策.md"), "决策\n");
+    git("add", ".");
+    git("commit", "-q", "-m", "加 docs/决策.md");
+    git("checkout", "-q", "main");
+    const g = new GitLocalCli({ timeoutMs: 10000 });
+    const files = await g.changedFiles(dir, "main", "feat/R-7-x");
+    expect(files).toContain("docs/决策.md");
+    // 没有八进制转义（core.quotepath 的 "docs/\345\206\263\347\255\226.md" 形态）
+    expect(files.some((f) => /\\[0-7]{3}/.test(f))).toBe(false);
+  });
 });

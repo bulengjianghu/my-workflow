@@ -32,7 +32,8 @@ export const queue: Command = {
     }
     if (sub === "flush") {
       const r = await flushQueue(dir, post, out);
-      out(`补发完成：发出 ${r.sent}（其中 GIX 拒收 ${r.rejected}、结果未知 ${r.unknown}）、剩 ${r.left} 条${r.networkDown ? "（服务不可达，剩余下次再试）" : ""}`);
+      const dropped = r.dropped ? `、丢弃 ${r.dropped}` : "";
+      out(`补发完成：发出 ${r.sent}（其中 GIX 拒收 ${r.rejected}、结果未知 ${r.unknown}）${dropped}、剩 ${r.left} 条${r.networkDown ? "（服务不可达，剩余下次再试）" : ""}`);
       return r.networkDown ? 1 : 0;
     }
     if (sub === "drop") {
