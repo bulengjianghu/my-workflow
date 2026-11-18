@@ -18,7 +18,7 @@ import { openFindings } from "../review/service.ts";
 import { hasRunSpec, judgeCheck, persistVerdict, subjectKindOf, type CheckVerdict } from "../verdict/service.ts";
 import { latestPlanDoc } from "../plan/service.ts";
 import { lintForTask, readExplainFile } from "../explain/service.ts";
-import { lintSummary, type LintResult } from "../explain/lint.ts";
+import { blocking, lintSummary, type LintResult } from "../explain/lint.ts";
 import { publishGate, reviewPageUrl, writePending, type GitlabSync } from "./gitlab.ts";
 import { headNote, resolveMrHead } from "./head.ts";
 import { forgeOf, isLocalForge, mergeWhere, resolveMrPipeline, type MrPipelinePick } from "../../forge/index.ts";
@@ -372,7 +372,7 @@ async function reviewMissingInTx(q: Queryable, project: Project, task: Task, hea
   return { findings, run, attention };
 }
 
-/** 门里的图解核对结果（K3）：最新方案档案那一版图解按当前检查项 + 实际改动规模重核 */
+/** 门里的图解核对结果（K3；S5 只核引用与页面）：最新方案档案那一版图解按当前检查项重核；changes 只回显实际改动规模 */
 export interface ExplainCheck extends LintResult {
   plan_version: number;
   /** plan_submit 时的核对是否通过（门判前智能体看到的结果） */
@@ -389,8 +389,10 @@ async function explainCheckFor(deps: ServiceDeps, task: Task, changes: { files: 
   const submitted = (plan.explain_lint ?? null) as LintResult | null;
   const check: ExplainCheck = { ...r, plan_version: plan.version, submitted_ok: submitted ? submitted.ok : null };
   if (r.ok) return { check, note: null };
-  const head = r.problems.slice(0, 3).map((p) => p.detail).join("；");
-  return { check, note: `图解核对没过（${lintSummary(r)}）：${head}${r.problems.length > 3 ? ` 等 ${r.problems.length} 处` : ""}（只提示，不挡门）` };
+  // S5：用词建议（term）不进 note，只列影响 ok 的引用 / 页面问题
+  const bad = r.problems.filter(blocking);
+  const head = bad.slice(0, 3).map((p) => p.detail).join("；");
+  return { check, note: `图解核对没过（${lintSummary(r)}）：${head}${bad.length > 3 ? ` 等 ${bad.length} 处` : ""}（只提示，不挡门）` };
 }
 
 /** 门判记录里留的流水线：取作业的流水线 id 与找法（与绑定的源头 SHA head_sha 分开） */
