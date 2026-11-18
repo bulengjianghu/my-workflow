@@ -33,7 +33,10 @@ export const Lead = z.object({
   no: z.number().int(),
   code: z.string(),
   kind: E.TaskKind,
+  /** 原话（照抄，不改写） */
   text: z.string(),
+  /** 当前结论（gix#10011）：讨论有新结论就覆盖它，原话保留；改前内容在 lead.amend 事件里 */
+  conclusion: Nullable(z.string()).default(null),
   source_type: E.LeadSourceType,
   source_ref: Nullable(z.string()),
   recorder: z.string(),
@@ -217,12 +220,26 @@ export const Check = z.object({
   updated_at: Ts,
 });
 
-/** 卡上的拍板问题：建议不预选 */
+/**
+ * 卡上的拍板问题：建议不预选。
+ * 立项卡 v3（IC-D6）起范围题可带固定结构：情境 situation、每个选项的会怎样 / 好处 / 代价、选错的代价 wrong_cost、对比小图 compare_html。
+ * 全部可选：旧卡没有照旧显示；新提交的立项草稿由 intake/question-lint.ts 核对齐全。发问卡只用 id / label。
+ */
+export const CardOption = z.object({
+  id: z.string(),
+  label: z.string().describe("做法：一句话说选了这个就怎么做"),
+  effect: z.string().optional().describe("会怎样：选了以后谁会看到什么，尽量带一个具体例子或时间线"),
+  pros: z.string().optional().describe("好处"),
+  cons: z.string().optional().describe("代价"),
+});
 export const CardQuestion = z.object({
   id: z.string(),
-  text: z.string(),
-  options: z.array(z.object({ id: z.string(), label: z.string() })),
+  text: z.string().describe("题干：用人话问要定什么（工具名只能放括号里）"),
+  situation: z.string().optional().describe("情境：一句人话说清现在发生什么、为什么要选；题目依赖的前提写在这里，不靠任务模型"),
+  options: z.array(CardOption),
   suggestion: z.object({ option: z.string(), reason: z.string() }).optional(),
+  wrong_cost: z.string().optional().describe("选错的代价：选错有多严重、以后能不能改"),
+  compare_html: z.string().max(200_000).optional().describe("可选：一屏对比小图 HTML（如两条时间线），约定同任务说明图（明暗可读、发 gix-height）"),
 });
 
 export const Card = z.object({

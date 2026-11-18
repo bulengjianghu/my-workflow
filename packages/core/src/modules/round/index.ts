@@ -4,7 +4,7 @@ import { defineModule, defineTool } from "../../tools/define.ts";
 import { runWrite } from "../../write/run-write.ts";
 import { claimCommand, computeNext } from "../task/next.ts";
 import { projectById, resolveTask, taskById, taskRef } from "../task/repo.ts";
-import { ensureTaskForIssue } from "../task/create.ts";
+import { ensureTaskForIssue, selfMadeOf } from "../task/create.ts";
 import { fetchAfterReport } from "../evidence/service.ts";
 import { advanceAfterMerge } from "../release/acceptance.ts";
 import { checkConclusion, recordReportFindings } from "../review/service.ts";
@@ -46,7 +46,7 @@ export const taskClaim = defineTool({
   name: "task_claim",
   description:
     "领取任务（做 / 继续做）：返回任务包（issue 原文、来源线索、最新方案档案、检查项及缺什么、规则要求、未结论审核意见、发问与回答、依赖、上一段汇报、必须上报什么）+ 2 小时租约（同一任务同时只一个人做，每 30 分钟 task_renew）。" +
-    "任务还没建但 GitLab 上有这个 issue → 直接建任务（不出立项卡）。不分阶段、不规定做法；同一会话重复领取返回同一段。",
+    "任务还没建但 GitLab 上有这个 issue → 直接建任务（不出立项卡），这样建的任务标「智能体自建」、进人的「等你」。任务只由人发起：只领人让你做的；执行中发现的范围外问题录线索，不要自己建任务再自己领。不分阶段、不规定做法；同一会话重复领取返回同一段。",
   input: z.object({ ...Base, session_id: z.string().min(1).optional().describe("执行端真实会话 id（Claude Code 的 session_id），GIX 据此把 hook 上报的 token / 耗时记到这个任务；不给用 sessionId") }),
   async handler(ctx, i) {
     rejectRelease(i.task);
@@ -66,7 +66,7 @@ export const taskClaim = defineTool({
     const pkg = await buildTaskPackage(ctx.deps.db, ctx.deps, task, out.round);
     return {
       data: { resumed: out.resumed, created: out.created, expired_previous: out.expired_previous, package: pkg },
-      next: { text: `已领取 ${ref}（第 ${out.round.n} 段${out.created ? "，按 issue 新建了任务" : ""}），${new Date(out.round.expires_at).toISOString()} 前汇报或每 ${ctx.deps.config.renewMinutes} 分钟续期`, waiting_on: "agent" },
+      next: { text: `已领取 ${ref}（第 ${out.round.n} 段${out.created ? `，按 issue 新建了任务${selfMadeOf(task) ? "（标「智能体自建」，人会在「等你」里看到；只领人让你做的，范围外的问题录线索）" : ""}` : ""}），${new Date(out.round.expires_at).toISOString()} 前汇报或每 ${ctx.deps.config.renewMinutes} 分钟续期`, waiting_on: "agent" },
     };
   },
 });
@@ -153,6 +153,7 @@ export const roundReport = defineTool({
     changed_paths: z.array(z.string()).optional(),
     evidence: z.array(z.union([z.string().min(1), EvidenceRef])).optional().describe("证据位置：对象，或字符串 ci:mr/<iid>、ci:pipeline/<id>、ci:job/<id>、remote:<登记号>:<debugId 或 ->:<runId>[,…]、smoke:<检查项>:<报告路径>"),
     review_findings: z.array(FindingRef).optional().describe("审核意见及结论：写进审核意见表（同原文不重复），未结论的挡合入门"),
+    review_risk: z.string().max(300).optional().describe("审核修过的、有分量的问题一句人话（如「修过一类并发问题：两个人同时立项可能建出两个任务」）；进审阅页可信度条，没有就不给"),
     log: z.string().optional().describe("执行记录（路径或摘要）"),
     cost: z.record(z.string(), z.unknown()).optional(),
   }),

@@ -8,6 +8,7 @@ import { probeChecks } from "./probe.ts";
 import { explainUrl, resolveExplain, taskSlug } from "./explain.ts";
 import { Rejected, submitPlan } from "./service.ts";
 import { Intent } from "./start.ts";
+import { AreaDecl, DeviationDecl, lintBrief } from "./brief.ts";
 import { lintSummary } from "../explain/lint.ts";
 import { rejudgeIfJudged } from "../gate/service.ts";
 
@@ -25,6 +26,7 @@ export const planSubmit = defineTool({
   description:
     "上报 / 更新方案档案（可多次调，每次追加一版，不锁定、不出卡）：正文 markdown（缺陷建议写复现与根因）、影响范围 glob、图解 HTML、放弃的方案、关联的发问卡、一句话结论（不给取图解第一句）。" +
     "影响范围命中项目规则时，GIX 自动补「规则要求」检查项（返回 rule_added）。合入审阅取最新一版。" +
+    "放行门：方案档案带 outcome（结果一句话）、deviations（偏离四要素 + 图解锚点）、areas（动了哪里），GIX 轻核对给 brief_lint 提示（不拒收）。" +
     "开始门：phase=start 写「开始档案」（领取后、动手前；中途前提被推翻再写一版）：带 intent 任务模型（每条陈述标来源 + 齐备判断 readiness），body / impact_paths 可省；" +
     "GIX 同时把当前检查项快照成基线，之后检查项的增删改在审阅页对照基线提示（只提示，不拦门）。readiness=ready 却有 inferred 来源时不拒，返回 hint。",
   input: z.object({
@@ -34,7 +36,10 @@ export const planSubmit = defineTool({
     intent: Intent.optional().describe("任务模型（phase=start 必填）：{ statements: [{ part: now|goal|out|done|how, text, source: { kind: issue|lead|code|rule|human|inferred, ref? } }], readiness: ready|needs_alignment, reason }"),
     body: z.string().optional().describe("方案正文（markdown）：问题 / 根因或目标 / 改哪里不改哪里；phase=plan 必填，phase=start 可省（由任务模型生成）"),
     impact_paths: z.array(z.string()).optional().describe("影响范围 glob，如 src/fhls/foreground*；合入审阅会把改到范围外的文件标出来；phase=plan 至少一条，phase=start 可省"),
-    summary: z.string().optional().describe("一句话结论：改了什么、效果；不给取图解第一句"),
+    summary: z.string().optional().describe("一句话结论（旧字段，进过程与列表）：不给取图解第一句；审阅页首屏用 outcome"),
+    outcome: z.string().max(400).optional().describe("结果一句话（审阅页首屏）：合入后人能感受到的变化，≤ 80 字；不写做法、代码标识、内部编号、审核过程（审核由 GIX 从记录算）"),
+    deviations: z.array(DeviationDecl).max(30).optional().describe("和开工时约定不一样的地方：[{ what, agreed 约定, actual 实际, why 为什么, impact 影响, anchor 图解 data-anchor, covers GIX 差异键, class substantive|wording }]；没有偏离就不给"),
+    areas: z.array(AreaDecl).max(30).optional().describe("动了哪里：[{ name 一句人话, paths glob, anchor?, hard? }]；GIX 按合入请求实际改动归文件、算规模"),
     rejected: z.array(Rejected).optional().describe("放弃的方案与原因"),
     asks: z.array(z.string()).optional().describe("这版方案关联的发问卡 K-n（问过人什么）"),
     explain_html: z.string().optional().describe("图解 HTML（一个任务一份图解：方案 + 怎么证明）；与 explain_path 二选一"),
@@ -52,9 +57,11 @@ export const planSubmit = defineTool({
     const p = await projectById(ctx.deps.db, task.project_id);
     const next = await computeNext(ctx.deps.db, task);
     const start = out.doc.phase === "start";
+    const brief = start ? null : lintBrief({ outcome: i.outcome, deviations: i.deviations, areas: i.areas, explainHtml: ex?.html ?? null });
     const extra =
       (start ? `这是开始档案（任务模型 ${out.doc.intent!.readiness === "ready" ? "信息齐备" : "需要找人对齐：用 ask_human（blocking）把推断项和取舍摆给人"}；检查项基线 ${out.doc.checks_baseline!.length} 条）。` : "") +
       (out.hint ? `提示：${out.hint}。` : "") +
+      (brief && !brief.ok ? `放行门核对（只提示）：${brief.problems.map((p) => p.text).join("；")}。` : "") +
       (out.rule_added.length ? `规则要求的检查项已自动补上：${out.rule_added.join("、")}。` : "") +
       (out.lint ? `图解${lintSummary(out.lint)}${out.lint.ok ? "。" : "：可按 explain_lint.problems 改完再 plan_submit（只提示：不拦执行，也不挡合入门，门判里进 attention）。"}` : start ? "" : "没交图解（只提示，不挡合入门；给人看的审阅页会缺图解）。");
     return {
@@ -69,6 +76,7 @@ export const planSubmit = defineTool({
         explain_url: out.doc.explain_path ? explainUrl(ctx.deps.config, p.key, taskSlug(task), out.doc.version) : null,
         explain_sha256: ex?.sha256 ?? null,
         explain_lint: out.lint,
+        ...(brief ? { outcome: out.doc.outcome, brief_lint: brief } : {}),
         rule_added: out.rule_added,
         ...(regate ? { regate } : {}),
       },

@@ -316,6 +316,8 @@ document.addEventListener("click",e=>{
     case "in-q":{const st=AN[d.id]||(AN[d.id]={});st.qa=Object.assign({},st.qa,{[d.q]:d.v});st.hint=null;render();break}
     case "in-scope":{const st=AN[d.id]||(AN[d.id]={});st.s=+d.v;render();break}
     case "in-submit":submitIntake(d.id);break;
+    case "sm-do":{const st=AN[d.id]||(AN[d.id]={});st.d=d.v;st.hint=null;st.err=false;render();break}
+    case "sm-submit":submitSelfMade(d.id);break;
     case "ap-do":{const st=AN[d.id]||(AN[d.id]={});st.d=d.v;st.hint=null;st.err=false;render();break}
     case "ap-submit":submitApproval(d.id);break;
     case "by-do":{const st=AN[d.id]||(AN[d.id]={});st.d=d.v;st.hint=null;st.err=false;render();break}
@@ -369,7 +371,7 @@ document.addEventListener("input",e=>{
   if(a==="q-text"){QUI.text=el.value;if(el.value.trim()&&QUI.err){QUI.err=false;el.classList.remove("err");el.parentNode.querySelector(".errtxt")?.remove()}}
   else if(a==="chg-text"){UI.chgText[d.key]=el.value;if(el.value.trim()&&UI.chgErr[d.key]){UI.chgErr[d.key]=false;el.classList.remove("err");el.parentNode.querySelector(".errtxt")?.remove()}}
   else if(a==="ask-note"){(AN[d.id]||(AN[d.id]={})).note=el.value}
-  else if(a==="in-why"||a==="ap-why"||a==="by-why"){const st=AN[d.id]||(AN[d.id]={});st.why=el.value;if(el.value.trim()&&st.err){st.err=false;el.classList.remove("err");el.parentNode.querySelector(".errtxt")?.remove()}}
+  else if(a==="in-why"||a==="ap-why"||a==="by-why"||a==="sm-why"){const st=AN[d.id]||(AN[d.id]={});st.why=el.value;if(el.value.trim()&&st.err){st.err=false;el.classList.remove("err");el.parentNode.querySelector(".errtxt")?.remove()}}
   else if(a==="by-note"){(AN[d.id]||(AN[d.id]={})).note=el.value}
   else if(a==="lf-text"){LFORM.text=el.value}
   else if(a==="rf-path"){RF.path=el.value}
@@ -403,7 +405,7 @@ document.addEventListener("keydown",e=>{
   if((e.metaKey||e.ctrlKey)&&e.key==="Enter"){
     if(DR.mode==="new"){NF.tab==="lead"?createLead():genTask();e.preventDefault();return}
     const id=CUR.page==="waiting"&&CUR.parts[1];if(!id)return;e.preventDefault();
-    if(id.startsWith("ask-"))answerAsk(id);else if(id.startsWith("in-"))submitIntake(id);else if(id.startsWith("by-"))submitBypass(id);else submitApproval(id);return;
+    if(id.startsWith("ask-"))answerAsk(id);else if(id.startsWith("in-"))submitIntake(id);else if(id.startsWith("by-"))submitBypass(id);else if(id.startsWith("sm-"))submitSelfMade(id);else submitApproval(id);return;
   }
   if(typing||e.metaKey||e.ctrlKey||e.altKey)return;
   const k=e.key.toLowerCase();

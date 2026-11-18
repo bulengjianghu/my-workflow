@@ -1,7 +1,8 @@
-# GIX 图解参考说明（第 5 版：只给原则和要看什么，不限字数和格式）
+# GIX 图解参考说明（第 6 版：只给原则和要看什么，不限字数和格式）
 
 > 11-18「开始门与放行门改造」S5：图解不再有固定篇幅、固定结构和字数上限，也不要求从样例复制。
 > 本文件只说明三件事：**要表达什么**、**写法原则**、**和 GIX 审阅页怎么配合**（引用写法、头脚本、可选数据块）。
+> 11-18「放行门四层」：模板样式 / 头脚本升到 v5——「动了哪里」用 `ul.areas`（不会塌列）、偏离用 `data-anchor` 标在图上（审阅页右栏卡片点了会定位高亮），见 4.4。
 > 本目录三份 `.html` 降为**参考示例**：看看别人怎么讲、怎么画，可以复用它们的 `<style>` 和头脚本，正文结构和长短按自己的任务来。
 
 ## 1. 要表达什么
@@ -33,7 +34,7 @@
 | 类 | 查什么 | 怎么办 |
 |---|---|---|
 | `ref` | 可点引用的格式对（只认 `code:路径:行`、`code:路径:起-止`、`check:C1`）；引用的检查项编号在任务里真实存在。代码位置**只核格式，不核文件是否存在**——写对位置靠你自己 | 要改 |
-| `template` | 页面有能看的内容；不引外部资源（脚本、样式、字体、图片都内嵌）；带高度回报脚本（`postMessage` 发 `gix-height`，审阅页靠它把图解撑开）；数据块写了就要是合法 JSON 对象。文件本身要求：`.html` 普通文件、≤2MB（`plan_submit` 收文件时就会拒） | 要改 |
+| `template` | 「动了哪里」这类列表套用了 `ul.checks` 却不以检查项编号开头（三列、首列 44px，字会挤成每行五六个）——改用 `ul.areas`；页面有能看的内容；不引外部资源（脚本、样式、字体、图片都内嵌）；带高度回报脚本（`postMessage` 发 `gix-height`，审阅页靠它把图解撑开）；数据块写了就要是合法 JSON 对象。文件本身要求：`.html` 普通文件、≤2MB（`plan_submit` 收文件时就会拒） | 要改 |
 | `term` | 用了技术名词（带 `word` 与建议改用的 `use`，标 `advice: true`） | 只是建议，顺手改 |
 
 `ok` 只看 `ref` 和 `template`。结果都只是提示，不拦执行，也不挡合入门（门判里进 `attention`）。图解好不好，靠人实际看懂没看懂来反馈（人会在审阅页追问，见 `SKILL.md`「回答人的追问」）。
@@ -53,6 +54,7 @@
 | 外 → 内 | `?theme=light\|dark` 或 `{type:'gix-theme', theme:'light'\|'dark'\|null}` | 主题跟随父页面（`null` = 跟随系统） |
 | 外 → 内 | `?view=preview\|full` 或 `{type:'gix-view', view}` | `preview` 是审阅页里的缩略显示 |
 | 外 → 内 | `{type:'gix-view', embed:true\|false}` | 审阅页内嵌时发 `true`：隐藏页头（审阅页第一层已经显示） |
+| 外 → 内 | `{type:'gix-focus', anchor}` | 头脚本 v5：给 `[data-anchor=anchor]` 加 `.gix-focus` 高亮（审阅页和图解同源时外层直接改 DOM，这条是兜底） |
 
 - 在 iframe 里时 `<html>` 自动加 `embed` 类：背景透明、去外边距、不出内部滚动条。
 - 外层只接受 `event.source === iframe.contentWindow` 的消息；内层只接受来自 `window.parent` 的消息。
@@ -66,7 +68,27 @@
 - 代码引用写在正文 `<a>` 里，显示大白话名称；检查项引用只写编号。
 - 点击（或键盘 Enter / 空格）→ 头脚本发 `gix-ref`，外层打开代码片段 / 证据抽屉。单独打开文件时底部浮出一行「在 GIX 审阅页里点这里会打开：…」。
 
-### 4.4 数据块 `#gix-explain`（可选）
+### 4.4 放行门：动了哪里、偏离锚点（模板 v5）
+
+**动了哪里**用 `ul.areas`，一行「名字 | 一句人话」，难撤回的加 `.hard`；名字和方案档案 `areas[].name` 对得上更好（审阅页的区域表用的是 `areas`，规模由 GIX 按实际改动算，图解里不用写文件数）：
+```html
+<section class="card" data-part="impact">
+  <h2><span class="n">3</span>动了哪里</h2>
+  <ul class="areas">
+    <li data-anchor="area-lead"><b>记线索</b><span class="what">记之前先<a href="#" data-ref="code:src/lead/index.ts:50-96">找相似的</a>；结论能改写</span></li>
+    <li><b>库</b><span class="what">线索加「当前结论」<span class="hard">难撤回：数据库表</span></span></li>
+  </ul>
+</section>
+```
+- **不要**用「怎么证明」的 `ul.checks`：它按三列排（编号 44px / 类别 104px / 说明），两列内容会把说明挤进 104px 那列——gix#10011 plan-v5 的「动了哪里」就是这么塌的。v5 样式里给 `.checks` 加了防塌兜底，`explain_lint` 也会报 `template`。
+- 旧图解（样式 v4）要用 `ul.areas`，把参考示例里「动了哪里（模板 v5）」那段样式拷过去。
+
+**偏离锚点**：和开工时约定不一样的地方，在图上对应的框（SVG 的 `<rect>` / `<g>`）或段落上加 `data-anchor="<名字>"`（字母数字 `_ -`），和方案档案 `deviations[].anchor` 同名。审阅页把它们编上号（右栏卡片同号），人点卡片时滚到那里高亮。一处偏离图上没有对应位置就不给 `anchor`，卡片会写「图上没标位置」。`plan_submit` 会核对锚点在同一版图解里存在（`brief_lint`，只提示）。
+```html
+<rect class="bx-purple" data-anchor="self-made" x="198" y="274" width="220" height="50" rx="8"/>
+```
+
+### 4.5 数据块 `#gix-explain`（可选）
 不写也行；写了就要是合法 JSON 对象（否则报 `template`）。有用的只有两项：
 ```jsonc
 {
@@ -75,7 +97,7 @@
   "checks": [{ "id": "C1" }, { "id": "C2" }]       // 图解里讲到的检查项；GIX 会核它们在任务里都存在
 }
 ```
-参考示例里数据块的其他字段（`size`、`summary`、`attention`、`gaps`、`refs`、`scope_files`、`words`、`audit` 等）是旧版留下的，不需要写。方案档案的一句话结论用 `plan_submit` 的 `summary`，不给就取图解正文第一句。
+参考示例里数据块的其他字段（`size`、`summary`、`attention`、`gaps`、`refs`、`scope_files`、`words`、`audit` 等）是旧版留下的，不需要写。方案档案的结果一句话用 `plan_submit` 的 `outcome`（审阅页首屏；不写做法、代码标识和审核过程），`summary` 不给就取图解正文第一句。
 
 ## 5. 技术名词改写参考（默认表；项目可在规则页「图解标准」改，以 `explain_lint` 返回的 `use` 为准）
 

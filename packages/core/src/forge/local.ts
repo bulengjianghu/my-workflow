@@ -1,3 +1,4 @@
+import { countLineChanges } from "./line-count.ts";
 import { createHash } from "node:crypto";
 import type { ServiceDeps } from "../context.ts";
 import { withTx, type Queryable } from "../db/pool.ts";
@@ -16,6 +17,7 @@ import type {
   GlNote,
   GlPipeline,
   GlTestReport,
+  MrFileStat,
 } from "../ports/gitlab.ts";
 
 /**
@@ -184,6 +186,36 @@ export class LocalForge implements GitLabPort {
     const m = await this.getMrRow(iid);
     if (!m) return null;
     return this.deps.ports.gitLocal.changedFiles(this.repo, await this.baseOf(m), await this.liveHead(m));
+  }
+
+  /**
+   * 放行门：逐文件增删行。合入基点 = 源分支在目标分支之后最早那个提交的父提交（线性分支即分叉点）；没有新提交 = 没改动。
+   * 读两版文件内容在 GIX 里数行（不调 git diff --numstat：gitLocal 端口没有逐文件口径）；二进制 / 取不到的文件行数给 null。
+   */
+  async getMrFileStats(_p: string, iid: number): Promise<MrFileStat[] | null> {
+    const m = await this.getMrRow(iid);
+    if (!m) return null;
+    const head = await this.liveHead(m);
+    const target = await this.baseOf(m);
+    const files = await this.deps.ports.gitLocal.changedFiles(this.repo, target, head);
+    const commits = await this.deps.ports.gitLocal.commitsBetween(this.repo, target, head);
+    const oldest = commits[commits.length - 1];
+    const base = oldest ? `${oldest.sha}^` : head;
+    const text = async (ref: string, f: string) => {
+      const b = await this.deps.ports.gitLocal.fileAt(this.repo, ref, f).catch(() => null);
+      if (!b) return "";
+      return b.includes(0) ? null : new TextDecoder().decode(b);
+    };
+    const out: MrFileStat[] = [];
+    for (const f of files.slice(0, 400)) {
+      const [x, y] = await Promise.all([text(base, f), text(head, f)]);
+      if (x === null || y === null) out.push({ path: f, added: null, removed: null });
+      else {
+        const c = countLineChanges(x, y);
+        out.push({ path: f, added: c.added, removed: c.removed });
+      }
+    }
+    return out;
   }
 
   async getMrDiffStat(_p: string, iid: number): Promise<{ files: number; lines: number | null } | null> {

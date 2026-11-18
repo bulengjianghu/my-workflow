@@ -1,7 +1,7 @@
 ---
 name: gix-report
 description: GIX 执行段收尾汇报（round_report，结束这一段）：做了什么、新增决策、还剩什么、合入请求（登记到任务）、证据位置（CI 流水线 / Remote 作业号 / 冒烟报告路径）、审核意见及结论、遗留。建好或更新合入请求后、门绿后、一段告一段落、发了 blocking 发问要等人、要中断或交给别人、会话要结束时使用；非 Claude Code 执行端还要手动 trail_report 报 token / 耗时。
-version: 4.4.0
+version: 4.5.0
 ---
 
 # gix-report：执行段收尾
@@ -44,6 +44,7 @@ version: 4.4.0
   "changed_paths": ["media-sdk-kits/packages/media-player/src/timeshift/events.ts"],
   "evidence": [ /* 证据位置，见下 */ ],
   "review_findings": [ /* 审核意见及结论，见下 */ ],
+  "review_risk": "修过一类并发问题：两个人同时立项可能建出两个任务；已统一加锁顺序并补回归",  // 可省，见下
   "log": "执行记录：关键命令与输出所在文件（本机路径）" }
 ```
 
@@ -69,6 +70,8 @@ GIX 自己按位置去取原始记录判定；你写「通过 / 5/5」不算数�
   "conclusion": "fixed",                             // fixed 已改（带 fix_commit）/ wont_fix 不改（带 detail 理由）/ out_of_scope 范围外（可带 lead: "L-n"，不带 GIX 自动录线索）/ open 还没结论
   "fix_commit": "<提交>", "detail": "…" }
 ```
+**审核修过的风险 `review_risk`（一句人话，可省）**：交叉审核修过有分量的问题（会丢数据、并发出错、权限、对外行为变了）时写一句——什么类的问题、会造成什么、怎么收的。它显示在审阅页顶部「能信吗」那一栏，人据此判断要不要多看一眼。只修了小问题（命名、注释、补测试）就不写。**不要**把审核轮数、修了几条写进方案档案的结果一句话（`outcome`），那些 GIX 从审核记录算。
+
 汇报之外：人提的意见 `review_finding_add { project, task, text, by_kind: "human", by, batch? }`；下结论 `review_finding_conclude { project, finding, conclusion, … }`。没结论的意见挡合入门。
 
 ## 汇报之后

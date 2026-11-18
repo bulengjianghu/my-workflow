@@ -120,6 +120,8 @@ export interface ReportInput {
   changed_paths?: string[];
   evidence?: Array<string | Record<string, unknown>>;
   review_findings?: Array<{ text: string; by_kind: "model" | "human"; by: string; conclusion: "open" | "fixed" | "wont_fix" | "out_of_scope"; detail?: string; fix_commit?: string; lead?: string }>;
+  /** 放行门：审核修过的有分量的问题一句人话（进审阅页可信度条） */
+  review_risk?: string;
   log?: string;
   cost?: Record<string, unknown>;
 }

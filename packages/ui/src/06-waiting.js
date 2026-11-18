@@ -21,7 +21,7 @@ function queueHTML(sel){
 }
 function railHTML(sel){
   const q=queue();
-  return `<button class="rail-t" data-act="qopen" title="展开队列">≡<span class="count">${q.length}</span></button>${q.map(x=>{const ch={"ask-stop":"问","ask-go":"问",review:"审",intake:"项",rule:"批",waiver:"批",bypass:"绕"}[x.kind];return `<a class="ri ${x.id===sel?"on":""} ${x.kind==="ask-stop"?"stop":""}" href="${x.href}" title="${esc(x.lab)} · ${esc(x.t?x.t.ref+" "+x.t.title:x.p.title)}"><b>${ch}</b><small>${esc(x.t?x.t.ref.replace("media-platform","mp"):x.kind==="intake"?x.p.lead:x.kind==="bypass"?"!299":x.id.split("-")[1])}</small><i>${esc(waitShort(x))}</i></a>`}).join("")}`;
+  return `<button class="rail-t" data-act="qopen" title="展开队列">≡<span class="count">${q.length}</span></button>${q.map(x=>{const ch={"ask-stop":"问","ask-go":"问",review:"审",intake:"项",self:"建",rule:"批",waiver:"批",bypass:"绕"}[x.kind];return `<a class="ri ${x.id===sel?"on":""} ${x.kind==="ask-stop"?"stop":""}" href="${x.href}" title="${esc(x.lab)} · ${esc(x.t?x.t.ref+" "+x.t.title:x.p.title)}"><b>${ch}</b><small>${esc(x.t?x.t.ref.replace("media-platform","mp"):x.kind==="intake"?x.p.lead:x.kind==="bypass"?"!299":x.id.split("-")[1])}</small><i>${esc(waitShort(x))}</i></a>`}).join("")}`;
 }
 function emptyHTML(){
   const c=taskCounts();
@@ -49,6 +49,7 @@ function renderWaiting(){
   let html="";
   if(x.f==="ask")html=askCard(x);
   else if(x.kind==="intake")html=intakeCard(x);
+  else if(x.kind==="self")html=selfCard(x);
   else if(x.kind==="bypass")html=bypassCard(x);
   else html=approvalCard(x);
   return waitingPage(x.id,html);
@@ -186,4 +187,16 @@ function submitBypass(id){
   const next=nextAfter(id);
   const ok=withUndo(st.d==="reg"?"已补登记 !299 · 待对最终提交补跑必需检查":"已标记已知 !299",()=>{S.polDone[id]={d:st.d};S.handled.unshift({lab:"绕过",text:`!299 → ${st.d==="reg"?"补登记":"标记已知"}`,at:"刚刚"})},st.d==="reg"?{copy:"在 !299 的最终提交 5e0a 上补跑自动测试"}:{});
   if(ok){delete AN[id];go(next?next.href:"#/waiting",true)}
+}
+
+/* ── 智能体自建（gix#10011，K-20 q1 = visible）：留着 / 不做 ── */
+function selfCard(x){
+  const t=x.t, m=t.selfMade||{}, st=AN[x.id]||(AN[x.id]={});
+  const DO=[["keep","留着","让智能体接着做；标签保留，不再进等你"],["drop","不做","必填理由，任务改为「不做」（以后能改回进行中）"]];
+  const btn={keep:"留着",drop:"不做"}[st.d]||"留着";
+  const side=`<div class="decide"><div class="dq"><span class="lbl hum">留不留</span></div><div class="opts">${DO.map(([k,l,s2])=>`<button class="opt ${st.d===k?"on":""}" data-act="sm-do" data-id="${x.id}" data-v="${k}"><span class="rd"></span><span class="grow"><b>${l}</b><small>${s2}</small></span></button>`).join("")}</div>
+    ${st.d==="drop"?`<label class="f">不做的理由（必填）</label><textarea class="ta ${st.err?"err":""}" data-act="sm-why" data-id="${x.id}">${esc(st.why||"")}</textarea>${st.err?'<span class="errtxt">写一句理由</span>':""}`:""}</div>
+    ${hintLine(x.id)}${abar(x,st.d?"已选 "+btn:"未选",`<button class="btn human" data-act="sm-submit" data-id="${x.id}" data-submit>${btn} <kbd>⌘↵</kbd></button>`)}`;
+  const main=`<div class="card pad"><h3>这是智能体自己建的任务</h3><p>${esc(t.ref)} ${esc(t.title)}</p><p class="why"><b>怎么建的：</b>${esc(m.via_label||"智能体建")}（${esc(m.by||"—")}）</p><p class="why">任务只由人发起：执行中发现的范围外小事，智能体应录线索、攒成一批再立项。这个任务你看一眼：值得做就留着，不值得就不做。</p><p><a class="golink" href="#/tasks/${t.key}">看任务 →</a></p></div>`;
+  return `<div class="acard">${cardHead(x,`<span class="tg selfmade">智能体自建</span><h2>${esc(t.title)}</h2>`,`${esc(t.ref)} · 已等 ${x.waited} 分`)}<div class="ac-grid"><div class="ac-main stack">${main}</div><aside class="ac-side open">${side}</aside></div></div>`;
 }

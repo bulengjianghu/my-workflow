@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { AreaDecl, DeviationDecl } from "./brief.ts";
 import { blocking } from "../explain/lint.ts";
 import type { ServiceDeps } from "../../context.ts";
 import { actorText } from "../../domain/actor.ts";
@@ -57,6 +58,10 @@ export interface PlanSubmitInput {
   asks?: string[];
   explain_html?: string;
   explain_sha256?: string;
+  /** 1011 放行门：结果一句话、偏离说明、动了哪里（只用于方案档案） */
+  outcome?: string;
+  deviations?: DeviationDecl[];
+  areas?: AreaDecl[];
   /** K3：核对篇幅下限用的改动规模（handler 在事务外取开着的合入请求的；没有为 null） */
   lint_changes?: { files: number; lines: number | null } | null;
 }
@@ -74,6 +79,8 @@ export async function submitPlan(
     if (!i.body?.trim()) throw new GixError("bad_input", "方案档案要有正文 body", "body 写问题 / 根因或目标 / 改哪里不改哪里；只写任务模型用 phase: \"start\"");
     if (!i.impact_paths?.length) throw new GixError("bad_input", "方案档案要有影响范围 impact_paths", "impact_paths 至少一条 glob，如 src/fhls/foreground*");
   }
+  if (phase === "start" && (i.outcome || i.deviations?.length || i.areas?.length))
+    throw new GixError("bad_input", "outcome / deviations / areas 只用于方案档案", "开始档案只带任务模型；结果一句话、偏离、动了哪里在方案档案（phase 不填）里交");
   const task = await lockTask(w.tx, taskId);
   if (["done", "dropped", "shelved"].includes(task.status))
     throw new GixError("task_closed", `${task.code} 已是「${task.status}」，不再收方案`, "要接着做先让人把任务改回进行中（task_set_status）");
@@ -98,9 +105,10 @@ export async function submitPlan(
     return { doc, rule_added, lint, hint: intentHint(i.intent!) };
   }
   const r = await w.tx.query(
-    `insert into plan_doc(task_id, version, body, summary, explain_path, explain_sha256, impact_paths, rejected, ask_codes, created_by, created_at)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning *`,
-    [task.id, n, i.body, summary, explainPath, i.explain_sha256 ?? null, i.impact_paths, JSON.stringify(i.rejected ?? []), asks, actorText(w.actor), deps.now().toISOString()],
+    `insert into plan_doc(task_id, version, body, summary, explain_path, explain_sha256, impact_paths, rejected, ask_codes, created_by, created_at, outcome, deviations, areas)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) returning *`,
+    [task.id, n, i.body, summary, explainPath, i.explain_sha256 ?? null, i.impact_paths, JSON.stringify(i.rejected ?? []), asks, actorText(w.actor), deps.now().toISOString(),
+      i.outcome?.trim() || null, JSON.stringify(i.deviations ?? []), JSON.stringify(i.areas ?? [])],
   );
   const doc = PlanDocRow.parse(r.rows[0]);
   w.emit({

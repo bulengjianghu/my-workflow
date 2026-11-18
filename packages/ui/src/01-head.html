@@ -321,6 +321,7 @@ body.fs .side,body.fs .top{display:none} body.fs .app{grid-template-columns:minm
 a.chip{text-decoration:none}
 .tg{font-size:12px;line-height:16px;padding:0 4px;border-radius:4px;font-weight:600;white-space:nowrap}
 .tg.rec{border:1px solid var(--human);color:var(--human)}
+.tg.selfmade{border:1px solid var(--warn,#b26b00);color:var(--warn,#b26b00);margin-left:6px}
 .chk{display:inline-flex;align-items:center;gap:6px;font-size:13px;margin-right:12px}
 .golink{display:inline-flex;align-items:center;font-size:12px;font-weight:600;color:var(--human) !important;border-bottom:1px solid color-mix(in srgb,var(--human) 45%,transparent);text-decoration:none !important;white-space:nowrap;line-height:1.4;width:max-content}
 .golink:hover{border-bottom-color:var(--human)}
@@ -901,6 +902,40 @@ details.fold.sub>summary{cursor:pointer;color:var(--fg-2);margin:8px 0 4px}
 .exl{display:flex;flex-direction:column;gap:8px}
 .exl a{display:flex;gap:10px;align-items:baseline}
 @media (max-width:760px){.prin{grid-template-columns:1fr}.rejopts{grid-template-columns:1fr}.igrp{grid-template-columns:1fr;gap:4px}}
+/* 立项卡 v3：范围题固定结构（IC-D7）——选项并排，行（做法 / 会怎样 / 好处 / 代价）用 subgrid 对齐；左栏窄于 560px 时上下排 */
+.iqblk{border-color:color-mix(in srgb,var(--human) 45%,var(--line))}
+.iqblk .bh b{color:var(--human)}
+.iqq{margin:0 0 8px;font-size:15px;font-weight:600;line-height:1.5}
+.iqk{display:block;font-style:normal;font-size:11px;font-weight:700;letter-spacing:.02em;color:var(--fg-3);margin-bottom:2px}
+.iqsit{margin:0 0 12px;padding:8px 12px;border-radius:8px;background:var(--surface-2);font-size:13px;line-height:1.65}
+.iqx{margin:0 0 12px}
+.iqgrid{display:grid;grid-template-columns:repeat(var(--n,2),minmax(0,1fr));grid-template-rows:repeat(4,auto);gap:0 12px}
+.iqopt{display:grid;grid-row:span 4;grid-template-rows:subgrid;border:1px solid var(--line);border-radius:10px;background:var(--surface);overflow:hidden}
+.iqopt.rec{border-color:color-mix(in srgb,var(--human) 40%,var(--line))}
+.iqopt.on{border-color:var(--human);box-shadow:0 0 0 1px var(--human)}
+.iqpick{display:flex;gap:10px;align-items:flex-start;text-align:left;padding:10px 12px;background:var(--surface-2);border:0;border-bottom:1px solid var(--line);width:100%;font-size:13px;line-height:1.5;color:var(--fg)}
+.iqopt.on .iqpick{background:var(--human-soft)}
+.iqpick .rd{width:16px;height:16px;border-radius:50%;border:1.5px solid var(--line-2);flex:none;margin-top:3px;display:grid;place-items:center}
+.iqopt.on .iqpick .rd{border-color:var(--human)} .iqopt.on .iqpick .rd::after{content:"";width:8px;height:8px;border-radius:50%;background:var(--human)}
+.iqpick .tg{flex:none;margin-top:2px}
+.iqr{padding:8px 12px;border-bottom:1px dashed var(--line)} .iqr:last-child{border-bottom:0}
+.iqr p{margin:0;font-size:13px;line-height:1.6;white-space:pre-wrap}
+.iqr.pros .iqk{color:var(--ok)} .iqr.cons .iqk{color:var(--danger)}
+.iqsug{margin:12px 0 0;font-size:13px;line-height:1.6;padding:8px 12px;border-radius:8px;background:var(--human-soft)} .iqsug b{color:var(--human)}
+.iqwrong{margin:8px 0 0;font-size:13px;line-height:1.6;padding:8px 12px;border-radius:8px;border:1px dashed var(--line-2)}
+.iqjump{margin-top:2px;align-self:flex-start;text-align:left;font-size:12px}
+.iqflash{animation:pulseh 1.4s ease-out 1}
+@container (max-width:560px){.iqgrid{grid-template-columns:minmax(0,1fr);grid-template-rows:none;gap:10px}.iqopt{grid-row:auto;grid-template-rows:none}}
+.istmt.agd{background:color-mix(in srgb,var(--human-soft) 70%,transparent);box-shadow:inset 3px 0 0 var(--human)}
+.infm.agd{color:var(--human);border-color:var(--human)}
+/* 线索原文分块（IC-D9）：当前结论突出放最前，原话照引 */
+.lqc{display:flex;flex-direction:column;gap:8px;min-width:0}
+.lqk .lqlab{display:block;font-size:11px;font-weight:700;color:var(--fg-3);margin-bottom:2px}
+.lqk p{margin:0;white-space:pre-wrap;line-height:1.6}
+.lqk.cur{padding:8px 12px;border-radius:8px;background:var(--human-soft);box-shadow:inset 3px 0 0 var(--human)}
+.lqk.cur .lqlab{color:var(--human)} .lqk.cur p{font-weight:600}
+.lqk.concl{padding:6px 12px;border-radius:8px;background:var(--surface-2)}
+.lqc blockquote{margin:0;padding-left:12px;border-left:3px solid var(--line-2);white-space:pre-wrap}
 </style>
 </head>
 <body>

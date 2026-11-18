@@ -166,12 +166,13 @@ function queue(){
   S.tasks.forEach(t=>{const g=gate(t);if((g.k==="green"||g.k==="re")&&!t.merged&&!g.legacy&&!lvLegacyGate(t))it.push({id:"rv-"+t.key,kind:"review",grp:2,t,waited:REVIEW_WAIT[t.num]||0,lab:"合入审阅",one:t.x&&t.x.summary?t.x.summary:t.title,href:`#/tasks/${t.key}?from=waiting`,f:"review",re:g.k==="re"})});
   Object.values(S.pol).forEach(p=>{if(S.polDone[p.id])return;const lab={intake:"立项",rule:"审批 · 规则变更",waiver:"审批 · 发版豁免",bypass:"绕过"}[p.kind];
     it.push({id:p.id,kind:p.kind,grp:p.kind==="intake"?4:5,p,waited:p.waited,lab,one:p.one,href:"#/waiting/"+p.id,f:p.kind==="intake"?"intake":"policy"})});
+  lvSelfItems(S.tasks).forEach(x=>{if(!S.polDone[x.id])it.push(x)});
   it.sort((a,b)=>a.grp-b.grp||b.waited-a.waited);
   return it;
 }
 function railHTML(sel){
   const q=queue();
-  return `<button class="rail-t" data-act="qopen" title="展开队列">≡<span class="count">${q.length}</span></button>${q.map(x=>{const ch={"ask-stop":"问","ask-go":"问",review:"审",intake:"项",rule:"批",waiver:"批",bypass:"绕"}[x.kind];return `<a class="ri ${x.id===sel?"on":""} ${x.kind==="ask-stop"?"stop":""}" href="${x.href}" title="${esc(x.lab)} · ${esc(x.t?x.t.ref+" "+x.t.title:x.p.title)}"><b>${ch}</b><small>${esc(x.t?String(x.t.ref).replace("media-platform","mp"):x.p.code)}</small><i>${esc(x.waited>=1440?Math.round(x.waited/1440)+" 天":x.waited>=60?Math.floor(x.waited/60)+" 时":x.waited+" 分")}</i></a>`}).join("")}`;
+  return `<button class="rail-t" data-act="qopen" title="展开队列">≡<span class="count">${q.length}</span></button>${q.map(x=>{const ch={"ask-stop":"问","ask-go":"问",review:"审",intake:"项",self:"建",rule:"批",waiver:"批",bypass:"绕"}[x.kind];return `<a class="ri ${x.id===sel?"on":""} ${x.kind==="ask-stop"?"stop":""}" href="${x.href}" title="${esc(x.lab)} · ${esc(x.t?x.t.ref+" "+x.t.title:x.p.title)}"><b>${ch}</b><small>${esc(x.t?String(x.t.ref).replace("media-platform","mp"):x.p.code)}</small><i>${esc(x.waited>=1440?Math.round(x.waited/1440)+" 天":x.waited>=60?Math.floor(x.waited/60)+" 时":x.waited+" 分")}</i></a>`}).join("")}`;
 }
 
 /* ════════ 覆盖：审阅页 ════════ */
@@ -316,7 +317,11 @@ function commentsHTML(t){
     ${folded?`<button class="tlink" data-act="cmt-all" data-key="${t.key}">另 ${folded} 条已改 ▸</button>`:""}</section>`;
 }
 function reviewHTML(t,from){
-  /* S6：三层——先看懂（任务和方案）→ 再对照（约定 vs 现在）→ 要细查（原始记录） */
+  /* 放行门四层（RG-D*，10-x-release.js）：顶部常驻条 → 结果 + 图解 + 要你看 → 可展开（动了哪里 / 检查项 / 审核）→ 证据 */
+  return releaseGateHTML(t,from);
+}
+/* S6 三层版（RG 之前），留作对照，不再挂到路由上 */
+function reviewHTMLv1(t,from){
   const ly=(n,title,sub)=>`<div class="lyh" id="layer${n}"><b>${title}</b><span>${sub}</span></div>`;
   return `<div class="rvp" data-key="${t.key}">${stickyHTML(t)}
     ${ly(1,"① 先看懂：任务和方案","这个任务要做什么、方案怎么做；要你判断的地方就地标出")}${conclHTML(t,from)}${explainHTML(t)}${whyHTML(t)}
@@ -446,7 +451,7 @@ function srcDrill(s){
 }
 /* 线索原文：卡上底部折叠区和抽屉共用这一段 */
 function leadQuoteHTML(l,o={}){
-  return `<div class="leadq"><span class="srct">${esc(LV_SRC[l.source_type]||l.source_type||"")}</span><blockquote>${esc(l.text||"")}</blockquote>${o.inDrawer?"<span></span>":`<a class="xs" href="#" data-act="src-lead" data-p="${esc((INCTX&&INCTX.project)||l.project||"")}" data-code="${esc(l.code)}">${esc(l.code)}</a>`}<span class="when">${esc(lvMd(l.created_at))} · ${esc(lvWho(l.recorder,ME))}${l.source_ref?` · <span title="${esc(l.source_ref)}">${esc(o.inDrawer?l.source_ref:cutT(l.source_ref,48))}</span>`:""}</span></div>`;
+  return `<div class="leadq"><span class="srct">${esc(LV_SRC[l.source_type]||l.source_type||"")}</span>${leadBodyHTML(l)}${o.inDrawer?"<span></span>":`<a class="xs" href="#" data-act="src-lead" data-p="${esc((INCTX&&INCTX.project)||l.project||"")}" data-code="${esc(l.code)}">${esc(l.code)}</a>`}<span class="when">${esc(lvMd(l.created_at))} · ${esc(lvWho(l.recorder,ME))}${l.source_ref?` · <span title="${esc(l.source_ref)}">${esc(o.inDrawer?l.source_ref:cutT(l.source_ref,48))}</span>`:""}</span></div>`;
 }
 function drHead(title,sub,to){
   if(DR.mode&&DR.mode!=="new"&&DR.cur&&JSON.stringify(DR.cur)!==JSON.stringify(to))DR.hist.push(DR.cur);
@@ -498,7 +503,7 @@ function intakeCard(x){
   const btn={go:"立项",revise:"要改",shelf:"先放着",no:"不做"}[st.d]||"立项";
   const need=st.d==="no"||st.d==="revise";
   /* 范围题（取舍）：立项前每题都要选；建议只显示、不预选 */
-  const qhtml=qs.map(q=>{const sug=q.suggestion||null, so=sug?(q.options.find(o=>o.id===sug.option)||null):null;
+  const qhtml=qs.map(q=>{if(iqIsV3(q))return iqSideHTML(q,x,qa);const sug=q.suggestion||null, so=sug?(q.options.find(o=>o.id===sug.option)||null):null;
     return `<div class="dq" style="margin-top:14px"><span class="lbl hum">范围题</span> <b>${esc(q.text)}</b></div><div class="opts">${q.options.map(o=>`<button class="opt ${qa[q.id]===o.id?"on":""}" data-act="in-q" data-id="${x.id}" data-q="${esc(q.id)}" data-v="${esc(o.id)}"><span class="rd"></span><span class="grow"><b>${esc(o.label)}</b>${so&&so.id===o.id?`<small>建议选这个：${esc(sug.reason||"")}</small>`:""}</span></button>`).join("")}</div>`}).join("");
   const side=`<div class="decide"><div class="dq"><span class="lbl hum">要不要做</span></div><div class="opts">${DO.map(([k,l2,s])=>`<button class="opt ${st.d===k?"on":""}" data-act="in-do" data-id="${x.id}" data-v="${k}"><span class="rd"></span><span class="grow"><b>${l2}</b><small>${s}</small></span></button>`).join("")}</div>
       ${need?`<label class="f">${st.d==="no"?"不做的理由":"要改什么"}（必填）</label><textarea class="ta ${st.err?"err":""}" data-act="in-why" data-id="${x.id}">${esc(st.why||"")}</textarea>${st.err?'<span class="errtxt">写一句理由</span>':""}`:""}
@@ -518,6 +523,7 @@ function intakeCard(x){
   const main=`<div class="ablk"><div class="bh"><b>这件事</b><small>一句话</small></div><div class="bb">${one}${pic}</div></div>
     <div class="ablk"><div class="bh"><b>任务模型</b><small>每条标出处，点出处看原文；标「推断」的要你确认</small></div><div class="bb">
       ${p.intent?intentCard(null,{intent:p.intent,noVer:true,noTitle:true,inferred:p.intent.inferred,hint:p.intent.hint,src:srcDrill,minor:["done","how"]}):`<div class="card pad"><h3>范围 <small class="faint">（这张卡是旧格式，没有任务模型）</small></h3>${scope}</div>`}</div></div>
+    ${iqMainHTML(qs,x,qa,p)}
     <div class="ablk"><div class="bh"><b>要不要做</b><small>轻重缓急、依赖、来自哪些线索</small></div><div class="bb">
       <dl class="kv"><dt>轻重缓急</dt><dd>${pr}</dd><dt>依赖</dt><dd class="${(au.depends_on||p.deps||[]).length?"":"muted"}">${esc((au.depends_on||p.deps||[]).join("、")||"无")}</dd>${(p.dups||[]).length||(p.split||[]).length?`<dt>整合</dt><dd>${(p.dups||[]).length?`判为重复：${esc(p.dups.map(x=>x.code||x.lead||x).join("、"))}`:""}${(p.split||[]).length?` · 拆出 ${esc(p.split.map(x=>x.code||x.title||x).join("、"))}`:""}</dd>`:""}</dl>
       ${leads?`<details class="fold"><summary>线索原文（${(p.leads||[]).length} 条：${esc(p.lead)}）</summary>${leads}</details>`:""}</div></div>`;
@@ -536,6 +542,18 @@ function submitIntake(id){
   const ok=deferCard(p.code,p.project,body,msg,()=>{S.polDone[id]={d:st.d};S.handled.unshift({lab:"立项",text:`${p.lead} ${p.title} → ${({go:"立项",revise:"要改",shelf:"先放着",no:"不做"})[st.d]}`,at:"刚刚"})},
     st.d==="revise"?{copy:`在 GIX 上给线索 ${p.lead} 立项`}:{});
   if(ok){delete AN[id];go(next?next.href:"#/waiting",true)}
+}
+function submitSelfMade(id){
+  const x=queue().find(i=>i.id===id); if(!x)return; const st=AN[id]||(AN[id]={}), t=x.t;
+  if(!st.d){st.hint="先选「留着」还是「不做」";render();return}
+  if(st.d==="drop"&&!(st.why||"").trim()){st.err=true;st.hint=null;render();setTimeout(()=>$("textarea[data-act=sm-why]")?.focus(),30);return}
+  if(S.offline){toast("GIX 服务连不上，提交暂时禁用",{bad:true});return}
+  const next=nextAfter(id), body={project:t.repo,task:t.ref,decision:st.d};if(st.d==="drop")body.reason=st.why.trim();
+  S.polDone[id]={d:st.d};delete AN[id];
+  api("task_self_made_ack",body)
+    .then(j=>{toast(j.next&&j.next.text||"已处理");S.handled.unshift({lab:"智能体自建",text:`${t.ref} ${t.title} → ${st.d==="keep"?"留着":"不做"}`,at:"刚刚"});return reload()})
+    .catch(e=>{delete S.polDone[id];toast(`没提交成功：${e.message}`,{bad:true,line2:e.hint||""});reload()});
+  go(next?next.href:"#/waiting",true);
 }
 function approvalCard(x){
   const p=x.p, st=AN[x.id]||(AN[x.id]={});
@@ -600,7 +618,7 @@ function renderTasks(){
   const rows=list.map(t=>{const s=status(t),a=askOpen(t);
     const link=s==="merge"?`<a class="golink" href="#/tasks/${t.key}?from=waiting">等你合入 →</a>`:s==="answer"&&a?`<a class="golink" href="#/waiting/ask-${a.id}">等你回答 →</a>`:"";
     const wm=t.watch&&!t.merged?`<a class="wm" href="#/tasks/${t.key}" title="${esc(t.watch.d)}"><i>${t.watch.ic}</i>${esc(t.watch.t)}</a>`:"";
-    return `<tr class="click" tabindex="0" data-href="#/tasks/${t.key}" data-key="${t.key}"><td>${tyTag(t.type)}</td><td class="t"><div class="row wrap"><span class="tid">${esc(t.ref)}</span><span class="tt">${esc(t.title)}</span>${lvNeedsAlign(t.intent,askOpen(t))?`<a class="nalign" href="#/tasks/${t.key}" title="开始判断需要对齐，对齐发问还没回答">◐ 需要对齐</a>`:""}${wm}</div><small class="faint">${esc(t.repo)}</small></td>
+    return `<tr class="click" tabindex="0" data-href="#/tasks/${t.key}" data-key="${t.key}"><td>${tyTag(t.type)}</td><td class="t"><div class="row wrap"><span class="tid">${esc(t.ref)}</span><span class="tt">${esc(t.title)}</span>${lvSelfTag(t)}${lvNeedsAlign(t.intent,askOpen(t))?`<a class="nalign" href="#/tasks/${t.key}" title="开始判断需要对齐，对齐发问还没回答">◐ 需要对齐</a>`:""}${wm}</div><small class="faint">${esc(t.repo)}</small></td>
       <td class="stc">${stLabel(s)}${link}</td><td class="nowc">${esc(t.now)} <span class="faint">· ${esc(t.ago)}</span></td><td class="num nw">${esc(ckSum(t))}</td><td class="r num nw">${t.cost!=null?"约 "+yuan(t.cost):"—"}</td><td class="faint nw c-upd">${esc(lvAgo(t._v.updated_at||(t._v.now&&t._v.now.at)))}</td></tr>`}).join("");
   return `<div class="page lp"><div class="page-h"><div><h1>任务</h1><p class="concl-line"><b>${c.all}</b> 个任务 · <b>${c.moving}</b> 个在推进 · 等你合入 <b>${c.merge}</b> · 等你回答 <b>${c.answer}</b> · 还不能合 <b>${c.redAll}</b> · 需要留意 <b>${c.watch}</b></p></div></div>
     <div class="stk">${segHTML("tasks")}<div class="seg">${tab("","全部",c.all)}${tab("req","需求",c.req)}${tab("bug","缺陷",c.bug)}</div>
@@ -803,6 +821,7 @@ function renderSettings(){
 
 /* ════════ 全局动作里绑死示例数据的分支 ════════ */
 function liveAct(a,d,el,e,t){
+  if(rgAct(a,d,el,e,t))return true;   /* 放行门四层（10-x-release.js） */
   switch(a){
     /* 立项卡证据下钻 */
     case "src-lead":openLeadDr(d.p||null,d.code);return true;

@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>gix#10011 图解</title>
+<!-- ===== GIX 图解 · 模板第 4 版（<style>、头脚本、<svg> 箭头定义由模板提供，智能体不改；智能体只写 .wrap 里的各节和 #gix-explain 数据块）===== -->
+<style>
+/* ===== GIX 图解 · 模板样式 v5（智能体不改）===== */
+:root{
+  --bg:#f4f5f8;--surface:#fff;--surface-2:#f0f2f6;--line:#e1e5ec;--fg:#141821;--fg-2:#545c6b;--fg-3:#8a91a0;
+  --accent:#2f5bea;--accent-soft:#eaf0ff;--human:#7440e0;--human-soft:#f2ecff;
+  --ok:#14804a;--ok-soft:#e6f5ec;--warn:#b25a00;--warn-soft:#fdf1e0;--danger:#c42b2b;--danger-soft:#fdeceb;
+  --hl:#fff4d6;
+  color-scheme:light;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme=light]){
+    --bg:#0b0e16;--surface:#11151f;--surface-2:#171c29;--line:#222939;--fg:#e5e9f2;--fg-2:#a0a8ba;--fg-3:#737c90;
+    --accent:#6a92ff;--accent-soft:#18213d;--human:#ad8cff;--human-soft:#241a3d;
+    --ok:#43cf86;--ok-soft:#10291d;--warn:#f2a64b;--warn-soft:#2e2110;--danger:#ff7070;--danger-soft:#331718;
+    --hl:#3a2f10;
+    color-scheme:dark;
+  }
+}
+:root[data-theme=dark]{
+  --bg:#0b0e16;--surface:#11151f;--surface-2:#171c29;--line:#222939;--fg:#e5e9f2;--fg-2:#a0a8ba;--fg-3:#737c90;
+  --accent:#6a92ff;--accent-soft:#18213d;--human:#ad8cff;--human-soft:#241a3d;
+  --ok:#43cf86;--ok-soft:#10291d;--warn:#f2a64b;--warn-soft:#2e2110;--danger:#ff7070;--danger-soft:#331718;
+  --hl:#3a2f10;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+.wrap{max-width:1040px;margin:0 auto;padding:24px 24px 40px;display:flow-root}
+/* 嵌在审阅页里：背景透明、不留外边距、不出内部滚动条（高度由 gix-height 回报给外层） */
+html.embed,html.embed body{background:transparent;overflow:hidden}
+html.embed .wrap{max-width:none;padding:0}
+a{color:var(--accent);text-decoration:none}
+.tag{display:inline-block;font-size:12px;line-height:20px;padding:0 8px;border-radius:999px;font-weight:600;white-space:nowrap}
+.tag.red{background:var(--danger-soft);color:var(--danger)}
+.tag.blue{background:var(--accent-soft);color:var(--accent)}
+.tag.green{background:var(--ok-soft);color:var(--ok)}
+.tag.purple{background:var(--human-soft);color:var(--human)}
+.tag.gray{background:var(--surface-2);color:var(--fg-2)}
+
+/* 头部 */
+.hero{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:18px 24px}
+.hero .meta{color:var(--fg-2);font-size:13px;display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center}
+.hero .meta .stamp{margin-left:auto;font-size:12px;color:var(--fg-3)}
+.hero h1{font-size:19px;line-height:1.4;margin:8px 0 12px}
+.verdict{margin:0;border-left:4px solid var(--accent);background:var(--accent-soft);border-radius:8px;padding:12px 16px;font-size:16px;line-height:1.65}
+.old{display:flex;gap:8px;align-items:center;margin:0 0 12px;padding:8px 12px;border-radius:8px;background:var(--surface-2);border:1px dashed var(--fg-3);color:var(--fg-2);font-size:13px}
+.old b{color:var(--fg)}
+
+/* 分节 */
+section.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:18px 24px;margin:12px 0 0}
+section.card h2{font-size:15px;margin:0 0 6px;display:flex;align-items:center;gap:8px}
+section.card h2 .n{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:7px;background:var(--surface-2);color:var(--fg-2);font-size:12px;font-weight:700;flex:none}
+.lead{font-size:14px;color:var(--fg-2);margin:0 0 12px}
+.lead:last-child{margin-bottom:0}
+.fig{border:1px solid var(--line);border-radius:8px;padding:12px;background:var(--surface)}
+.fig svg{width:100%;height:auto;display:block;max-width:900px;margin:0 auto}
+.cap{font-size:13px;color:var(--fg-2);margin-top:8px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:12px;color:var(--fg-2);margin-top:10px}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-1px;margin-right:6px}
+
+/* 合入前请留意（0–2 条；中性色：紫色在客户端只表示「要你出手」，图解里不用） */
+section.attn{border-color:var(--fg-3);border-left-width:4px}
+section.attn h2 .n{background:var(--surface-2);color:var(--fg)}
+section.attn ul{margin:0;padding-left:20px}
+section.attn li{margin:4px 0;font-size:14px}
+section.attn li::marker{color:var(--fg-2)}
+/* 嵌在审阅页里（外层发 {type:'gix-view', embed:true}）：页头（标题、一句话）和「合入前请留意」审阅页第 1 层已经显示，这里隐藏；全屏打开时照常显示 */
+html.embed-review .hero,html.embed-review section[data-part=attention]{display:none}
+html.embed-review .wrap>section.card:first-of-type{margin-top:0}
+
+/* 放弃的方案 */
+.drops{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin-top:12px}
+.note{border-radius:8px;padding:12px 14px;font-size:14px;border:1px solid var(--line);background:var(--surface-2)}
+.note .k{font-size:12px;font-weight:700;display:block;margin-bottom:2px;color:var(--fg-3)}
+.note .title{text-decoration:line-through;color:var(--fg-3)}
+.gc{display:grid;grid-template-columns:auto 1fr;gap:4px 8px;margin-top:8px;font-size:13px;align-items:start}
+.gc .gain,.gc .cost{font-size:12px;font-weight:700;border-radius:6px;padding:0 6px;line-height:20px;white-space:nowrap}
+.gc .gain{background:var(--ok-soft);color:var(--ok)}
+.gc .cost{background:var(--danger-soft);color:var(--danger)}
+.note .why{margin-top:8px;font-size:13px;color:var(--fg-2)}
+
+/* 目标卡 */
+.goals{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
+.goal{border:1px solid var(--line);border-radius:8px;padding:12px 14px}
+.goal .gk{font-size:13px;color:var(--fg-2)}
+.goal .gv{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin-top:4px}
+.goal .from{font-size:15px;color:var(--danger);text-decoration:line-through;text-decoration-thickness:1px}
+.goal .arr{color:var(--fg-3)}
+.goal .to{font-size:19px;font-weight:700;color:var(--ok)}
+
+/* 影响范围矩阵 */
+.impact{display:grid;grid-template-columns:minmax(96px,1.1fr) repeat(var(--cols,3),minmax(0,1fr));gap:6px;font-size:13px}
+.impact .h{font-weight:600;color:var(--fg-2);padding:4px 8px}
+.impact .rowh{font-weight:600;padding:8px;display:flex;align-items:center}
+.impact .c{border-radius:8px;padding:8px 10px;display:flex;align-items:center;min-height:38px}
+.c.on{background:var(--accent-soft);color:var(--accent);border:1.5px solid var(--accent);font-weight:600}
+.c.off{background:var(--surface-2);color:var(--fg-3)}
+
+/* 怎么证明的：检查项一览（和覆盖图上的编号一一对应） */
+.checks{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:6px}
+.checks li{display:grid;grid-template-columns:44px 104px 1fr;gap:8px;align-items:baseline;font-size:14px}
+.checks li .kind{font-size:12px;color:var(--fg-2)}
+.checks li.gap{color:var(--fg-3)}
+.checks li.gap .no{font-size:12px;border:1px dashed var(--fg-3);border-radius:999px;text-align:center;line-height:20px}
+.proofline{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;margin:12px 0 0;padding:10px 14px;border:1px dashed var(--accent);border-radius:10px;background:var(--surface);font-size:14px}
+.proofline .k{font-weight:700;color:var(--accent)}
+
+/* 动了哪里（模板 v5）：一区域一行「名字 | 一句人话」，两列，窄屏叠成一列——不要套用下面「怎么证明」的 ul.checks（三列，首列 44px，会把字挤成每行五六个） */
+.areas{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:8px}
+.areas li{display:grid;grid-template-columns:minmax(88px,max-content) minmax(0,1fr);gap:2px 12px;align-items:baseline;font-size:14px}
+.areas li>b{font-weight:600;white-space:nowrap}
+.areas li>.what{min-width:0}
+.areas li .hard{font-size:12px;color:var(--warn);margin-left:6px}
+/* 防塌（v5）：ul.checks 的行不以检查项编号开头时退成两列 */
+.checks li:not(:has(>[data-ref^="check:"],>.no)){grid-template-columns:minmax(88px,max-content) minmax(0,1fr)}
+/* 偏离锚点（v5）：data-anchor 标在图上和方案档案 deviations[].anchor 同名；审阅页右栏点卡片时在这里加 .gix-focus 高亮 */
+[data-anchor]{scroll-margin:80px}
+.gix-focus{outline:3px solid var(--accent);outline-offset:4px;border-radius:6px}
+svg .gix-focus{outline:none;filter:drop-shadow(0 0 6px var(--accent))}
+@media (max-width:640px){.areas li{grid-template-columns:1fr}}
+
+/* 可点引用：点了由外层页面打开代码 / 证据抽屉；单独打开时只提示会打开什么 */
+a[data-ref]{cursor:pointer}
+a[data-ref^="code:"]{color:var(--fg);border-bottom:1.5px dotted var(--accent);padding-bottom:1px}
+a[data-ref^="code:"]::after{content:"‹›";font-size:11px;font-weight:700;color:var(--accent);margin-left:3px;letter-spacing:-1px}
+a[data-ref^="code:"]:hover{color:var(--accent)}
+a[data-ref^="check:"]{display:inline-block;font-size:12px;font-weight:700;line-height:20px;padding:0 7px;border-radius:999px;background:var(--accent);color:var(--surface);text-align:center}
+a[data-ref^="check:"]:hover{filter:brightness(1.12)}
+a[data-ref]:focus-visible,g[data-ref]:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+.gix-tip{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);max-width:calc(100% - 32px);background:var(--fg);color:var(--bg);font-size:13px;padding:8px 14px;border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.2);z-index:9;pointer-events:none;opacity:0;transition:opacity .15s}
+.gix-tip.on{opacity:1}
+
+/* 大版在审阅页里默认只显示到「影响范围」（?view=preview 或外层发 gix-view） */
+.more{display:none;margin:12px 0 0;font-size:13px;color:var(--fg-3);text-align:center}
+html[data-view=preview] section[data-part=proof],html[data-view=preview] section[data-part=flow]{display:none}
+html[data-view=preview] .more{display:block}
+
+/* SVG 图元（图内文字不小于 13px） */
+svg text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
+.t{fill:var(--fg);font-size:14px}
+.ts{font-size:13px}.tl{font-size:16px}
+.tm{fill:var(--fg-2)}.tf{fill:var(--fg-3)}.tb{fill:var(--accent)}.tr{fill:var(--danger)}.tg{fill:var(--ok)}.to{fill:var(--warn)}.tp{fill:var(--human)}
+.bold{font-weight:600}
+.bx{fill:var(--surface);stroke:var(--line);stroke-width:1.2}
+.bx-soft{fill:var(--surface-2);stroke:none}
+.bx-gray{fill:var(--surface-2);stroke:var(--line);stroke-width:1.2}
+.bx-blue{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.2}
+.bx-red{fill:var(--danger-soft);stroke:var(--danger);stroke-width:1.2}
+.bx-green{fill:var(--ok-soft);stroke:var(--ok);stroke-width:1.2}
+.bx-orange{fill:var(--warn-soft);stroke:var(--warn);stroke-width:1.2}
+.bx-purple{fill:var(--human-soft);stroke:var(--human);stroke-width:1.2}
+.bx-dash{fill:none;stroke:var(--fg-3);stroke-width:1.2;stroke-dasharray:5 4}
+.band{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1;stroke-dasharray:4 3}
+.ln{stroke:var(--fg-3);stroke-width:1.5;fill:none}
+.ln-r{stroke:var(--danger)}.ln-g{stroke:var(--ok)}.ln-b{stroke:var(--accent)}.ln-ink{stroke:var(--fg-2)}
+.dash{stroke-dasharray:4 4}
+.ah{fill:var(--fg-3)}.ahr{fill:var(--danger)}.ahg{fill:var(--ok)}.ahb{fill:var(--accent)}
+.dot-g{fill:var(--ok-soft);stroke:var(--ok);stroke-width:2}.dot-r{fill:var(--danger);stroke:var(--danger);stroke-width:2}
+.faded{opacity:.6}
+/* 覆盖图上的检查项编号（可点）与「没覆盖」标签 */
+g.pill{cursor:pointer}
+g.pill rect{fill:var(--accent)}
+g.pill text{fill:var(--surface);font-size:13px;font-weight:700}
+g.pill:hover rect{filter:brightness(1.12)}
+g.gappill rect{fill:var(--surface);stroke:var(--fg-3);stroke-width:1.2;stroke-dasharray:4 3}
+g.gappill text{fill:var(--fg-3);font-size:13px}
+
+@media (max-width:819px){
+  .wrap{padding:16px 16px 32px}
+  section.card,.hero{padding:14px 16px}
+  .fig{padding:8px}
+}
+/* 手机窄屏：图不再缩小到看不清（图内字 ≥ 11px），改为图框内横向滑动 */
+@media (max-width:640px){
+  .fig{overflow-x:auto;-webkit-overflow-scrolling:touch}
+  .fig svg{min-width:620px}
+  .fig.scrollx:not(.end){-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 40px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 40px),transparent)}
+  .fig.scrollx::before{content:"左右滑动看全图 →";display:block;position:sticky;left:0;width:max-content;font-size:12px;color:var(--fg-3);margin-bottom:4px}
+  .checks li{grid-template-columns:40px 1fr}
+  .checks li .kind{grid-column:2}
+  .checks li .what{grid-column:2}
+}
+</style>
+<script>/* GIX 图解 · 模板头脚本 v5（智能体不改）
+   主题：?theme=light|dark 强制；外层也可发 {type:'gix-theme', theme:'light'|'dark'|null}（null = 跟随系统）。
+   篇幅视图：?view=preview|full；外层也可发 {type:'gix-view', view}。preview 只显示到「影响范围」。
+   审阅页内嵌：外层发 {type:'gix-view', embed:true} → 隐藏页头和「合入前请留意」（第 1 层已显示）；embed:false 恢复。
+   偏离定位（v5）：外层发 {type:'gix-focus', anchor} → 给 [data-anchor=anchor] 加 .gix-focus 高亮（同源时外层也可直接改 DOM）。
+   可点引用：点 [data-ref] → parent.postMessage({type:'gix-ref', issue, ref}, '*')；单独打开时底部提示会打开什么。
+   高度：加载、尺寸变化、展开收起时 → parent.postMessage({type:'gix-height', issue, h}, '*')，外层据此设 iframe 高度。 */
+(function(){
+  var de=document.documentElement,inFrame=window.parent!==window,q=location.search,D={},last=-1,tipT;
+  var m=/[?&]theme=(light|dark)/.exec(q);if(m)de.setAttribute('data-theme',m[1]);
+  var v=/[?&]view=(preview|full)/.exec(q);if(v)de.setAttribute('data-view',v[1]);
+  if(inFrame)de.classList.add('embed');
+  function post(o){if(inFrame){try{window.parent.postMessage(o,'*')}catch(e){}}}
+  function height(){var w=document.querySelector('.wrap');if(!w)return;var h=Math.ceil(w.getBoundingClientRect().height);if(h!==last){last=h;post({type:'gix-height',issue:D.issue,h:h})}}
+  function tip(el,ref){var t=document.querySelector('.gix-tip');if(!t){t=document.createElement('div');t.className='gix-tip';t.setAttribute('role','status');document.body.appendChild(t)}
+    var p=ref.split(':'),s=p[0]==='code'?'代码 '+p[1]+(p[2]?' 第 '+p[2]+' 行':''):p[0]==='check'?'检查项 '+p[1]+' 的证据':ref;
+    t.textContent='在 GIX 审阅页里点这里会打开：'+s;t.classList.add('on');clearTimeout(tipT);tipT=setTimeout(function(){t.classList.remove('on')},2600)}
+  function open(el){var ref=el.getAttribute('data-ref');post({type:'gix-ref',issue:D.issue,ref:ref});if(!inFrame)tip(el,ref)}
+  document.addEventListener('click',function(e){var el=e.target.closest&&e.target.closest('[data-ref]');if(!el)return;e.preventDefault();open(el)});
+  document.addEventListener('keydown',function(e){if(e.key!=='Enter'&&e.key!==' ')return;var el=e.target.closest&&e.target.closest('[data-ref]');if(!el||el.tagName==='A')return;e.preventDefault();open(el)});
+  window.addEventListener('message',function(e){if(e.source!==window.parent)return;var d=e.data||{};
+    if(d.type==='gix-theme'){if(d.theme==='light'||d.theme==='dark')de.setAttribute('data-theme',d.theme);else de.removeAttribute('data-theme')}
+    if(d.type==='gix-focus'){[].forEach.call(document.querySelectorAll('.gix-focus'),function(x){x.classList.remove('gix-focus')});var fa=d.anchor&&document.querySelector('[data-anchor="'+String(d.anchor).replace(/["\\]/g,'')+'"]');if(fa){fa.classList.add('gix-focus');if(!inFrame)fa.scrollIntoView({block:'center'})}}
+    if(d.type==='gix-view'){if(d.view==='preview'||d.view==='full')de.setAttribute('data-view',d.view);if(typeof d.embed==='boolean')de.classList.toggle('embed-review',d.embed)}
+    requestAnimationFrame(height)});
+  document.addEventListener('DOMContentLoaded',function(){
+    try{D=JSON.parse(document.getElementById('gix-explain').textContent)}catch(e){D={}}
+    var st=document.querySelector('[data-gen=stamp]');
+    if(st&&D.words&&D.audit)st.textContent=D.size+' · '+D.words.count+' / '+D.words.limit+' 字 · 核对'+(D.audit.passed?'通过':'没通过');
+    var figs=[].slice.call(document.querySelectorAll('.fig'));
+    function sx(){figs.forEach(function(f){var o=f.scrollWidth>f.clientWidth+1;f.classList.toggle('scrollx',o);f.classList.toggle('end',o&&f.scrollLeft+f.clientWidth>=f.scrollWidth-2)})}
+    figs.forEach(function(f){f.addEventListener('scroll',sx,{passive:true})});window.addEventListener('resize',sx);sx();
+    if(window.ResizeObserver)new ResizeObserver(height).observe(document.querySelector('.wrap'));
+    document.addEventListener('toggle',function(){requestAnimationFrame(height)},true);
+    height()});
+  window.addEventListener('load',height);window.addEventListener('resize',height);
+})();</script>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="ahr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ahr" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="ahg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ahg" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="ahb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ahb" d="M0,0 L10,5 L0,10 z"/></marker>
+  </defs>
+</svg>
+<!-- ===== 模板到此为止；下面由智能体写 ===== -->
+<div class="wrap">
+
+<header class="hero">
+  <div class="meta" data-nocount><span class="tag blue">需求</span><span>gix#10011</span><span>方案 v5</span><span class="stamp" data-gen="stamp"></span></div>
+  <h1 data-nocount>线索到任务的入口：记之前先查重、结论能改写、小事攒一批、智能体自建会被标出来、线索能并进在做的任务</h1>
+  <p class="verdict" data-part="summary">记线索前先查重，有新结论就改写原线索；智能体自己建的任务会出现在你的「等你」里；线索能真正并进在做的任务。<!--记线索时 GIX 先替智能体找出相似的线索和在做的任务，让它选「改写已有的 / 并进在做的任务 / 确实是新的再记」；线索分成原话和当前结论，改前的内容查得到；立项时列出同主题的其他线索提示攒成一批；智能体自己建的任务打上「智能体自建」并进你的「等你」，你可以留着或点不做；把线索并进在做的任务从此真的生效。--></p>
+</header>
+
+<section class="card" data-part="problem">
+  <h2><span class="n">1</span>问题</h2>
+  <p class="lead">三件事都卡在「线索 → 任务」这个入口，最后都变成你的审核负担：同一件事被记好几条、讨论出结论后旧线索没人改（L-32）；智能体做到一半发现小问题就自己建任务马上领走，任务越来越碎（L-33）；想把线索并进已经在做的任务，GIX 回答「成功」但其实什么都没变，只能手工改库（L-28）。</p>
+</section>
+
+<section class="card" data-part="plan">
+  <h2><span class="n">2</span>改成什么样</h2>
+  <div class="fig">
+    <svg viewBox="0 0 720 330" role="img" aria-label="流程图：智能体想记一条线索，GIX 先找相似的线索和在做的任务；有相似的先不记，智能体三选一：改写那条线索的结论、并进在做的任务、确认是新的事再记。立项时列出同主题的其他线索提示攒成一批。智能体自己建的任务打上智能体自建标签进等你，人选留着或不做。">
+      <text class="t bold" x="4" y="24">记线索</text>
+      <rect class="bx-blue" x="4" y="36" width="150" height="50" rx="8"/><text class="t" x="16" y="58">智能体想记一条</text><text class="t ts tm" x="16" y="76">原话 + 结论（可选）</text>
+      <line class="ln" x1="154" y1="61" x2="196" y2="61" marker-end="url(#ah)"/>
+      <rect class="bx-orange" x="198" y="36" width="160" height="50" rx="8"/><text class="t" x="210" y="58">GIX 先找相似的</text><text class="t ts tm" x="210" y="76">待立项线索 · 在做的任务</text>
+      <g class="pill" data-ref="check:C1" tabindex="0" role="link" aria-label="检查项 C1"><rect x="318" y="22" width="34" height="22" rx="11"/><text x="335" y="38" text-anchor="middle">C1</text></g>
+      <line class="ln" x1="358" y1="61" x2="400" y2="20" marker-end="url(#ah)"/>
+      <line class="ln" x1="358" y1="61" x2="400" y2="61" marker-end="url(#ah)"/>
+      <line class="ln" x1="358" y1="61" x2="400" y2="102" marker-end="url(#ah)"/>
+      <rect class="bx-green" x="402" y="4" width="300" height="32" rx="8"/><text class="t" x="414" y="25">同一件事有新结论 → 改写那条的结论，原话不动</text>
+      <g class="pill" data-ref="check:C2" tabindex="0" role="link" aria-label="检查项 C2"><rect x="666" y="-2" width="34" height="22" rx="11"/><text x="683" y="14" text-anchor="middle">C2</text></g>
+      <rect class="bx-green" data-anchor="merge-link" x="402" y="45" width="300" height="32" rx="8"/><text class="t" x="414" y="66">该顺带做 → 并进在做的任务，范围多一条</text>
+      <g class="pill" data-ref="check:C5" tabindex="0" role="link" aria-label="检查项 C5"><rect x="666" y="39" width="34" height="22" rx="11"/><text x="683" y="55" text-anchor="middle">C5</text></g>
+      <rect class="bx-gray" x="402" y="86" width="300" height="32" rx="8"/><text class="t" x="414" y="107">确实是新的事 → 再记一条</text>
+
+      <text class="t bold" x="4" y="164">立项</text>
+      <rect class="bx-blue" x="4" y="176" width="150" height="50" rx="8"/><text class="t" x="16" y="198">写立项草稿</text><text class="t ts tm" x="16" y="216">并了 L-a、L-b</text>
+      <line class="ln" x1="154" y1="201" x2="196" y2="201" marker-end="url(#ah)"/>
+      <rect class="bx-orange" x="198" y="176" width="504" height="50" rx="8"/><text class="t" x="210" y="198">GIX 列出同主题 / 提到同一块代码、还没并进来的线索</text><text class="t ts tm" x="210" y="216">提示攒成一批；一批超过 6 条再提醒「别大到难审难回退」</text>
+      <g class="pill" data-ref="check:C3" tabindex="0" role="link" aria-label="检查项 C3"><rect x="660" y="162" width="34" height="22" rx="11"/><text x="677" y="178" text-anchor="middle">C3</text></g>
+
+      <text class="t bold" x="4" y="262">建任务</text>
+      <rect class="bx-blue" x="4" y="274" width="150" height="50" rx="8"/><text class="t" x="16" y="296">智能体自己建了任务</text><text class="t ts tm" x="16" y="314">不拦，照常能领</text>
+      <line class="ln" x1="154" y1="299" x2="196" y2="299" marker-end="url(#ah)"/>
+      <rect class="bx-purple" data-anchor="self-made" x="198" y="274" width="220" height="50" rx="8"/><text class="t" x="210" y="296">标「智能体自建」</text><text class="t ts tm" x="210" y="314">任务列表 · 你的「等你」</text>
+      <g class="pill" data-ref="check:C4" tabindex="0" role="link" aria-label="检查项 C4"><rect x="376" y="260" width="34" height="22" rx="11"/><text x="393" y="276" text-anchor="middle">C4</text></g>
+      <line class="ln" x1="418" y1="299" x2="460" y2="299" marker-end="url(#ah)"/>
+      <rect class="bx-purple" x="462" y="274" width="240" height="50" rx="8"/><text class="t" x="474" y="296">你点「留着」或「不做」</text><text class="t ts tm" x="474" y="314">不做要写理由，能改回</text>
+      <g class="pill" data-ref="check:C6" tabindex="0" role="link" aria-label="检查项 C6"><rect x="660" y="260" width="34" height="22" rx="11"/><text x="677" y="276" text-anchor="middle">C6</text></g>
+    </svg>
+  </div>
+  <p class="lead">查重只按文字像不像挑候选，判断留给智能体；人在界面上记线索不拦，只在返回里列出相似的。线索并进在做的任务后，正在做的智能体在「新动静」里收到，按开始门的规矩更新任务理解。</p>
+</section>
+
+<section class="card" data-part="impact">
+  <h2><span class="n">3</span>动了哪里</h2>
+  <ul class="areas">
+    <li data-anchor="area-lead"><b>记线索</b><span class="what">记之前先<a href="#" data-ref="code:packages/core/src/modules/lead/index.ts:50-96">找相似的线索和在做的任务</a>（<a href="#" data-ref="code:packages/core/src/modules/lead/similar.ts:1-97">按文字像不像</a>）；结论能改写、改前的查得到；线索能<a href="#" data-ref="code:packages/core/src/modules/lead/merge.ts:1-70">并进在做的任务</a></span></li>
+    <li data-anchor="area-intake"><b>立项</b><span class="what">列出同主题、还没并进来的线索；<a href="#" data-ref="code:packages/core/src/modules/intake/service.ts:190-208">指向已有任务的 issue 时真的并入</a>（方案原本没打算动这块）</span></li>
+    <li><b>任务</b><span class="what"><a href="#" data-ref="code:packages/core/src/modules/task/create.ts:122-146">认出智能体自建的任务</a>，你「留着 / 不做」的入口，任务页时间线多两类记录</span></li>
+    <li><b>界面</b><span class="what">任务列表的「智能体自建」标签、「等你」里的一张卡（线索页不改）</span></li>
+    <li><b>技能</b><span class="what">记线索、立项、领任务三份说明写明这些规矩<span class="hard">难撤回：智能体照着做</span></span></li>
+    <li><b>库</b><span class="what">线索加「当前结论」；任务记从哪建的、你看过没有。老任务一律当你看过<span class="hard">难撤回：数据库表</span></span></li>
+  </ul>
+</section>
+
+<section class="card" data-part="proof">
+  <h2><span class="n">4</span>怎么证明的</h2>
+  <ul class="checks">
+    <li><a href="#" data-ref="check:C1">C1</a><span class="kind">自动测试</span><span class="what">记一条和旧线索 / 在做的任务说同一件事的：先不记、列出它；确认是新的再记；不相关的直接记；很短的字不误报</span></li>
+    <li><a href="#" data-ref="check:C2">C2</a><span class="kind">自动测试</span><span class="what">改两次结论：显示最新的，原话还在，两次改前的内容都查得到；立项后 issue 里带当前结论</span></li>
+    <li><a href="#" data-ref="check:C3">C3</a><span class="kind">自动测试</span><span class="what">同主题、提到同一块代码的线索被列出来；不相关的、已在别的立项卡里的不列</span></li>
+    <li><a href="#" data-ref="check:C4">C4</a><span class="kind">自动测试</span><span class="what">智能体领 issue 顺手建的任务被标出、照常领到；你在立项卡上确认建的不标；留着后不再进等你，不做后任务变不做</span></li>
+    <li><a href="#" data-ref="check:C5">C5</a><span class="kind">自动测试</span><span class="what">并进在做的任务：线索变已并入、范围多一条、时间线有记录、做的智能体收到；指向已有任务的立项也这样；关了的任务并不进</span></li>
+    <li><a href="#" data-ref="check:C6">C6</a><span class="kind">界面测试</span><span class="what">「等你」里出现智能体自建的卡、任务列表上有标签</span></li>
+  </ul>
+  <p class="lead">另外整套已有测试都跑过：核心 361 条、服务 124 条、界面 35 条全过。三份技能是文字，你在合入请求里看。</p>
+</section>
+
+<section class="card" data-part="deviation">
+  <h2><span class="n">5</span>和开始时约定的比</h2>
+  <p class="lead">任务理解按立项卡 K-20 原样，只把「怎么拦自建」按你选的「不硬拦、标出来」写实；检查项 C1–C6 开始时就定了，没删没放宽。「能删」做成「不做」（留着记录、以后能改回），不是真删。</p>
+</section>
+
+</div>
+</body>
+</html>
