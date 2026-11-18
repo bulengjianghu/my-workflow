@@ -153,6 +153,7 @@ export const roundReport = defineTool({
     changed_paths: z.array(z.string()).optional(),
     evidence: z.array(z.union([z.string().min(1), EvidenceRef])).optional().describe("证据位置：对象，或字符串 ci:mr/<iid>、ci:pipeline/<id>、ci:job/<id>、remote:<登记号>:<debugId 或 ->:<runId>[,…]、smoke:<检查项>:<报告路径>"),
     review_findings: z.array(FindingRef).optional().describe("审核意见及结论：写进审核意见表（同原文不重复），未结论的挡合入门"),
+    review_risk: z.string().max(300).optional().describe("审核修过的、有分量的问题一句人话（如「修过一类并发问题：两个人同时立项可能建出两个任务」）；进审阅页可信度条，没有就不给"),
     log: z.string().optional().describe("执行记录（路径或摘要）"),
     cost: z.record(z.string(), z.unknown()).optional(),
   }),

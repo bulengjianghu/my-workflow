@@ -1,0 +1,340 @@
+import { grams, similarity } from "../lead/similar.ts";
+import { fallbackOutcome, type AreaDecl, type DeviationDecl } from "../plan/brief.ts";
+import { PART_LABEL, type ChecksDiff, type IntentStatement, type IntentView } from "../plan/start.ts";
+import { pathHits } from "../rule/match.ts";
+
+/**
+ * 放行门四层（docs/决策.md RG-D*）：把 task_get 的原始数据换成人决定合不合要的四个答案——
+ * 改完会怎样（outcome）、和开工时约定的一样吗（attention：实质偏离卡 + 措辞调整）、能信吗（trust）、动了哪里（areas，含难撤回）。
+ * 纯函数，不读库；view.ts 取数后调 releaseBrief。
+ */
+
+/* ───────── 偏离归类 ───────── */
+
+export type DevClass = "substantive" | "wording" | "unknown";
+/** GIX 算出来的一处差异；key 用来和智能体说明里的 covers 对上 */
+export interface DiffItem {
+  key: string;
+  cls: DevClass;
+  /** 归类的理由（给人看）：换说法 / 补出处 / 加编号 / 加严 … */
+  label: string;
+  what: string;
+  agreed: string | null;
+  actual: string | null;
+}
+
+const PART_SUBSTANTIVE = new Set(["goal", "out", "done"]);
+/** 补出来的话里有这些字，说明可能加了限制 / 改了做法，不敢自动判措辞 */
+const LIMIT_RE = /不|只|必须|禁止|改成|改为|除了|仅|至少|最多|不再/;
+
+/** 去掉陈述前面的检查项编号（「C1：」「C4 / C6：」）——只加编号算措辞 */
+const stripCode = (s: string) => s.replace(/^\s*C\d+(\s*[/、,，]\s*C\d+)*\s*[：:]\s*/, "").trim();
+
+function textRel(a: string, b: string): { contained: boolean; dice: number; extra: string } {
+  const x = stripCode(a);
+  const y = stripCode(b);
+  if (x === y) return { contained: true, dice: 1, extra: "" };
+  const s = similarity(grams(x), grams(y));
+  const [short, long] = x.length <= y.length ? [x, y] : [y, x];
+  const extra = long.includes(short) ? long.replace(short, "") : "";
+  return { contained: long.includes(short) || s.contain >= 0.9, dice: s.dice, extra: extra || (s.contain >= 0.9 ? long : "") };
+}
+
+/**
+ * 两版任务模型的差异逐条归类（开工时约定的 = 第一版，现在 = 最新版）。
+ * - 同一部分里新旧两条：去掉编号后一字不差 → 措辞（加编号）；旧说法完整保留、只补了话 → 措辞（补充说法），但补的话带限制词且在「做完 / 不做 / 怎么算做到」里 → 判不了；
+ * - 只换来源 → 措辞（补出处 / 改来源）；判断（readiness）变了 → 措辞（过程）；
+ * - 对不上的增删：「做完 / 不做 / 怎么算做到」→ 实质；「现在 / 大致怎么做」→ 判不了（要智能体说明，没说明归措辞桶并标出）。
+ */
+export function classifyIntent(a: IntentView, b: IntentView): DiffItem[] {
+  const out: DiffItem[] = [];
+  const key = (s: IntentStatement) => `${s.part}\u0000${s.text}`;
+  const ka = new Map(a.statements.map((s) => [key(s), s]));
+  const kb = new Map(b.statements.map((s) => [key(s), s]));
+  for (const s of b.statements) {
+    const o = ka.get(key(s));
+    if (o && JSON.stringify(o.source ?? null) !== JSON.stringify(s.source ?? null))
+      out.push({ key: `intent:${s.part}`, cls: "wording", label: o.source?.kind === "inferred" ? "补出处" : "改来源", what: `${PART_LABEL[s.part]}：${s.text}`, agreed: srcText(o.source), actual: srcText(s.source) });
+  }
+  const parts = [...new Set([...a.statements, ...b.statements].map((s) => s.part))];
+  for (const part of parts) {
+    const removed = a.statements.filter((s) => s.part === part && !kb.has(key(s)));
+    const added = b.statements.filter((s) => s.part === part && !ka.has(key(s)));
+    const usedR = new Set<number>();
+    const usedA = new Set<number>();
+    // 先配「旧说法被完整保留」的对
+    const pairs: Array<{ r: number; d: number; rel: ReturnType<typeof textRel> }> = [];
+    removed.forEach((r, i) => added.forEach((d, j) => pairs.push({ r: i, d: j, rel: textRel(r.text, d.text) })));
+    pairs.sort((x, y) => Number(y.rel.contained) - Number(x.rel.contained) || y.rel.dice - x.rel.dice);
+    for (const p of pairs) {
+      if (usedR.has(p.r) || usedA.has(p.d)) continue;
+      if (!p.rel.contained && p.rel.dice < 0.8) continue;
+      usedR.add(p.r);
+      usedA.add(p.d);
+      const r = removed[p.r]!;
+      const d = added[p.d]!;
+      const onlyCode = stripCode(r.text) === stripCode(d.text);
+      const risky = PART_SUBSTANTIVE.has(part) && !onlyCode && LIMIT_RE.test(p.rel.extra);
+      out.push({ key: `intent:${part}`, cls: risky ? "unknown" : "wording", label: onlyCode ? "加编号" : risky ? "补的话里有限制" : "补充说法", what: `${PART_LABEL[part]}：${d.text}`, agreed: r.text, actual: d.text });
+    }
+    // 剩下的：同部分里最像的一对当「改了」，其余是新增 / 去掉
+    const restR = removed.filter((_, i) => !usedR.has(i));
+    const restA = added.filter((_, j) => !usedA.has(j));
+    const cls: DevClass = PART_SUBSTANTIVE.has(part) ? "substantive" : "unknown";
+    const taken = new Set<number>();
+    for (const r of restR) {
+      let best = -1;
+      let bs = 0.25;
+      restA.forEach((d, j) => {
+        if (taken.has(j)) return;
+        const s = similarity(grams(stripCode(r.text)), grams(stripCode(d.text))).dice;
+        if (s >= bs) {
+          bs = s;
+          best = j;
+        }
+      });
+      if (best >= 0) taken.add(best);
+      const d = best >= 0 ? restA[best]! : null;
+      out.push({ key: `intent:${part}`, cls, label: d ? "改了" : "去掉", what: `${PART_LABEL[part]}${d ? "改了" : "去掉一条"}`, agreed: r.text, actual: d ? d.text : null });
+    }
+    restA.forEach((d, j) => {
+      if (!taken.has(j)) out.push({ key: `intent:${part}`, cls, label: "新增", what: `${PART_LABEL[part]}新增一条`, agreed: null, actual: d.text });
+    });
+  }
+  if (a.readiness !== b.readiness)
+    out.push({ key: "intent", cls: "wording", label: "判断", what: "开工判断变了", agreed: readyText(a.readiness), actual: readyText(b.readiness) });
+  return out;
+}
+
+const readyText = (r: string) => (r === "ready" ? "信息齐备" : "需要对齐");
+const srcText = (s: IntentStatement["source"] | undefined) => (s ? `${s.kind}${s.ref ? `：${s.ref}` : ""}` : "—");
+
+const FIELD: Record<string, string> = { name: "名字", category: "类别", criteria: "判据", when: "什么时候验", required_level: "证据级别" };
+const valText = (f: string, v: unknown) =>
+  f === "when" ? (v === "post_merge" ? "合入后" : v === "pre_merge" ? "合入前" : String(v ?? "—")) : f === "criteria" ? critText(v) : String(v ?? "—");
+function critText(v: unknown): string {
+  if (!v || typeof v !== "object") return String(v ?? "—");
+  const c = v as { text?: string; tests?: string[] };
+  return [c.text, ...(c.tests ?? [])].filter(Boolean).join("；") || "—";
+}
+
+/** 检查项相对基线：删掉、改判据 / 类别 / 证据级别、挪到合入后 → 实质（怎么算做到变了）；改名 → 措辞；新加、挪回合入前 → 措辞桶（加严） */
+export function classifyChecks(d: ChecksDiff | null, names: Map<string, string> = new Map()): DiffItem[] {
+  if (!d) return [];
+  const out: DiffItem[] = [];
+  for (const r of d.removed) out.push({ key: `check:${r.code}`, cls: "substantive", label: "删了", what: `检查项 ${r.code} 删了`, agreed: `${r.code}「${r.name}」`, actual: "不再验" });
+  for (const c of d.changed) {
+    const nm = names.get(c.code) ?? "";
+    const base = { key: `check:${c.code}`, agreed: valText(c.field, c.from), actual: valText(c.field, c.to) };
+    if (c.field === "name") out.push({ ...base, cls: "wording", label: "改名", what: `${c.code} 改了名字` });
+    else if (c.field === "when" && c.to !== "post_merge") out.push({ ...base, cls: "wording", label: "加严", what: `${c.code}${nm ? `「${nm}」` : ""}挪到合入前验` });
+    else out.push({ ...base, cls: "substantive", label: c.field === "when" ? "挪到合入后" : `${FIELD[c.field]}改了`, what: `${c.code}${nm ? `「${nm}」` : ""}的${FIELD[c.field]}改了` });
+  }
+  for (const code of d.added) out.push({ key: `check:${code}`, cls: "wording", label: "加严", what: `新加检查项 ${code}${names.get(code) ? `「${names.get(code)}」` : ""}`, agreed: null, actual: names.get(code) ?? code });
+  return out;
+}
+
+/** 改到方案影响范围外（测试文件不算）→ 实质（范围变了） */
+export function classifyScope(outside: string[], impact: string[]): DiffItem[] {
+  const fs = outside.filter((f) => !isTestPath(f));
+  if (!fs.length) return [];
+  return [{ key: "scope", cls: "substantive", label: "范围变了", what: `改到了方案没提的地方（${fs.length} 个文件）`, agreed: `方案写的影响范围：${impact.join("、") || "—"}`, actual: `还改了：${fs.slice(0, 6).join("、")}${fs.length > 6 ? ` 等 ${fs.length} 个` : ""}` }];
+}
+
+const covers = (cv: string[], key: string, item?: DiffItem) =>
+  cv.some((c) => c === key || (c === "intent" && key.startsWith("intent")) || (key === "scope" && c.startsWith("file:") && !!item?.actual?.includes(c.slice(5))));
+
+export interface AttnCard {
+  id: string;
+  type: "agent" | "gix" | "ask";
+  what: string;
+  agreed: string | null;
+  actual: string | null;
+  why: string | null;
+  impact: string | null;
+  anchor: string | null;
+  /** GIX 算出来、被这张卡覆盖的差异 */
+  gix: Array<{ key: string; label: string; what: string }>;
+  /** 智能体有没有说明（GIX 卡 = 没说明） */
+  explained: boolean;
+  ref?: string;
+}
+export interface WordingItem {
+  key: string;
+  label: string;
+  what: string;
+  agreed: string | null;
+  actual: string | null;
+  by: "gix" | "agent";
+  /** GIX 判不了、智能体也没说明 */
+  unexplained?: boolean;
+}
+
+/**
+ * 「要你看」：智能体说明的实质偏离各成一卡（吸收它 covers 的 GIX 差异）；GIX 判成实质却没人说明的另成卡（「智能体没说明」）；
+ * GIX 判不了的：智能体说明里 covers 到的跟着那条说明的 class 走，没 covers 的归措辞桶并标「没说明」。
+ * 智能体只能把「判不了」归成措辞；GIX 判成实质的，智能体标 wording 也照样进「要你看」（附上它的说明）。
+ */
+export function attentionOf(items: DiffItem[], decls: DeviationDecl[], asks: Array<{ code: string; question: string }> = []): { cards: AttnCard[]; wording: WordingItem[] } {
+  const cards: AttnCard[] = [];
+  const wording: WordingItem[] = [];
+  const used = new Set<DiffItem>();
+  decls.forEach((d, i) => {
+    const cv = d.covers ?? [];
+    const mine = items.filter((x) => !used.has(x) && covers(cv, x.key, x));
+    const forced = mine.filter((x) => x.cls === "substantive");
+    if (d.class === "wording" && !forced.length) {
+      mine.forEach((x) => used.add(x));
+      wording.push({ key: cv.join(" ") || `agent:${i + 1}`, label: "智能体说明", what: d.what, agreed: d.agreed, actual: d.actual, by: "agent" });
+      return;
+    }
+    mine.forEach((x) => used.add(x));
+    cards.push({ id: `d${i + 1}`, type: "agent", what: d.what, agreed: d.agreed, actual: d.actual, why: d.why, impact: d.impact, anchor: d.anchor ?? null, gix: mine.map((x) => ({ key: x.key, label: x.label, what: x.what })), explained: true });
+  });
+  let g = 0;
+  for (const x of items) {
+    if (used.has(x)) continue;
+    if (x.cls === "substantive")
+      cards.push({ id: `g${++g}`, type: "gix", what: x.what, agreed: x.agreed, actual: x.actual, why: null, impact: null, anchor: null, gix: [{ key: x.key, label: x.label, what: x.what }], explained: false });
+    else wording.push({ key: x.key, label: x.label, what: x.what, agreed: x.agreed, actual: x.actual, by: "gix", ...(x.cls === "unknown" ? { unexplained: true } : {}) });
+  }
+  asks.forEach((a, i) =>
+    cards.push({ id: `a${i + 1}`, type: "ask", what: "智能体先按建议做了，等你拍板", agreed: null, actual: a.question, why: null, impact: null, anchor: null, gix: [], explained: true, ref: a.code }),
+  );
+  return { cards, wording };
+}
+
+/* ───────── 动了哪里 ───────── */
+
+export const isTestPath = (p: string) => /(^|\/)(test|tests|__tests__)\//.test(p) || /\.(test|spec)\.[a-z]+$/.test(p);
+
+/** 难撤回（按路径判）：合进去以后不是改回代码就能撤的 */
+export const HARD_RULES: Array<[RegExp, string]> = [
+  [/(^|\/)migrations?\/|\.sql$/, "数据库表"],
+  [/(^|\/)(routes|api|openapi|proto)\/|\.proto$|openapi\.(ya?ml|json)$|(^|\/)docs\/接口-/, "对外接口"],
+  [/(^|\/)skills\/|(^|\/)SKILL\.md$/, "技能"],
+];
+export const hardOf = (p: string) => HARD_RULES.filter(([re]) => re.test(p)).map(([, l]) => l);
+
+export interface FileStat {
+  path: string;
+  added: number | null;
+  removed: number | null;
+  in_scope: boolean | null;
+}
+export interface Area {
+  name: string;
+  /** 智能体写了一句人话（false = GIX 按影响范围 / 目录退化出来的名字） */
+  named: boolean;
+  anchor: string | null;
+  paths: string[];
+  files: Array<FileStat & { hard: string[] }>;
+  n: number;
+  added: number | null;
+  removed: number | null;
+  /** 在约定范围里：in 全在 / out 全不在 / partial 部分 / null 没有方案可比 */
+  scope: "in" | "out" | "partial" | null;
+  hard: string[];
+  test: boolean;
+}
+
+/**
+ * 按智能体的 areas 把改动文件归区域（第一个命中的区域）；没写 areas 或没归上的，按方案影响范围的 glob 归，
+ * 都不命中的：测试文件进「测试」，其余进「方案没提的地方」（没有方案时按前三级目录）。
+ */
+export function areasOf(files: FileStat[] | null, decls: AreaDecl[], impact: string[]): Area[] | null {
+  if (!files) return null;
+  const groups = new Map<string, { name: string; named: boolean; anchor: string | null; paths: string[]; hardNote: string | null; test: boolean; files: FileStat[] }>();
+  const put = (k: string, init: () => { name: string; named: boolean; anchor: string | null; paths: string[]; hardNote: string | null; test: boolean }, f: FileStat) => {
+    if (!groups.has(k)) groups.set(k, { ...init(), files: [] });
+    groups.get(k)!.files.push(f);
+  };
+  decls.forEach((d, i) => groups.set(`a${i}`, { name: d.name, named: true, anchor: d.anchor ?? null, paths: d.paths, hardNote: d.hard ?? null, test: false, files: [] }));
+  for (const f of files) {
+    const i = decls.findIndex((d) => d.paths.some((g) => pathHits(g, f.path)));
+    if (i >= 0) {
+      groups.get(`a${i}`)!.files.push(f);
+      continue;
+    }
+    if (isTestPath(f.path)) {
+      put("test", () => ({ name: "测试", named: true, anchor: null, paths: [], hardNote: null, test: true }), f);
+      continue;
+    }
+    const g = impact.find((x) => pathHits(x, f.path));
+    if (g) put(`g:${g}`, () => ({ name: g, named: false, anchor: null, paths: [g], hardNote: null, test: false }), f);
+    else if (impact.length) put("out", () => ({ name: "方案没提的地方", named: true, anchor: null, paths: [], hardNote: null, test: false }), f);
+    else {
+      const dir = f.path.split("/").slice(0, 3).join("/");
+      put(`d:${dir}`, () => ({ name: dir, named: false, anchor: null, paths: [`${dir}/**`], hardNote: null, test: false }), f);
+    }
+  }
+  const sum = (xs: Array<number | null>) => (xs.some((x) => x === null) ? null : xs.reduce<number>((a, b) => a + (b ?? 0), 0));
+  return [...groups.values()]
+    .filter((g) => g.files.length)
+    .map((g) => {
+      const fs = g.files.map((f) => ({ ...f, hard: hardOf(f.path) }));
+      const sc = g.test ? null : fs.every((f) => f.in_scope === null) ? null : fs.every((f) => f.in_scope) ? "in" : fs.every((f) => f.in_scope === false) ? "out" : "partial";
+      const hard = [...new Set([...fs.flatMap((f) => f.hard), ...(g.hardNote ? [g.hardNote] : [])])];
+      return { name: g.name, named: g.named, anchor: g.anchor, paths: g.paths, files: fs, n: fs.length, added: sum(fs.map((f) => f.added)), removed: sum(fs.map((f) => f.removed)), scope: sc, hard, test: g.test } as Area;
+    });
+}
+
+/* ───────── 能信吗 ───────── */
+
+export interface ReviewRoundLite {
+  n: number;
+  findings: Array<{ conclusion?: unknown }>;
+}
+export function trustOf(o: {
+  gate: { state: string; head_sha?: string | null; judged_head_sha?: string | null; checks: { passed: number; total: number } };
+  rounds: ReviewRoundLite[];
+  reviewRisk: string | null;
+  selfReported: string[];
+  testChanged: string[];
+  questionsOpen: number;
+}) {
+  const fs = o.rounds.flatMap((r) => r.findings);
+  const by = (c: string) => fs.filter((f) => String(f.conclusion) === c).length;
+  const onHead = o.gate.state === "pass" && !!o.gate.head_sha && o.gate.judged_head_sha === o.gate.head_sha;
+  return {
+    checks: { passed: o.gate.checks.passed, total: o.gate.checks.total, on_head: onHead, head: o.gate.head_sha ? o.gate.head_sha.slice(0, 8) : null },
+    review: { rounds: o.rounds.length, findings: fs.length, open: by("open"), fixed: by("fixed"), wont_fix: by("wont_fix"), out_of_scope: by("out_of_scope"), risk: o.reviewRisk },
+    self_reported: o.selfReported,
+    test_changed: o.testChanged,
+    questions_open: o.questionsOpen,
+  };
+}
+
+/* ───────── 汇总 ───────── */
+
+export function releaseBrief(o: {
+  plan: { version: number; outcome: string | null; summary: string | null; deviations: DeviationDecl[]; areas: AreaDecl[]; impact_paths: string[] } | null;
+  intentHistory: IntentView[];
+  checksDiff: ChecksDiff | null;
+  checkNames?: Map<string, string>;
+  files: FileStat[] | null;
+  outside: string[];
+  asks: Array<{ code: string; question: string }>;
+  trust: ReturnType<typeof trustOf>;
+}) {
+  const h = o.intentHistory;
+  const intentItems = h.length >= 2 ? classifyIntent(h[0]!, h[h.length - 1]!) : [];
+  const items = [...intentItems, ...classifyChecks(o.checksDiff, o.checkNames), ...classifyScope(o.outside, o.plan?.impact_paths ?? [])];
+  const att = attentionOf(items, o.plan?.deviations ?? [], o.asks);
+  const outcome = o.plan?.outcome ? { text: o.plan.outcome, source: "outcome" as const, trimmed: false } : fallbackOutcome(o.plan?.summary);
+  const areas = areasOf(o.files, o.plan?.areas ?? [], o.plan?.impact_paths ?? []);
+  const hard = areas ? [...new Set(areas.flatMap((a) => a.hard))] : [];
+  return {
+    outcome,
+    plan_version: o.plan?.version ?? null,
+    trust: o.trust,
+    attention: {
+      cards: att.cards,
+      wording: att.wording,
+      base: { intent_from: h[0]?.version ?? null, intent_to: h[h.length - 1]?.version ?? null, checks_baseline: o.checksDiff?.baseline_version ?? null },
+    },
+    areas,
+    hard,
+  };
+}
+export type ReleaseBrief = ReturnType<typeof releaseBrief>;

@@ -127,6 +127,13 @@ export interface GlCommitStatus extends GlCommitStatusInput {
   sha: string;
 }
 
+/** 一个改动文件的规模（新路径；删除的文件用旧路径） */
+export interface MrFileStat {
+  path: string;
+  added: number | null;
+  removed: number | null;
+}
+
 export interface GitLabPort {
   createIssue(projectPath: string, input: { title: string; description: string; labels?: string[] }): Promise<GlIssue>;
   getIssue(projectPath: string, iid: number): Promise<GlIssue | null>;
@@ -147,6 +154,8 @@ export interface GitLabPort {
   setCommitStatus(projectPath: string, sha: string, status: GlCommitStatusInput): Promise<void>;
   /** MR 改动的文件路径（新旧路径并集，含改名 / 删除）；MR 不存在返回 null（F1-5：合入门按实际改动算规则缺项） */
   getMrChanges(projectPath: string, iid: number): Promise<string[] | null>;
+  /** 放行门「动了哪里」：每个改动文件的增删行数（取不到某文件行数给 null）；MR 不存在返回 null。可选：没实现的托管端审阅页只显示文件数 */
+  getMrFileStats?(projectPath: string, iid: number): Promise<MrFileStat[] | null>;
   /** 近期已合入的 MR（绕过核对用），按 merged_at 倒序 */
   listMergedMrs(projectPath: string, opts: { since: string; targetBranch?: string }): Promise<GlMr[]>;
 

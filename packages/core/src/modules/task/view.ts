@@ -13,6 +13,7 @@ import type { CheckVerdict } from "../verdict/service.ts";
 import { claimCommand, computeNext } from "./next.ts";
 import { dependencies, issuesOf, projectById, taskRef, type TaskRow } from "./repo.ts";
 import { taskStateOf } from "./state.ts";
+import { releaseBrief, trustOf } from "./release.ts";
 import { selfMadeOf, taskPageUrl } from "./create.ts";
 import { defaultWho, isLegacyGate, LEGACY_GATE_NOTE, normalizeGateMissing } from "./gate-legacy.ts";
 
@@ -407,6 +408,17 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
       /* 降级：不显示改动文件 */
     }
   }
+  // 放行门「动了哪里」：逐文件增删行（托管端没实现 / 取不到时行数为 null，只显示文件数）
+  let fileStats: Map<string, { added: number | null; removed: number | null }> = new Map();
+  if (mr && changes.fetched) {
+    try {
+      const forge = forgeOf(deps, p);
+      const st = forge.getMrFileStats ? await forge.getMrFileStats(p.gitlab_path, mr.mr_iid) : null;
+      if (st) fileStats = new Map(st.map((x) => [x.path, { added: x.added, removed: x.removed }]));
+    } catch {
+      /* 降级：没有行数 */
+    }
+  }
 
   // 要你留意（GIX 自动算，只放会改变合不合决定的事）
   const attention: Array<Record<string, unknown>> = [];
@@ -489,6 +501,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   const costSplit = await taskCostSplit(q, t.id, deps.config.pricing);
   const next = await computeNext(q, t);
   const conclusion = plan?.summary ?? null;
+  const selfReported = await selfReportedOf(q, t.id);
 
   return {
     ref, project: p.key, code: t.code, issue_iid: t.issue_iid, title: t.title, kind: t.kind, kind_label: KIND_LABEL[t.kind],
@@ -516,7 +529,25 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     /** S2：相对最新开始档案基线的检查项差异（没有开始档案为 null） */
     checks_diff: start.checks_diff,
     /** S6：偏离清单（只提示） */
-    deviations: deviationsOf({ start, plans: history, asks, outside: outside.map((f) => f.path), selfReported: await selfReportedOf(q, t.id), questions: feedback.questions }),
+    deviations: deviationsOf({ start, plans: history, asks, outside: outside.map((f) => f.path), selfReported, questions: feedback.questions }),
+    /** 放行门四层（RG-D*）：结果一句话、能信吗、要你看（实质偏离卡 + 措辞调整）、动了哪里（区域表） */
+    brief: releaseBrief({
+      plan: plan ? { version: plan.version, outcome: plan.outcome, summary: plan.summary, deviations: plan.deviations, areas: plan.areas, impact_paths: plan.impact_paths } : null,
+      intentHistory: start.intent_history,
+      checksDiff: start.checks_diff,
+      checkNames: new Map(groups.all.map((c) => [c.code, c.name])),
+      files: changes.fetched ? changes.files.map((f) => ({ path: f.path, in_scope: f.in_scope, added: fileStats.get(f.path)?.added ?? null, removed: fileStats.get(f.path)?.removed ?? null })) : null,
+      outside: outside.map((f) => f.path),
+      asks: asks.filter((a) => a.status === "pending" && a.mode === "proceeding").map((a) => ({ code: a.code, question: a.question })),
+      trust: trustOf({
+        gate: { state: gate.state, head_sha: gate.head_sha, judged_head_sha: gate.judged_head_sha, checks: { passed: groups.pre_merge_summary.passed, total: groups.pre_merge_summary.total } },
+        rounds: review.rounds,
+        reviewRisk: [...segments].reverse().map((x) => (x.report as { review_risk?: string } | null)?.review_risk).find((x) => !!x) ?? null,
+        selfReported: selfReported.map((x) => x.code),
+        testChanged: groups.all.filter((x) => x.test_changed).map((x) => x.code),
+        questionsOpen: feedback.questions.filter((x) => !x.reply).length,
+      }),
+    }),
     /** S7：人的追问（带最新回答）与打回 */
     feedback,
     checks: {

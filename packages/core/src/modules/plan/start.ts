@@ -1,3 +1,4 @@
+import { AreaDecl, DeviationDecl } from "./brief.ts";
 import { z } from "zod";
 import type { ServiceDeps } from "../../context.ts";
 import type { Queryable } from "../../db/pool.ts";
@@ -50,6 +51,10 @@ export const PlanDocRow = PlanDoc.extend({
   phase: z.enum(["start", "plan"]).default("plan"),
   intent: Intent.nullable().default(null),
   checks_baseline: z.array(BaselineCheck).nullable().default(null),
+  /** 1011 放行门：结果一句话、偏离说明、动了哪里（旧版本为 null / 空） */
+  outcome: z.string().nullable().default(null),
+  deviations: z.array(DeviationDecl).default([]),
+  areas: z.array(AreaDecl).default([]),
 });
 export type PlanDocRow = z.infer<typeof PlanDocRow>;
 
