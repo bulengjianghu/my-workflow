@@ -218,7 +218,11 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i: IntakeInp
       intent: i.intent ? { ...i.intent, inferred: i.intent.statements.filter((s) => s.source.kind === "inferred").length, hint: intentHint(i.intent) } : null,
     },
   });
-  if (old) await tx.query("update card set payload = payload || $2::jsonb where id = $1", [old.id, JSON.stringify({ rewritten_by: card.code })]);
+  // 重写成功：旧卡作废（与发问卡 replaces 同一约定：status=void + replaced_by），不再占着线索、不再进「等你」
+  if (old) {
+    await tx.query("update card set status = 'void', payload = payload || $2::jsonb where id = $1", [old.id, JSON.stringify({ rewritten_by: card.code, replaced_by: card.code })]);
+    w.emit({ action: "card.void", projectId: project.id, subjectType: "card", subjectId: old.id, payload: { card: old.code, task_id: null, why: `立项卡重写为 ${card.code}`, replaced_by: card.code } });
+  }
   return { task: null, card, skipped_reason: null, split_leads: split, issue: null, start_version: null, intent_hint: i.intent ? intentHint(i.intent) : null };
 }
 
