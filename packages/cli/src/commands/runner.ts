@@ -13,15 +13,71 @@ const USAGE = [
   "      gix3 runner revoke <RG-…> [--reason \"…\"]",
 ].join("\n");
 
-const FLAGS = ["--effect", "--task", "--check", "--reason"];
-/** 取参数值：没出现 → undefined；出现了但没给值（在末尾、后面紧跟另一个 --参数、或是空串）→ MISSING，调用方报错，不当成没给（否则授权范围会静默扩大） */
-const MISSING = Symbol("missing");
-const opt = (args: string[], k: string): string | undefined | typeof MISSING => {
-  const i = args.indexOf(k);
-  if (i < 0) return undefined;
-  const v = args[i + 1];
-  return v === undefined || v.startsWith("--") || !v.trim() ? MISSING : v;
-};
+/** 各子命令认的参数：取值参数（--k v 或 --k=v）与开关参数 */
+const VALUE_FLAGS: Record<string, string[]> = { allow: ["--effect", "--task", "--check", "--reason"], revoke: ["--reason"], list: [] };
+const SWITCH_FLAGS: Record<string, string[]> = { allow: [], revoke: [], list: ["--all"] };
+const ALL_VALUE_FLAGS = ["--effect", "--task", "--check", "--reason"];
+
+interface Parsed {
+  pos: string[];
+  vals: Map<string, string>;
+  switches: Set<string>;
+  errors: string[];
+}
+
+/**
+ * 完整解析参数（r2 F7）：支持 `--task '#104'` 与 `--task=#104` 两种写法；
+ * 出现了但没给值（在末尾、后面紧跟另一个 --参数、空串、`--task=`）→ 报错，不当成没给（否则授权范围会静默扩大）；
+ * 重复的取值参数、未知参数、本子命令不认的参数、多余的位置参数 → 报错。
+ */
+function parse(args: string[]): Parsed {
+  const pos: string[] = [];
+  const raw: { k: string; v: string | undefined }[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (!a.startsWith("--")) {
+      pos.push(a);
+      continue;
+    }
+    const eq = a.indexOf("=");
+    if (eq >= 0) {
+      raw.push({ k: a.slice(0, eq), v: a.slice(eq + 1) });
+      continue;
+    }
+    if (ALL_VALUE_FLAGS.includes(a)) {
+      const v = args[i + 1];
+      if (v === undefined || v.startsWith("--")) raw.push({ k: a, v: undefined });
+      else {
+        raw.push({ k: a, v });
+        i++;
+      }
+      continue;
+    }
+    raw.push({ k: a, v: undefined });
+  }
+  if (pos[0] === "allow" && pos[1] === "list") pos.splice(0, 2, "list");
+  const sub = pos[0] ?? "";
+  const valueFlags = VALUE_FLAGS[sub] ?? [];
+  const switchFlags = SWITCH_FLAGS[sub] ?? [];
+  const vals = new Map<string, string>();
+  const switches = new Set<string>();
+  const errors: string[] = [];
+  const missing: string[] = [];
+  for (const { k, v } of raw) {
+    if (valueFlags.includes(k)) {
+      if (vals.has(k) || missing.includes(k)) errors.push(`${k} 重复给了`);
+      else if (v === undefined || !v.trim()) missing.push(k);
+      else vals.set(k, v);
+    } else if (switchFlags.includes(k)) {
+      if (v !== undefined) errors.push(`${k} 不带值`);
+      else if (switches.has(k)) errors.push(`${k} 重复给了`);
+      else switches.add(k);
+    } else errors.push(VALUE_FLAGS[sub] ? `gix3 runner ${sub} 不认 ${k}` : `不认的参数 ${k}`);
+  }
+  if (missing.length) errors.unshift(`${missing.join("、")} 没给值`);
+  if (VALUE_FLAGS[sub] && pos.length > 2) errors.push(`多余的参数 ${pos.slice(2).join(" ")}`);
+  return { pos, vals, switches, errors };
+}
 
 interface Grant {
   grant: string;
@@ -42,22 +98,20 @@ export const runner: Command = {
   name: "runner",
   summary: "副作用常驻授权：gix3 runner allow <项目> --effect 出声 [--task '#104' --check C5] --reason \"…\" | list <项目> [--all] | revoke <RG-…>",
   async run(args, { client, out }) {
-    let pos = args.filter((x, i) => !x.startsWith("--") && !FLAGS.includes(args[i - 1] ?? ""));
-    if (pos[0] === "allow" && pos[1] === "list") pos = ["list", ...pos.slice(2)];
+    const { pos, vals, switches, errors } = parse(args);
     const [sub, target] = pos;
     if (!target || !["allow", "list", "revoke"].includes(sub ?? "")) return out(USAGE), 1;
+    if (errors.length) return out(`失败：${errors.join("；")}\n${USAGE}`), 1;
     const fail = (env: { code?: string; message?: string; hint?: string }) => (out(`失败：${env.code} ${env.message}\n怎么办：${env.hint}`), 1);
     if (sub === "list") {
-      const env = await client.call("runner_grant_list", { project: target, ...(args.includes("--all") ? { include_revoked: true } : {}) });
+      const env = await client.call("runner_grant_list", { project: target, ...(switches.has("--all") ? { include_revoked: true } : {}) });
       if (!env.ok) return fail(env);
       const gs = (env.data as { grants: Grant[] }).grants;
       if (!gs.length) return out("没有常驻授权"), 0;
       for (const g of gs) out(line(g));
       return 0;
     }
-    const missing = FLAGS.filter((k) => opt(args, k) === MISSING);
-    if (missing.length) return out(`失败：${missing.join("、")} 没给值\n${USAGE}`), 1;
-    const val = (k: string) => opt(args, k) as string | undefined;
+    const val = (k: string) => vals.get(k);
     if (sub === "revoke") {
       const reason = val("--reason");
       const env = await client.call("runner_revoke", { grant: target, ...(reason ? { reason } : {}) });

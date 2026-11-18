@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { PortError, type GitLabPort, type GlBlameRange, type GlCommit, type GlCommitStatusInput, type GlFileMeta, type GlIssue, type GlJob, type GlMr, type GlNote, type GlPipeline, type GlTestReport } from "@gix3/core";
+import { PortError, type GitLabPort, type GlBlameRange, type GlBridge, type GlCommit, type GlCommitStatusInput, type GlFileMeta, type GlIssue, type GlJob, type GlMr, type GlNote, type GlPipeline, type GlTestReport } from "@gix3/core";
 
 /**
  * GitLab 真实现（REST v4，fetch）。决策 M-5：gitlab.iptco.me 外网被 Cloudflare 403，
@@ -12,6 +12,28 @@ import { PortError, type GitLabPort, type GlBlameRange, type GlCommit, type GlCo
 
 const run = promisify(execFile);
 type J = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+type Q = Record<string, string | number | undefined>;
+
+/**
+ * 下一页的查询参数：`X-Next-Page` 或 `Link: <…>; rel="next"` 任一存在即有下一页（Codex 审核 r2 F1）。
+ * 有 X-Next-Page 按页号翻；只有 Link 时用 Link 里那个 URL 的全部查询参数（兼容 keyset 分页的游标参数）。没有下一页返回 null。
+ */
+export function nextPageQuery(headers: Headers, query: Q): Q | null {
+  const xnp = headers.get("x-next-page");
+  if (xnp) return { ...query, per_page: 100, page: xnp };
+  const link = headers.get("link");
+  if (!link) return null;
+  for (const part of link.split(",")) {
+    const m = /<([^>]+)>\s*;(.*)$/.exec(part.trim());
+    if (!m || !/\brel\s*=\s*"?next"?/i.test(m[2]!)) continue;
+    try {
+      return Object.fromEntries(new URL(m[1]!, "http://x").searchParams);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
 
 export interface GitLabHttpOptions {
   host: string;
@@ -94,28 +116,24 @@ export class GitLabHttp implements GitLabPort {
   }
 
   /**
-   * 分页取全（x-next-page），最多 maxPages 页。
+   * 分页取全（`X-Next-Page` 或 `Link rel="next"`，见 nextPageQuery），最多 maxPages 页。
    * strict（流水线 / 作业列表，合入门靠它们判流水线状态）：notFound → 404 抛 PortError；truncated → maxPages 页后还有下一页抛 PortError，
    * 不把「没读到 / 没读完」当成「没有」（Codex 审核 F1）；其余列表照旧 404 → 已取到的部分。
    */
-  private async getAll<T>(
-    path: string,
-    query: Record<string, string | number | undefined> = {},
-    maxPages = 20,
-    strict: { notFound?: boolean; truncated?: boolean } = {},
-  ): Promise<T[]> {
+  private async getAll<T>(path: string, query: Q = {}, maxPages = 20, strict: { notFound?: boolean; truncated?: boolean } = {}): Promise<T[]> {
     const out: T[] = [];
-    let page: string | null = "1";
-    for (let i = 0; page && i < maxPages; i++) {
-      const r = await this.req("GET", path, { query: { ...query, per_page: 100, page } });
+    let q: Q | null = { ...query, per_page: 100, page: 1 };
+    for (let i = 0; q && i < maxPages; i++) {
+      const r = await this.req("GET", path, { query: q });
       if (!r) {
         if (strict.notFound) throw new PortError("gitlab", `GET ${path} → 404（项目不存在或令牌无权读取），不当作「没有」`);
+        q = null;
         break;
       }
       out.push(...((r.data as T[]) ?? []));
-      page = r.headers.get("x-next-page") || null;
+      q = nextPageQuery(r.headers, query);
     }
-    if (strict.truncated && page) throw new PortError("gitlab", `GET ${path} 超过 ${maxPages} 页（每页 100 条）还没取完，不按部分结果判`);
+    if (strict.truncated && q) throw new PortError("gitlab", `GET ${path} 超过 ${maxPages} 页（每页 100 条）还没取完，不按部分结果判`);
     return out;
   }
 
@@ -131,6 +149,7 @@ export class GitLabHttp implements GitLabPort {
     merge_commit_sha: m.merge_commit_sha ?? null,
     merged_at: m.merged_at ?? null,
     web_url: m.web_url ?? "",
+    ...(m.head_pipeline !== undefined ? { head_pipeline: m.head_pipeline ? this.pipeline(m.head_pipeline) : null } : {}),
   });
   private issue = (i: J): GlIssue => ({
     iid: i.iid,
@@ -154,6 +173,10 @@ export class GitLabHttp implements GitLabPort {
     finished_at: j.finished_at ?? null,
     failure_reason: j.failure_reason ?? null,
     allow_failure: j.allow_failure === true,
+  });
+  private bridge = (b: J, pipelineId: number): GlBridge => ({
+    ...this.job({ ...b, pipeline: b.pipeline ?? { id: pipelineId } }),
+    downstream_pipeline: b.downstream_pipeline ? { id: b.downstream_pipeline.id, status: b.downstream_pipeline.status, web_url: b.downstream_pipeline.web_url ?? "" } : null,
   });
   private commit = (c: J): GlCommit => ({ id: c.id, short_id: c.short_id ?? String(c.id).slice(0, 8), title: c.title ?? "", message: c.message ?? "", parent_ids: c.parent_ids ?? [], author_name: c.author_name ?? "", authored_date: c.authored_date ?? "" });
 
@@ -231,12 +254,12 @@ export class GitLabHttp implements GitLabPort {
     const first = await this.req("GET", `${base}/diffs`, { query: { per_page: 100, page: 1 } });
     if (first) {
       diffs = [...((first.data as J[]) ?? [])];
-      let page = first.headers.get("x-next-page") || null;
-      for (let i = 0; page && i < 20; i++) {
-        const r = await this.req("GET", `${base}/diffs`, { query: { per_page: 100, page } });
+      let q = nextPageQuery(first.headers, {});
+      for (let i = 0; q && i < 20; i++) {
+        const r = await this.req("GET", `${base}/diffs`, { query: q });
         if (!r) break;
         diffs.push(...((r.data as J[]) ?? []));
-        page = r.headers.get("x-next-page") || null;
+        q = nextPageQuery(r.headers, {});
       }
     } else {
       const c = await this.get<J>(`${base}/changes`);
@@ -256,12 +279,16 @@ export class GitLabHttp implements GitLabPort {
     return ns.map((n) => ({ id: n.id, body: n.body }));
   }
   /** merged_after 依赖较新的 GitLab，版本未知：用 updated_after 拉，再本地按 merged_at 过滤（调研 §2.1） */
+  /** 起点一律规范化成 UTC ISO 再发给 GitLab，合入时间按时间戳比（带时区偏移的起点不再按字符串比漏掉；Codex 审核 r2 G4） */
   async listMergedMrs(projectPath: string, opts: { since: string; targetBranch?: string }) {
-    const ms = await this.getAll<J>(`/projects/${this.pid(projectPath)}/merge_requests`, { state: "merged", updated_after: opts.since, target_branch: opts.targetBranch, order_by: "updated_at", sort: "desc" });
+    const sinceMs = Date.parse(opts.since);
+    if (Number.isNaN(sinceMs)) throw new PortError("gitlab", `起点时间不是合法时间：${opts.since}`);
+    const since = new Date(sinceMs).toISOString();
+    const ms = await this.getAll<J>(`/projects/${this.pid(projectPath)}/merge_requests`, { state: "merged", updated_after: since, target_branch: opts.targetBranch, order_by: "updated_at", sort: "desc" });
     return ms
       .map(this.mr)
-      .filter((m) => m.merged_at && m.merged_at >= opts.since)
-      .sort((a, b) => (b.merged_at! < a.merged_at! ? -1 : 1));
+      .filter((m) => m.merged_at && Date.parse(m.merged_at) >= sinceMs)
+      .sort((a, b) => Date.parse(b.merged_at!) - Date.parse(a.merged_at!));
   }
   /** 404 一律抛；按 sha 取时（合入门 / 取证看头提交）没取完也抛；不带 sha 的全项目列表只取最近 3 页（按流水线号找） */
   async listPipelines(projectPath: string, opts: { sha?: string; ref?: string }) {
@@ -271,6 +298,11 @@ export class GitLabHttp implements GitLabPort {
   async listPipelineJobs(projectPath: string, pipelineId: number) {
     const js = await this.getAll<J>(`/projects/${this.pid(projectPath)}/pipelines/${pipelineId}/jobs`, {}, 5, { notFound: true, truncated: true });
     return js.map((j) => this.job({ ...j, pipeline: j.pipeline ?? { id: pipelineId } }));
+  }
+  /** 下游触发作业（bridge）：404 / 没取完抛，同作业列表（Codex 审核 r2 G1） */
+  async listPipelineBridges(projectPath: string, pipelineId: number) {
+    const bs = await this.getAll<J>(`/projects/${this.pid(projectPath)}/pipelines/${pipelineId}/bridges`, {}, 5, { notFound: true, truncated: true });
+    return bs.map((b) => this.bridge(b, pipelineId));
   }
   async getJob(projectPath: string, jobId: number) {
     const j = await this.get<J>(`/projects/${this.pid(projectPath)}/jobs/${jobId}`);

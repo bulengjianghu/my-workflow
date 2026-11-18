@@ -53,6 +53,8 @@ describe("交叉审核拉起（本机真实现）", () => {
     expect(got.argv.slice(0, 4)).toEqual(["exec", "-s", "read-only", "--json"]);
     expect(got.argv).toContain('mcp_servers.gix3.url="http://127.0.0.1:7399/mcp"');
     expect(got.argv).toContain('mcp_servers.gix3.bearer_token_env_var="GIX3_TOKEN"');
+    // 审核第 2 轮 F5：MCP 连接上绑定审核身份
+    expect(got.argv).toContain('mcp_servers.gix3.http_headers={"x-gix3-actor"="agent:review-aaaa1111"}');
     // gix#10009：记意见和交完成回执都要预先放行，否则审完交不了回执
     expect(got.argv).toContain('mcp_servers.gix3.tools.review_finding_add.approval_mode="approve"');
     expect(got.argv).toContain('mcp_servers.gix3.tools.review_done.approval_mode="approve"');
@@ -84,7 +86,7 @@ describe("交叉审核拉起（本机真实现）", () => {
     expect(at("--disallowedTools")).toBe("Edit,Write,NotebookEdit");
     expect(at("--model")).toBe("opus");
     expect(got.argv).toContain("--strict-mcp-config");
-    expect(JSON.parse(readFileSync(`${log}.mcp`, "utf8"))).toEqual({ mcpServers: { gix3: { type: "http", url: "http://127.0.0.1:7399/mcp", headers: { Authorization: "Bearer gix3_service-token" } } } });
+    expect(JSON.parse(readFileSync(`${log}.mcp`, "utf8"))).toEqual({ mcpServers: { gix3: { type: "http", url: "http://127.0.0.1:7399/mcp", headers: { Authorization: "Bearer gix3_service-token", "x-gix3-actor": "agent:review-bbbb2222" } } } });
     expect(readdirSync(path.join(dir, "work")).filter((f) => f.startsWith("bbbb2222"))).toEqual([]);
     expect(got.base).toBe(null); // claude 审核者不会被带去智谱
 
@@ -99,6 +101,7 @@ describe("交叉审核拉起（本机真实现）", () => {
     const gg = JSON.parse(readFileSync(log, "utf8"));
     expect(gg).toMatchObject({ base: "https://glm.example/api/anthropic", auth: "glm-secret" });
     expect(gg.argv[gg.argv.indexOf("--model") + 1]).toBe("glm-x");
+    expect(JSON.parse(readFileSync(`${log}.mcp`, "utf8")).mcpServers.gix3.headers["x-gix3-actor"]).toBe("agent:review-dddd4444");
   });
 
   it("超时杀整组、记 timed_out；命令不存在 → 环境异常；提交不在本机 → 环境异常", async () => {

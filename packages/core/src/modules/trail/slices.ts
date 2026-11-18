@@ -14,6 +14,8 @@ import { DEFAULT_PRICING, priceOf, type PricingConfig, type TokenUse } from "./p
  * 总时长 = 第一次领取 → 合入（没合入：合入请求还开着算到现在——门绿后收尾、等人合入的时间要看得见；否则算到最后一段结束 / 现在），
  * 与审阅页「过程」的耗时同一口径。
  * 执行段没有 ended_at（没 release 也没 round_report）时按 expires_at 截断：租约到期后没人领着，不算断连。
+ * 作废的发问卡（被 replaces 换掉、runner 同意卡被常驻授权覆盖）已经让人等过：等人区间从发问算到作废（Codex r2 G7）。
+ * 统计窗口（起点 / 终点）由 taskWindow 统一算，审阅页与统计页共用（Codex r2 G8）。
  */
 
 export interface Span {
@@ -72,16 +74,45 @@ export const SLICE_NOTE =
   "等人 = 停着等的发问未答 + 门绿等合入；等外部 = GIX runner / 交叉审核在跑 + 有人领着但没有会话在跑的空档（多为断连）；" +
   "智能体干活 = 会话起止之间（会话内的断连看不出，只会偏多）；没人领着或没有执行记录的时间归「未归类」";
 
+/** 作废卡的作废时间（SQL 片段，card 别名 c）：card.void 事件时间 → decided_at → 替它的新卡发出时间；都没有为 null */
+export const VOID_AT_SQL = `coalesce(
+  (select min(e.at) from event e where e.subject_type = 'card' and e.subject_id = c.id::text and e.action = 'card.void'),
+  c.decided_at,
+  (select n.created_at from card n where n.project_id = c.project_id and n.code = c.payload->>'replaced_by'))`;
+
 const ms = (v: string | Date | null | undefined) => (v ? Date.parse(String(v instanceof Date ? v.toISOString() : v)) : NaN);
 const spans = (rows: Array<{ f: unknown; t: unknown }>, end: number): Span[] =>
   rows.map((r) => ({ from: ms(r.f as string), to: Number.isNaN(ms(r.t as string)) ? end : ms(r.t as string) })).filter((x) => !Number.isNaN(x.from) && x.to > x.from);
+
+/**
+ * 一个任务的耗时窗口（审阅页 process.summary 与 stats cost_distribution 共用，Codex r2 G8 / SL-R1-D4）：
+ *   起点 = 第一次领取；
+ *   终点 = 已合入 → 最早的合入时间；有开着的合入请求 → now（stats 传 min(窗口末, 现在)）；
+ *          否则 → 各执行段 max(coalesce(ended_at, least(expires_at, now)))（没补 ended_at 的按租约到期截断）。
+ * 还没领过 → { start: null, end: null }。
+ */
+export async function taskWindow(q: Queryable, taskId: string, now: string): Promise<{ start: string | null; end: string | null }> {
+  const r = await q.query<{ start: string | Date | null; end_at: string | Date | null }>(
+    `select (select min(claimed_at) from round r where r.task_id = $1) as start,
+            coalesce((select min(merged_at) from task_mr m where m.task_id = $1 and m.merged_at is not null),
+                     (select $2::timestamptz where exists (select 1 from task_mr m where m.task_id = $1 and m.state = 'opened')),
+                     (select max(coalesce(ended_at, least(expires_at, $2::timestamptz))) from round r where r.task_id = $1)) as end_at`,
+    [taskId, now],
+  );
+  const iso = (v: string | Date | null | undefined) => (v === null || v === undefined ? null : v instanceof Date ? v.toISOString() : new Date(String(v)).toISOString());
+  const start = iso(r.rows[0]?.start);
+  return start ? { start, end: iso(r.rows[0]?.end_at) } : { start: null, end: null };
+}
 
 /** 一个任务的切片；start / end 为 null（还没领过）时返回 null */
 export async function taskSlices(q: Queryable, taskId: string, start: string | null, end: string | null): Promise<(Slices & { note: string; has_trail: boolean }) | null> {
   if (!start || !end) return null;
   const e = ms(end);
+  // Codex r2 G7：作废的卡也让人等过——等人区间截到作废时间（card.void 事件；没有事件退 decided_at、替它的新卡发出时间；都没有不计）
   const asks = await q.query(
-    `select created_at as f, decided_at as t from card where task_id = $1 and type = 'ask' and status <> 'void' and coalesce(payload->>'mode', 'blocking') = 'blocking'`,
+    `select c.created_at as f,
+            case when c.status = 'void' then coalesce(${VOID_AT_SQL}, c.created_at) else c.decided_at end as t
+       from card c where c.task_id = $1 and c.type = 'ask' and coalesce(c.payload->>'mode', 'blocking') = 'blocking'`,
     [taskId],
   );
   const gates = (await q.query<{ result: string; at: string }>("select result, created_at as at from gate_decision where task_id = $1 order by created_at, id", [taskId])).rows;

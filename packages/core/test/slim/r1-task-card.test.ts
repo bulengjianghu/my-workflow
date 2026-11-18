@@ -81,9 +81,9 @@ describe("F11：旧规则下的门判（缺项含已取消种类 / 缺 who）", 
     expect(full.gate.missing.map((m: { kind: string }) => m.kind)).toEqual(["check", "review_run"]);
     expect(full.gate.missing.every((m: { who?: string }) => !!m.who)).toBe(true);
 
-    // 新规则下重判过（每条带 who、没有已取消种类）→ 不再标 stale
+    // 新规则下重判过（rules_version 2，每条带 who、没有已取消种类）→ 不再标 stale（r2 F11：过期按 rules_version 判）
     await env.db.query(
-      "insert into gate_decision(project_id, task_id, mr_iid, head_sha, result, missing, created_by, created_at) values ($1, $2, 701, $3, 'fail', $4, 'agent:x', now() + interval '1 minute')",
+      "insert into gate_decision(project_id, task_id, mr_iid, head_sha, result, missing, created_by, created_at, rules_version) values ($1, $2, 701, $3, 'fail', $4, 'agent:x', now() + interval '1 minute', 2)",
       [pid, t, "a".repeat(40), JSON.stringify([{ kind: "check", ref: "C1", state: "missing", reason: "缺证据", hint: "evidence_fetch", who: "agent" }])],
     );
     const sum2 = (await call(env, "task_get", { task: "media-platform#701" })).data;
@@ -102,7 +102,7 @@ describe("F12：耗时切片的统计窗口", () => {
     );
     await env.db.query("insert into task_mr(project_id, mr_iid, task_id, head_sha) values ($1, 702, $2, $3)", [pid, t, "b".repeat(40)]);
     await env.db.query(
-      "insert into gate_decision(project_id, task_id, mr_iid, head_sha, result, missing, created_by, created_at) values ($1, $2, 702, $3, 'pass', '[]', 'agent:x', '2026-11-16T09:50:00Z')",
+      "insert into gate_decision(project_id, task_id, mr_iid, head_sha, result, missing, created_by, created_at, rules_version) values ($1, $2, 702, $3, 'pass', '[]', 'agent:x', '2026-11-16T09:50:00Z', 2)",
       [pid, t, "b".repeat(40)],
     );
     env.clock.now = new Date("2026-11-16T14:00:00Z");
@@ -116,7 +116,7 @@ describe("F12：耗时切片的统计窗口", () => {
     expect(sum.time.slices.human_ms).toBe(4 * H + 10 * 60000);
   });
 
-  it("执行段没补写 ended_at、租约已过期 → 按 expires_at 截断，过期之后不算断连", async () => {
+  it("执行段没补写 ended_at、租约已过期、没有 MR → 窗口也截到 expires_at（r2 G8：与 stats 同口径），过期之后不计", async () => {
     const t = await openTask(703);
     await env.db.query(
       "insert into round(task_id, n, actor, claimed_at, expires_at) values ($1, 1, 'agent:s703', '2026-11-16T09:00:00Z', '2026-11-16T10:00:00Z')",
@@ -129,7 +129,7 @@ describe("F12：耗时切片的统计窗口", () => {
     );
     env.clock.now = new Date("2026-11-16T14:00:00Z");
     const sl = (await call(env, "task_get", { task: "media-platform#703", detail: "full" })).data.process.summary.slices;
-    expect(sl).toMatchObject({ total_ms: 5 * H, agent_ms: 0.5 * H, external: { gap_ms: 0.5 * H }, unclassified_ms: 4 * H });
+    expect(sl).toMatchObject({ total_ms: 1 * H, agent_ms: 0.5 * H, external: { gap_ms: 0.5 * H }, unclassified_ms: 0 });
   });
 });
 

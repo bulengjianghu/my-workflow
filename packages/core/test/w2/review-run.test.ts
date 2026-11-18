@@ -235,7 +235,7 @@ describe("交叉审核拉起（review_run）", () => {
     expect(g3.missing.map((m: { kind: string }) => m.kind)).toEqual(["review_finding"]);
   });
 
-  it("第 2 轮带上一轮意见与结论；第 2 轮后还有没结论的 → 出等你卡；第 3 次照常拉起（超出建议轮数只提示）", async () => {
+  it("第 2 轮带上一轮意见与结论；到建议轮数还有没结论的 → 不出卡、不转等人，只提示（G12）；第 3 次照常拉起（超出建议轮数只提示）", async () => {
     await setup("B-304", 304, { session: "exec-304", executor: "claude_code", model: "claude-opus-5-5" });
     env.deps.ports.reviewer.script(reviewer("B-304", ["[高] 第一轮问题"]));
     const r1 = await run("B-304", "exec-304");
@@ -248,8 +248,12 @@ describe("交叉审核拉起（review_run）", () => {
     expect(req2.prompt).toContain("[高] 第一轮问题");
     expect(req2.prompt).toContain("执行者结论：fixed（提交 abc1234）");
     expect(r2.data).toMatchObject({ status: "done", n: 2, open: 1, over_limit: false });
-    expect(r2.data.card).toMatch(/^K-\d+$/);
-    expect(r2.next.waiting_on).toBe("human");
+    expect(r2.data.card).toBeNull();
+    expect(r2.next).toMatchObject({ waiting_on: "agent", text: expect.stringContaining("已到建议的 2 轮，只是提示") });
+    const s304 = (await env.db.query("select id from task where code = 'B-304'")).rows[0]!.id;
+    expect((await env.db.query("select count(*)::int as n from card where task_id = $1 and type = 'ask'", [s304])).rows[0].n).toBe(0);
+    const tg = await call(taskGet, { project: "h5player", task: "B-304" });
+    expect(tg.next.waiting_on).not.toBe("human");
 
     env.deps.ports.reviewer.script(reviewer("B-304", ["[中] 第三轮"]));
     const r3 = await run("B-304", "exec-304");
@@ -271,7 +275,8 @@ describe("交叉审核拉起（review_run）", () => {
     env.deps.ports.reviewer.script(reviewer("B-319", ["[高] 新代码的问题"]));
     const r = await run("B-319", "exec-319");
     expect(r.data).toMatchObject({ status: "done", n: 3, limit: 3, open: 1, over_limit: false });
-    expect(r.data.card).toMatch(/^K-\d+$/); // 到建议轮数还有没结论的 → 等你卡
+    expect(r.data.card).toBeNull(); // G12：到建议轮数只提示，不出等你卡
+    expect(r.next.waiting_on).toBe("agent");
     expect(env.deps.ports.reviewer.calls.at(-1)!.prompt).toContain("第 3 轮，建议 3 轮内收敛");
   });
 

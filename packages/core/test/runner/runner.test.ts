@@ -278,6 +278,33 @@ describe("副作用（会出声）要人明确同意", () => {
     expect(env.deps.ports.runner.calls).toHaveLength(1);
   });
 
+  it("r2 G6：ask_human 的 replaces 不能替换同意执行卡（runner_run.card_id 指向它，或 payload 标了 runner_run）；普通发问卡照样能替换", async () => {
+    await setup("B-219", 519, sha("9"), { category: "local_smoke", run: LOUD });
+    const ask = TOOLS.get("ask_human")!;
+    const a = await call(checkRun, { project: "h5player", task: "B-219", check: "C1" });
+    expect(a.data.status).toBe("awaiting_consent");
+    const base = { project: "h5player", task: "B-219", sessionId: "sess-runner", why_human: "x", mode: "blocking" };
+    const count = async () => Number((await env.db.query(`select count(*)::int as n from card c join task t on t.id = c.task_id where t.code = 'B-219'`)).rows[0].n);
+    const before = await count();
+    const r = await callRaw(ask, { ...base, question: "换个问法：现在跑吗？", options: [{ id: "yes", label: "跑" }], replaces: a.data.card });
+    expect(r).toMatchObject({ ok: false, code: "bad_input" });
+    expect((r as { message: string }).message).toContain("同意执行卡");
+    expect(await count()).toBe(before);
+    expect((await env.db.query(`select status from card where code = $1`, [a.data.card])).rows[0].status).toBe("pending");
+    // 只靠 payload 标记（没有 runner_run 行指向）也拒
+    const plain = await call(ask, { ...base, question: "普通问题" });
+    await env.db.query(`update card set payload = payload || '{"runner_run":"x"}'::jsonb where code = $1`, [plain.data.card]);
+    expect(await callRaw(ask, { ...base, question: "再问", replaces: plain.data.card })).toMatchObject({ ok: false, code: "bad_input" });
+    // 普通发问卡照样能替换
+    const plain2 = await call(ask, { ...base, question: "普通问题 2" });
+    const rep = await call(ask, { ...base, question: "普通问题 2（改写）", replaces: plain2.data.card });
+    expect(rep.data.replaced).toBe(plain2.data.card);
+    // 原同意卡仍可答、答了仍放行原执行
+    await call(cardDecideTool, { project: "h5player", card: a.data.card, decision: "confirm", answers: { q: "yes" }, via: "cli" }, human);
+    const b = await call(checkRun, { project: "h5player", task: "B-219", check: "C1", wait_seconds: 30 });
+    expect(b.data).toMatchObject({ status: "done", run: a.data.run, consent: { card: a.data.card } });
+  });
+
   it("人自己调（CLI / 界面）= 同意，直接跑", async () => {
     await setup("B-213", 513, sha("f"), { category: "local_smoke", run: LOUD });
     const r = await runAndWait("B-213", human);
@@ -393,6 +420,94 @@ describe("副作用常驻授权（精简改造 B3）", () => {
     expect(env.deps.ports.runner.calls).toHaveLength(0);
     const runs = (await env.db.query(`select r.status from runner_run r join task t on t.id = r.task_id where t.code = 'B-224'`)).rows;
     expect(runs.map((x: { status: string }) => x.status)).toEqual(["awaiting_consent"]);
+  });
+
+  /** 可控时序：带 hook 的 db，第一次遇到 match 的查询返回后跑一次 hook（模拟并发的另一次调用插进来） */
+  const racy = (match: (text: string) => boolean, hook: () => Promise<void>) => {
+    const db = env.deps.db;
+    const st = { raced: false };
+    const proxied = new Proxy(db, {
+      get(target, prop, recv) {
+        if (prop !== "query") return Reflect.get(target, prop, recv);
+        return async (text: string, params?: unknown[]) => {
+          const r = await target.query(text, params);
+          if (!st.raced && match(text)) {
+            st.raced = true;
+            await hook();
+          }
+          return r;
+        };
+      },
+    });
+    return { st, ctx: { ...env.ctx(agent), deps: { ...env.deps, db: proxied } } };
+  };
+  const PENDING_SELECT = (t: string) => t.includes("from runner_run") && t.includes("status = 'awaiting_consent'") && t.startsWith("select");
+  const statuses = async (task: string) => (await env.db.query(`select r.status from runner_run r join task t on t.id = r.task_id where t.code = $1 order by r.created_at`, [task])).rows.map((x: { status: string }) => x.status);
+
+  it("r2 G5：A 读到等同意执行后，B 凭新授权把它启动并作废同意卡 → A 不把它覆盖成 declined，返回当前状态，不重复启动", async () => {
+    await setup("B-225", 525, sha("6"), { category: "local_smoke", run: LOUD });
+    const a0 = await call(checkRun, { project: "h5player", task: "B-225", check: "C1" });
+    expect(a0.data.status).toBe("awaiting_consent");
+    env.deps.ports.runner.hold();
+    let g: { data: { grant: string } } | null = null;
+    let b: { data: { status: string; run: string; started: boolean } } | null = null;
+    const { st, ctx } = racy(PENDING_SELECT, async () => {
+      g = await call(runnerAllow, { project: "h5player", effect: "出声", task: "B-225", check: "C1", reason: "并发" }, human);
+      b = await call(checkRun, { project: "h5player", task: "B-225", check: "C1" });
+    });
+    tick();
+    const r = await invokeTool(checkRun, ctx, { project: "h5player", task: "B-225", check: "C1" });
+    expect(st.raced).toBe(true);
+    expect(b!.data).toMatchObject({ status: "running", run: a0.data.run, started: true });
+    expect(r).toMatchObject({ ok: true, data: { run: a0.data.run, status: "running", started: false } });
+    expect(env.deps.ports.runner.calls).toHaveLength(1);
+    expect(await statuses("B-225")).toEqual(["running"]);
+    env.deps.ports.runner.release();
+    const s = await call(checkRunStatus, { project: "h5player", task: "B-225", run: a0.data.run, wait_seconds: 30 });
+    expect(s.data.runs[0]).toMatchObject({ status: "done", outcome: "pass" });
+    expect(await statuses("B-225")).toEqual(["done"]);
+    await call(runnerRevoke, { grant: g!.data.grant }, human);
+  });
+
+  it("r2 G5：两次调用都凭授权要复用同一条等同意执行 → 后到的返回当前状态（不报冲突、不重复启动）", async () => {
+    await setup("B-226", 526, sha("7"), { category: "local_smoke", run: LOUD });
+    const a0 = await call(checkRun, { project: "h5player", task: "B-226", check: "C1" });
+    const g = await call(runnerAllow, { project: "h5player", effect: "出声", task: "B-226", check: "C1", reason: "并发" }, human);
+    env.deps.ports.runner.hold();
+    let b: { data: { status: string; started: boolean } } | null = null;
+    const { st, ctx } = racy(PENDING_SELECT, async () => {
+      b = await call(checkRun, { project: "h5player", task: "B-226", check: "C1" });
+    });
+    tick();
+    const r = await invokeTool(checkRun, ctx, { project: "h5player", task: "B-226", check: "C1" });
+    expect(st.raced).toBe(true);
+    expect(b!.data).toMatchObject({ status: "running", started: true });
+    expect(r).toMatchObject({ ok: true, data: { run: a0.data.run, status: "running", started: false } });
+    expect(env.deps.ports.runner.calls).toHaveLength(1);
+    expect(await statuses("B-226")).toEqual(["running"]);
+    env.deps.ports.runner.release();
+    await call(checkRunStatus, { project: "h5player", task: "B-226", run: a0.data.run, wait_seconds: 30 });
+    await call(runnerRevoke, { grant: g.data.grant }, human);
+  });
+
+  it("r2 G5：凭授权新开一条时，另一次调用已在事务外检查后开跑 → 开跑事务内复核到在跑，runner_busy，不开第二条", async () => {
+    await setup("B-227", 527, sha("8"), { category: "local_smoke", run: LOUD });
+    const g = await call(runnerAllow, { project: "h5player", effect: "出声", task: "B-227", check: "C1", reason: "并发" }, human);
+    env.deps.ports.runner.hold();
+    let b: { data: { status: string; run: string } } | null = null;
+    const { st, ctx } = racy(PENDING_SELECT, async () => {
+      b = await call(checkRun, { project: "h5player", task: "B-227", check: "C1" });
+    });
+    tick();
+    const r = await invokeTool(checkRun, ctx, { project: "h5player", task: "B-227", check: "C1" });
+    expect(st.raced).toBe(true);
+    expect(b!.data.status).toBe("running");
+    expect(r).toMatchObject({ ok: false, code: "runner_busy" });
+    expect(env.deps.ports.runner.calls).toHaveLength(1);
+    expect(await statuses("B-227")).toEqual(["running"]);
+    env.deps.ports.runner.release();
+    await call(checkRunStatus, { project: "h5player", task: "B-227", run: b!.data.run, wait_seconds: 30 });
+    await call(runnerRevoke, { grant: g.data.grant }, human);
   });
 });
 

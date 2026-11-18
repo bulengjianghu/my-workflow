@@ -1,6 +1,7 @@
 import type { Queryable } from "../../db/pool.ts";
 import type { Next } from "../../tools/result.ts";
 import { projectById, taskRef, type TaskRow } from "./repo.ts";
+import { isLegacyGate, LEGACY_GATE_NOTE } from "./gate-legacy.ts";
 
 /** G13 下一步（K1）：一句话 + 等谁 + 可复制指令。不按阶段算，只看事实：未答发问、在途执行段、合入请求与门。 */
 
@@ -35,8 +36,14 @@ export async function computeNext(q: Queryable, t: TaskRow): Promise<Next> {
   if (t.status === "merged") return { text: `${ref} 已合入，等合入后验收项的证据`, waiting_on: "evidence" };
   const mr = await q.query<{ mr_iid: number; head_sha: string | null }>("select mr_iid, head_sha from task_mr where task_id = $1 and state = 'opened' order by updated_at desc limit 1", [t.id]);
   if (mr.rows[0]) {
-    const g = await q.query<{ result: string; head_sha: string }>("select result, head_sha from gate_decision where task_id = $1 and mr_iid = $2 order by created_at desc limit 1", [t.id, mr.rows[0].mr_iid]);
+    const g = await q.query<{ result: string; head_sha: string; missing: unknown; rules_version: number | null }>(
+      "select result, head_sha, missing, rules_version from gate_decision where task_id = $1 and mr_iid = $2 order by created_at desc limit 1",
+      [t.id, mr.rows[0].mr_iid],
+    );
     const gate = g.rows[0];
+    // Codex r2 F11：旧规则下的门判（无论红绿）不能当结论——旧绿灯没查过流水线，不提示人合入；让智能体（或人）重跑 gate_check
+    if (gate && isLegacyGate(gate))
+      return { text: `${ref} 的合入请求 !${mr.rows[0].mr_iid} 最近一次门判是旧规则下的（${LEGACY_GATE_NOTE}）：智能体（或人）重跑 gate_check 再看能不能合`, waiting_on: "agent", command: claimCommand(ref, true) };
     if (gate?.result === "pass" && (!mr.rows[0].head_sha || mr.rows[0].head_sha === gate.head_sha))
       return { text: `${ref} 门已通过（!${mr.rows[0].mr_iid}），等人看审阅页后在 GitLab 合入`, waiting_on: "human" };
     return { text: `${ref} 的合入请求 !${mr.rows[0].mr_iid} 门还没过：智能体补证据 / 处理缺项`, waiting_on: "agent", command: claimCommand(ref, true) };

@@ -1,6 +1,6 @@
 import type { ServiceDeps } from "../../context.ts";
 import { processHeadline, trailCost, trailsOf } from "../trail/service.ts";
-import { taskCostSplit, taskSlices } from "../trail/slices.ts";
+import { taskCostSplit, taskSlices, taskWindow, VOID_AT_SQL } from "../trail/slices.ts";
 import type { Queryable } from "../../db/pool.ts";
 import type { Project } from "../../domain/entities.ts";
 import { latestPlanDoc, planDocView, planHistory } from "../plan/service.ts";
@@ -13,7 +13,7 @@ import { claimCommand, computeNext } from "./next.ts";
 import { dependencies, issuesOf, projectById, taskRef, type TaskRow } from "./repo.ts";
 import { taskStateOf } from "./state.ts";
 import { taskPageUrl } from "./create.ts";
-import { defaultWho, LEGACY_GATE_NOTE, normalizeGateMissing } from "./gate-legacy.ts";
+import { defaultWho, isLegacyGate, LEGACY_GATE_NOTE, normalizeGateMissing } from "./gate-legacy.ts";
 
 /**
  * 任务视图（K1）：task_get 的聚合视图 = 合入审阅页要的全部数据（原型第 4 版 Z3 三层），字段契约见 docs/接口-K1.md。
@@ -25,6 +25,7 @@ const GATE_LABEL: Record<string, string> = {
   pass: "可以合",
   fail: "还不能合",
   stale: "有新提交，正在重新判定",
+  legacy: "旧规则下判的，要重跑 gate_check",
   unjudged: "还没判",
   not_yet: "还没到",
   merged: "已合入",
@@ -134,6 +135,21 @@ export async function asksOf(q: Queryable, taskId: string) {
   });
 }
 
+/** 作废的发问卡（被 replaces 换掉 / runner 同意卡被常驻授权覆盖）：不在当前待答里，但发问与作废留在时间线（Codex r2 G7） */
+export async function voidAsksOf(q: Queryable, taskId: string) {
+  const r = await q.query(
+    `select c.code, c.title, c.payload, c.created_at, c.created_by, ${VOID_AT_SQL} as voided_at,
+            (select e.payload->>'why' from event e where e.subject_type = 'card' and e.subject_id = c.id::text and e.action = 'card.void' order by e.id limit 1) as why
+       from card c where c.task_id = $1 and c.type = 'ask' and c.status = 'void' order by c.no`,
+    [taskId],
+  );
+  return r.rows.map((c) => ({
+    code: c.code as string, question: c.title as string, mode: (c.payload.mode as string | undefined) ?? "blocking",
+    asked_by: (c.payload.asked_by as string | undefined) ?? (c.created_by as string), asked_at: c.created_at as string,
+    voided_at: (c.voided_at ?? null) as string | null, why: (c.why as string | null) ?? null, replaced_by: (c.payload.replaced_by as string | undefined) ?? null,
+  }));
+}
+
 export async function milestonesOf(q: Queryable, taskId: string) {
   return (await q.query<{ name: string; note: string | null; actor: string; created_at: string }>("select name, note, actor, created_at from milestone where task_id = $1 order by created_at, id", [taskId])).rows;
 }
@@ -165,17 +181,21 @@ export async function reviewRounds(q: Queryable, taskId: string) {
 async function gateOf(q: Queryable, t: TaskRow, head: string | null, mr: { mr_iid: number; state: string } | null) {
   if (t.status === "merged" || t.status === "done") return { state: "merged", label: GATE_LABEL.merged!, mr_iid: mr?.mr_iid ?? null, head_sha: head, judged_head_sha: null, at: null, missing: [] as unknown[] };
   if (!mr || mr.state !== "opened") return { state: "not_yet", label: GATE_LABEL.not_yet!, mr_iid: mr?.mr_iid ?? null, head_sha: head, judged_head_sha: null, at: null, missing: [] as unknown[] };
-  const d = (await q.query("select result, missing, head_sha, created_at, head_source from gate_decision where task_id = $1 and mr_iid = $2 order by created_at desc limit 1", [t.id, mr.mr_iid])).rows[0];
+  const d = (await q.query("select result, missing, head_sha, created_at, head_source, rules_version from gate_decision where task_id = $1 and mr_iid = $2 order by created_at desc limit 1", [t.id, mr.mr_iid])).rows[0];
   if (!d) return { state: "unjudged", label: GATE_LABEL.unjudged!, mr_iid: mr.mr_iid, head_sha: head, judged_head_sha: null, at: null, missing: [] as unknown[] };
-  const stale = !!head && d.head_sha !== head;
-  const state = stale ? "stale" : d.result;
+  const newCommits = !!head && d.head_sha !== head;
   // R-D12：head_source 非空 = 这次门判的头提交未经 GitLab 实时核对（GitLab 不通时用 GIX 记录回退）
   // Codex r1 F11：精简改造前的门判——过滤已取消的缺项、补 who，并标 stale 提示重判
+  // Codex r2 F11：按 rules_version 判旧规则（旧绿灯的 missing=[] 看不出来）；旧绿灯不再是「可以合」，state 改 stale（要重判），旧红灯照旧 fail + 归一缺项
   const norm = normalizeGateMissing(d.missing);
+  const legacy = isLegacyGate(d);
+  const state = newCommits || (legacy && d.result === "pass") ? "stale" : d.result;
+  const label = !newCommits && legacy && d.result === "pass" ? GATE_LABEL.legacy! : GATE_LABEL[state]!;
   return {
-    state, label: GATE_LABEL[state]!, mr_iid: mr.mr_iid, head_sha: head, judged_head_sha: d.head_sha as string, at: d.created_at as string, missing: norm.missing as unknown[],
+    state, label, mr_iid: mr.mr_iid, head_sha: head, judged_head_sha: d.head_sha as string, at: d.created_at as string, missing: norm.missing as unknown[],
+    new_commits: newCommits,
     head_source: (d.head_source ?? null) as HeadSource | null, head_note: headNote(d.head_source) || null,
-    ...(norm.legacy ? { stale: true as const, stale_note: LEGACY_GATE_NOTE } : {}),
+    ...(legacy ? { stale: true as const, stale_note: LEGACY_GATE_NOTE, rules_version: (d.rules_version ?? null) as number | null } : {}),
   };
 }
 
@@ -216,13 +236,13 @@ export async function taskRow(q: Queryable, deps: ServiceDeps, t: TaskRow) {
        from "check" c where c.task_id = $1 and c.status = 'active' and c.run_when = 'pre_merge'`,
     [t.id],
   );
-  const gate = (await q.query("select result, head_sha, mr_iid from gate_decision where task_id = $1 order by created_at desc limit 1", [t.id])).rows[0] ?? null;
+  const gate = (await q.query("select result, head_sha, mr_iid, missing, rules_version from gate_decision where task_id = $1 order by created_at desc limit 1", [t.id])).rows[0] ?? null;
   const asks = (await q.query<{ code: string; mode: string | null }>("select code, payload->>'mode' as mode from card where task_id = $1 and type = 'ask' and status = 'pending' order by no", [t.id])).rows;
   const att = (await q.query("select kind from reminder where task_id = $1 and resolved_at is null", [t.id])).rows.map((x) => x.kind as string);
   return {
     ref: taskRef(p.key, t), project: p.key, code: t.code, issue_iid: t.issue_iid, title: t.title, kind: t.kind, kind_label: KIND_LABEL[t.kind],
     status: t.status, ...st,
-    now, checks: checks.rows[0], gate: gate ? { result: gate.result, mr_iid: gate.mr_iid, head_sha: gate.head_sha } : null,
+    now, checks: checks.rows[0], gate: gate ? { result: gate.result, mr_iid: gate.mr_iid, head_sha: gate.head_sha, ...(isLegacyGate(gate) ? { stale: true, stale_note: LEGACY_GATE_NOTE } : {}) } : null,
     waiting_asks: asks.map((a) => ({ code: a.code, mode: a.mode ?? "blocking" })), attention: att, updated_at: t.updated_at,
     next: await computeNext(q, t),
   };
@@ -249,7 +269,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   const hits = await ruleHitsFor(q, t.project_id, await taskPaths(q, t.id));
   const reminders = (await q.query("select kind, detail, first_seen from reminder where task_id = $1 and resolved_at is null", [t.id])).rows;
   const segments = (await q.query("select n, actor, claimed_at, expires_at, renewed_at, ended_at, end_kind, report from round where task_id = $1 order by n", [t.id])).rows;
-  const gates = (await q.query("select result, head_sha, mr_iid, missing, created_at, head_source from gate_decision where task_id = $1 order by created_at", [t.id])).rows;
+  const gates = (await q.query("select result, head_sha, mr_iid, missing, created_at, head_source, rules_version from gate_decision where task_id = $1 order by created_at", [t.id])).rows;
   const release = (await q.query("select r.version, r.status from release_task rt join release r on r.id = rt.release_id where rt.task_id = $1 order by r.created_at desc limit 1", [t.id])).rows[0] ?? null;
   const statusEvents = (await q.query("select at, payload from event where subject_type = 'task' and subject_id = $1 and action = 'task.status' order by id", [t.id])).rows;
   // 本机 runner（R-D1 / R-D6）：检查项执行命令的改动、每次执行的结果都进过程时间线
@@ -282,7 +302,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   for (const a of asks.filter((x) => x.status === "pending" && x.mode === "proceeding"))
     attention.push({ kind: "ask_unanswered", text: `智能体先按建议做了、你没回答过：${a.question}`, card: a.code, suggestion: a.suggestion });
   for (const d of deps2.filter((x) => !x.merged)) attention.push({ kind: "dependency", text: `依赖 ${d.ref} 还没合入`, task: d.ref });
-  if (gate.state === "stale") attention.push({ kind: "new_commits", text: `合入请求在门判后又有新提交（${String(gate.judged_head_sha).slice(0, 8)} → ${String(head).slice(0, 8)}），证据要按新提交重判`, mr_iid: gate.mr_iid });
+  if ("new_commits" in gate && gate.new_commits) attention.push({ kind: "new_commits", text: `合入请求在门判后又有新提交（${String(gate.judged_head_sha).slice(0, 8)} → ${String(head).slice(0, 8)}），证据要按新提交重判`, mr_iid: gate.mr_iid });
   if ("stale_note" in gate && gate.stale_note) attention.push({ kind: "gate_legacy", text: gate.stale_note, mr_iid: gate.mr_iid });
   if ("head_note" in gate && gate.head_note) attention.push({ kind: "head_unverified", text: `最近一次门判${gate.head_note}：GitLab 恢复后重跑 gate_check 核对`, head_source: gate.head_source });
   for (const r of reminders) attention.push({ kind: r.kind, text: (r.detail as { text?: string }).text ?? r.kind, since: r.first_seen });
@@ -299,14 +319,19 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     timeline.push({ at: a.asked_at, kind: "ask", text: a.question, card: a.code, mode: a.mode, by: a.asked_by });
     if (a.answer) timeline.push({ at: a.answer.at!, kind: "answer", text: a.answer.quote ?? a.answer.text ?? a.answer.option_label ?? "", card: a.code, option: a.answer.option_label, by: a.answer.by });
   }
+  for (const a of await voidAsksOf(q, t.id)) {
+    timeline.push({ at: a.asked_at, kind: "ask", text: a.question, card: a.code, mode: a.mode, by: a.asked_by, void: true });
+    if (a.voided_at) timeline.push({ at: a.voided_at, kind: "ask_void", text: a.why ? `${a.code} 作废：${a.why}` : `${a.code} 作废`, card: a.code, replaced_by: a.replaced_by });
+  }
   for (const r of review.rounds) timeline.push({ at: r.at, kind: "review_round", text: `审核第 ${r.n} 轮（${r.by}）：${r.findings.length} 条意见${r.open ? `，${r.open} 条没结论` : ""}`, n: r.n, by: r.by, by_kind: r.by_kind, reviewer: r.reviewer, findings: r.findings });
   let lastGate: string | null = null;
   for (const g of gates) {
-    const key = `${g.result}|${g.head_source ? "rec" : "gl"}`;
+    const legacyRules = isLegacyGate(g);
+    const key = `${g.result}|${g.head_source ? "rec" : "gl"}|${legacyRules ? "old" : "new"}`;
     if (key === lastGate) continue;
     lastGate = key;
     // D3：「头提交未经 GitLab 实时核对」不再拼进每条文字（门那里只说一次），这里只留标记
-    timeline.push({ at: g.created_at, kind: "gate", text: g.result === "pass" ? `门：通过（${String(g.head_sha).slice(0, 8)}）` : `门：还不能合（缺 ${(g.missing as unknown[]).length} 项）`, result: g.result, mr_iid: g.mr_iid, head_sha: g.head_sha, head_source: g.head_source ?? null, head_unverified: !!g.head_source });
+    timeline.push({ at: g.created_at, kind: "gate", text: g.result === "pass" ? `门：通过（${String(g.head_sha).slice(0, 8)}）` : `门：还不能合（缺 ${(g.missing as unknown[]).length} 项）`, result: g.result, mr_iid: g.mr_iid, head_sha: g.head_sha, head_source: g.head_source ?? null, head_unverified: !!g.head_source, ...(legacyRules ? { legacy_rules: true } : {}) });
   }
   for (const m of mrs.filter((x) => x.state === "merged" && x.merged_at)) timeline.push({ at: m.merged_at, kind: "merge", text: `合入 !${m.mr_iid}`, mr_iid: m.mr_iid });
   for (const e of statusEvents.filter((x) => ["dropped", "shelved", "open"].includes(String(x.payload.to)))) timeline.push({ at: e.at, kind: "status", text: `${e.payload.to}：${e.payload.reason}`, to: e.payload.to });
@@ -320,11 +345,10 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   }
   timeline.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 
-  const first = segments[0]?.claimed_at ?? null;
-  // Codex r1 F12：合入请求还开着（门绿后 round_report 收尾、等人合入）→ 统计到现在，否则汇报之后的等人看不见
-  const mergedAt = mrs.find((m) => m.merged_at)?.merged_at ?? null;
-  const openMr = mrs.some((m) => m.state === "opened");
-  const end = mergedAt ?? (segments.length ? (openMr ? deps.now().toISOString() : (segments[segments.length - 1]!.ended_at ?? deps.now().toISOString())) : null);
+  // Codex r2 G8：起止与 stats cost_distribution 同一个计算（trail/slices.ts taskWindow）
+  const win = await taskWindow(q, t.id, deps.now().toISOString());
+  const first = win.start;
+  const end = win.end;
   const askedInPlan = asks.some((a) => a.before_mr === true);
   const durationMs = first && end ? Date.parse(end) - Date.parse(first) : null;
   const cost = await trailCost(q, t.id);

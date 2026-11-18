@@ -22,7 +22,7 @@ export const statsTool = defineTool({
     const p = await resolveProject(ctx.deps.db, i.project);
     const until = i.until ?? new Date(ctx.deps.now().getTime() + 1000).toISOString();
     const since = i.since ?? new Date(Date.parse(until) - (i.days ?? 90) * 86400000).toISOString();
-    return { data: { project: p.key, ...(await computeStats(ctx.deps.db, { projectId: p.id, since, until }, { remoteRunCny: ctx.deps.config.pricing?.remoteRunCny ?? null, pricing: ctx.deps.config.pricing })) } };
+    return { data: { project: p.key, ...(await computeStats(ctx.deps.db, { projectId: p.id, since, until }, { remoteRunCny: ctx.deps.config.pricing?.remoteRunCny ?? null, pricing: ctx.deps.config.pricing, now: ctx.deps.now().toISOString() })) } };
   },
 });
 

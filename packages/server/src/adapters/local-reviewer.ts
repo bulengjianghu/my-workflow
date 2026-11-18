@@ -2,6 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { ReviewerPort, ReviewerRecord, ReviewerRequest } from "@gix3/core";
+import { ACTOR_HEADER } from "../auth.ts";
 import { withRepoLock } from "./repo-lock.ts";
 
 /**
@@ -13,7 +14,9 @@ import { withRepoLock } from "./repo-lock.ts";
  *    服务端另有统一的边界（core tools/invoke.ts → review/session.ts）：会话号属于某次 review_run 的调用方只能调只读工具与 REVIEW_WRITE_TOOLS，
  *    codex 的 `-s read-only` 管不到 MCP，靠的就是这一层；
  *      glm 改 ANTHROPIC_BASE_URL 指到智谱的 Anthropic 兼容地址，密钥从配置的密钥文件读；
- *    令牌用服务令牌（GIX3_TOKEN / MCP 配置里的 Bearer；精简改造 B2 起不再发审核专用令牌，意见按提示词里的审核会话号 sessionId 归到这次审核）；环境带 NO_PROXY=127.0.0.1,localhost；独立进程组，超时先 TERM 再 KILL 整组；
+ *    令牌用服务令牌（GIX3_TOKEN / MCP 配置里的 Bearer；精简改造 B2 起不再发审核专用令牌，意见按提示词里的审核会话号 sessionId 归到这次审核）；
+ *    MCP 连接另带 `x-gix3-actor: agent:<审核会话号>`（codex 用 -c mcp_servers.gix3.http_headers，claude / glm 写进 mcp 配置的 headers），
+ *    审核者漏传或乱传 sessionId 时服务端仍按审核身份限制（审核第 2 轮 F5）；环境带 NO_PROXY=127.0.0.1,localhost；独立进程组，超时先 TERM 再 KILL 整组；
  * 3. 读最后的完整回复（codex 的 -o 文件 / claude 输出里的 result）；
  * 4. 无论成败删临时副本和 MCP 配置文件。只记录，不判定。
  */
@@ -37,6 +40,9 @@ export const CLAUDE_REVIEW_TOOLS = [
   ...REVIEW_WRITE_TOOLS.map((t) => `mcp__gix3__${t}`),
   "mcp__gix3__task_get",
 ];
+/** 审核进程连 gix3 MCP 时带的身份头值（x-gix3-actor）：服务端据此认出审核者，不靠它自己记得带 sessionId */
+export const reviewActor = (sessionId: string) => `agent:${sessionId}`;
+
 export const CLAUDE_DENY_TOOLS = ["Edit", "Write", "NotebookEdit"];
 
 export interface LocalReviewerOptions {
@@ -109,13 +115,15 @@ export class LocalReviewer implements ReviewerPort {
           "exec", "-s", "read-only", "--json", "--skip-git-repo-check", "-C", wt, "-o", outFile,
           "-c", `mcp_servers.gix3.url=${JSON.stringify(this.o.mcpUrl)}`,
           "-c", `mcp_servers.gix3.bearer_token_env_var="GIX3_TOKEN"`,
+          // 审核第 2 轮 F5：连接上绑定审核身份，漏传 / 乱传 sessionId 也按审核者判（codex 0.169 的 RawMcpServerConfig.http_headers）
+          "-c", `mcp_servers.gix3.http_headers={${JSON.stringify(ACTOR_HEADER)}=${JSON.stringify(reviewActor(req.sessionId))}}`,
           ...REVIEW_WRITE_TOOLS.flatMap((t) => ["-c", `mcp_servers.gix3.tools.${t}.approval_mode="approve"`]),
           ...(this.o.codexModel ? ["-m", this.o.codexModel] : []),
           req.prompt,
         ];
       } else {
         bin = this.o.claudeBin;
-        writeFileSync(mcpFile, JSON.stringify({ mcpServers: { gix3: { type: "http", url: this.o.mcpUrl, headers: { Authorization: `Bearer ${this.o.token}` } } } }), { mode: 0o600 });
+        writeFileSync(mcpFile, JSON.stringify({ mcpServers: { gix3: { type: "http", url: this.o.mcpUrl, headers: { Authorization: `Bearer ${this.o.token}`, [ACTOR_HEADER]: reviewActor(req.sessionId) } } } }), { mode: 0o600 });
         let model = this.o.claudeModel;
         // 服务环境里的 ANTHROPIC_BASE_URL 若指向智谱，「claude」审核者实际会是 GLM：去掉，免得审核者和执行者其实同一种
         if (req.reviewer === "claude" && /bigmodel|zhipu/i.test(env.ANTHROPIC_BASE_URL ?? "")) {

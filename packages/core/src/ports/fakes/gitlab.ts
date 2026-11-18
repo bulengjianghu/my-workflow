@@ -1,5 +1,5 @@
 import { PortError } from "../index.ts";
-import type { GitLabPort, GlBlameRange, GlCommit, GlCommitStatus, GlCommitStatusInput, GlFileMeta, GlIssue, GlJob, GlMr, GlNote, GlPipeline, GlTestReport } from "../gitlab.ts";
+import type { GitLabPort, GlBlameRange, GlBridge, GlCommit, GlCommitStatus, GlCommitStatusInput, GlFileMeta, GlIssue, GlJob, GlMr, GlNote, GlPipeline, GlTestReport } from "../gitlab.ts";
 
 interface ProjectState {
   issues: Map<number, GlIssue>;
@@ -9,6 +9,8 @@ interface ProjectState {
   issueNotes: Map<number, GlNote[]>;
   pipelines: GlPipeline[];
   jobs: Map<number, GlJob>;
+  /** 流水线 id → 下游触发作业（bridge） */
+  bridges: Map<number, GlBridge[]>;
   testReports: Map<number, GlTestReport>;
   artifacts: Map<string, Uint8Array>;
   commits: Map<string, GlCommit>;
@@ -33,6 +35,7 @@ const empty = (): ProjectState => ({
   issueNotes: new Map(),
   pipelines: [],
   jobs: new Map(),
+  bridges: new Map(),
   testReports: new Map(),
   artifacts: new Map(),
   commits: new Map(),
@@ -89,6 +92,10 @@ export class FakeGitLab implements GitLabPort {
     s.pipelines.push(pl);
     for (const j of jobs) s.jobs.set(j.id, j);
     if (report) s.testReports.set(pl.id, report);
+  }
+  /** 灌某条流水线的下游触发作业（bridge；Codex 审核 r2 G1） */
+  seedBridges(path: string, pipelineId: number, bridges: GlBridge[]): void {
+    this.p(path).bridges.set(pipelineId, bridges);
   }
   seedArtifact(path: string, jobId: number, artifactPath: string, content: string | Uint8Array): void {
     this.p(path).artifacts.set(`${jobId}:${artifactPath}`, typeof content === "string" ? new TextEncoder().encode(content) : content);
@@ -212,8 +219,8 @@ export class FakeGitLab implements GitLabPort {
   async listMergedMrs(path: string, opts: { since: string; targetBranch?: string }) {
     this.log("listMergedMrs", path, opts);
     return [...this.p(path).mrs.values()]
-      .filter((m) => m.state === "merged" && m.merged_at !== null && m.merged_at >= opts.since && (!opts.targetBranch || m.target_branch === opts.targetBranch))
-      .sort((a, b) => (b.merged_at! < a.merged_at! ? -1 : 1));
+      .filter((m) => m.state === "merged" && m.merged_at !== null && Date.parse(m.merged_at) >= Date.parse(opts.since) && (!opts.targetBranch || m.target_branch === opts.targetBranch))
+      .sort((a, b) => Date.parse(b.merged_at!) - Date.parse(a.merged_at!));
   }
   async listPipelines(path: string, opts: { sha?: string; ref?: string }) {
     this.log("listPipelines", path, opts);
@@ -224,6 +231,10 @@ export class FakeGitLab implements GitLabPort {
   async listPipelineJobs(path: string, pipelineId: number) {
     this.log("listPipelineJobs", path, pipelineId);
     return [...this.p(path).jobs.values()].filter((j) => j.pipeline_id === pipelineId);
+  }
+  async listPipelineBridges(path: string, pipelineId: number) {
+    this.log("listPipelineBridges", path, pipelineId);
+    return [...(this.p(path).bridges.get(pipelineId) ?? [])];
   }
   async getJob(path: string, jobId: number) {
     this.log("getJob", path, jobId);

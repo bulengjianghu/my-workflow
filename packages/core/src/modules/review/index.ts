@@ -81,8 +81,8 @@ const reviewNext = (v: ReviewRunView): Next => {
     case "aborted":
       return { text: `${v.run} 没审成（${v.error ?? v.status}）；不算一轮，修好环境后重调 review_run`, waiting_on: "agent" };
     case "done":
-      if (v.card) return { text: `${v.run} 第 ${v.n} 轮：${v.findings} 条意见，${v.open} 条没结论；已到建议的 ${v.limit} 轮，出了 ${v.card} 等人决定`, waiting_on: "human", command: `gix3 card ${v.card}` };
-      if (v.open) return { text: `${v.run} 第 ${v.n} 轮：${v.findings} 条阻塞意见，逐条修、用 review_finding_conclude 下结论；需要时修完再调 review_run 审第 ${(v.n ?? 0) + 1} 轮${(v.n ?? 0) >= v.limit ? `（已过建议的 ${v.limit} 轮，只是提示）` : ""}`, waiting_on: "agent" };
+      // G12：轮数只作提示，不转等人；以前出过的「到上限」卡（v.card）只在数据里展示，不左右下一步
+      if (v.open) return { text: `${v.run} 第 ${v.n} 轮：${v.findings} 条阻塞意见，逐条修、用 review_finding_conclude 下结论；需要时修完再调 review_run 审第 ${(v.n ?? 0) + 1} 轮${(v.n ?? 0) >= v.limit ? `（已${v.over_limit ? "过" : "到"}建议的 ${v.limit} 轮，只是提示）` : ""}`, waiting_on: "agent" };
       return { text: `${v.run} 第 ${v.n} 轮：${v.findings ? "意见都已下结论" : "没有阻塞问题"}；可以 gate_check`, waiting_on: "agent" };
   }
 };
@@ -92,7 +92,7 @@ export const reviewRun = defineTool({
   description: [
     "门前交叉审核（L-25）：GIX 自己拉起和执行者不同的模型做只读审核，你不用手动拉起、也不转述。",
     "GIX 按调用方会话的执行记录判执行者是哪种模型（Claude 执行→Codex 审，Codex 执行→Opus 审，GLM 执行→Codex 审；项目可改），在合入请求头提交的临时副本里无界面拉起审核者，带好审核会话号和只抓阻塞问题的提示词；",
-    `审核者经 gix3 自己记意见（按审核会话号归到这次审核），结束后 GIX 补原话。只算审完的；建议 ${MAX_REVIEW_ROUNDS} 轮内收敛，超过只提示不拦；到建议轮数还有没结论的意见会出等你卡。合入门只要求：不在审、最近一次审成了、意见都有结论。`,
+    `审核者经 gix3 自己记意见（按审核会话号归到这次审核），结束后 GIX 补原话。只算审完的；建议 ${MAX_REVIEW_ROUNDS} 轮内收敛，到或超过建议轮数只提示（over_limit），不出卡、不转等人，接着做什么看没结论的意见。合入门只要求：不在审、最近一次审成了、意见都有结论。`,
     "默认立即返回审核号（后台在审）；给 wait_seconds 等结果。带 sessionId（执行者自己的会话号）。",
   ].join("\n"),
   input: z
@@ -117,7 +117,7 @@ export const reviewRun = defineTool({
 
 export const reviewRunStatus = defineTool({
   name: "review_run_status",
-  description: "看交叉审核：给 run（RV-…）看那一次（可带 wait_seconds 等它结束），否则列本任务最近几次：审核者、第几轮、意见数、没结论的条数、等你卡。",
+  description: "看交叉审核：给 run（RV-…）看那一次（可带 wait_seconds 等它结束），否则列本任务最近几次：审核者、第几轮、意见数、没结论的条数、是否超出建议轮数（over_limit）。",
   input: z
     .object({ project: z.string(), task: z.string(), run: z.string().optional(), wait_seconds: z.number().int().min(0).max(WAIT_MAX).optional() })
     .strict(),

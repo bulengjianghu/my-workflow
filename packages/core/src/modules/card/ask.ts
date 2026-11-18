@@ -53,12 +53,17 @@ export async function createAsk(w: WriteScope, deps: ServiceDeps, taskId: string
   let old: { id: string; code: string } | null = null;
   if (i.replaces !== undefined) {
     const code = i.replaces.trim().toUpperCase();
-    const r = await w.tx.query<{ id: string; code: string; status: string }>(
-      "select id, code, status from card where task_id = $1 and type = 'ask' and upper(code) = $2 for update",
+    const r = await w.tx.query<{ id: string; code: string; status: string; runner: boolean }>(
+      `select c.id, c.code, c.status,
+              (c.payload ? 'runner_run' or exists (select 1 from runner_run r where r.card_id = c.id)) as runner
+         from card c where c.task_id = $1 and c.type = 'ask' and upper(c.code) = $2 for update of c`,
       [task.id, code],
     );
     const row = r.rows[0];
     if (!row) throw new GixError("bad_input", `replaces=${i.replaces}：${task.code} 上没有这张发问卡`, "replaces 填同一任务上、还没回答的发问卡号 K-n");
+    // r2 G6：check_run 出的「同意执行」卡挂着那条等同意的执行（runner_run.card_id），换成新卡后人答新卡也放行不了原执行——不许替换
+    if (row.runner)
+      throw new GixError("bad_input", `replaces=${row.code}：这是 check_run 出的同意执行卡，不能替换`, "同意执行卡由 GIX 生成、只认原卡的回答：请人直接回答这张卡；要换说法就不带 replaces 另发普通发问卡");
     if (row.status !== "pending")
       throw new GixError("bad_input", `replaces=${row.code}：这张卡已是「${row.status}」，不能替换`, "只能替换还没回答的发问卡；人已经答了就按答案做，要再问就不带 replaces 发新卡");
     old = { id: row.id, code: row.code };

@@ -29,13 +29,14 @@ const SESSION_ID_MAX = 120;
  * L10：agent 调用入参带 sessionId 时，记账身份记到该会话（`agent:<sessionId>`），不再落 anonymous。
  * schema 自己声明了 sessionId 的工具（round / task）不受影响，handler 照旧拿原入参自己处理。
  */
-function takeSessionActor(def: AnyToolDef, ctx: ToolCtx, raw: unknown): unknown {
+function takeSessionActor(def: AnyToolDef, ctx: ToolCtx, raw: unknown, pinned: boolean): unknown {
   if (ctx.actor.kind !== "agent" || !raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
   const shape = (def.input as unknown as { shape?: Record<string, unknown> }).shape;
   if (shape && "sessionId" in shape) return raw;
   const sid = (raw as { sessionId?: unknown }).sessionId;
   if (typeof sid !== "string" || !sid.trim()) return raw;
-  ctx.actor = { kind: "agent", id: sid.trim().slice(0, SESSION_ID_MAX) };
+  // 审核第 2 轮 F5：连接上已绑定审核身份（x-gix3-actor: agent:review-…）时以它为准，入参 sessionId 不能改记账身份
+  if (!pinned) ctx.actor = { kind: "agent", id: sid.trim().slice(0, SESSION_ID_MAX) };
   const rest = { ...(raw as Record<string, unknown>) };
   delete rest.sessionId;
   return rest;
@@ -46,9 +47,12 @@ export async function invokeTool(def: AnyToolDef, ctx: ToolCtx, raw: unknown): P
   if (def.actors && !def.actors.includes(ctx.actor.kind))
     return { ok: false, code: "forbidden", message: `${def.name} 不允许 ${ctx.actor.kind} 调用`, hint: `只允许：${def.actors.join(" / ")}`, class: "unsupported" };
   const declaredSid = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as { sessionId?: unknown }).sessionId : undefined;
-  raw = takeSessionActor(def, ctx, raw);
+  // 审核第 2 轮 F5：GIX 拉起审核者时在 MCP 连接上带 x-gix3-actor: agent:<审核会话号>（server 路由读成 ctx.actor）；
+  // 这样漏传 sessionId 也认得出是审核者，带别的 sessionId 也洗不掉
+  const headerSid = ctx.actor.kind === "agent" && ctx.actor.id.startsWith(REVIEW_SESSION_PREFIX) ? ctx.actor.id : "";
+  raw = takeSessionActor(def, ctx, raw, !!headerSid);
   // F5：GIX 拉起的审核者（会话号属于某次 review_run）只许调只读工具和记意见 / 交回执；HTTP 与 MCP 同一处判
-  const sids = [ctx.actor.kind === "agent" ? ctx.actor.id : "", typeof declaredSid === "string" ? declaredSid.trim() : ""].filter((x) => x.startsWith(REVIEW_SESSION_PREFIX));
+  const sids = [headerSid, ctx.actor.kind === "agent" ? ctx.actor.id : "", typeof declaredSid === "string" ? declaredSid.trim() : ""].filter((x) => x.startsWith(REVIEW_SESSION_PREFIX));
   if (sids.length) {
     try {
       const denied = await reviewerToolDenied(ctx.deps.db, sids, def);

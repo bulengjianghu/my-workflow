@@ -6,6 +6,7 @@ import { PortError } from "../ports/index.ts";
 import type {
   GitLabPort,
   GlBlameRange,
+  GlBridge,
   GlCommit,
   GlCommitStatusInput,
   GlFileMeta,
@@ -202,7 +203,7 @@ export class LocalForge implements GitLabPort {
 
   async listMergedMrs(_p: string, opts: { since: string; targetBranch?: string }): Promise<GlMr[]> {
     const r = await this.deps.db.query<LocalMrRow>(
-      `select * from local_mr where project_id = $1 and state = 'merged' and merged_at >= $2 and ($3::text is null or target_branch = $3) order by merged_at desc`,
+      `select * from local_mr where project_id = $1 and state = 'merged' and merged_at >= $2::timestamptz and ($3::text is null or target_branch = $3) order by merged_at desc`,
       [this.project.id, opts.since, opts.targetBranch ?? null],
     );
     return Promise.all(r.rows.map((m) => this.mrOut(m)));
@@ -214,6 +215,9 @@ export class LocalForge implements GitLabPort {
     return [];
   }
   async listPipelineJobs(): Promise<GlJob[]> {
+    return [];
+  }
+  async listPipelineBridges(): Promise<GlBridge[]> {
     return [];
   }
   async getJob(): Promise<GlJob | null> {

@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ReviewerRequest } from "@gix3/core";
 import { GL_PATH, seedTask, sha } from "../../core/test/w2/seed.ts";
 import { REVIEWER_WRITE_TOOLS } from "../../core/src/modules/review/session.ts";
-import { REVIEW_WRITE_TOOLS } from "../src/adapters/local-reviewer.ts";
+import { REVIEW_WRITE_TOOLS, reviewActor } from "../src/adapters/local-reviewer.ts";
 import { startW3, TOKEN, type W3App } from "./w3-helpers.ts";
 
 /**
@@ -18,9 +18,10 @@ beforeAll(async () => {
 });
 afterAll(async () => t.close());
 
-async function mcp(base: string) {
+async function mcp(base: string, actor?: string) {
   const c = new Client({ name: "reviewer", version: "0" });
-  await c.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${TOKEN}` } } }));
+  const headers: Record<string, string> = { Authorization: `Bearer ${TOKEN}`, ...(actor ? { "x-gix3-actor": actor } : {}) };
+  await c.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers } }));
   return c;
 }
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -78,6 +79,43 @@ describe("审核会话号关联（/mcp）", () => {
     const late = sc(await c.callTool({ name: "review_finding_add", arguments: { project: "h5player", task: "B-402", text: "迟到", by_kind: "model", reviewer_executor: "codex", prompt: "p", sessionId: r.data.session_id } }));
     await c.close();
     expect(late).toMatchObject({ ok: false, code: "review_session_closed" });
+  });
+
+  it("审核第 2 轮 F5：连接上带审核身份头（同 LocalReviewer）时，不带 sessionId 或带别的 sessionId 调写工具都被拒；记意见 / 回执不带 sessionId 也归到这次审核", async () => {
+    const { env } = t;
+    const s = await seedTask(env, { task: "B-404", mrIid: 404, checks: [] });
+    env.deps.ports.gitlab.seedMr(GL_PATH, { iid: 404, sha: sha("6") });
+    await env.db.query("insert into exec_trail(project_id, task_id, session_id, executor, model, source, reported_by) values ($1,$2,'exec-404','claude_code','claude-opus-5-5','hook','agent:x')", [s.projectId, s.taskId]);
+    let seen: Record<string, unknown> = {};
+    env.deps.ports.reviewer.script(async (req: ReviewerRequest) => {
+      const c = await mcp(t.base, reviewActor(req.sessionId));
+      const call = async (name: string, args: Record<string, unknown>) => sc(await c.callTool({ name, arguments: args }));
+      const add = await call("review_finding_add", { project: "h5player", task: "B-404", text: "[高] 一条", by_kind: "model", by: "gpt" });
+      const fid = add.data?.finding;
+      const conclude = { project: "h5player", finding: fid, conclusion: "wont_fix", detail: "自己关" };
+      seen = {
+        add: add.ok,
+        get: (await call("task_get", { project: "h5player", task: "B-404" })).ok,
+        conclude_bare: (await call("review_finding_conclude", conclude)).code,
+        conclude_other_sid: (await call("review_finding_conclude", { ...conclude, sessionId: "exec-404" })).code,
+        report_bare: (await call("round_report", { project: "h5player", task: "B-404", summary: "x" })).code,
+        report_other_sid: (await call("round_report", { project: "h5player", task: "B-404", summary: "x", sessionId: "exec-404" })).code,
+        done: (await call("review_done", { project: "h5player", task: "B-404", findings: 1, summary: "一条" })).ok,
+      };
+      await c.close();
+      return { output: "原话" };
+    });
+    const r = await t.ok("review_run", { project: "h5player", task: "B-404", wait_seconds: 10, sessionId: "exec-404" }, "agent:anonymous");
+    expect(seen).toEqual({ add: true, get: true, conclude_bare: "forbidden", conclude_other_sid: "forbidden", report_bare: "forbidden", report_other_sid: "forbidden", done: true });
+    expect(r.data).toMatchObject({ status: "done", findings: 1, open: 1 });
+    const b = (await env.db.query("select reviewer_session_id, review_run_id from review_batch where task_id = $1", [s.taskId])).rows;
+    expect(b).toEqual([{ reviewer_session_id: r.data.session_id, review_run_id: r.data.run_id }]);
+    // 审完之后：这个身份头 + 别的 sessionId 仍不能洗白；记账身份也不被入参改写
+    const c = await mcp(t.base, reviewActor(r.data.session_id));
+    const late = sc(await c.callTool({ name: "review_finding_conclude", arguments: { project: "h5player", finding: "00000000", conclusion: "wont_fix", detail: "x", sessionId: "exec-404" } }));
+    await c.close();
+    expect(late).toMatchObject({ ok: false, code: "forbidden" });
+    expect((await env.db.query("select conclusion from review_finding f join review_batch b on b.id = f.batch where b.task_id = $1", [s.taskId])).rows).toEqual([{ conclusion: "open" }]);
   });
 
   it("服务端放行的写工具与审核者进程白名单是同一份", () => {

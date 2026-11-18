@@ -1,5 +1,5 @@
 import type { Queryable } from "../../db/pool.ts";
-import { SLICE_NOTE, splitCost, taskSlices, type CostSplit, type Slices } from "../trail/slices.ts";
+import { SLICE_NOTE, splitCost, taskSlices, taskWindow, type CostSplit, type Slices } from "../trail/slices.ts";
 import type { PricingConfig } from "../trail/pricing.ts";
 
 /**
@@ -120,27 +120,24 @@ export interface CostItem {
   cost_split: CostSplit | null;
 }
 
-/** ⑦ 每任务耗时 / 花费分布（K2，X15）：窗口内有执行记录的任务；耗时口径同审阅页（第一次领取 → 合入或最后一段结束） */
-async function costDistribution(q: Queryable, w: StatsWindow, pricing?: PricingConfig) {
-  const r = await q.query<{ id: string; code: string; cny: number | null; output: number; input: number; sessions: number; partial: boolean; first: string | null; end_at: string | null }>(
+/** ⑦ 每任务耗时 / 花费分布（K2，X15）：窗口内有执行记录的任务；耗时窗口与审阅页共用 taskWindow（第一次领取 → 合入 / 开着的合入请求算到现在 / 最后一段结束） */
+async function costDistribution(q: Queryable, w: StatsWindow, pricing?: PricingConfig, now?: string) {
+  const r = await q.query<{ id: string; code: string; cny: number | null; output: number; input: number; sessions: number; partial: boolean }>(
     `select t.id, t.code, sum(x.cost_cny)::float8 as cny, sum(x.output_tokens)::float8 as output,
             sum(x.input_tokens + x.cache_read_tokens + x.cache_write_tokens)::float8 as input, count(*)::int as sessions,
-            bool_or(x.cost_cny is null) as partial,
-            (select min(claimed_at) from round r where r.task_id = t.id) as first,
-            coalesce((select min(merged_at) from task_mr m where m.task_id = t.id and m.merged_at is not null),
-                     -- Codex r1 F12 口径与审阅页一致：合入请求还开着 → 算到窗口末；没结束的执行段按租约到期截断
-                     (select $4::timestamptz where exists (select 1 from task_mr m where m.task_id = t.id and m.state = 'opened')),
-                     (select max(coalesce(ended_at, least(expires_at, $4::timestamptz))) from round r where r.task_id = t.id)) as end_at
+            bool_or(x.cost_cny is null) as partial
        from exec_trail x join task t on t.id = x.task_id
       where x.project_id = $1 and coalesce(x.started_at, x.created_at) >= $2 and coalesce(x.started_at, x.created_at) < $3
       group by t.id, t.code order by t.code`,
-    [w.projectId, w.since, w.until, w.until],
+    [w.projectId, w.since, w.until],
   );
-  const iso = (v: string | Date | null) => (v === null ? null : v instanceof Date ? v.toISOString() : String(v));
+  // Codex r2 G8：「现在」取 min(窗口末, 当前时刻)——合入请求开着 / 租约还在期内的任务算到这里，与审阅页同一计算（taskWindow）
+  const cut = new Date(Math.min(Date.parse(w.until), now ? Date.parse(now) : Infinity)).toISOString();
   const items: CostItem[] = [];
   for (const x of r.rows) {
     // D2：每任务耗时按「谁在等」切片、花费按读 / 写 / 缓存拆（口径同审阅页 process.summary）
-    const sl = await taskSlices(q, x.id, iso(x.first), iso(x.end_at));
+    const win = await taskWindow(q, x.id, cut);
+    const sl = await taskSlices(q, x.id, win.start, win.end);
     // Codex r1 F13：拆分与总额同一批会话（本项目、窗口内），不然跨窗口的任务每个窗口都重复计入历史拆分
     const trails = await q.query(
       `select model, detail, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens from exec_trail
@@ -149,7 +146,7 @@ async function costDistribution(q: Queryable, w: StatsWindow, pricing?: PricingC
     );
     items.push({
       task: x.code,
-      duration_ms: x.first && x.end_at ? Date.parse(String(iso(x.end_at))) - Date.parse(String(iso(x.first))) : null,
+      duration_ms: win.start && win.end ? Date.parse(win.end) - Date.parse(win.start) : null,
       cost_cny: x.cny === null ? null : Math.round(x.cny * 100) / 100,
       partial: x.partial,
       tokens: { input: x.input, output: x.output },
@@ -247,7 +244,7 @@ async function bypass(q: Queryable, w: StatsWindow, mergedCount: number) {
   return { count: r.rows.length, merged: mergedCount, rate: pct(r.rows.length, mergedCount), mrs: r.rows.map((x) => x.mr_iid) };
 }
 
-export async function computeStats(q: Queryable, w: StatsWindow, o: { remoteRunCny?: number | null; pricing?: PricingConfig } = {}) {
+export async function computeStats(q: Queryable, w: StatsWindow, o: { remoteRunCny?: number | null; pricing?: PricingConfig; now?: string } = {}) {
   const merged = await mergedMrs(q, w);
   return {
     window: { since: w.since, until: w.until },
@@ -257,6 +254,6 @@ export async function computeStats(q: Queryable, w: StatsWindow, o: { remoteRunC
     escapes: await escapes(q, w),
     bypass: await bypass(q, w, merged.length),
     ask_vs_rework: await askVsRework(q, w),
-    cost_distribution: await costDistribution(q, w, o.pricing),
+    cost_distribution: await costDistribution(q, w, o.pricing, o.now),
   };
 }

@@ -1,6 +1,6 @@
 import type { ServiceDeps } from "../../context.ts";
 import type { Project } from "../../domain/entities.ts";
-import { PortError } from "../../ports/index.ts";
+import { PortError, type GlPipeline } from "../../ports/index.ts";
 import { GixError, notFound } from "../../tools/result.ts";
 import { forgeOf } from "../../forge/index.ts";
 
@@ -28,6 +28,8 @@ export interface MrHead {
   sha: string;
   state: "opened" | "merged" | "closed";
   source: HeadSource;
+  /** 实时核对时 MR 详情里的 head_pipeline（合并结果流水线挂在这里；回退时没有） */
+  head_pipeline?: GlPipeline | null;
 }
 
 export const headNote = (s: HeadSource | null | undefined): string =>
@@ -38,7 +40,7 @@ export async function resolveMrHead(deps: ServiceDeps, project: Project, mrIid: 
   try {
     const mr = await forgeOf(deps, project).getMr(project.gitlab_path, mrIid);
     if (!mr) throw notFound(`MR !${mrIid}`, "核对 MR 编号");
-    return { sha: mr.sha.toLowerCase(), state: mr.state, source: { source: "gitlab" } };
+    return { sha: mr.sha.toLowerCase(), state: mr.state, source: { source: "gitlab" }, head_pipeline: mr.head_pipeline ?? null };
   } catch (e) {
     if (!(e instanceof PortError)) throw e;
     err = e;

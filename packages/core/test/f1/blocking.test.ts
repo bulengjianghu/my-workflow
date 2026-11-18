@@ -205,9 +205,14 @@ describe("9 版本级检查真机走登记", () => {
     await call(env, "release_create", { project: "h5player", version: "9.9.2", candidate_fingerprint: REMOTE_REG.fingerprint, tasks: [] });
     const RUNS = putRemoteRunsAs(env, "run-v1"); // F2-3：runId 不跨登记复用
     expect(await raw(env, "release_check_fetch", { project: "h5player", version: "9.9.2", check: "V1", source: "remote", run_ids: RUNS, debug_id: "dbg-b17" })).toMatchObject({ ok: false, code: "bad_input" });
-    expect(await raw(env, "verify_register", { project: "h5player", release: "9.9.2", check: "V1", package_fingerprint: hex64("3"), commit: sha("7") })).toMatchObject({ ok: false, code: "bad_input" });
-    expect(await raw(env, "verify_register", { project: "h5player", release: "9.9.2", check: "V1", package_fingerprint: REMOTE_REG.fingerprint, commit: sha("7"), min_runs: 1 })).toMatchObject({ ok: false, code: "bad_input" });
-    const reg = await call(env, "verify_register", { project: "h5player", release: "9.9.2", check: "V1", package_fingerprint: REMOTE_REG.fingerprint, commit: sha("7") });
+    // r2 G11：发版冻结，智能体版本级登记一律 frozen（class unsupported）；人（CLI / HTTP）不受限
+    const frozen = await raw(env, "verify_register", { project: "h5player", release: "9.9.2", check: "V1", package_fingerprint: REMOTE_REG.fingerprint, commit: sha("7") });
+    expect(frozen).toMatchObject({ ok: false, code: "frozen", class: "unsupported" });
+    expect(JSON.stringify(frozen)).not.toContain("release_check_fetch");
+    expect(await raw(env, "verify_register", { project: "h5player", release: "9.9.2", check: "V1", package_fingerprint: hex64("3"), commit: sha("7") }, HUMAN)).toMatchObject({ ok: false, code: "bad_input" });
+    expect(await raw(env, "verify_register", { project: "h5player", release: "9.9.2", check: "V1", package_fingerprint: REMOTE_REG.fingerprint, commit: sha("7"), min_runs: 1 }, HUMAN)).toMatchObject({ ok: false, code: "bad_input" });
+    const reg = await call(env, "verify_register", { project: "h5player", release: "9.9.2", check: "V1", package_fingerprint: REMOTE_REG.fingerprint, commit: sha("7") }, HUMAN);
+    expect(reg.next.text).not.toContain("release_check_fetch");
     const f = await call(env, "release_check_fetch", { project: "h5player", version: "9.9.2", check: "V1", source: "remote", registration: reg.data.registration, run_ids: RUNS, debug_id: "dbg-b17" });
     expect(f.data).toMatchObject({ outcome: "pass", verdict: { state: "pass" } });
   });

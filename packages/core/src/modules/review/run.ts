@@ -7,7 +7,6 @@ import type { ReviewRunStatus } from "../../domain/enums.ts";
 import type { ReviewerKind, ReviewerRecord } from "../../ports/reviewer.ts";
 import { GixError, notFound } from "../../tools/result.ts";
 import { runWrite } from "../../write/run-write.ts";
-import { createAsk } from "../card/ask.ts";
 import { archiveRaw } from "../evidence/archive.ts";
 import { loadTask } from "../evidence/repo.ts";
 import { resolveMrHead } from "../gate/head.ts";
@@ -19,7 +18,7 @@ import { requireLiveReviewSession } from "./session.ts";
 /**
  * gix#10006 / L-25：GIX 自己拉起交叉审核。
  * 执行者（或人）调 review_run → GIX 判执行者是哪种模型、选不同的审核者 → 在合入请求头提交的临时只读副本里无界面拉起 →
- * 审核者经 gix3 MCP 带 GIX 发的会话号自己记意见 → 结束后 GIX 归档原话、给这一轮补原始输出 → 第 2 轮后还有没结论的意见就出等你卡。
+ * 审核者经 gix3 MCP 带 GIX 发的会话号自己记意见 → 结束后 GIX 归档原话、给这一轮补原始输出 → 到建议轮数只提示（over_limit），不出卡、不转等人，后续动作看没结论的意见。
  *
  * 精简改造 B2：不再发审核者专用令牌证明身份。意见归到哪次审核，按 GIX 随提示词下发的审核会话号（review-<run 前 8 位>，
  * 即 review_run.session_id）关联：审核者调用带 sessionId = 它，GIX 就把意见挂到那次正在审的 review_run。
@@ -297,33 +296,13 @@ async function execute(ctx0: ToolCtx, project: Project, task: Task, row: ReviewR
             ? `完成回执说 ${rc.receipt_findings} 条，实际记下 ${total} 条：有意见没落账，不算审完`
             : null;
       const status: ReviewRunStatus = error ? "failed" : "done";
-      let cardId: string | null = null;
-      const limit = await roundLimit(w.tx, task.id);
-      if (status === "done" && (row.n ?? 0) === limit && open > 0) {
-        const card = await createAsk(
-          w,
-          ctx.deps,
-          task.id,
-          {
-            question: `${task.code} 自动交叉审核已满 ${limit} 轮，还有 ${open} 条阻塞意见没下结论，怎么办？`,
-            context: `第 ${row.n} 轮审核者：${row.reviewer}（会话 ${row.session_id}，提交 ${row.commit_sha.slice(0, 8)}）。执行者仍可再调 review_run 审下一轮（超出建议轮数只作提示）。`,
-            options: [
-              { id: "fix", label: "执行者接着修，逐条下结论（残余记遗留）" },
-              { id: "human", label: "我来看这些意见" },
-              { id: "hold", label: "先放着" },
-            ],
-            why_human: `自动交叉审核已到建议的 ${limit} 轮，阻塞意见仍未解决`,
-            mode: "blocking",
-          },
-          actorText(REVIEW_RUN_ACTOR),
-        );
-        cardId = card.id;
-      }
+      // 精简改造审核第 2 轮 G12：到建议轮数只作提示（view.over_limit / next 文本），不再出 blocking 发问卡、不让任务转成等人；
+      // 后续动作由没结论的意见决定。card_id 不再写，只留给以前出过卡的旧记录展示（不迁移）。
       await w.tx.query(
-        `update review_run set status = $2, exit_code = $3, timed_out = $4, raw_ref = $5, raw_sha256 = $6, error = $7, findings = $8, card_id = $9, finished_at = $10 where id = $1`,
-        [row.id, status, rec.exit_code, rec.timed_out, arch.rawRef, arch.sha256, error ? error.slice(0, 2000) : null, total, cardId, ctx.deps.now().toISOString()],
+        `update review_run set status = $2, exit_code = $3, timed_out = $4, raw_ref = $5, raw_sha256 = $6, error = $7, findings = $8, finished_at = $9 where id = $1`,
+        [row.id, status, rec.exit_code, rec.timed_out, arch.rawRef, arch.sha256, error ? error.slice(0, 2000) : null, total, ctx.deps.now().toISOString()],
       );
-      w.emit({ action: "review.run", projectId: project.id, subjectType: "task", subjectId: task.id, payload: { task_id: task.id, run: reviewRunCode(row.id), n: row.n, reviewer: row.reviewer, status, findings: total, open, error, card: cardId } });
+      w.emit({ action: "review.run", projectId: project.id, subjectType: "task", subjectId: task.id, payload: { task_id: task.id, run: reviewRunCode(row.id), n: row.n, reviewer: row.reviewer, status, findings: total, open, error } });
     });
   } catch (e) {
     await ctx.deps.db

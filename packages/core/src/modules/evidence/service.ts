@@ -481,6 +481,9 @@ export function assertCoversCriteria(check: Pick<CheckRow, "code" | "criteria">,
 }
 
 export async function registerVerify(ctx: ToolCtx, i: RegisterInput) {
+  // r2 G11 / SL-P3-D2：发版冻结——智能体不能再新建版本级登记（人经 CLI / HTTP 不受限）
+  if (i.release !== undefined && ctx.actor.kind !== "human")
+    throw new GixError("frozen", `发版功能已冻结：不再登记版本级检查（release=${i.release}）`, "verify_register 只给 task（项目#issue号）+ check（C1..）登记任务检查项；版本级检查要恢复须由人决定解冻", { release: i.release });
   if (!!i.task === !!i.release) throw new GixError("bad_input", "task 与 release 要给且只给一个", "任务检查项给 task（#issue号）；版本级检查给 release（版本号）+ check（V1..）");
   const commit = i.commit.trim().toLowerCase();
   if (!/^[0-9a-f]{7,64}$/.test(commit)) throw new GixError("bad_input", `构建提交格式不对：${i.commit}`, "commit 填构建这个包的提交号（应等于 MR 头提交）");

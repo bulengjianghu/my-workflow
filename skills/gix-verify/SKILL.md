@@ -24,7 +24,7 @@ version: 4.2.0
 - `guide.stale = true` / `guide.error`：指南没取到最新的（用的是旧正文），告诉人一句，照旧正文做。
 - 返回空（项目没登记这类能力）：告诉人「这个项目没登记 Remote 能力，真机项没法自动取证」，请人 `gix3 capability add …` 登记，或在审阅页人工确认；不要自己编跑法。
 - 本机冒烟（`local_smoke`）不走 Remote、不用登记：按指南出报告，`evidence_fetch { project, task, source: "local_smoke", check, path }` 或汇报写 `"smoke:<检查项>:<报告绝对路径>"`。
-- 冒烟脚本不出 `l3-report/v1` 报告（只有退出码）时，不要自己拼报告：给检查项登记 `run`（命令、准备步骤、超时，有副作用如会出声的标 `side_effects`：项目已常驻授权就直接跑，没授权 GIX 出发问卡等人），再 `check_run` 让 GIX 本机 runner 跑（见 `gix-claim` 第 5、8 节）。
+- 冒烟脚本不出 `l3-report/v1` 报告（只有退出码）时，不要自己拼报告：给检查项登记 `run`（命令、准备步骤、超时，有副作用如会出声的标 `side_effects`：被人登记的常驻授权覆盖就直接跑，没覆盖 GIX 出发问卡等人；这份授权只管本机 `check_run`，不管 Remote），再 `check_run` 让 GIX 本机 runner 跑（见 `gix-claim` 第 5、8 节）。
 
 ## 2. 登记：`verify_register`（跑之前）
 
@@ -50,7 +50,7 @@ GIX 判定只认满足下面这些的运行（做不到就是「证据不完整�
 - 每次运行带上登记的断言（原样）、跑完封存；中断、没封存的运行不算。跑够 `min_runs` 次。
 - 记下 `debugId` 和每次的 `runId`。
 - 需要人配合（锁屏、切后台）时按指南通知现场的人。
-- **会出声 / 有副作用**：项目已被人常驻授权（`gix3 runner allow`）就照跑；没授权就停下这条，用 `ask_human`（blocking，带背景、选项对比、能否回退）请人定，等人答了再跑——不要只在对话里口头问一句就跑。
+- **会出声 / 有副作用**：每次都先停下这条，用 `ask_human`（blocking，带背景、选项对比、能否回退）请人定，等人答了再跑——不要只在对话里口头问一句就跑。`gix3 runner allow` 的常驻授权**只对本机 `check_run` 有效**，不是 Remote 设备 / 场景的放行依据。
 - Remote 的原始记录有保留期（看指南），跑完尽快交。
 
 ## 4. 交作业号（不转述结果）
@@ -70,7 +70,6 @@ GIX 判定只认满足下面这些的运行（做不到就是「证据不完整�
 
 ## 不要做
 
-- 发版 / 版本级检查已冻结：不要用 `verify_register` 的 `release` 入参登记版本级检查。
-
+- 发版 / 版本级检查已冻结：`verify_register` 只给 `task` + `check`；带 `release` 会报 `frozen`（class unsupported），照实告诉人，不要换别的办法绕。
 - 不要把结果抄进汇报当证据；不要拿旧提交、旧包的结果充新版本。
 - 不要跳过封存，不要改断言凑「通过」；不要在技能外自编 Remote 跑法，以指南为准。

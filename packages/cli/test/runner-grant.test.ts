@@ -39,6 +39,43 @@ describe("gix3 runner", () => {
     expect(lines[0]).toContain("--check 没给值");
     expect(lines[1]).toContain("--task 没给值");
   });
+  it("行内赋值 --task=#104 / --check=C5 / --effect=… / --reason=… 照样生效（r2 F7：不再被静默忽略成全项目授权）", async () => {
+    const client = fake({ ok: true, data: G });
+    expect(await run(["runner", "allow", "h5player", "--effect=出声", "--task=#104", "--check=C5", "--reason=静音 跑"], { client, out: () => undefined })).toBe(0);
+    expect(client.calls).toEqual([["runner_allow", { project: "h5player", effect: "出声", reason: "静音 跑", task: "#104", check: "C5" }]]);
+    const c2 = fake({ ok: true, data: G });
+    expect(await run(["runner", "revoke", "RG-1a2b3c4d", "--reason=不要了"], { client: c2, out: () => undefined })).toBe(0);
+    expect(c2.calls).toEqual([["runner_revoke", { grant: "RG-1a2b3c4d", reason: "不要了" }]]);
+  });
+  it("行内赋值空值 / 重复的范围参数 / 未知参数 / 子命令不认的参数 / 多余位置参数 → 报错，不发请求", async () => {
+    const client = fake({ ok: true, data: G });
+    const lines: string[] = [];
+    const out = (l: string) => void lines.push(l);
+    const base = ["runner", "allow", "h5player", "--effect", "出声", "--reason", "理由"];
+    const bad: [string[], string][] = [
+      [[...base, "--task="], "--task 没给值"],
+      [[...base, "--task", "#104", "--task", "#105"], "--task 重复"],
+      [[...base, "--task=#104", "--task", "#105"], "--task 重复"],
+      [[...base, "--task", "#104", "--check", "C5", "--check=C6"], "--check 重复"],
+      [[...base, "--effect", "震动"], "--effect 重复"],
+      [[...base, "--reason=再说一遍"], "--reason 重复"],
+      [[...base, "--project", "x"], "不认 --project"],
+      [[...base, "--tsak=#104"], "不认 --tsak"],
+      [[...base, "--all"], "不认 --all"],
+      [[...base, "#104"], "多余的参数 #104"],
+      [["runner", "revoke", "RG-1a2b3c4d", "--task", "#104"], "不认 --task"],
+      [["runner", "revoke", "RG-1a2b3c4d", "--reason", "a", "--reason", "b"], "--reason 重复"],
+      [["runner", "list", "h5player", "--all", "--all"], "--all 重复"],
+      [["runner", "list", "h5player", "--all=yes"], "--all 不带值"],
+      [["runner", "list", "h5player", "--effect", "出声"], "不认 --effect"],
+    ];
+    for (const [argv, msg] of bad) {
+      lines.length = 0;
+      expect(await run(argv, { client, out }), argv.join(" ")).toBe(1);
+      expect(lines.join("\n"), argv.join(" ")).toContain(msg);
+    }
+    expect(client.calls).toEqual([]);
+  });
   it("list（含 allow list 写法）与 revoke", async () => {
     const client = fake({ ok: true, data: { grants: [G] } });
     const lines: string[] = [];

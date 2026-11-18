@@ -95,13 +95,13 @@ export const verifyRegister = defineTool({
   description: [
     "跑真机（或冒烟）前先登记：检查项、场景、被测包指纹（H5 = 交付 manifest 的 buildHash；原生 App = 包 sha256）、构建它的提交（必填，合入前项必须等于 MR 头提交）、Remote 断言（原样，GIX 之后核对运行记录里一条不少、一字不改）、通过次数下限。",
     "断言只能在检查项判据之上加、不能删改；次数下限不能低于判据——判据要改用 checks_upsert 改检查项。",
-    "任务检查项给 task + check（C1..）；版本级检查给 release（版本号）+ check（V1..），包指纹必须是候选包。",
-    "返回登记号 V-…，跑完把登记号 + debugId + runId 交给 evidence_fetch / release_check_fetch 或写进 round_report。",
+    "任务检查项给 task + check（C1..）。发版 / 版本级检查已冻结：智能体给 release 一律报 frozen（只有人经 CLI / HTTP 还能登记版本级检查）。",
+    "返回登记号 V-…，跑完把登记号 + debugId + runId 交给 evidence_fetch 或写进 round_report。",
   ].join("\n"),
   input: z.object({
     project: z.string(),
     task: z.string().optional().describe("任务：项目#issue号 / #号（与 release 二选一）"),
-    release: z.string().optional().describe("版本级检查：版本号，如 5.2.8（与 task 二选一）"),
+    release: z.string().optional().describe("版本级检查：版本号，如 5.2.8（与 task 二选一）。发版已冻结：智能体给了报 frozen，只人可用"),
     check: z.string().describe("检查项编号 C1..；版本级检查 V1.."),
     scenario: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("场景（Remote run.start 的 scenario 原样）"),
     package_fingerprint: z.string().describe("被测包指纹（十六进制，≥12 位，建议给全长）"),
@@ -112,10 +112,15 @@ export const verifyRegister = defineTool({
   http: { method: "POST", path: "/api/verify/register" },
   async handler(ctx, i) {
     const data = await registerVerify(ctx, i);
-    const fetchTool = data.release ? "release_check_fetch" : "evidence_fetch";
+    // r2 G11：版本级登记只剩人能做（智能体已在 registerVerify 里报 frozen）；回执不再引导智能体去调已从 MCP 下架的 release_check_fetch
+    if (data.release)
+      return {
+        data,
+        next: { text: `已登记 ${data.registration}（版本 ${data.release} ${data.check}）：在候选包上跑 ${data.min_runs} 次（run.start 带上断言）；发版已冻结，跑完由人在命令行 / 界面把登记号 + debugId + runId 交给 GIX`, waiting_on: "human" },
+      };
     return {
       data,
-      next: { text: `已登记 ${data.registration}：驱动 Remote 跑 ${data.min_runs} 次（run.start 带上断言），跑完把 ${data.registration} + debugId + runId 交给 GIX（${fetchTool} 或 round_report）`, waiting_on: "agent" },
+      next: { text: `已登记 ${data.registration}：驱动 Remote 跑 ${data.min_runs} 次（run.start 带上断言），跑完把 ${data.registration} + debugId + runId 交给 GIX（evidence_fetch 或 round_report）`, waiting_on: "agent" },
     };
   },
 });

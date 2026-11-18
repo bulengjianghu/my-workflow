@@ -129,3 +129,31 @@ describe("合入门：GitLab 不通时按回退的头提交判定", () => {
     expect(r2.data.commit).toBe(sha("7"));
   });
 });
+
+describe("Codex 审核 r2 G3：只有读 MR 失败、其他 GitLab 接口恢复了，也不按回退的旧头提交读流水线", () => {
+  it("头提交来自回退记录 → 缺项 pipeline env_error（who=gix），不调 listPipelines；能实时读 MR 后按真头提交判", async () => {
+    await setup("B-308", 708, { reported: sha("8") });
+    const gl = env.deps.ports.gitlab;
+    gl.seedMr(GL_PATH, { iid: 708, sha: sha("8") });
+    gl.seedMrChanges(GL_PATH, 708, ["src/a.ts"]);
+    gl.seedPipeline(GL_PATH, { id: 7081, sha: sha("8"), ref: "feat", status: "success", web_url: "", created_at: "", source: "push" }, [
+      { id: 708100, name: "unit", stage: "test", status: "success", pipeline_id: 7081, sha: sha("8"), web_url: "", finished_at: null },
+    ]);
+    gl.failures.set("getMr", CF);
+    later();
+    const before = gl.calls.filter((c) => c.method === "listPipelines").length;
+    const g = await call(gateCheckTool, { project: "h5player", mr_iid: 708, auto_fetch: false });
+    expect(g.data.head_source).toMatchObject({ source: "gix_record" });
+    expect(g.data.missing).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "pipeline", state: "env_error", who: "gix", reason: expect.stringContaining("实时核对") })]));
+    expect(g.data.result).toBe("fail");
+    expect(gl.calls.filter((c) => c.method === "listPipelines").length).toBe(before);
+    expect(g.data.pipeline).toMatchObject({ state: "unknown", pipeline_id: null, via: null });
+
+    gl.failures.clear();
+    later();
+    const g2 = await call(gateCheckTool, { project: "h5player", mr_iid: 708, auto_fetch: false });
+    expect(g2.data.head_source).toBeNull();
+    expect(g2.data.missing.filter((m: { kind: string }) => m.kind === "pipeline")).toEqual([]);
+    expect(g2.data.pipeline).toMatchObject({ pipeline_id: 7081, via: "sha", state: "success" });
+  });
+});

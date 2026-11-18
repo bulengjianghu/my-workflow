@@ -112,7 +112,9 @@ describe("版本级检查走 Remote（绑候选包指纹）、豁免驳回、版
     const runs = [1, 2, 3, 4, 5].map((i) => `run-b17-${i}`);
     for (const id of runs) env.deps.ports.remote.put(id, readFileSync(path.join(REMOTE_DIR, "runs", `${id}.json`), "utf8"), { report });
     // F1-4 / F1-9：版本级检查真机先登记（断言来自回归场景定义），再按登记号取
-    const reg = await call(env, "verify_register", { project: "h5player", release: "5.3.0", check: "V1", package_fingerprint: REMOTE_REG.fingerprint, commit: sha("7") });
+    // r2 G11：发版冻结后智能体不能登记版本级检查（frozen），人可以
+    expect(await raw(env, "verify_register", { project: "h5player", release: "5.3.0", check: "V1", package_fingerprint: REMOTE_REG.fingerprint, commit: sha("7") })).toMatchObject({ ok: false, code: "frozen" });
+    const reg = await call(env, "verify_register", { project: "h5player", release: "5.3.0", check: "V1", package_fingerprint: REMOTE_REG.fingerprint, commit: sha("7") }, HUMAN);
     expect(reg.data).toMatchObject({ release: "5.3.0", check: "V1", min_runs: 5 });
     const f = await call(env, "release_check_fetch", { project: "h5player", version: "5.3.0", check: "V1", source: "remote", registration: reg.data.registration, run_ids: runs, debug_id: "dbg-b17" });
     expect(f.data).toMatchObject({ source: "remote", level: "sealed", outcome: "pass", verdict: { state: "pass", subject_ref: REMOTE_REG.fingerprint } });

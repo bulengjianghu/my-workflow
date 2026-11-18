@@ -5,6 +5,10 @@
  * 每条缺项加 `who`。升级前存下的门判没有这些，原样读出会让智能体看到已取消的缺项、且不知道归谁补。
  * 这里只做视图层归一：过滤已取消的缺项，其余按种类补默认 `who`（与 gate/service.ts 的归属规则一致），
  * 并告诉调用方这是旧规则下的门判、应重跑 gate_check。不改库里的历史门判。
+ *
+ * Codex r2 F11：旧绿灯的 `missing=[]` 归一不出任何痕迹（那次判定根本没查流水线），所以过期判定改看
+ * `gate_decision.rules_version`（迁移 1004，新门判写 GATE_RULES_VERSION）：null 或小于它 = 旧规则下的门判，
+ * 无论红绿都标 stale + 重跑提示；旧绿灯不再显示「可以合」、`next` 不提示人合入。摘要 / 全量（view.ts）与 next.ts 共用 isLegacyGate。
  */
 
 export type GateWho = "agent" | "human" | "gix";
@@ -13,6 +17,16 @@ export type GateWho = "agent" | "human" | "gix";
 const CANCELLED_KINDS = new Set(["explain", "review_batch"]);
 
 export const LEGACY_GATE_NOTE = "这是旧规则下的门判，重跑 gate_check";
+
+/** 当前门规则版本：gate/service.ts 新写的门判带这个值；低于它（或为 null）的都是旧规则下的门判 */
+export const GATE_RULES_VERSION = 2;
+
+/** 最近一次门判是不是旧规则下判的（rules_version 为 null / 小于当前版本），或缺项里还有旧格式（已取消种类 / 缺 who） */
+export function isLegacyGate(d: { rules_version?: unknown; missing?: unknown }): boolean {
+  const v = d.rules_version;
+  if (v === null || v === undefined || !(Number(v) >= GATE_RULES_VERSION)) return true;
+  return normalizeGateMissing(d.missing).legacy;
+}
 
 /** 与 gate/service.ts 的归属规则一致：环境问题归 gix；交叉审核没审成归人；其余智能体能补 */
 export function defaultWho(m: Record<string, unknown>): GateWho {
