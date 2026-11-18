@@ -52,4 +52,26 @@ describe("gix3 decide / cards", () => {
     expect(lines).toContain("起播\t改用：开始播放");
     expect(await run(["glossary"], { client, out: (l) => lines.push(l) })).toBe(1);
   });
+  it("gix3 card K-n：发问卡显示背景 / 选项对比 / 能否回退；旧卡不显示后两块", async () => {
+    const ask = (extra: Record<string, unknown>) => ({
+      code: "K-7", type_label: "发问", status: "pending", title: "入口放哪？", reason_text: null, mode: "blocking", task: { ref: "h5player#1", title: "回看" }, explain_url: null,
+      questions: [{ id: "q", text: "入口放哪？", options: [{ id: "a", label: "播放器里" }, { id: "b", label: "节目单里" }], suggestion: { option: "a", reason: "近" } }],
+      payload: {}, decided: null, ...extra,
+    });
+    const lines: string[] = [];
+    const neu = ask({ ask: { context: "用户想看错过的直播。", why_human: "产品取舍", suggestion: { option: "a", reason: "近" },
+      options: [{ id: "a", label: "播放器里", effect: "进度条可回拖", change_cost: "约 2 天" }, { id: "b", label: "节目单里", effect: "多个按钮", change_cost: null }],
+      reversible: { can: true, done_so_far: "只看了代码", rework_if_switch: "不返工" } } });
+    expect(await run(["card", "K-7"], { client: fake({ ok: true, data: neu }), out: (l) => lines.push(l) })).toBe(0);
+    const t = lines.join("\n");
+    expect(t).toContain("背景：用户想看错过的直播。");
+    expect(t).toContain("a) 播放器里〔建议〕 / 进度条可回拖 / 约 2 天");
+    expect(t).toContain("b) 节目单里 / 多个按钮 / —");
+    expect(t).toContain("能否回退：能 · 已做到：只看了代码 · 换选项要返工：不返工");
+    expect(t.indexOf("背景")).toBeLessThan(t.indexOf("选项对比"));
+    expect(t.indexOf("选项对比")).toBeLessThan(t.indexOf("能否回退"));
+    const old: string[] = [];
+    expect(await run(["card", "K-7"], { client: fake({ ok: true, data: ask({ ask: { context: "旧", why_human: null, suggestion: null } }) }), out: (l) => old.push(l) })).toBe(0);
+    expect(old.join("\n")).not.toMatch(/选项对比|能否回退/);
+  });
 });

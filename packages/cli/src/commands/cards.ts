@@ -41,7 +41,12 @@ export const card: Command = {
     if (!env.ok) return out(`失败：${env.code} ${env.message}\n怎么办：${env.hint}`), 1;
     const c = env.data as {
       code: string; type_label: string; status: string; title: string; reason_text: string | null; mode: string | null; task: { ref: string; title: string } | null;
-      explain_url: string | null; questions: Q[]; ask: { context: string | null; why_human: string | null } | null; payload: Record<string, unknown>;
+      explain_url: string | null; questions: Q[]; payload: Record<string, unknown>;
+      ask: {
+        context: string | null; why_human: string | null; suggestion: { option: string; reason: string } | null;
+        options?: Array<Opt & { effect?: string | null; change_cost?: string | null }>;
+        reversible?: { can: boolean; done_so_far?: string; rework_if_switch?: string } | null;
+      } | null;
       decided: { quote: string | null; text: string | null; answer_label: string | null } | null;
     };
     out(`${c.code} ${c.type_label}（${c.status}）${c.task ? ` · ${c.task.ref} ${c.task.title}` : ""}${c.mode ? ` · ${MODE[c.mode] ?? c.mode}` : ""}`);
@@ -49,6 +54,16 @@ export const card: Command = {
     if (c.explain_url) out(`  图解：${c.explain_url}`);
     if (c.ask?.context) out(`  背景：${c.ask.context}`);
     if (c.ask?.why_human) out(`  为什么要你：${c.ask.why_human}`);
+    // 发问卡模板（gix#10008）：选项对比 + 能否回退；旧卡没有这些字段就不显示
+    const opts = c.ask?.options ?? [];
+    if (opts.some((o) => o.effect || o.change_cost)) {
+      out("  选项对比（选项 / 业务上会看到什么 / 以后改的代价）：");
+      for (const o of opts)
+        out(`    ${o.id}) ${o.label}${c.ask!.suggestion?.option === o.id ? "〔建议〕" : ""} / ${o.effect ?? "—"} / ${o.change_cost ?? "—"}`);
+    }
+    const rev = c.ask?.reversible;
+    if (rev)
+      out(`  能否回退：${rev.can ? "能" : "不能"}${rev.done_so_far ? ` · 已做到：${rev.done_so_far}` : ""}${rev.rework_if_switch ? ` · 换选项要返工：${rev.rework_if_switch}` : ""}`);
     if (c.type_label === "立项卡") {
       const p = c.payload as { summary?: string; scope?: { do?: string[]; not?: string[] }; leads?: Array<{ code: string; text: string }>; draft?: { depends_on?: string[] } };
       out(`  整合：${p.summary ?? ""}`);

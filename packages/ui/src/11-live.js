@@ -396,7 +396,7 @@ function askCard(x){
   const opts=a.opts.map((o,i)=>`<button class="opt ${st.o===i?"on":""}" data-act="opt" data-id="${x.id}" data-o="${i}" role="radio" aria-checked="${st.o===i}"><span class="rd"></span><span class="grow"><b>${L3[i]} ${esc(o.t)}</b>${o.rec?' <span class="tg rec">建议</span>':""}${o.after?`<small>${esc(o.after)}</small>`:""}</span></button>`).join("");
   const side=`<div class="decide"><div class="dq"><span class="lbl hum">要你回答</span> ${esc(a.q)}</div>${opts?`<div class="opts" role="radiogroup">${opts}</div>`:""}<label class="f" for="note-${x.id}">${a.opts.length?"补充（可选，原话记进过程）":"你的回答（原话记进过程）"}</label><textarea class="ta" id="note-${x.id}" data-act="ask-note" data-id="${x.id}" placeholder="${esc(a.ph)}">${esc(st.note||"")}</textarea></div>
     ${hintLine(x.id)}${abar(x,a.opts.length?(st.o==null?"未选":"已选 "+L3[st.o]):"",(a.mode==="go"&&a.hasRec?`<button class="btn" data-act="ask-agree" data-id="${x.id}" data-submit>同意建议</button>`:"")+`<button class="btn human" data-act="ask-submit" data-id="${x.id}" data-submit>回答 <kbd>⌘↵</kbd></button>`)}`;
-  const main=`<div class="card pad"><h3>背景（智能体写的）</h3><p>${esc(a.bg||"—")}</p><p class="why"><b>它为什么问你：</b>${esc(a.why||"—")}</p></div>
+  const main=`${askBlocks(a)}
     ${a.explain?`<div class="card pad"><h3>附的图解</h3>${xslot(a.explain,"full","",true)}</div>`:""}
     <p class="xs faint">GIX 不推送给智能体：回答后复制「继续做 ${esc(t.ref)}」交给它（推送放到二期）。</p>`;
   return `<div class="acard">${bar}${cardHead(x,`${tyTag(t.type)}<h2>${esc(t.ref)} ${esc(t.title)}</h2>`,`${esc(t.repo)} · 智能体现在：${esc(t.now)} · ${esc(t.ago)}`,`<a class="sp sm" href="#/tasks/${t.key}">打开任务审阅页 ↗</a>`)}
