@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { ToolCtx } from "../context.ts";
 import { PortError } from "../ports/index.ts";
+import { reviewerToolDenied } from "../modules/review/session.ts";
 import type { AnyToolDef } from "./define.ts";
 import { GixError, type Envelope } from "./result.ts";
 
@@ -17,6 +18,9 @@ export function toErrEnvelope(e: unknown): Envelope<never> & { ok: false } {
     return { ok: false, code: "bad_input", message: `数据不合约束：${(e as Error).message}`, hint: "检查入参取值与引用的编号", class: "input" };
   return { ok: false, code: "internal", message: (e as Error)?.message ?? String(e), hint: "服务内部错误，请人看服务日志", class: "transient" };
 }
+
+/** GIX 分配的审核会话号前缀（review_run.session_id = review-<run 前 8 位>） */
+const REVIEW_SESSION_PREFIX = "review-";
 
 /** 会话号上限：够长且防滥用；轮次身份同量级 */
 const SESSION_ID_MAX = 120;
@@ -41,7 +45,18 @@ function takeSessionActor(def: AnyToolDef, ctx: ToolCtx, raw: unknown): unknown 
 export async function invokeTool(def: AnyToolDef, ctx: ToolCtx, raw: unknown): Promise<Envelope> {
   if (def.actors && !def.actors.includes(ctx.actor.kind))
     return { ok: false, code: "forbidden", message: `${def.name} 不允许 ${ctx.actor.kind} 调用`, hint: `只允许：${def.actors.join(" / ")}`, class: "unsupported" };
+  const declaredSid = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as { sessionId?: unknown }).sessionId : undefined;
   raw = takeSessionActor(def, ctx, raw);
+  // F5：GIX 拉起的审核者（会话号属于某次 review_run）只许调只读工具和记意见 / 交回执；HTTP 与 MCP 同一处判
+  const sids = [ctx.actor.kind === "agent" ? ctx.actor.id : "", typeof declaredSid === "string" ? declaredSid.trim() : ""].filter((x) => x.startsWith(REVIEW_SESSION_PREFIX));
+  if (sids.length) {
+    try {
+      const denied = await reviewerToolDenied(ctx.deps.db, sids, def);
+      if (denied) return toErrEnvelope(denied);
+    } catch (e) {
+      return toErrEnvelope(e);
+    }
+  }
   const parsed = (def.input as z.ZodType).safeParse(raw ?? {});
   if (!parsed.success)
     return { ok: false, code: "bad_input", message: `参数不合契约：${z.prettifyError(parsed.error)}`, hint: `按 ${def.name} 的入参说明改正后重试`, class: "input" };

@@ -116,12 +116,15 @@ describe("gix-gate.mjs", () => {
 });
 
 describe("gix-gate.gitlab-ci.yml", () => {
-  it("一个 job：只在合入请求流水线跑、跑 .gitlab/gix-gate.mjs、job 名不与提交状态 gix/gate 同名", () => {
+  it("一个 job：只在合入请求流水线跑、在 .post 终末阶段、跑 .gitlab/gix-gate.mjs、job 名不与提交状态 gix/gate 同名", () => {
     const y = YAML.parse(readFileSync(path.join(path.dirname(SCRIPT), "gix-gate.gitlab-ci.yml"), "utf8"));
     expect(Object.keys(y)).toEqual(["gix-gate"]);
     const j = y["gix-gate"];
     expect(j.rules).toEqual([{ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }]);
     expect(j.script).toEqual(["node .gitlab/gix-gate.mjs"]);
     expect(j.variables).toMatchObject({ GIX_GATE_STATUS_NAME: "gix/gate", GIX_GATE_TIMEOUT_SECONDS: "600" });
+    // Codex 审核 F3：在 GitLab 内置的终末阶段 .post，且不写 needs（否则提前跑、与后续阶段循环等待）
+    expect(j.stage).toBe(".post");
+    expect(j.needs).toBeUndefined();
   });
 });

@@ -24,6 +24,21 @@ describe("gix3 runner", () => {
     expect(await run(["runner", "allow", "h5player", "--effect", "出声", "--check", "C5", "--reason", "x"], { client, out })).toBe(1);
     expect(client.calls).toEqual([]);
   });
+  it("--task / --check / --effect / --reason 出现但没给值 → 报错，不当成没给（授权范围不静默扩大）", async () => {
+    const client = fake({ ok: true, data: G });
+    const lines: string[] = [];
+    const out = (l: string) => void lines.push(l);
+    const base = ["runner", "allow", "h5player", "--effect", "出声", "--reason", "理由"];
+    expect(await run([...base, "--task", "#104", "--check"], { client, out })).toBe(1);
+    expect(await run([...base, "--task"], { client, out })).toBe(1);
+    expect(await run(["runner", "allow", "h5player", "--task", "--check", "C5", "--effect", "出声", "--reason", "理由"], { client, out })).toBe(1);
+    expect(await run([...base, "--task", ""], { client, out })).toBe(1);
+    expect(await run(["runner", "allow", "h5player", "--reason", "理由", "--effect"], { client, out })).toBe(1);
+    expect(await run(["runner", "revoke", "RG-1a2b3c4d", "--reason"], { client, out })).toBe(1);
+    expect(client.calls).toEqual([]);
+    expect(lines[0]).toContain("--check 没给值");
+    expect(lines[1]).toContain("--task 没给值");
+  });
   it("list（含 allow list 写法）与 revoke", async () => {
     const client = fake({ ok: true, data: { grants: [G] } });
     const lines: string[] = [];

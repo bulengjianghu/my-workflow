@@ -40,11 +40,11 @@ async function setup(iid: number, mrIid: number, head: string, files: string[] =
   return { S, A: agent(S), task: `${P}#${iid}` };
 }
 
-const pl = (id: number, head: string, jobs: Array<[string, string, boolean?]>) =>
+const pl = (id: number, head: string, jobs: Array<[string, string, boolean?, string?]>) =>
   gl().seedPipeline(
     GL,
     { id, sha: head, ref: "feat", status: "running", web_url: `https://gitlab.fake/p/${id}`, created_at: "2026-11-18T00:00:00Z", source: "merge_request_event" },
-    jobs.map(([name, st, allow], k) => ({ id: id * 100 + k, name, stage: "test", status: st, pipeline_id: id, sha: head, web_url: "", finished_at: null, allow_failure: allow ?? false })),
+    jobs.map(([name, st, allow, stage], k) => ({ id: id * 100 + k, name, stage: stage ?? "test", status: st, pipeline_id: id, sha: head, web_url: "", finished_at: null, allow_failure: allow ?? false })),
   );
 
 describe("门读 MR 流水线、图解只提示；commit status 与 MR 备注写入并更新", () => {
@@ -159,6 +159,63 @@ describe("MR 流水线取不到 → 缺项 pipeline env_error（who=gix）", () 
     expect(g.data.missing).toEqual([expect.objectContaining({ kind: "pipeline", state: "env_error", who: "gix" })]);
     expect(g.data.pipeline).toMatchObject({ state: "unknown", error: expect.stringContaining("GitLab 不通") });
     expect(g.next).toMatchObject({ waiting_on: "evidence", text: expect.stringContaining("等环境") });
+  });
+});
+
+describe("流水线作业状态逐类判（Codex 审核 F1 / F2 / F3）", () => {
+  const head = sha("e");
+  const judge = async () => {
+    tick();
+    return call(env, "gate_check", { project: P, mr_iid: 320, auto_fetch: false });
+  };
+  it("作业列表读不到 → 缺项 pipeline env_error（who=gix），不当成没有作业放行", async () => {
+    await setup(120, 320, head);
+    pl(20, head, [["unit", "success"]]);
+    gl().failures.set("listPipelineJobs", "GitLab 404");
+    const g = await judge();
+    gl().failures.clear();
+    expect(g.data.result).toBe("fail");
+    expect(g.data.missing).toEqual([expect.objectContaining({ kind: "pipeline", state: "env_error", who: "gix" })]);
+    expect(g.data.pipeline).toMatchObject({ state: "unknown" });
+  });
+
+  it("allow_failure 作业不管什么状态都不算：可选作业在跑 / 被取消 / 手动 → 照样过", async () => {
+    pl(21, head, [["unit", "success"], ["lint", "running", true], ["e2e", "canceled", true], ["perf", "manual", true], ["docs", "skipped"]]);
+    const g = await judge();
+    expect(g.data.missing).toEqual([]);
+    expect(g.data.result).toBe("pass");
+    expect(g.data.pipeline).toMatchObject({ id: 21, state: "success" });
+  });
+
+  it("必需的 manual 作业 → 阻塞（state blocked，who=human），不能算过", async () => {
+    pl(22, head, [["unit", "success"], ["deploy-review", "manual"]]);
+    const g = await judge();
+    expect(g.data.result).toBe("fail");
+    expect(g.data.missing).toEqual([expect.objectContaining({ kind: "pipeline", state: "blocked", who: "human", reason: expect.stringContaining("deploy-review") })]);
+    expect(g.data.pipeline).toMatchObject({ id: 22, state: "blocked" });
+    expect(g.next).toMatchObject({ waiting_on: "human" });
+  });
+
+  it("必需作业被取消 → 失败（who=agent）；排队中 → 在跑（who=agent）；不认识的状态 → 不放行（who=gix）", async () => {
+    pl(23, head, [["unit", "canceled"]]);
+    expect((await judge()).data.missing).toEqual([expect.objectContaining({ state: "failed", who: "agent", reason: expect.stringContaining("unit") })]);
+    pl(24, head, [["unit", "waiting_for_resource"]]);
+    expect((await judge()).data.missing).toEqual([expect.objectContaining({ state: "running", who: "agent" })]);
+    pl(25, head, [["unit", "brand_new_status"]]);
+    const g = await judge();
+    expect(g.data.result).toBe("fail");
+    expect(g.data.missing).toEqual([expect.objectContaining({ kind: "pipeline", state: "unknown", who: "gix", reason: expect.stringContaining("brand_new_status") })]);
+  });
+
+  it("gix-gate 在 .post 终末阶段：后续阶段作业还没跑（created）→ 在跑、不放行；前面各阶段都跑完、只剩 gix-gate 在等 → 过", async () => {
+    pl(26, head, [["build", "success", false, "build"], ["unit", "success", false, "test"], ["deploy-review", "created", false, "deploy"], ["gix-gate", "created", false, ".post"]]);
+    const g = await judge();
+    expect(g.data.missing).toEqual([expect.objectContaining({ kind: "pipeline", state: "running", reason: expect.stringContaining("deploy-review") })]);
+    expect(g.data.missing[0].reason).not.toContain("gix-gate");
+    pl(27, head, [["build", "success", false, "build"], ["unit", "success", false, "test"], ["deploy-review", "success", false, "deploy"], ["gix-gate", "running", false, ".post"]]);
+    const g2 = await judge();
+    expect(g2.data.result).toBe("pass");
+    expect(g2.data.pipeline).toMatchObject({ id: 27, state: "success" });
   });
 });
 

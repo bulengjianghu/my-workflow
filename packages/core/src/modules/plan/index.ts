@@ -50,7 +50,7 @@ export const planSubmit = defineTool({
     const next = await computeNext(ctx.deps.db, task);
     const extra =
       (out.rule_added.length ? `规则要求的检查项已自动补上：${out.rule_added.join("、")}。` : "") +
-      (out.lint ? `图解${lintSummary(out.lint)}${out.lint.ok ? "。" : "：按 explain_lint.problems 改完再 plan_submit（不拦执行，但合入门要求最新一版图解核对通过）。"}` : "没交图解：合入门要求有图解且核对通过。");
+      (out.lint ? `图解${lintSummary(out.lint)}${out.lint.ok ? "。" : "：可按 explain_lint.problems 改完再 plan_submit（只提示：不拦执行，也不挡合入门，门判里进 attention）。"}` : "没交图解（只提示，不挡合入门；给人看的审阅页会缺图解）。");
     return {
       data: {
         task: taskRef(p.key, task),

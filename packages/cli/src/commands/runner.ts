@@ -14,7 +14,14 @@ const USAGE = [
 ].join("\n");
 
 const FLAGS = ["--effect", "--task", "--check", "--reason"];
-const opt = (args: string[], k: string) => (args.indexOf(k) >= 0 ? args[args.indexOf(k) + 1] : undefined);
+/** 取参数值：没出现 → undefined；出现了但没给值（在末尾、后面紧跟另一个 --参数、或是空串）→ MISSING，调用方报错，不当成没给（否则授权范围会静默扩大） */
+const MISSING = Symbol("missing");
+const opt = (args: string[], k: string): string | undefined | typeof MISSING => {
+  const i = args.indexOf(k);
+  if (i < 0) return undefined;
+  const v = args[i + 1];
+  return v === undefined || v.startsWith("--") || !v.trim() ? MISSING : v;
+};
 
 interface Grant {
   grant: string;
@@ -48,18 +55,21 @@ export const runner: Command = {
       for (const g of gs) out(line(g));
       return 0;
     }
+    const missing = FLAGS.filter((k) => opt(args, k) === MISSING);
+    if (missing.length) return out(`失败：${missing.join("、")} 没给值\n${USAGE}`), 1;
+    const val = (k: string) => opt(args, k) as string | undefined;
     if (sub === "revoke") {
-      const reason = opt(args, "--reason");
+      const reason = val("--reason");
       const env = await client.call("runner_revoke", { grant: target, ...(reason ? { reason } : {}) });
       if (!env.ok) return fail(env);
       const g = env.data as Grant;
       out(`已撤销 ${g.grant}：${scope(g)}「${g.effect}」`);
       return 0;
     }
-    const effect = opt(args, "--effect");
-    const reason = opt(args, "--reason");
-    const task = opt(args, "--task");
-    const check = opt(args, "--check");
+    const effect = val("--effect");
+    const reason = val("--reason");
+    const task = val("--task");
+    const check = val("--check");
     if (!effect || !reason || (check && !task)) return out(USAGE), 1;
     const env = await client.call("runner_allow", { project: target, effect, reason, ...(task ? { task } : {}), ...(check ? { check } : {}) });
     if (!env.ok) return fail(env);

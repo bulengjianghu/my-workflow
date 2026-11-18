@@ -113,6 +113,8 @@ describe("场景一后半：B-17 从推测试到合入门通过", () => {
   });
 
   it("⑲⑳㉑ GIX 按作业号取报告 5/5、包指纹相符 → 合入门通过 → MR 备注", async () => {
+    // 门判时间要晚于上一次（不过）的门判：绕过核对按合入前最近一次门判算（Codex 审核 F9），同一时刻有过有不过按不过
+    env.clock.now = new Date(env.clock.now.getTime() + 10 * 60000);
     const g = await tool("gate_check", { project: "h5player", mr_iid: 307 });
     expect(g.ok).toBe(true);
     expect(g.data.auto_fetch.fetched).toContainEqual(expect.objectContaining({ check: "C2", source: "remote", level: "sealed", outcome: "pass", reason: "5/5 次通过，包指纹相符" }));
@@ -141,7 +143,7 @@ describe("场景一后半：B-17 从推测试到合入门通过", () => {
   });
 
   it("按门判时的头提交合入后，绕过核对不出卡（HTTP 手动触发，人调）", async () => {
-    env.deps.ports.gitlab.seedMr(GL_PATH, { iid: 307, sha: HEAD_FIX, state: "merged", merged_at: "2026-11-16T08:30:00.000Z", merge_commit_sha: sha("9") });
+    env.deps.ports.gitlab.seedMr(GL_PATH, { iid: 307, sha: HEAD_FIX, state: "merged", merged_at: "2026-11-16T09:30:00.000Z", merge_commit_sha: sha("9") }); // 门判在测试时钟 09:00，合入在其后
     // 精简改造 B6：人先声明门已强制的时间（HTTP，只给人）
     const en = await fetch(`${base}/api/gate/enforce`, {
       method: "POST",

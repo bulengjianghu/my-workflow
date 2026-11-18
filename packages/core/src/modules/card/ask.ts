@@ -39,6 +39,8 @@ export interface AskInput {
   why_human: string;
   mode: AskMode;
   explain_html?: string;
+  /** 替换同任务一张还没答的发问卡（如补齐模板字段后重发）：同一事务里作废旧卡、建新卡（Codex r1 F14） */
+  replaces?: string;
 }
 
 export async function createAsk(w: WriteScope, deps: ServiceDeps, taskId: string, i: AskInput, sessionActor: string): Promise<CardRow> {
@@ -47,6 +49,20 @@ export async function createAsk(w: WriteScope, deps: ServiceDeps, taskId: string
   if (i.mode === "proceeding" && !i.suggestion)
     throw new GixError("bad_input", "「我先按建议做」要给建议项", "suggestion.option 填你先按哪个选项做，reason 写理由；没有建议就用 mode=blocking");
   const project = await projectById(w.tx, task.project_id);
+  // 先锁住并核对要替换的旧卡：同任务、发问卡、还没答（答了 / 作废了就不能替换）
+  let old: { id: string; code: string } | null = null;
+  if (i.replaces !== undefined) {
+    const code = i.replaces.trim().toUpperCase();
+    const r = await w.tx.query<{ id: string; code: string; status: string }>(
+      "select id, code, status from card where task_id = $1 and type = 'ask' and upper(code) = $2 for update",
+      [task.id, code],
+    );
+    const row = r.rows[0];
+    if (!row) throw new GixError("bad_input", `replaces=${i.replaces}：${task.code} 上没有这张发问卡`, "replaces 填同一任务上、还没回答的发问卡号 K-n");
+    if (row.status !== "pending")
+      throw new GixError("bad_input", `replaces=${row.code}：这张卡已是「${row.status}」，不能替换`, "只能替换还没回答的发问卡；人已经答了就按答案做，要再问就不带 replaces 发新卡");
+    old = { id: row.id, code: row.code };
+  }
   const before_mr = !(await w.tx.query("select 1 from task_mr where task_id = $1 limit 1", [task.id])).rows.length;
   let explain: string | null = null;
   if (i.explain_html) {
@@ -60,13 +76,19 @@ export async function createAsk(w: WriteScope, deps: ServiceDeps, taskId: string
     type: "ask",
     subjectType: "ask",
     title: i.question,
+    ...(old ? { reason: "other" as const, reasonText: `替换 ${old.code}` } : {}),
     createdAt: deps.now().toISOString(),
     questions: [{ id: "q", text: i.question, options: (i.options ?? []).map((o) => ({ id: o.id, label: o.label })), ...(i.suggestion ? { suggestion: i.suggestion } : {}) }],
     payload: {
       context: i.context ?? null, why_human: i.why_human, mode: i.mode, before_mr, asked_by: sessionActor, explain_path: explain,
       option_notes: optionNotes(i.options ?? []), reversible: i.reversible ?? null,
+      ...(old ? { replaces: old.code } : {}),
     },
   });
+  if (old) {
+    await w.tx.query("update card set status = 'void', payload = payload || jsonb_build_object('replaced_by', $2::text) where id = $1", [old.id, card.code]);
+    w.emit({ action: "card.void", projectId: task.project_id, subjectType: "card", subjectId: old.id, payload: { card: old.code, task_id: task.id, why: `被 ${card.code} 替换`, replaced_by: card.code } });
+  }
   if (explain) {
     const url = `${explainUrl(deps.config, project.key, taskSlug(task), 0).replace(/\/v0$/, "")}/ask/${card.code}`;
     await w.tx.query("update card set explain_url = $2 where id = $1", [card.id, url]);
@@ -90,9 +112,9 @@ const sentences = (s: string) => s.split(/[。！？!?；;]|\.(?:\s|$)/).filter(
 
 /**
  * 发问卡模板提示（D4，只提示不拒）：blocking 卡缺业务背景 / 选项的「业务上会看到什么」「以后改的代价」/ 能否回退时，
- * 返回一句话告诉智能体补什么；背景超过 3 句也提一下。齐了返回 null。
+ * 返回一句话告诉智能体补什么、补齐后带 replaces 重发；背景超过 3 句也提一下。齐了返回 null。
  */
-export function askTemplateHint(i: Pick<AskInput, "mode" | "context" | "options" | "reversible">): string | null {
+export function askTemplateHint(i: Pick<AskInput, "mode" | "context" | "options" | "reversible">, card?: string): string | null {
   const miss: string[] = [];
   const ctx = i.context?.trim();
   if (i.mode === "blocking") {
@@ -109,5 +131,6 @@ export function askTemplateHint(i: Pick<AskInput, "mode" | "context" | "options"
   const parts: string[] = [];
   if (miss.length) parts.push(`这张停着等的卡人可能看不懂，请补上：${miss.join("；")}`);
   if (tooLong) parts.push("context 超过 3 句，请压到 3 句以内");
-  return `${parts.join("。")}（再发一张新卡即可，旧卡不用撤）。`;
+  // 旧卡会继续挡着等人：补齐后带 replaces 重发，GIX 在同一事务里作废旧卡、新卡替它等人（Codex r1 F14）
+  return `${parts.join("。")}。补齐后带 replaces: "${card ?? "K-n"}" 重发 ask_human（旧卡自动作废，新卡替它等人；不带 replaces 重发会留下两张卡）。`;
 }

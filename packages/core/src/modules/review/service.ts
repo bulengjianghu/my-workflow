@@ -6,7 +6,7 @@ import { allocNo } from "../../db/numbering.ts";
 import { GixError, notFound } from "../../tools/result.ts";
 import { runWrite, type WriteScope } from "../../write/run-write.ts";
 import { loadTask } from "../evidence/repo.ts";
-import { runningRunBySession } from "./run.ts";
+import { requireLiveReviewSession } from "./session.ts";
 
 /** 审核意见：只记事实与结论；未结论的意见挡合入门（G8）。 */
 
@@ -30,8 +30,9 @@ const ANONYMOUS = "anonymous";
 
 /**
  * 审核者会话（gix#10006；精简改造 B2 去掉专用令牌）：会话号一律取调用方身份（入参 sessionId → actor agent:<id>）。
- * 会话号等于本任务正在审的 review_run.session_id（GIX 随提示词下发）→ 意见归到那次审核（identity_verified = 关联上 GIX 拉起的审核），
- * 提示词 / 执行端取服务端记录；否则是自报的，只算「已登记」。
+ * 会话号等于本任务正在审的 review_run.session_id（GIX 随提示词下发）→ 意见归到那次审核（identity_verified = 关联上 GIX 拉起的审核，
+ * 批次记 review_run_id），提示词 / 执行端取服务端记录；会话号是 GIX 分配的、但不是这个任务的或那次审核已结束 → 拒（F4，不退回自报）；
+ * 其他会话号是自报的，只算「已登记」。
  */
 export function reviewerSessionOf(ctx: ToolCtx): string {
   if (ctx.actor.kind !== "agent" || !ctx.actor.id || ctx.actor.id === ANONYMOUS)
@@ -43,14 +44,14 @@ export async function addFinding(ctx: ToolCtx, i: AddInput) {
   const { project, task } = await loadTask(ctx.deps.db, i.project, i.task);
   return runWrite(ctx.deps.db, ctx.actor, { action: "review.add", projectId: project.id, requestId: ctx.requestId }, async (w) => {
     const round = await w.tx.query(`select id, session_id from round where task_id = $1 order by (ended_at is null) desc, n desc limit 1`, [task.id]);
-    // 按审核会话号关联到本任务正在审的那一次（B2：不再要求专用令牌）
+    // 按审核会话号关联到本任务正在审的那一次（B2：不再要求专用令牌）；GIX 分配的会话号串任务 / 审完迟到 → 拒（F4）
     const sid = ctx.actor.kind === "agent" ? ctx.actor.id : "";
-    const launched = sid.startsWith("review-") ? await runningRunBySession(w.tx, task.id, sid) : null;
+    const launched = await requireLiveReviewSession(w.tx, sid, task.id, task.code);
     if (launched && i.by_kind !== "model") throw new GixError("bad_input", "GIX 拉起的审核者只记模型审核意见", "by_kind 填 model");
     let batch = i.batch;
     if (batch) {
       // 追加：锁住这一轮，只许同一审核者、同一种意见、还没收尾时追加（否则意见和原话对不上）
-      const b = await w.tx.query("select id, reviewer_session_id, finalized_at from review_batch where task_id = $1 and id = $2 for update", [task.id, batch]);
+      const b = await w.tx.query("select id, reviewer_session_id, finalized_at, review_run_id from review_batch where task_id = $1 and id = $2 for update", [task.id, batch]);
       if (!b.rows[0]) throw new GixError("bad_input", `批次 ${batch} 不是这个任务的审核意见批次`, "batch 填同一轮第一条意见返回的 batch；新开一轮不填");
       if (i.reviewer_executor || i.prompt || i.raw_output)
         throw new GixError("bad_input", "同一审核轮次的上下文只在第一条意见保存", "后续意见只传 batch 和 text；新一轮不传 batch");
@@ -58,6 +59,8 @@ export async function addFinding(ctx: ToolCtx, i: AddInput) {
       const owner = b.rows[0].reviewer_session_id as string | null;
       if (owner ? i.by_kind !== "model" || reviewerSessionOf(ctx) !== owner : i.by_kind !== "human")
         throw new GixError("forbidden", owner ? "只有这一轮的审核者本人能追加模型意见" : "这一轮是人工意见，不能追加模型意见", "带你自己的 sessionId；自己的意见另开一轮");
+      if ((b.rows[0].review_run_id ?? null) !== (launched?.id ?? null))
+        throw new GixError("forbidden", "这一轮和你的审核会话不是同一次审核", "带这次审核第一条意见返回的 batch；新开一轮不带 batch");
     } else {
       const model = i.by_kind === "model";
       const reviewerSession = model ? reviewerSessionOf(ctx) : null;
@@ -74,9 +77,9 @@ export async function addFinding(ctx: ToolCtx, i: AddInput) {
         : { rows: [] };
       const sameAsExecutor = same.rows.length > 0;
       const b = await w.tx.query(
-        `insert into review_batch(task_id, round_id, reviewer_session_id, reviewer_executor, prompt, raw_output, same_as_executor, identity_verified, finalized_at, finalized_by, audit_protocol, created_by, created_at)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true,$11,$12) returning id`,
-        [task.id, round.rows[0]?.id ?? null, reviewerSession, reviewerExecutor ?? null, prompt ?? null, rawOutput ?? null, sameAsExecutor, identityVerified, rawOutput ? ctx.deps.now().toISOString() : null, rawOutput ? actorText(ctx.actor) : null, actorText(ctx.actor), ctx.deps.now().toISOString()],
+        `insert into review_batch(task_id, round_id, reviewer_session_id, reviewer_executor, prompt, raw_output, same_as_executor, identity_verified, finalized_at, finalized_by, audit_protocol, created_by, created_at, review_run_id)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true,$11,$12,$13) returning id`,
+        [task.id, round.rows[0]?.id ?? null, reviewerSession, reviewerExecutor ?? null, prompt ?? null, rawOutput ?? null, sameAsExecutor, identityVerified, rawOutput ? ctx.deps.now().toISOString() : null, rawOutput ? actorText(ctx.actor) : null, actorText(ctx.actor), ctx.deps.now().toISOString(), launched?.id ?? null],
       );
       batch = b.rows[0]!.id as string;
     }

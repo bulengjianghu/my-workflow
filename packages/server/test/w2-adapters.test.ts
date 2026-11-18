@@ -102,6 +102,11 @@ beforeAll(async () => {
       return json(200, [{ iid: 299, state: "merged", sha: sha("b"), merged_at: "2026-10-01T01:00:00Z", source_branch: "b", target_branch: "main" }], { "x-next-page": "" });
     }
     if (p === "/pipelines") return json(200, u.searchParams.get("sha") === sha("2") ? [{ id: 44362, sha: sha("2"), ref: "refs/merge-requests/307/head", status: "failed", yaml_errors: null }] : []);
+    // Codex 审核 F1：作业列表一直有下一页（取不完）
+    if (p === "/pipelines/55555/jobs") {
+      const page = Number(u.searchParams.get("page") ?? "1");
+      return json(200, [{ id: 95000 + page, name: `j${page}`, stage: "test", status: "success", commit: { id: sha("2") }, pipeline: { id: 55555 } }], { "x-next-page": String(page + 1) });
+    }
     if (p === "/pipelines/44362/jobs")
       return json(200, [
         { id: 90002, name: "test", stage: "test", status: "failed", failure_reason: "script_failure", commit: { id: sha("2") }, pipeline: { id: 44362 } },
@@ -149,6 +154,19 @@ describe("GitLabHttp（假 GitLab；未实测 live）", () => {
       [sha("d"), 3, 3],
     ]);
     expect((await c.listMrsForCommit(GL_PATH, sha("c")))[0]).toMatchObject({ iid: 244, state: "merged" });
+  });
+
+  it("Codex 审核 F1：流水线 / 作业列表 404 或分页没取完 → 抛 PortError，不当「没有」；其余列表 404 照旧当空", async () => {
+    const c = client();
+    await expect(c.listPipelines("nope/proj", { sha: sha("2") })).rejects.toThrow(PortError);
+    await expect(c.listPipelines("nope/proj", { sha: sha("2") })).rejects.toThrow(/404/);
+    await expect(c.listPipelines("nope/proj", {})).rejects.toThrow(/404/);
+    await expect(c.listPipelineJobs("nope/proj", 1)).rejects.toThrow(/404/);
+    await expect(c.listPipelineJobs(GL_PATH, 55555)).rejects.toThrow(/还没取完/);
+    // 成功读到、确实没有流水线 → 空数组
+    expect(await c.listPipelines(GL_PATH, { sha: sha("3") })).toEqual([]);
+    // 非流水线列表不受影响：404 仍是空
+    expect(await c.listMrNotes("nope/proj", 1)).toEqual([]);
   });
 
   it("F1-5 MR 改动路径：diffs 分页、新旧路径都计入；没有 diffs 退回 changes；MR 不存在 → null", async () => {

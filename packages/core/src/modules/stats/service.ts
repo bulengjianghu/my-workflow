@@ -128,7 +128,9 @@ async function costDistribution(q: Queryable, w: StatsWindow, pricing?: PricingC
             bool_or(x.cost_cny is null) as partial,
             (select min(claimed_at) from round r where r.task_id = t.id) as first,
             coalesce((select min(merged_at) from task_mr m where m.task_id = t.id and m.merged_at is not null),
-                     (select max(coalesce(ended_at, $4::timestamptz)) from round r where r.task_id = t.id)) as end_at
+                     -- Codex r1 F12 口径与审阅页一致：合入请求还开着 → 算到窗口末；没结束的执行段按租约到期截断
+                     (select $4::timestamptz where exists (select 1 from task_mr m where m.task_id = t.id and m.state = 'opened')),
+                     (select max(coalesce(ended_at, least(expires_at, $4::timestamptz))) from round r where r.task_id = t.id)) as end_at
        from exec_trail x join task t on t.id = x.task_id
       where x.project_id = $1 and coalesce(x.started_at, x.created_at) >= $2 and coalesce(x.started_at, x.created_at) < $3
       group by t.id, t.code order by t.code`,
@@ -139,7 +141,12 @@ async function costDistribution(q: Queryable, w: StatsWindow, pricing?: PricingC
   for (const x of r.rows) {
     // D2：每任务耗时按「谁在等」切片、花费按读 / 写 / 缓存拆（口径同审阅页 process.summary）
     const sl = await taskSlices(q, x.id, iso(x.first), iso(x.end_at));
-    const trails = await q.query("select model, detail, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens from exec_trail where task_id = $1", [x.id]);
+    // Codex r1 F13：拆分与总额同一批会话（本项目、窗口内），不然跨窗口的任务每个窗口都重复计入历史拆分
+    const trails = await q.query(
+      `select model, detail, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens from exec_trail
+        where task_id = $1 and project_id = $2 and coalesce(started_at, created_at) >= $3 and coalesce(started_at, created_at) < $4`,
+      [x.id, w.projectId, w.since, w.until],
+    );
     items.push({
       task: x.code,
       duration_ms: x.first && x.end_at ? Date.parse(String(iso(x.end_at))) - Date.parse(String(iso(x.first))) : null,

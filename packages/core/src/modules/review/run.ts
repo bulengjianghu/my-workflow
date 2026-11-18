@@ -14,6 +14,7 @@ import { resolveMrHead } from "../gate/head.ts";
 import { lockTask } from "../task/repo.ts";
 import { latestTaskMr } from "../verdict/service.ts";
 import { finalizeInTx } from "./service.ts";
+import { requireLiveReviewSession } from "./session.ts";
 
 /**
  * gix#10006 / L-25：GIX 自己拉起交叉审核。
@@ -34,12 +35,6 @@ export async function roundLimit(q: Queryable, taskId: string): Promise<number> 
   return MAX_REVIEW_ROUNDS + (r.rows[0]?.n ?? 0);
 }
 export const reviewRunCode = (id: string): string => `RV-${id.slice(0, 8)}`;
-
-/** 审核会话号 → 这个任务正在审的那一次（意见 / 回执据此归到 review_run）；没有返回 null */
-export async function runningRunBySession(q: Queryable, taskId: string, sessionId: string): Promise<{ id: string; prompt: string; reviewer: ReviewerKind } | null> {
-  const r = await q.query<{ id: string; prompt: string; reviewer: ReviewerKind }>(`select id, prompt, reviewer from review_run where task_id = $1 and session_id = $2 and status = 'running'`, [taskId, sessionId]);
-  return r.rows[0] ?? null;
-}
 
 /** 执行者种类 → 默认审核者（L-25：Claude 执行→Codex，Codex 执行→Opus，GLM 执行→Codex）；项目 review_defaults 可覆盖 */
 export const DEFAULT_REVIEWERS: Record<ReviewerKind, ReviewerKind> = { claude: "codex", codex: "claude", glm: "codex" };
@@ -68,6 +63,9 @@ export interface ReviewRunRow {
   requested_by: string;
   created_at: string;
   finished_at: string | null;
+  waived_by: string | null;
+  waive_reason: string | null;
+  waived_at: string | null;
 }
 
 /** 执行端 + 模型 → 模型种类；认不出返回 null */
@@ -96,7 +94,7 @@ export async function executorFamily(q: Queryable, taskId: string, callerSession
 async function previousFindings(q: Queryable, taskId: string): Promise<string> {
   const r = await q.query(
     `select f.text, f.conclusion, f.conclusion_detail, f.fix_commit from review_finding f join review_batch b on b.id = f.batch
-      join review_run v on v.session_id = b.reviewer_session_id where f.task_id = $1 and v.status = 'done' order by f.created_at`,
+      join review_run v on v.id = b.review_run_id where f.task_id = $1 and v.task_id = $1 and v.status = 'done' order by f.created_at`,
     [taskId],
   );
   return r.rows
@@ -117,7 +115,7 @@ export function buildPrompt(o: { project: Project; task: Task; n: number; sessio
     o.previous
       ? `上一轮的意见与执行者结论如下。这一轮只核对：这些问题是否真的解决（结论「不改」的理由是否站得住），以及修复带来的新阻塞问题。\n${o.previous}`
       : "",
-    `全部意见记完后，必须调一次 gix3 的 review_done { project: "${o.project.key}", task: "${o.task.code}", findings: <你记了几条>, summary: "<一两句结论>" } 交完成回执；没交回执、或条数和实际记的对不上，这次审核不算审完。`,
+    `全部意见记完后，必须调一次 gix3 的 review_done { project: "${o.project.key}", task: "${o.task.code}", findings: <你记了几条>, summary: "<一两句结论>", sessionId: "${o.sessionId}" } 交完成回执；没交回执、或条数和实际记的对不上，这次审核不算审完。`,
     "最后用一段话回复：报了几条、各一句话；没有阻塞问题就回复「没有阻塞问题」。",
   ]
     .filter(Boolean)
@@ -145,6 +143,8 @@ export interface ReviewRunView {
   batches: string[];
   card: string | null;
   error: string | null;
+  /** 人决定这次不审（review_waive）：谁、理由、何时；error 仍是原失败原因 */
+  waived: { by: string; reason: string; at: string | null } | null;
   raw_ref: string | null;
   requested_by: string;
   created_at: string;
@@ -154,8 +154,8 @@ export interface ReviewRunView {
 async function viewOf(q: Queryable, row: ReviewRunRow): Promise<ReviewRunView> {
   const b = await q.query<{ id: string; open: number }>(
     `select b.id, count(*) filter (where f.conclusion = 'open')::int as open from review_batch b left join review_finding f on f.batch = b.id
-      where b.task_id = $1 and b.reviewer_session_id = $2 group by b.id order by min(b.created_at)`,
-    [row.task_id, row.session_id],
+      where b.task_id = $1 and b.review_run_id = $2 group by b.id order by min(b.created_at)`,
+    [row.task_id, row.id],
   );
   const limit = await roundLimit(q, row.task_id);
   const card = row.card_id ? (await q.query<{ code: string }>("select code from card where id = $1", [row.card_id])).rows[0]?.code ?? null : null;
@@ -178,6 +178,7 @@ async function viewOf(q: Queryable, row: ReviewRunRow): Promise<ReviewRunView> {
     batches: b.rows.map((x) => x.id),
     card,
     error: row.error,
+    waived: row.status === "waived" && row.waived_by ? { by: row.waived_by, reason: row.waive_reason ?? "", at: row.waived_at } : null,
     raw_ref: row.raw_ref,
     requested_by: row.requested_by,
     created_at: row.created_at,
@@ -275,13 +276,15 @@ async function execute(ctx0: ToolCtx, project: Project, task: Task, row: ReviewR
       JSON.stringify({ kind: "review-run", run: reviewRunCode(row.id), reviewer: row.reviewer, session_id: row.session_id, commit: row.commit_sha, prompt: row.prompt, ...rec }, null, 2),
     );
     await runWrite(ctx.deps.db, ctx.actor, { action: "review.run", projectId: project.id, requestId: null }, async (w) => {
-      // 审核者在这次会话里建的批次：GIX 补原话（只补没收尾的）
-      const batches = await w.tx.query<{ id: string; finalized_at: string | null }>(`select id, finalized_at from review_batch where task_id = $1 and reviewer_session_id = $2`, [task.id, row.session_id]);
+      // 先锁住这次审核：与审核者的写入（review_finding_add / review_done 也先锁这一行）排队，收尾之后的迟到写入会重读到已结束而被拒
+      await w.tx.query("select 1 from review_run where id = $1 for update", [row.id]);
+      // 审核者在这次审核里建的批次（按 review_run_id 关联）：GIX 补原话（只补没收尾的）
+      const batches = await w.tx.query<{ id: string; finalized_at: string | null }>(`select id, finalized_at from review_batch where task_id = $1 and review_run_id = $2`, [task.id, row.id]);
       for (const b of batches.rows)
         if (!b.finalized_at) await finalizeInTx(w, project.id, task, b.id, raw || "（审核者没有输出）", ctx.deps.now());
       const cnt = await w.tx.query<{ total: number; open: number }>(
-        `select count(*)::int as total, count(*) filter (where f.conclusion = 'open')::int as open from review_finding f join review_batch b on b.id = f.batch where b.task_id = $1 and b.reviewer_session_id = $2`,
-        [task.id, row.session_id],
+        `select count(*)::int as total, count(*) filter (where f.conclusion = 'open')::int as open from review_finding f join review_batch b on b.id = f.batch where b.task_id = $1 and b.review_run_id = $2`,
+        [task.id, row.id],
       );
       const { total, open } = cnt.rows[0]!;
       // 退出码 0 只说明进程结束；审完 = 交了完成回执、且回执条数与实际落账一致
@@ -333,9 +336,10 @@ async function execute(ctx0: ToolCtx, project: Project, task: Task, row: ReviewR
 export async function recordReceipt(ctx: ToolCtx, i: { project: string; task: string; findings: number; summary: string }) {
   const { project, task } = await loadTask(ctx.deps.db, i.project, i.task);
   const sid = ctx.actor.kind === "agent" ? ctx.actor.id : "";
-  const rr = sid ? await runningRunBySession(ctx.deps.db, task.id, sid) : null;
-  if (!rr) throw new GixError("forbidden", "只有 GIX 拉起的审核者能交完成回执", "这一步由审核者在审核结束时调，带提示词里给的审核会话号 sessionId");
   return runWrite(ctx.deps.db, ctx.actor, { action: "review.done", projectId: project.id, requestId: ctx.requestId }, async (w) => {
+    // 会话号是 GIX 分配的但不是这个任务的 / 那次审核已结束 → 明确拒（F4）；不是 GIX 分配的 → 不收
+    const rr = await requireLiveReviewSession(w.tx, sid, task.id, task.code);
+    if (!rr) throw new GixError("forbidden", "只有 GIX 拉起的审核者能交完成回执", "这一步由审核者在审核结束时调，带提示词里给的审核会话号 sessionId");
     const r = await w.tx.query(
       `update review_run set receipt_at = $3, receipt_findings = $4, receipt_summary = $5 where id = $1 and task_id = $2 and status = 'running' and receipt_at is null returning id`,
       [rr.id, task.id, ctx.deps.now().toISOString(), i.findings, i.summary],
@@ -400,7 +404,7 @@ export async function allowReview(ctx: ToolCtx, i: { project: string; task: stri
 
 /**
  * 精简改造 B2：最近一次交叉审核没审成（failed / aborted）时，人可决定这次不审——把那一次记成 waived（留原因），
- * 合入门不再因它出缺项。只给人；原来的失败原因保留在 error 里。
+ * 合入门不再因它出缺项。只给人；原来的失败原因原样保留在 error 里，理由与操作者另存 waive_reason / waived_by（审核第 1 轮 F16）。
  */
 export async function waiveReview(ctx: ToolCtx, i: { project: string; task: string; reason: string }): Promise<{ task: string; run: string; was: string }> {
   const { project, task } = await loadTask(ctx.deps.db, i.project, i.task);
@@ -411,9 +415,10 @@ export async function waiveReview(ctx: ToolCtx, i: { project: string; task: stri
     if (!last) throw notFound(`${task.code} 的交叉审核`, "没拉起过交叉审核，合入门不要求它");
     if (!["failed", "aborted"].includes(last.status))
       throw new GixError("bad_input", `最近一次交叉审核 ${reviewRunCode(last.id)} 是「${last.status}」，不是没审成`, "只有最近一次没审成（failed / aborted）时才能决定不审");
-    const note = `人决定这次不审（${actorText(ctx.actor)}）：${i.reason}；原失败：${last.error ?? last.status}`.slice(0, 2000);
-    await w.tx.query("update review_run set status = 'waived', error = $2 where id = $1", [last.id, note]);
-    w.emit({ action: "review.waive", projectId: project.id, subjectType: "task", subjectId: task.id, payload: { task_id: task.id, run: reviewRunCode(last.id), was: last.status, reason: i.reason } });
+    // F16：原失败原因 error 原样保留；豁免理由、操作者、时间另存，事件里也带原失败原因
+    const by = actorText(ctx.actor);
+    await w.tx.query("update review_run set status = 'waived', waived_by = $2, waive_reason = $3, waived_at = $4 where id = $1", [last.id, by, i.reason, ctx.deps.now().toISOString()]);
+    w.emit({ action: "review.waive", projectId: project.id, subjectType: "task", subjectId: task.id, payload: { task_id: task.id, run: reviewRunCode(last.id), was: last.status, reason: i.reason, by, error: last.error } });
     return { task: task.code, run: reviewRunCode(last.id), was: last.status };
   });
 }

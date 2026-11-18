@@ -13,7 +13,7 @@ GIX 服务端暂不部署（11-16 拍板 4），CI runner 连不到跑在开发�
 
 | 文件 | 拷到项目里的位置 | 作用 |
 |---|---|---|
-| `gix-gate.gitlab-ci.yml` | `.gitlab/gix-gate.yml` | 一个 job `gix-gate`，只在合入请求流水线里跑（`stage: check`，镜像 `node:22-bookworm`） |
+| `gix-gate.gitlab-ci.yml` | `.gitlab/gix-gate.yml` | 一个 job `gix-gate`，只在合入请求流水线里跑（`stage: .post`，镜像 `node:22-bookworm`） |
 | `gix-gate.mjs` | `.gitlab/gix-gate.mjs` | 查头提交上最新一条 `gix/gate`：success 退出 0；failed / canceled 退出 1；pending / 还没有就每 20 秒查一次，600 秒还没结果退出 1。只用 Node 内置 `fetch`，不装依赖 |
 
 项目 `.gitlab-ci.yml` 加：
@@ -23,7 +23,16 @@ include:
   - local: .gitlab/gix-gate.yml
 ```
 
-并确认 `stages` 里有 `check`（没有就把 yml 里的 `stage` 改成项目已有的阶段）。合并结果流水线里脚本查的是 `CI_MERGE_REQUEST_SOURCE_BRANCH_SHA`（合入请求源分支的头提交，GIX 判的就是它），不是 GitLab 临时生成的合并提交。
+不用改 `stages`：`gix-gate` 在 GitLab 内置的 `.post` 阶段，总在流水线所有阶段之后才跑（`.post` 不用写进 `stages`）。合并结果流水线里脚本查的是 `CI_MERGE_REQUEST_SOURCE_BRANCH_SHA`（合入请求源分支的头提交，GIX 判的就是它），不是 GitLab 临时生成的合并提交。
+
+### 为什么必须是终末阶段
+
+GIX 判门时读头提交的整条流水线，要等其余作业都跑完（只排除 `gix-gate` 自己和 `allow_failure` 作业；必需的手动作业没点算阻塞，等人）。如果把 `gix-gate` 放进中间阶段（或加 `needs: []` 让它提前跑），后续阶段的作业会等 `gix-gate` 通过，`gix-gate` 等 GIX，GIX 又等这些后续作业——循环等待，门作业超时失败，重试也一样。所以：
+
+- 不要把 yml 里的 `stage` 改成别的阶段，不要加 `needs`；
+- 别的作业不要 `needs: [gix-gate]`（`.post` 里别的作业和 `gix-gate` 同时跑、互不依赖，没问题）；
+- 前面阶段有作业失败时 `.post` 里的 `gix-gate` 不会跑（流水线本来就是失败的）；
+- GitLab 规定流水线里只剩 `.pre` / `.post` 作业时整条流水线不建：如果项目其它作业都不在合入请求流水线里跑，`gix-gate` 也不会出现，此时门照样判（头提交没有流水线不算缺项），只是没有 job 强制。
 
 ## 令牌：用项目变量里的只读令牌（不用 CI_JOB_TOKEN）
 
@@ -56,6 +65,6 @@ GIX 用开发机上的 GitLab 令牌（`glab` 登录的那个，或 `~/.gix3/con
 
 ## 常见情况
 
-- **门后来变绿了，job 还是红的**：job 只在流水线开始时等最多 600 秒。GIX 重判变绿后，在流水线里点 `gix-gate` 的「重试」即可（或推新提交，GIX 会对新头提交重判）。
+- **门后来变绿了，job 还是红的**：job 在其余阶段都跑完后开始，最多等 600 秒。GIX 重判变绿后，在流水线里点 `gix-gate` 的「重试」即可（或推新提交，GIX 会对新头提交重判）。
 - **推了新提交**：新头提交上还没有 `gix/gate`，job 会等；让智能体重跑 `gate_check`。
 - **人绕过门合入了**：GIX 每天的绕过核对会发现「已合入的合入请求没有对应头提交的通过记录」，出绕过卡给人处理。

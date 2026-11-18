@@ -338,11 +338,15 @@ const checkWho = (state: string): GateWho => (state === "env_error" ? "gix" : "a
 
 /** 合入门自己在 CI 里的 job（deploy/ci/gix-gate.gitlab-ci.yml）：它在等门，不算进流水线状态，否则互相等 */
 export const GATE_JOB_NAME = "gix-gate";
-const RUNNING = new Set(["created", "waiting_for_resource", "preparing", "pending", "running", "scheduled"]);
+/** 作业状态分组（GitLab job status）；不在这几组里的一律当「不认识」，不放行（Codex 审核 F2） */
+const JOB_PASSED = new Set(["success", "skipped"]);
+const JOB_FAILED = new Set(["failed", "canceled", "canceling"]);
+const JOB_RUNNING = new Set(["created", "waiting_for_resource", "preparing", "pending", "running", "scheduled"]);
+const JOB_MANUAL = "manual";
 
 export interface PipelineView {
-  /** success / failed / running / none（头提交没有流水线）/ unknown（取不到） */
-  state: "success" | "failed" | "running" | "none" | "unknown";
+  /** success / failed / running / blocked（必需的手动作业没点）/ none（头提交没有流水线）/ unknown（取不到或有不认识的作业状态） */
+  state: "success" | "failed" | "running" | "blocked" | "none" | "unknown";
   id: number | null;
   web_url: string | null;
   failed_jobs: string[];
@@ -351,7 +355,10 @@ export interface PipelineView {
 
 /**
  * 读 MR 头提交的流水线：取头提交上最新一条非 external 流水线（external = 提交状态挂出来的，含 GIX 自己写的 gix/gate），
- * 按 job 算状态（去掉 gix-gate 自己；allow_failure 的失败不算）。没有流水线 → none，不出缺项（项目没配 CI）。
+ * 按 job 算状态：先去掉 gix-gate 自己和所有 allow_failure 作业（不管什么状态），其余作业——
+ * 全部 success / skipped → 过；有 failed / canceled → 失败（agent）；有在跑 / 排队 → 在跑（agent）；
+ * 有必需的 manual 作业 → 阻塞（human：去点或改 CI）；有不认识的状态 → 不放行（gix）。
+ * 只有成功读到流水线列表且确认没有流水线才是 none、不出缺项（项目没配 CI）；列表读不到 / 读不全由适配层抛错 → env_error（gix）。
  */
 export async function pipelineOf(deps: ServiceDeps, project: Project, head: string): Promise<{ view: PipelineView; missing: GateMissing | null }> {
   const gl = forgeOf(deps, project);
@@ -366,12 +373,15 @@ export async function pipelineOf(deps: ServiceDeps, project: Project, head: stri
       return { view, missing: { kind: "pipeline", ref, state: "failed", reason: `MR 头提交的流水线 #${pl.id} 配置有错：${pl.yaml_errors}`, hint: "修 .gitlab-ci.yml 后推提交，再 gate_check", who: "agent" } };
     }
     const jobs = (await gl.listPipelineJobs(project.gitlab_path, pl.id)).filter((j) => j.name !== GATE_JOB_NAME);
-    // 同名 job 重试过只看最新一次
+    // 同名 job 重试过只看最新一次；再去掉 allow_failure 的（不管状态，SL-P1-D4）
     const latest = new Map<string, (typeof jobs)[number]>();
     for (const j of jobs) if (!latest.has(j.name) || latest.get(j.name)!.id < j.id) latest.set(j.name, j);
-    const js = [...latest.values()];
-    const failed = js.filter((j) => (j.status === "failed" && !j.allow_failure) || j.status === "canceled").map((j) => j.name);
-    const running = js.filter((j) => RUNNING.has(j.status)).map((j) => j.name);
+    const js = [...latest.values()].filter((j) => !j.allow_failure);
+    const named = (pred: (st: string) => boolean) => js.filter((j) => pred(j.status)).map((j) => j.name);
+    const failed = named((st) => JOB_FAILED.has(st));
+    const running = named((st) => JOB_RUNNING.has(st));
+    const manual = named((st) => st === JOB_MANUAL);
+    const unknown = js.filter((j) => !JOB_PASSED.has(j.status) && !JOB_FAILED.has(j.status) && !JOB_RUNNING.has(j.status) && j.status !== JOB_MANUAL).map((j) => `${j.name}（${j.status}）`);
     if (failed.length) {
       const view: PipelineView = { ...base, state: "failed", failed_jobs: failed };
       return { view, missing: { kind: "pipeline", ref, state: "failed", reason: `MR 头提交的流水线 #${pl.id} 有 job 失败 / 被取消：${failed.join("、")}`, hint: `看 ${pl.web_url} 修好后推提交（或在 GitLab 重试 job），再 gate_check`, who: "agent" } };
@@ -379,6 +389,24 @@ export async function pipelineOf(deps: ServiceDeps, project: Project, head: stri
     if (running.length) {
       const view: PipelineView = { ...base, state: "running", failed_jobs: [] };
       return { view, missing: { kind: "pipeline", ref, state: "running", reason: `MR 头提交的流水线 #${pl.id} 还在跑：${running.join("、")}`, hint: "等流水线跑完再 gate_check", who: "agent" } };
+    }
+    if (manual.length) {
+      const view: PipelineView = { ...base, state: "blocked", failed_jobs: [] };
+      return {
+        view,
+        missing: {
+          kind: "pipeline",
+          ref,
+          state: "blocked",
+          reason: `MR 头提交的流水线 #${pl.id} 有必需的手动作业没点：${manual.join("、")}`,
+          hint: `人在 ${pl.web_url} 点这些手动作业跑完（或把它们在 CI 里改成 allow_failure / 不需要手动），再 gate_check`,
+          who: "human",
+        },
+      };
+    }
+    if (unknown.length) {
+      const view: PipelineView = { ...base, state: "unknown", failed_jobs: [], error: `不认识的作业状态：${unknown.join("、")}` };
+      return { view, missing: { kind: "pipeline", ref, state: "unknown", reason: `MR 头提交的流水线 #${pl.id} 有 GIX 不认识的作业状态：${unknown.join("、")}，不放行`, hint: `看 ${pl.web_url}；报给 GIX 维护者补这个状态的判法`, who: "gix" } };
     }
     return { view: { ...base, state: "success", failed_jobs: [] }, missing: null };
   } catch (e) {
@@ -436,10 +464,12 @@ export async function setGateEnforced(deps: ServiceDeps, actor: Actor, i: { proj
 /**
  * 扫项目近期已合入的 MR（精简改造 B6）：
  * - 项目没设「门已强制」时间（project.gate_enforced_at）→ 不扫；
- * - 只看这之后合入、且登记到 GIX 任务（task_mr）的 MR：用 MR 的 sha（头提交，不是 merge_commit_sha）匹配 gate_decision 的通过记录，没匹配的算绕过；
+ * - 只看这之后合入、且登记到 GIX 任务（task_mr）的 MR：按 MR + sha（头提交，不是 merge_commit_sha）取合入时间之前最近一次门判，
+ *   只有它是 pass 才算过（同一 sha 先过后又判红再被合入，算绕过；Codex 审核 F9）；
  * - 没登记到 GIX 任务的合入记「未纳管合入」事件（gate.unmanaged_merge，同一 MR@头提交只记一次），不出卡；
  * - 一次扫出的绕过合成一张汇总绕过卡（card.type = bypass），每个 MR@头提交记一条 gate.bypass 事件，以后不再重复出卡。
- * 定时任务（对账）与 HTTP 手动触发都调它。
+ * 定时任务（对账）与 HTTP 手动触发都调它；查重、写卡、写事件在同一事务里，事务开头按项目加 advisory 锁串行化，
+ * 两边并发扫同一项目不会重复出卡（Codex 审核 F10）。
  */
 export async function scanBypass(deps: ServiceDeps, actor: Actor, i: BypassScanInput) {
   const project = await getProject(deps.db, i.project);
@@ -452,6 +482,8 @@ export async function scanBypass(deps: ServiceDeps, actor: Actor, i: BypassScanI
   const mrs = (await forgeOf(deps, project).listMergedMrs(project.gitlab_path, { since, targetBranch: i.target_branch })).filter((m) => m.merged_at && new Date(m.merged_at).toISOString() >= enforcedAt);
   const out = { ...empty, since: since as string | null, skipped: null as "not_enforced" | null, scanned: mrs.length };
   await runWrite(deps.db, actor, { action: "gate.bypass_scan", projectId: project.id }, async (w) => {
+    // 按项目串行：后到的事务等前一个提交后再查重（读已提交级别，锁后的查询能看到前一个写的卡和 gate.bypass 事件）
+    await w.tx.query("select pg_advisory_xact_lock(hashtext($1))", [`gix3:gate_bypass:${project.id}`]);
     const found: Array<{ mr: (typeof mrs)[number]; subject: string; task: { id: string; code: string }; why: string }> = [];
     for (const mr of mrs) {
       const subject = `!${mr.iid}@${mr.sha}`;
@@ -463,8 +495,13 @@ export async function scanBypass(deps: ServiceDeps, actor: Actor, i: BypassScanI
           w.emit({ action: "gate.unmanaged_merge", projectId: project.id, subjectType: "merge_request", subjectId: subject, payload: { mr_iid: mr.iid, sha: mr.sha, merged_at: mr.merged_at, title: mr.title } });
         continue;
       }
-      const pass = await w.tx.query(`select 1 from gate_decision where project_id = $1 and mr_iid = $2 and head_sha = $3 and result = 'pass' limit 1`, [project.id, mr.iid, mr.sha]);
-      if (pass.rows.length) {
+      // 合入前、这个头提交上最近一次门判；同一时刻有过有不过按不过算
+      const atMerge = await w.tx.query<{ result: string }>(
+        `select result from gate_decision where project_id = $1 and mr_iid = $2 and head_sha = $3 and created_at <= $4::timestamptz
+          order by created_at desc, (result = 'pass') limit 1`,
+        [project.id, mr.iid, mr.sha, mr.merged_at],
+      );
+      if (atMerge.rows[0]?.result === "pass") {
         out.passed++;
         continue;
       }
@@ -478,12 +515,15 @@ export async function scanBypass(deps: ServiceDeps, actor: Actor, i: BypassScanI
         out.already_carded++;
         continue;
       }
-      const lastGate = await w.tx.query(`select result, head_sha from gate_decision where project_id = $1 and mr_iid = $2 order by created_at desc limit 1`, [project.id, mr.iid]);
+      const lastGate = await w.tx.query(
+        `select result, head_sha from gate_decision where project_id = $1 and mr_iid = $2 and created_at <= $3::timestamptz order by created_at desc, (result = 'pass') limit 1`,
+        [project.id, mr.iid, mr.merged_at],
+      );
       const why = lastGate.rows[0]
         ? lastGate.rows[0].result === "pass"
           ? `合入门通过的是 ${String(lastGate.rows[0].head_sha).slice(0, 8)}，合入的头提交是 ${mr.sha.slice(0, 8)}（通过后又推了提交）`
-          : `合入门最后一次判的是不通过（${String(lastGate.rows[0].head_sha).slice(0, 8)}）`
-        : "从没调过合入门";
+          : `合入前最后一次门判是不通过（${String(lastGate.rows[0].head_sha).slice(0, 8)}）`
+        : "合入前从没调过合入门";
       found.push({ mr, subject, task: tm.rows[0], why });
     }
     if (!found.length) return;

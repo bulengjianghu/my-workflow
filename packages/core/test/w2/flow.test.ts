@@ -277,7 +277,8 @@ describe("绕过核对", () => {
     gl.seedMr(GL_PATH, { iid: 413, sha: sha("e") });
     expect((await call(gateCheckTool, { project: "h5player", mr_iid: 413 })).data.result).toBe("pass");
     // 门判通过后又推了一个提交才合入；merge_commit_sha 不参与匹配
-    gl.seedMr(GL_PATH, { iid: 413, sha: sha("f"), state: "merged", merged_at: "2026-11-16T08:00:00.000Z", merge_commit_sha: sha("e") });
+    // 门判在测试时钟 09:00，合入要在它之后（F9：只认合入前的门判）
+    gl.seedMr(GL_PATH, { iid: 413, sha: sha("f"), state: "merged", merged_at: "2026-11-16T10:00:00.000Z", merge_commit_sha: sha("e") });
     gl.seedMr(GL_PATH, { iid: 431, sha: sha("8"), state: "merged", merged_at: "2026-11-16T09:00:00.000Z" });
     gl.seedMr(GL_PATH, { iid: 414, sha: sha("9"), state: "merged", merged_at: "2026-11-15T08:00:00.000Z" }); // 没关联任务
     gl.seedMr(GL_PATH, { iid: 416, sha: sha("7"), state: "merged", merged_at: "2026-11-01T08:00:00.000Z" }); // 门强制之前
@@ -305,6 +306,51 @@ describe("绕过核对", () => {
     expect((await env.db.query(`select count(*)::int as n from event where action = 'gate.unmanaged_merge' and subject_id = $1`, [`!414@${sha("9")}`])).rows[0].n).toBe(1);
     void s;
     void s2;
+  });
+
+  it("Codex 审核 F9：按 MR+头提交取合入前最近一次门判，只有它是 pass 才算过（先过后红、合入后才过都算绕过）", async () => {
+    const gl = env.deps.ports.gitlab;
+    await call(gateEnforce, { project: "h5player", at: "2026-11-10T00:00:00.000Z" }, human);
+    const H = (c: string) => c.repeat(40);
+    const gate = async (t: { projectId: string; taskId: string }, mr: number, head: string, result: "pass" | "fail", at: string) =>
+      env.db.query(`insert into gate_decision(project_id, task_id, mr_iid, head_sha, result, created_by, created_at) values ($1,$2,$3,$4,$5,'test',$6)`, [t.projectId, t.taskId, mr, head, result, at]);
+    const a = await seedTask(env, { task: "B-141", mrIid: 441, checks: [] });
+    const b = await seedTask(env, { task: "B-142", mrIid: 442, checks: [] });
+    const c = await seedTask(env, { task: "B-143", mrIid: 443, checks: [] });
+    // 441：同一头提交先过、后重判不过，再被人合入 → 绕过
+    await gate(a, 441, H("1"), "pass", "2026-11-17T01:00:00.000Z");
+    await gate(a, 441, H("1"), "fail", "2026-11-17T02:00:00.000Z");
+    gl.seedMr(GL_PATH, { iid: 441, sha: H("1"), state: "merged", merged_at: "2026-11-17T03:00:00.000Z" });
+    // 442：合入前不过，合入之后才判过 → 绕过
+    await gate(b, 442, H("2"), "fail", "2026-11-17T01:00:00.000Z");
+    await gate(b, 442, H("2"), "pass", "2026-11-17T05:00:00.000Z");
+    gl.seedMr(GL_PATH, { iid: 442, sha: H("2"), state: "merged", merged_at: "2026-11-17T03:00:00.000Z" });
+    // 443：合入前最后一次就是过 → 不出卡
+    await gate(c, 443, H("3"), "fail", "2026-11-17T01:00:00.000Z");
+    await gate(c, 443, H("3"), "pass", "2026-11-17T02:00:00.000Z");
+    gl.seedMr(GL_PATH, { iid: 443, sha: H("3"), state: "merged", merged_at: "2026-11-17T03:00:00.000Z" });
+    const r = await call(gateBypassScan, { project: "h5player", since: "2026-11-17T00:00:00.000Z" }, sys);
+    expect(r.data.bypassed.map((x: { mr_iid: number }) => x.mr_iid).sort()).toEqual([441, 442]);
+    expect(r.data.passed).toBe(1);
+    const why = Object.fromEntries(r.data.bypassed.map((x: { mr_iid: number; why: string }) => [x.mr_iid, x.why]));
+    expect(why[441]).toContain("合入前最后一次门判是不通过");
+    expect(why[442]).toContain("合入前最后一次门判是不通过");
+  });
+
+  it("Codex 审核 F10：定时扫描与人工扫描并发 → 只出一张绕过卡、每个 MR 只记一条 gate.bypass", async () => {
+    const gl = env.deps.ports.gitlab;
+    await seedTask(env, { task: "B-144", mrIid: 444, checks: [] });
+    gl.seedMr(GL_PATH, { iid: 444, sha: "4".repeat(40), state: "merged", merged_at: "2026-11-17T06:00:00.000Z" });
+    const [x, y] = await Promise.all([
+      call(gateBypassScan, { project: "h5player", since: "2026-11-17T04:00:00.000Z" }, sys),
+      call(gateBypassScan, { project: "h5player", since: "2026-11-17T04:00:00.000Z" }, human),
+    ]);
+    expect([x.data.card, y.data.card].filter(Boolean)).toHaveLength(1);
+    expect([...x.data.bypassed, ...y.data.bypassed].map((b: { mr_iid: number }) => b.mr_iid)).toEqual([444]);
+    expect(x.data.already_carded + y.data.already_carded).toBe(1);
+    const subject = `!444@${"4".repeat(40)}`;
+    expect((await env.db.query(`select count(*)::int as n from event where action = 'gate.bypass' and subject_id = $1`, [subject])).rows[0].n).toBe(1);
+    expect((await env.db.query(`select count(*)::int as n from card where type = 'bypass' and title like '!444 %'`)).rows[0].n).toBe(1);
   });
 });
 

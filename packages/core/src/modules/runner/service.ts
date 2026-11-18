@@ -152,7 +152,23 @@ export interface StartInput {
  */
 const CONSENT_YES = "yes";
 
-export async function startRun(ctx: ToolCtx, i: StartInput): Promise<{ view: RunView; started: boolean; project: Project; task: Task }> {
+/** 开跑事务里复核常驻授权时发现已被撤销：回滚、整段重来（重来时读不到被撤的授权 → 走同意卡流程） */
+class StandingGone extends Error {}
+
+type StartResult = { view: RunView; started: boolean; project: Project; task: Task };
+
+export async function startRun(ctx: ToolCtx, i: StartInput): Promise<StartResult> {
+  for (let n = 0; ; n++) {
+    try {
+      return await startRunOnce(ctx, i);
+    } catch (e) {
+      if (!(e instanceof StandingGone)) throw e;
+      if (n >= 2) throw new GixError("conflict", "常驻授权在开跑时被反复撤销 / 改动", "稍后再调 check_run");
+    }
+  }
+}
+
+async function startRunOnce(ctx: ToolCtx, i: StartInput): Promise<StartResult> {
   const { project, task } = await loadTask(ctx.deps.db, i.project, i.task);
   if (["done", "dropped", "shelved"].includes(task.status)) throw new GixError("task_closed", `${task.code} 已是「${task.status}」`, "关了的任务不再跑");
   const check = await getCheck(ctx.deps.db, task.id, i.check.trim().toUpperCase());
@@ -233,6 +249,12 @@ export async function startRun(ctx: ToolCtx, i: StartInput): Promise<{ view: Run
 
   const now = ctx.deps.now().toISOString();
   const row = await runWrite(ctx.deps.db, ctx.actor, { action: "runner.start", projectId: project.id, requestId: ctx.requestId }, async (w) => {
+    if (consent?.via === "standing") {
+      // F8：上面读授权在事务外，撤销可能已在其间提交——在开跑的同一事务里锁住授权行并复核仍有效，失效则不开跑
+      const locked = await standingConsent(w.tx, project.id, task.id, check.code, effects, { lock: true });
+      if (!locked) throw new StandingGone();
+      consent = { ...locked };
+    }
     const r = reuse
       ? await w.tx.query<RunRow>(
           `update runner_run set status = 'running', mr_iid = $2, commit_sha = $3, criteria_hash = $4, consent = $5, started_at = $6, head_source = $7 where id = $1 and status = 'awaiting_consent' returning *`,

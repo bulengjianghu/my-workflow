@@ -13,6 +13,7 @@ import { claimCommand, computeNext } from "./next.ts";
 import { dependencies, issuesOf, projectById, taskRef, type TaskRow } from "./repo.ts";
 import { taskStateOf } from "./state.ts";
 import { taskPageUrl } from "./create.ts";
+import { defaultWho, LEGACY_GATE_NOTE, normalizeGateMissing } from "./gate-legacy.ts";
 
 /**
  * 任务视图（K1）：task_get 的聚合视图 = 合入审阅页要的全部数据（原型第 4 版 Z3 三层），字段契约见 docs/接口-K1.md。
@@ -169,7 +170,13 @@ async function gateOf(q: Queryable, t: TaskRow, head: string | null, mr: { mr_ii
   const stale = !!head && d.head_sha !== head;
   const state = stale ? "stale" : d.result;
   // R-D12：head_source 非空 = 这次门判的头提交未经 GitLab 实时核对（GitLab 不通时用 GIX 记录回退）
-  return { state, label: GATE_LABEL[state]!, mr_iid: mr.mr_iid, head_sha: head, judged_head_sha: d.head_sha as string, at: d.created_at as string, missing: d.missing as unknown[], head_source: (d.head_source ?? null) as HeadSource | null, head_note: headNote(d.head_source) || null };
+  // Codex r1 F11：精简改造前的门判——过滤已取消的缺项、补 who，并标 stale 提示重判
+  const norm = normalizeGateMissing(d.missing);
+  return {
+    state, label: GATE_LABEL[state]!, mr_iid: mr.mr_iid, head_sha: head, judged_head_sha: d.head_sha as string, at: d.created_at as string, missing: norm.missing as unknown[],
+    head_source: (d.head_source ?? null) as HeadSource | null, head_note: headNote(d.head_source) || null,
+    ...(norm.legacy ? { stale: true as const, stale_note: LEGACY_GATE_NOTE } : {}),
+  };
 }
 
 /**
@@ -276,6 +283,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     attention.push({ kind: "ask_unanswered", text: `智能体先按建议做了、你没回答过：${a.question}`, card: a.code, suggestion: a.suggestion });
   for (const d of deps2.filter((x) => !x.merged)) attention.push({ kind: "dependency", text: `依赖 ${d.ref} 还没合入`, task: d.ref });
   if (gate.state === "stale") attention.push({ kind: "new_commits", text: `合入请求在门判后又有新提交（${String(gate.judged_head_sha).slice(0, 8)} → ${String(head).slice(0, 8)}），证据要按新提交重判`, mr_iid: gate.mr_iid });
+  if ("stale_note" in gate && gate.stale_note) attention.push({ kind: "gate_legacy", text: gate.stale_note, mr_iid: gate.mr_iid });
   if ("head_note" in gate && gate.head_note) attention.push({ kind: "head_unverified", text: `最近一次门判${gate.head_note}：GitLab 恢复后重跑 gate_check 核对`, head_source: gate.head_source });
   for (const r of reminders) attention.push({ kind: r.kind, text: (r.detail as { text?: string }).text ?? r.kind, since: r.first_seen });
   // D3：同一句话只出现一次（门判提示与提醒可能同文）
@@ -313,7 +321,10 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   timeline.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 
   const first = segments[0]?.claimed_at ?? null;
-  const end = mrs.find((m) => m.merged_at)?.merged_at ?? (segments.length ? (segments[segments.length - 1]!.ended_at ?? deps.now().toISOString()) : null);
+  // Codex r1 F12：合入请求还开着（门绿后 round_report 收尾、等人合入）→ 统计到现在，否则汇报之后的等人看不见
+  const mergedAt = mrs.find((m) => m.merged_at)?.merged_at ?? null;
+  const openMr = mrs.some((m) => m.state === "opened");
+  const end = mergedAt ?? (segments.length ? (openMr ? deps.now().toISOString() : (segments[segments.length - 1]!.ended_at ?? deps.now().toISOString())) : null);
   const askedInPlan = asks.some((a) => a.before_mr === true);
   const durationMs = first && end ? Date.parse(end) - Date.parse(first) : null;
   const cost = await trailCost(q, t.id);
@@ -383,7 +394,7 @@ const cut = (s: unknown, n: number) => {
 
 /**
  * task_get detail=summary：智能体默认拿这个（目标 ≤ 8KB）。只放「现在能不能合、缺什么、谁来补、下一步」要的东西：
- * 基本信息、state / now、门（结果 + 缺项，缺项原样带 who）、检查项小结、未答发问、最新方案一句话、attention、next、耗时切片。
+ * 基本信息、state / now、门（结果 + 缺项，每条带 who；旧规则下的门判已归一并标 stale）、检查项小结、未答发问、最新方案一句话、attention、next、耗时切片。
  * 方案全文、证据、时间线、审核意见原文、档案 → detail=full。
  */
 export function taskSummary(v: Awaited<ReturnType<typeof taskView>>) {
@@ -399,10 +410,11 @@ export function taskSummary(v: Awaited<ReturnType<typeof taskView>>) {
     gate: {
       state: g.state, label: g.label, mr_iid: g.mr_iid, head_sha: g.head_sha, judged_head_sha: g.judged_head_sha, at: g.at,
       head_note: (g.head_note as string | null | undefined) ?? null,
+      ...(g.stale ? { stale: true, stale_note: g.stale_note } : {}),
       checks: g.checks ? { passed: g.checks.passed, total: g.checks.total, state: g.checks.state } : null,
       missing: ((g.missing ?? []) as Array<Record<string, unknown>>).map((m) => ({
         kind: m.kind, ref: m.ref ?? null, state: m.state ?? null, reason: cut(m.reason, 160), hint: cut(m.hint, 160),
-        ...(m.who !== undefined ? { who: m.who } : {}),
+        who: m.who ?? defaultWho(m),
       })),
     },
     checks: checks.map((c) => ({ code: c.code, name: cut(c.name, 60), category: c.category, when: c.when, source: c.source, state: c.state, ...(c.state !== "pass" && c.reason ? { reason: cut(c.reason, 120) } : {}) })),

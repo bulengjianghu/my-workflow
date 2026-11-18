@@ -355,6 +355,45 @@ describe("副作用常驻授权（精简改造 B3）", () => {
     await call(runnerRevoke, { grant: g1.data.grant }, human);
     await call(runnerRevoke, { grant: g2.data.grant }, human);
   });
+
+  it("空任务 / 空检查项范围 → bad_input（不当成没给，免得授权静默扩大）", async () => {
+    await setup("B-223", 523, sha("4"), { category: "local_smoke", run: LOUD });
+    const count = async () => (await call(runnerGrantList, { project: "h5player", include_revoked: true }, human)).data.grants.length;
+    const before = await count();
+    for (const scope of [{ task: "" }, { task: "  " }, { task: "B-223", check: "" }, { task: "B-223", check: " " }, { check: "" }])
+      expect(await callRaw(runnerAllow, { project: "h5player", effect: "出声", reason: "x", ...scope }, human)).toMatchObject({ ok: false, code: "bad_input" });
+    expect(await count()).toBe(before);
+  });
+
+  it("读到授权后、开跑前被撤销 → 开跑事务复核失效，不执行，退回出同意卡", async () => {
+    await setup("B-224", 524, sha("5"), { category: "local_smoke", run: LOUD });
+    const g = await call(runnerAllow, { project: "h5player", effect: "出声", task: "B-224", check: "C1", reason: "x" }, human);
+    // 可控时序：事务外读授权（不带 for update 的那次）一返回，就让人撤销并提交，再放行开跑
+    let raced = false;
+    const db = env.deps.db;
+    const racyDb = new Proxy(db, {
+      get(target, prop, recv) {
+        if (prop !== "query") return Reflect.get(target, prop, recv);
+        return async (text: string, params?: unknown[]) => {
+          const r = await target.query(text, params);
+          if (!raced && text.includes("from runner_grant") && text.includes("revoked_at is null") && !text.includes("for update")) {
+            raced = true;
+            await call(runnerRevoke, { grant: g.data.grant, reason: "撤了" }, human);
+          }
+          return r;
+        };
+      },
+    });
+    tick();
+    const ctx = { ...env.ctx(agent), deps: { ...env.deps, db: racyDb } };
+    const r = await invokeTool(checkRun, ctx, { project: "h5player", task: "B-224", check: "C1" });
+    expect(raced).toBe(true);
+    expect(r).toMatchObject({ ok: true, data: { status: "awaiting_consent", started: false, consent: null } });
+    expect((r as { data: { card: string } }).data.card).toMatch(/^K-\d+$/);
+    expect(env.deps.ports.runner.calls).toHaveLength(0);
+    const runs = (await env.db.query(`select r.status from runner_run r join task t on t.id = r.task_id where t.code = 'B-224'`)).rows;
+    expect(runs.map((x: { status: string }) => x.status)).toEqual(["awaiting_consent"]);
+  });
 });
 
 describe("执行中", () => {

@@ -74,13 +74,17 @@ export interface StandingConsent {
   grants?: Array<{ grant: string; effect: string; by: string; at: string }>;
 }
 
-/** 找能覆盖全部副作用的有效授权；有任何一个副作用没被覆盖 → null（仍出发问卡） */
-export async function standingConsent(q: Queryable, projectId: string, taskId: string, checkCode: string, effects: string[]): Promise<StandingConsent | null> {
+/**
+ * 找能覆盖全部副作用的有效授权；有任何一个副作用没被覆盖 → null（仍出发问卡）。
+ * lock：在开跑事务里传 true，对候选授权行 `for update`——撤销也是 update 同一行，二者按数据库顺序生效：
+ * 撤销先提交 → 这里读不到它；这里先锁住 → 撤销等开跑事务提交后才生效（Codex 审核 F8）。
+ */
+export async function standingConsent(q: Queryable, projectId: string, taskId: string, checkCode: string, effects: string[], opts: { lock?: boolean } = {}): Promise<StandingConsent | null> {
   if (!effects.length) return null;
   const r = await q.query<GrantRow>(
     `${SELECT} where g.project_id = $1 and g.revoked_at is null
        and (g.task_id is null or g.task_id = $2) and (g.check_code is null or g.check_code = $3)
-     order by g.created_at`,
+     order by g.created_at${opts.lock ? " for update of g" : ""}`,
     [projectId, taskId, checkCode],
   );
   const used: GrantRow[] = [];
@@ -111,8 +115,11 @@ export interface AllowInput {
 export async function allowEffect(ctx: ToolCtx, i: AllowInput): Promise<GrantView & { check_exists: boolean | null }> {
   const effect = i.effect.trim();
   if (!effect) throw new GixError("bad_input", "副作用关键词不能为空", "如 --effect 出声（与检查项 run.side_effects 的值匹配）");
+  // 给了范围就不能是空的：空任务 / 空检查项若当成没给，授权会静默扩大到全任务 / 全项目（Codex 审核 F7）
+  if (i.task !== undefined && !i.task.trim()) throw new GixError("bad_input", "task 是空的", "要授权全项目就别传 task；要限定任务就给任务号，如 #104");
+  if (i.check !== undefined && !i.check.trim()) throw new GixError("bad_input", "check 是空的", "要授权整个任务就别传 check；要限定检查项就给编号，如 C5");
   if (i.check && !i.task) throw new GixError("bad_input", "给了检查项没给任务", "检查项编号按任务算：同时给 task（如 #104）和 check（如 C5）；不给任务 = 全项目");
-  const lt = i.task ? await loadTask(ctx.deps.db, i.project, i.task) : null;
+  const lt = i.task ? await loadTask(ctx.deps.db, i.project, i.task.trim()) : null;
   const project = lt?.project ?? (await getProject(ctx.deps.db, i.project));
   const task = lt?.task ?? null;
   const checkCode = i.check ? i.check.trim().toUpperCase() : null;

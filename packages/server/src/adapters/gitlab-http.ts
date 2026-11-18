@@ -6,7 +6,7 @@ import { PortError, type GitLabPort, type GlBlameRange, type GlCommit, type GlCo
  * GitLab 真实现（REST v4，fetch）。决策 M-5：gitlab.iptco.me 外网被 Cloudflare 403，
  * 本文件按官方文档 + 离线快照写成，只用本地假 HTTP 服务测过，**未实测 live**（docs/待办.md）。
  * - 只读 + 写 MR 备注 + 建 issue；不触发流水线。
- * - 返回 HTML 且含 Cloudflare → PortError「环境异常」。404 → null。
+ * - 返回 HTML 且含 Cloudflare → PortError「环境异常」。404 → null（流水线 / 作业列表除外：404 或分页没取完抛 PortError）。
  * - Node 内置 fetch 不走 HTTP(S)_PROXY，直连即等价于 NO_PROXY=gitlab.iptco.me。
  */
 
@@ -93,16 +93,29 @@ export class GitLabHttp implements GitLabPort {
     return ((await this.req("GET", path, { query }))?.data ?? null) as T | null;
   }
 
-  /** 分页取全（x-next-page），最多 maxPages 页 */
-  private async getAll<T>(path: string, query: Record<string, string | number | undefined> = {}, maxPages = 20): Promise<T[]> {
+  /**
+   * 分页取全（x-next-page），最多 maxPages 页。
+   * strict（流水线 / 作业列表，合入门靠它们判流水线状态）：notFound → 404 抛 PortError；truncated → maxPages 页后还有下一页抛 PortError，
+   * 不把「没读到 / 没读完」当成「没有」（Codex 审核 F1）；其余列表照旧 404 → 已取到的部分。
+   */
+  private async getAll<T>(
+    path: string,
+    query: Record<string, string | number | undefined> = {},
+    maxPages = 20,
+    strict: { notFound?: boolean; truncated?: boolean } = {},
+  ): Promise<T[]> {
     const out: T[] = [];
     let page: string | null = "1";
     for (let i = 0; page && i < maxPages; i++) {
       const r = await this.req("GET", path, { query: { ...query, per_page: 100, page } });
-      if (!r) break;
+      if (!r) {
+        if (strict.notFound) throw new PortError("gitlab", `GET ${path} → 404（项目不存在或令牌无权读取），不当作「没有」`);
+        break;
+      }
       out.push(...((r.data as T[]) ?? []));
       page = r.headers.get("x-next-page") || null;
     }
+    if (strict.truncated && page) throw new PortError("gitlab", `GET ${path} 超过 ${maxPages} 页（每页 100 条）还没取完，不按部分结果判`);
     return out;
   }
 
@@ -250,12 +263,13 @@ export class GitLabHttp implements GitLabPort {
       .filter((m) => m.merged_at && m.merged_at >= opts.since)
       .sort((a, b) => (b.merged_at! < a.merged_at! ? -1 : 1));
   }
+  /** 404 一律抛；按 sha 取时（合入门 / 取证看头提交）没取完也抛；不带 sha 的全项目列表只取最近 3 页（按流水线号找） */
   async listPipelines(projectPath: string, opts: { sha?: string; ref?: string }) {
-    const ps = await this.getAll<J>(`/projects/${this.pid(projectPath)}/pipelines`, { sha: opts.sha, ref: opts.ref, order_by: "id", sort: "desc" }, 3);
+    const ps = await this.getAll<J>(`/projects/${this.pid(projectPath)}/pipelines`, { sha: opts.sha, ref: opts.ref, order_by: "id", sort: "desc" }, 3, { notFound: true, truncated: !!opts.sha });
     return ps.map(this.pipeline);
   }
   async listPipelineJobs(projectPath: string, pipelineId: number) {
-    const js = await this.getAll<J>(`/projects/${this.pid(projectPath)}/pipelines/${pipelineId}/jobs`, {}, 5);
+    const js = await this.getAll<J>(`/projects/${this.pid(projectPath)}/pipelines/${pipelineId}/jobs`, {}, 5, { notFound: true, truncated: true });
     return js.map((j) => this.job({ ...j, pipeline: j.pipeline ?? { id: pipelineId } }));
   }
   async getJob(projectPath: string, jobId: number) {

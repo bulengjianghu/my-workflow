@@ -4,7 +4,11 @@ import { createTestEnv, type TestEnv } from "../../src/testing/index.ts";
 import { resetW2Hooks } from "../../src/modules/evidence/hooks.ts";
 import { gateCheckTool } from "../../src/modules/gate/index.ts";
 import { reviewAllow, reviewConfig, reviewDone, reviewFindingAdd, reviewFindingConclude, reviewRun, reviewRunStatus, reviewWaive } from "../../src/modules/review/index.ts";
-import { familyOf } from "../../src/modules/review/run.ts";
+import { buildPrompt, familyOf } from "../../src/modules/review/run.ts";
+import { planSubmit } from "../../src/modules/plan/index.ts";
+import { roundReport } from "../../src/modules/round/index.ts";
+import { taskGet } from "../../src/modules/task/index.ts";
+import type { Project, Task } from "../../src/domain/entities.ts";
 import type { Actor } from "../../src/domain/actor.ts";
 import type { ToolCtx } from "../../src/context.ts";
 import type { ReviewerRequest } from "../../src/ports/reviewer.ts";
@@ -85,16 +89,34 @@ describe("交叉审核拉起（review_run）", () => {
     expect(b).toEqual([{ reviewer_session_id: r.data.session_id, reviewer_executor: "codex", prompt: req.prompt, raw_output: "两条阻塞问题：…", identity_verified: true, finalized_by: "system:review-run" }]);
   });
 
-  it("审完后再拿那个会话号调 → 只算「已登记」，不会被当成 GIX 拉起的审核者", async () => {
+  it("审完后再拿那个会话号迟到写入 → 拒（review_session_closed），带齐 reviewer_executor / prompt 也不退回自报；轮次视图与下一轮提示词不算它", async () => {
     await setup("B-306", 306, { session: "exec-306", executor: "claude_code", model: "claude-opus-5-5" });
-    env.deps.ports.reviewer.script(reviewer("B-306", []));
+    env.deps.ports.reviewer.script(reviewer("B-306", ["[高] 正式意见"]));
     const r = await run("B-306", "exec-306");
-    const fake = await call(reviewFindingAdd, { project: "h5player", task: "B-306", text: "冒认", by_kind: "model", reviewer_executor: "codex", prompt: "自己写的提示词", sessionId: r.data.session_id }, mcpAgent);
-    const row = (await env.db.query("select identity_verified, prompt from review_batch where id = $1", [fake.data.batch])).rows[0];
-    expect(row).toEqual({ identity_verified: false, prompt: "自己写的提示词" });
+    expect(r.data).toMatchObject({ status: "done", findings: 1 });
+    const late = await callRaw(reviewFindingAdd, { project: "h5player", task: "B-306", text: "迟到", by_kind: "model", reviewer_executor: "codex", prompt: "自己写的提示词", sessionId: r.data.session_id }, mcpAgent);
+    expect(late).toMatchObject({ ok: false, code: "review_session_closed", class: "input" });
+    expect((late as { hint: string }).hint).toContain("review_run");
+    // 追加到原批次同样拒（审核者本人、批次没收尾也不行——GIX 收尾时已补原话，这里先被会话结束拦下）
+    await expect(callRaw(reviewFindingAdd, { project: "h5player", task: "B-306", batch: r.data.batches[0], text: "迟到追加", by_kind: "model", sessionId: r.data.session_id }, mcpAgent)).resolves.toMatchObject({ ok: false, code: "review_session_closed" });
+    await expect(callRaw(reviewDone, { project: "h5player", task: "B-306", findings: 2, summary: "迟到回执", sessionId: r.data.session_id }, mcpAgent)).resolves.toMatchObject({ ok: false, code: "review_session_closed" });
+    // 迟到写入没落账：只有一个批次一条意见，且批次明确关联这次 review_run
+    const rows = (await env.db.query("select b.review_run_id, count(f.id)::int as n from review_batch b join review_finding f on f.batch = b.id join task t on t.id = b.task_id where t.code = 'B-306' group by b.review_run_id")).rows;
+    expect(rows).toEqual([{ review_run_id: r.data.run_id, n: 1 }]);
+    const v = (await call(reviewRunStatus, { project: "h5player", task: "B-306", run: r.data.run })).data.runs[0];
+    expect(v).toMatchObject({ findings: 1, open: 1, batches: r.data.batches });
+    // 别的会话号（自报）记的模型意见不归到这次审核：视图和下一轮提示词都不带它
+    await call(reviewFindingAdd, { project: "h5player", task: "B-306", text: "[中] 自报审核者的意见", by_kind: "model", reviewer_executor: "codex", prompt: "审", sessionId: "self-306" }, mcpAgent);
+    expect((await call(reviewRunStatus, { project: "h5player", task: "B-306", run: r.data.run })).data.runs[0]).toMatchObject({ open: 1, batches: r.data.batches });
+    env.deps.ports.reviewer.script(reviewer("B-306", []));
+    await run("B-306", "exec-306");
+    const p2 = env.deps.ports.reviewer.calls.at(-1)!.prompt;
+    expect(p2).toContain("[高] 正式意见");
+    expect(p2).not.toContain("自报审核者的意见");
+    expect(p2).not.toContain("迟到");
   });
 
-  it("审核会话号只关联拉起它的任务；不能冒充人工意见；回执只认正在审的会话号", async () => {
+  it("审核会话号跨任务写入 → 拒（review_session_mismatch），带齐 reviewer_executor / prompt 也不退回自报；不能冒充人工意见；回执只认正在审的会话号", async () => {
     await setup("B-307", 307, { session: "exec-307", executor: "claude_code", model: "claude-opus-5-5" });
     await setup("B-308", 308, null);
     let probes: Record<string, unknown> = {};
@@ -103,6 +125,8 @@ describe("交叉审核拉起（review_run）", () => {
       probes = {
         other_tool: (await invokeTool(reviewConfig, ctx, { project: "h5player", defaults: {} })).ok,
         other_task: await invokeTool(reviewFindingAdd, ctx, { project: "h5player", task: "B-308", text: "串任务", by_kind: "model" }),
+        other_task_full: await invokeTool(reviewFindingAdd, ctx, { project: "h5player", task: "B-308", text: "串任务（带齐自报字段）", by_kind: "model", by: "gpt-5.5", reviewer_executor: "codex", prompt: "自己写的提示词" }),
+        other_task_done: await invokeTool(reviewDone, ctx, { project: "h5player", task: "B-308", findings: 0, summary: "串任务回执" }),
         human_kind: await invokeTool(reviewFindingAdd, ctx, { project: "h5player", task: "B-307", text: "冒充人", by_kind: "human" }),
       };
       await ok(reviewDone, { project: "h5player", task: "B-307", findings: 0, summary: "没有阻塞问题" }, ctx);
@@ -110,7 +134,15 @@ describe("交叉审核拉起（review_run）", () => {
     });
     const r = await run("B-307", "exec-307");
     expect(r.data.status).toBe("done");
-    expect(probes).toMatchObject({ other_tool: false, other_task: { ok: false, code: "bad_input" }, human_kind: { ok: false, code: "bad_input" } });
+    expect(probes).toMatchObject({
+      other_tool: false,
+      other_task: { ok: false, code: "review_session_mismatch" },
+      other_task_full: { ok: false, code: "review_session_mismatch" },
+      other_task_done: { ok: false, code: "review_session_mismatch" },
+      human_kind: { ok: false, code: "bad_input" },
+    });
+    // B-308 一条意见都没被写进去
+    expect((await env.db.query("select count(*)::int as n from review_finding f join task t on t.id = f.task_id where t.code = 'B-308'")).rows[0].n).toBe(0);
     await expect(callRaw(reviewDone, { project: "h5player", task: "B-307", findings: 0, summary: "x" }, mcpAgent)).resolves.toMatchObject({ ok: false, code: "forbidden" });
   });
 
@@ -257,5 +289,79 @@ describe("交叉审核拉起（review_run）", () => {
     const r = await run("B-305", "exec-305");
     expect(r.data).toMatchObject({ reviewer: "claude", executor_family: "glm" });
     await call(reviewConfig, { project: "h5player", defaults: { glm: "codex" } }, human);
+  });
+});
+
+describe("审核第 1 轮（Codex）F5 / F6 / F16", () => {
+  it("F5：会话号属于某次 review_run 的调用方只能调只读工具与 review_finding_add / review_done；审完之后也一样", async () => {
+    await setup("B-320", 320, { session: "exec-320", executor: "claude_code", model: "claude-opus-5-5" });
+    let probes: Record<string, unknown> = {};
+    env.deps.ports.reviewer.script(async (req) => {
+      const ctx = await reviewerCtx(req);
+      const add = await ok(reviewFindingAdd, { project: "h5player", task: "B-320", text: "[高] 一条", by_kind: "model", by: "gpt-5.5" }, ctx);
+      // 经 MCP 时 actor 是 anonymous、会话号在入参里：schema 自己声明了 sessionId 的工具（round_report）也要认出来
+      const viaArg = (def: Def, input: Record<string, unknown>) => invokeTool(def, env.ctx(mcpAgent), { ...input, sessionId: req.sessionId });
+      probes = {
+        task_get: (await invokeTool(taskGet, ctx, { project: "h5player", task: "B-320" })).ok,
+        conclude: await invokeTool(reviewFindingConclude, ctx, { project: "h5player", finding: add.data.finding, conclusion: "wont_fix", detail: "审核者自己关掉" }),
+        conclude_arg: await viaArg(reviewFindingConclude, { project: "h5player", finding: add.data.finding, conclusion: "wont_fix", detail: "审核者自己关掉" }),
+        round_report_arg: await viaArg(roundReport, { project: "h5player", task: "B-320", summary: "x" }),
+        plan_submit: await invokeTool(planSubmit, ctx, { project: "h5player", task: "B-320" }),
+        review_run: await invokeTool(reviewRun, ctx, { project: "h5player", task: "B-320" }),
+      };
+      await ok(reviewDone, { project: "h5player", task: "B-320", findings: 1, summary: "一条" }, ctx);
+      return { output: "一条" };
+    });
+    const r = await run("B-320", "exec-320");
+    expect(r.data).toMatchObject({ status: "done", findings: 1, open: 1 });
+    const denied = { ok: false, code: "forbidden", class: "unsupported" };
+    expect(probes).toMatchObject({ task_get: true, conclude: denied, conclude_arg: denied, round_report_arg: denied, plan_submit: denied, review_run: denied });
+    expect((probes.conclude as { message: string }).message).toContain("review_finding_conclude");
+    // 意见仍未结论：审核者没能自己关掉挡门意见
+    expect((await env.db.query("select conclusion from review_finding where batch = $1", [r.data.batches[0]])).rows).toEqual([{ conclusion: "open" }]);
+    // 审完后那个会话号仍然受限
+    const after = await invokeTool(reviewFindingConclude, env.ctx(mcpAgent), { project: "h5player", finding: "00000000", conclusion: "wont_fix", detail: "x", sessionId: r.data.session_id });
+    expect(after).toMatchObject(denied);
+    // 普通执行者会话不受影响（找不到意见是业务错，不是 forbidden）
+    expect(await invokeTool(reviewFindingConclude, env.ctx(mcpAgent), { project: "h5player", finding: "00000000", conclusion: "wont_fix", detail: "x", sessionId: "exec-320" })).toMatchObject({ ok: false, code: "not_found" });
+  });
+
+  it("F6：提示词里每个 gix3 工具调用示例都带审核会话号 sessionId", async () => {
+    const sessionId = "review-1a2b3c4d";
+    const project = { key: "h5player", default_branch: "main" } as Project;
+    const task = { code: "B-1", title: "t" } as Task;
+    for (const previous of ["", "1. [高] 旧问题\n   执行者结论：fixed"]) {
+      const prompt = buildPrompt({ project, task, n: previous ? 2 : 1, sessionId, mrIid: 1, commit: sha("1"), previous });
+      const examples = [...prompt.matchAll(/gix3 的 ([a-z_]+) (\{[^\n]*?\})/g)].map((m) => ({ tool: m[1]!, body: m[2]! }));
+      expect(examples.map((e) => e.tool).sort()).toEqual(["review_done", "review_finding_add", "task_get"]);
+      for (const e of examples) expect(e.body, e.tool).toContain(`sessionId: "${sessionId}"`);
+    }
+    // 运行时真正下发的提示词同样如此（按示例调 review_done 不会被拒）
+    await setup("B-321", 321, { session: "exec-321", executor: "claude_code", model: "claude-opus-5-5" });
+    env.deps.ports.reviewer.script(reviewer("B-321", []));
+    const r = await run("B-321", "exec-321");
+    const sent = env.deps.ports.reviewer.calls.at(-1)!.prompt;
+    const sentExamples = [...sent.matchAll(/gix3 的 ([a-z_]+) (\{[^\n]*?\})/g)];
+    expect(sentExamples.length).toBe(3);
+    for (const m of sentExamples) expect(m[2], m[1]).toContain(`sessionId: "${r.data.session_id}"`);
+  });
+
+  it("F16：review_waive 不覆盖 / 截断原 error；理由与操作者另存，事件里保留原失败原因", async () => {
+    await setup("B-322", 322, { session: "exec-322", executor: "claude_code", model: "claude-opus-5-5" });
+    const stderr = Array.from({ length: 60 }, (_, i) => `stderr 第 ${i} 行 ${"x".repeat(30)}`).join("\n") + "\n最后一行：quota exceeded";
+    env.deps.ports.reviewer.script(() => ({ exit_code: 1, stderr }));
+    const r = await run("B-322", "exec-322");
+    expect(r.data.status).toBe("failed");
+    const before = (await env.db.query("select error from review_run where id = $1", [r.data.run_id])).rows[0].error as string;
+    expect(before).toContain("quota exceeded");
+    const reason = "Codex 额度用完，".repeat(40).slice(0, 500);
+    await call(reviewWaive, { project: "h5player", task: "B-322", reason }, human);
+    const row = (await env.db.query("select status, error, waived_by, waive_reason, waived_at from review_run where id = $1", [r.data.run_id])).rows[0];
+    expect(row).toMatchObject({ status: "waived", error: before, waived_by: "human:qingkong", waive_reason: reason });
+    expect(row.waived_at).toBeTruthy();
+    const ev = (await env.db.query("select actor, payload from event where action = 'review.waive' order by id desc limit 1")).rows[0];
+    expect(ev).toMatchObject({ actor: "human:qingkong", payload: { run: r.data.run, was: "failed", reason, by: "human:qingkong", error: before } });
+    const v = (await call(reviewRunStatus, { project: "h5player", task: "B-322", run: r.data.run })).data.runs[0];
+    expect(v).toMatchObject({ status: "waived", error: before, waived: { by: "human:qingkong", reason } });
   });
 });

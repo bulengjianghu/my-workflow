@@ -11,7 +11,9 @@ import { DEFAULT_PRICING, priceOf, type PricingConfig, type TokenUse } from "./p
  *      会话内部的空档（API 断连、模型在等）看不出来，算在这里——这一段只会偏多，不会偏少。
  *   4. 其余：有执行段开着（有人领着）且这个任务有执行记录 → 等外部 · 断连空档（会话之间的空白）；
  *      没人领着、或这个任务根本没有执行记录 → 未归类（不猜）。
- * 总时长 = 第一次领取 → 合入（没合入算到最后一段结束 / 现在），与审阅页「过程」的耗时同一口径。
+ * 总时长 = 第一次领取 → 合入（没合入：合入请求还开着算到现在——门绿后收尾、等人合入的时间要看得见；否则算到最后一段结束 / 现在），
+ * 与审阅页「过程」的耗时同一口径。
+ * 执行段没有 ended_at（没 release 也没 round_report）时按 expires_at 截断：租约到期后没人领着，不算断连。
  */
 
 export interface Span {
@@ -101,7 +103,8 @@ export async function taskSlices(q: Queryable, taskId: string, start: string | n
   );
   const trails = await q.query(`select started_at as f, ended_at as t from exec_trail where task_id = $1 and started_at is not null and ended_at is not null`, [taskId]);
   const hasTrail = Number((await q.query<{ n: number }>("select count(*)::int as n from exec_trail where task_id = $1", [taskId])).rows[0]?.n ?? 0) > 0;
-  const rounds = await q.query("select claimed_at as f, ended_at as t from round where task_id = $1", [taskId]);
+  // 没补写 ended_at 的执行段按租约到期截断（还在租期内的 expires_at 在 end 之后，会被裁到 end）
+  const rounds = await q.query("select claimed_at as f, coalesce(ended_at, expires_at) as t from round where task_id = $1", [taskId]);
   const r = sliceSpan(
     { from: ms(start), to: e },
     { human_ask: spans(asks.rows, e), human_merge: spans(mergeWait, e), runner: spans(runner.rows, e), review: spans(review.rows, e), agent: spans(trails.rows, e), rounds: spans(rounds.rows, e), has_trail: hasTrail },

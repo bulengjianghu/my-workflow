@@ -76,7 +76,7 @@ const reviewNext = (v: ReviewRunView): Next => {
     case "running":
       return { text: `${v.run}：GIX 已拉起 ${v.reviewer} 审第 ${v.n} 轮（提交 ${v.commit.slice(0, 8)}）；用 review_run_status run=${v.run} wait_seconds=… 等它结束`, waiting_on: "evidence" };
     case "waived":
-      return { text: `${v.run} 没审成，人已决定这次不审；合入门不再因它拦`, waiting_on: "none" };
+      return { text: `${v.run} 没审成（${v.error ?? "原因未记"}），人已决定这次不审${v.waived ? `（${v.waived.by}：${v.waived.reason}）` : ""}；合入门不再因它拦`, waiting_on: "none" };
     case "failed":
     case "aborted":
       return { text: `${v.run} 没审成（${v.error ?? v.status}）；不算一轮，修好环境后重调 review_run`, waiting_on: "agent" };
