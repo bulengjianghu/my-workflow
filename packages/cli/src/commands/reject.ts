@@ -28,8 +28,13 @@ export const reject: Command = {
     if (!(reason in REASONS)) return out(`--reason 取 ${Object.keys(REASONS).join(" / ")}（收到「${reason}」）\n${USAGE}`), 1;
     const env = await client.call("review_reject", { project, task, reason, text, ...(mr ? { mr_iid: mr } : {}) });
     if (!env.ok) return out(`失败：${env.code} ${env.message}\n怎么办：${env.hint}`), 1;
-    const d = env.data as { task: string; reason_label: string; mr_iid: number | null; note: { ok: boolean; skipped?: boolean; error?: string } };
+    const d = env.data as {
+      task: string; reason_label: string; mr_iid: number | null; finding?: string;
+      regate?: { result?: string; mr_iid: number; error?: string } | null; note: { ok: boolean; skipped?: boolean; error?: string };
+    };
     out(`已打回 ${d.task}（${d.reason_label}）`);
+    if (d.finding) out(`记为人工审核意见 ${d.finding.slice(0, 8)}：智能体下结论前挡合入门`);
+    if (d.regate) out(d.regate.error ? `门重判出错：${d.regate.error}` : `!${d.regate.mr_iid} 门已重判：${d.regate.result}`);
     if (d.note.skipped) out("没写 MR 备注：本任务没登记合入请求");
     else if (d.note.ok) out(`已在 !${d.mr_iid} 上写打回备注`);
     else out(`MR 备注没写上：${d.note.error}（打回已记）`);

@@ -33,6 +33,13 @@ describe("gix3 question / reject / calibrate（S7、S8）", () => {
     expect(o.lines.join("\n")).toContain("用法");
   });
 
+  it("reject：带回意见号和重判结果", async () => {
+    const client = fake({ ok: true, data: { task: "p#1", reason_label: "方向不对", mr_iid: 9, finding: "0123456789abcdef", regate: { mr_iid: 9, result: "fail" }, note: { ok: true } } });
+    const o = collect();
+    expect(await run(["reject", "p", "#1", "--reason", "direction", "不对"], { client, out: o.out })).toBe(0);
+    expect(o.lines).toEqual(["已打回 p#1（方向不对）", "记为人工审核意见 01234567：智能体下结论前挡合入门", "!9 门已重判：fail", "已在 !9 上写打回备注"]);
+  });
+
   it("reject：理由、原话、--mr；备注写失败也算成功并说明", async () => {
     const client = fake({ ok: true, data: { task: "p#1", reason_label: "看不懂", mr_iid: 9, note: { ok: false, error: "403" } } });
     const o = collect();
