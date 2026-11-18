@@ -8,12 +8,12 @@ import type { WriteScope } from "../../write/run-write.ts";
 import { createCard } from "../card/create.ts";
 import { insertLead } from "../lead/index.ts";
 import { createTaskFromIssue } from "../task/create.ts";
-import { CardRow, resolveCard, resolveLead, resolveProject, resolveTask, taskRef, TaskRow } from "../task/repo.ts";
+import { CardRow, lockTask, resolveCard, resolveLead, resolveProject, resolveTask, taskRef, TaskRow } from "../task/repo.ts";
 import { forgeOf } from "../../forge/index.ts";
 import { ensureRuleChecks } from "../plan/checks.ts";
 import { insertStartDoc, Intent, intentHint } from "../plan/start.ts";
 import { saveExplain } from "../plan/explain.ts";
-import { lockLeads, mergeLeadsIntoTask } from "../lead/merge.ts";
+import { lockLeads, mergeLeadsIntoTask, type MergeResult } from "../lead/merge.ts";
 import { similarLeads, type SimilarLead } from "../lead/similar.ts";
 
 /**
@@ -167,18 +167,63 @@ async function buildTask(w: WriteScope, deps: ServiceDeps, project: Project, d: 
   const { task, created } = await createTaskFromIssue(w, deps, project, issue, {
     kind: d.kind, leads, dependsOn: await depsOf(w, project, d.depends_on), summary: d.summary, scope: d.scope, priority: d.priority, severity: d.severity, paths: d.paths, via,
   });
-  // issue 已被别处建成任务：createTaskFromIssue 返回已有任务、不动线索 → 同一事务里转并入（Codex RV-efa4919b fbc14ae1）
+  // issue 已被别处建成任务：createTaskFromIssue 返回已有任务、不动线索 → 同一事务里收尾（Codex RV-efa4919b fbc14ae1 / RV-4902afc2 2d581a3d / RV-9357e3cc 4ea502f0、d258a712）
   if (!created) {
-    const merged = await mergeLeadsIntoTask(w, project, task, leads, d.scope.do, ownCard);
+    const merged =
+      plan.mode === "link"
+        ? // link：issue 本来就有、任务是别人的 → 只把线索并进去（范围「做什么」追加），不动它的优先级、排除范围、开始档案
+          leads.length
+          ? await mergeLeadsIntoTask(w, project, task, leads, d.scope.do, ownCard)
+          : { task, ref: taskRef(project.key, task), leads: [], added: [], active_round: null }
+        : // create：issue 是这次立项刚建的，只是被抢先建了任务 → 把已批准的任务结构落到这个任务上
+          await finishRaced(w, project, task, d, leads, ownCard, via === "card" && ownCard ? `card:${ownCard}` : null);
     for (const dep of await depsOf(w, project, d.depends_on))
       if (dep.id !== task.id) await w.tx.query("insert into task_dependency(task_id, depends_on) values ($1, $2) on conflict do nothing", [task.id, dep.id]);
-    return { task: merged.task, created, leads, merged };
+    return { task: await lockTask(w.tx, task.id), created, leads, merged };
   }
   if (plan.mode === "link") {
     for (const iid of plan.related ?? []) await w.tx.query("insert into task_issue(task_id, role, issue_iid) values ($1, 'related', $2) on conflict do nothing", [task.id, iid]);
     if (plan.parent) await w.tx.query("insert into task_issue(task_id, role, issue_iid) values ($1, 'parent', $2) on conflict do nothing", [task.id, plan.parent]);
   }
   return { task, created, leads, merged: null };
+}
+
+/**
+ * 这次立项刚建的 issue 被别处抢先建了任务：把已批准的任务结构落上去——线索并入、范围「做什么 / 不做什么」合并、
+ * 轻重缓急 / 一句话 / 严重度 / 影响路径补上（对方已有的不覆盖）；人确认立项卡时记为人看过（不进「等你」），建任务者身份保留。
+ */
+async function finishRaced(w: WriteScope, project: Project, task0: TaskRow, d: Draft, leads: Lead[], ownCard: string | null, ackBy: string | null): Promise<MergeResult> {
+  let m: MergeResult;
+  if (leads.length) m = await mergeLeadsIntoTask(w, project, task0, leads, d.scope.do, ownCard);
+  else {
+    const t = await lockTask(w.tx, task0.id);
+    const doList = [...(t.scope.do ?? [])];
+    const added = d.scope.do.filter((x) => !doList.includes(x));
+    doList.push(...added);
+    await w.tx.query("update task set scope = $2 where id = $1", [t.id, JSON.stringify({ ...t.scope, do: doList })]);
+    if (added.length) w.emit({ action: "task.scope_append", projectId: project.id, subjectType: "task", subjectId: t.id, payload: { task_id: t.id, task: t.code, ref: taskRef(project.key, t), leads: [], added, active_round: null } });
+    m = { task: t, ref: taskRef(project.key, t), leads: [], added, active_round: null };
+  }
+  const t = await lockTask(w.tx, task0.id);
+  const not = [...(t.scope.not ?? [])];
+  for (const x of d.scope.not) if (!not.includes(x)) not.push(x);
+  await w.tx.query(
+    `update task set scope = $2, priority = coalesce(priority, $3), priority_reason = coalesce(priority_reason, $4), summary = coalesce(summary, $5), severity = coalesce(severity, $6),
+            impact_paths = array(select distinct unnest(impact_paths || $7::text[])),
+            self_made_ack_at = case when $8::text is null then self_made_ack_at else coalesce(self_made_ack_at, now()) end,
+            self_made_ack_by = case when $8::text is null then self_made_ack_by else coalesce(self_made_ack_by, $8) end,
+            updated_at = now()
+      where id = $1`,
+    [t.id, JSON.stringify({ ...t.scope, not }), d.priority.level, d.priority.reason, d.summary, d.severity, d.paths, ackBy],
+  );
+  return { ...m, task: await lockTask(w.tx, t.id) };
+}
+
+/** 任务还没有开始档案（被抢建的任务一般没有）时才写立项的任务模型；已有的不覆盖 */
+async function startDocIfNone(w: WriteScope, deps: ServiceDeps, task: TaskRow, intent: Intent | null | undefined): Promise<number | null> {
+  if (!intent) return null;
+  const ex = await w.tx.query("select 1 from plan_doc where task_id = $1 and phase = 'start' limit 1", [task.id]);
+  return ex.rowCount ? null : intakeStartDoc(w, deps, task, intent);
 }
 
 /** 重写成功（出新卡 / 直接建任务 / 并入已有任务）：旧卡作废（status=void + replaced_by / rewritten_by），不再占着线索、不再进「等你」 */
@@ -273,8 +318,8 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i: IntakeInp
     if (b.merged) {
       await voidOld(w, project, old, b.merged.ref);
       return {
-        task: b.task, card: null, skipped_reason: `新 issue #${iss.iid} 被别处抢先建了任务 ${b.merged.ref}：线索并入它`, split_leads: split,
-        issue: { iid: iss.iid, url: iss.web_url || null }, start_version: null, intent_hint: null, ...extra, merged_into: { task: b.merged.ref, added: b.merged.added },
+        task: b.task, card: null, skipped_reason: `新 issue #${iss.iid} 被别处抢先建了任务 ${b.merged.ref}：立项内容落到它上面`, split_leads: split,
+        issue: { iid: iss.iid, url: iss.web_url || null }, start_version: await startDocIfNone(w, deps, b.task, i.intent), intent_hint: i.intent ? intentHint(i.intent) : null, ...extra, merged_into: { task: b.merged.ref, added: b.merged.added },
       };
     }
     const task = b.task;
@@ -335,9 +380,9 @@ export async function confirmIntake(w: WriteScope, deps: ServiceDeps, card: Card
   const b = await buildTask(w, deps, project, d, iss, card.payload.issue as IssuePlan, "card", card.code);
   const task = b.task;
   await w.tx.query("update card set task_id = $2 where id = $1", [card.id, task.id]);
-  // S3：立项卡上的任务模型 = 任务第一版开始档案（旧卡没有 intent 块：不写）；被抢建、线索并入别人建的任务时不改它的开始档案
-  const intent = !b.merged && card.payload.intent ? Intent.parse({ statements: (card.payload.intent as Intent).statements, readiness: (card.payload.intent as Intent).readiness, reason: (card.payload.intent as Intent).reason }) : null;
-  const start_version = await intakeStartDoc(w, deps, task, intent);
+  // S3：立项卡上的任务模型 = 任务第一版开始档案（旧卡没有 intent 块：不写）；被抢建的任务已有开始档案就不覆盖
+  const intent = card.payload.intent ? Intent.parse({ statements: (card.payload.intent as Intent).statements, readiness: (card.payload.intent as Intent).readiness, reason: (card.payload.intent as Intent).reason }) : null;
+  const start_version = b.merged ? await startDocIfNone(w, deps, task, intent) : await intakeStartDoc(w, deps, task, intent);
   return { task_id: task.id, task: taskRef(project.key, task), issue: { iid: iss.iid, url: iss.web_url || null }, start_version };
 }
 

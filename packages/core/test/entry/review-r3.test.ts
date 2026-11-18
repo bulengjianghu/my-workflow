@@ -54,7 +54,7 @@ describe("审核第 3 轮", () => {
     }
   });
 
-  it("2d581a3d 确认立项卡时新 issue 被 task_open 抢建：线索并进抢建的任务，卡确认、不改它的开始档案", async () => {
+  it("2d581a3d 确认立项卡时新 issue 被 task_open 抢建：线索并进抢建的任务，卡确认；抢建的任务没有开始档案就写立项的（第 4 轮 4ea502f0）", async () => {
     const l = await lead("确认时被抢建");
     const k = (await call(env, "intake_draft", { ...intakeBase, kind: "requirement", title: "被抢建", leads: [l], scope: { do: ["卡上的范围"], not: [] }, intent }, agent("U"))).data.card;
     const orig = gl().createIssue.bind(gl());
@@ -70,7 +70,7 @@ describe("审核第 3 轮", () => {
       expect(g.status_label).toBe(`已并入 ${d.data.task}`);
       expect((await env.db.query("select scope from task where issue_iid = $1", [iid])).rows[0].scope.do).toContain("卡上的范围");
       expect((await env.db.query("select status from card where code = $1", [k])).rows[0].status).toBe("confirmed");
-      expect(await startDocs(iid)).toBe(0);
+      expect(await startDocs(iid)).toBe(1);
     } finally {
       gl().createIssue = orig;
     }

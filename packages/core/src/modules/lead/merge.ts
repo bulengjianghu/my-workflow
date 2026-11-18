@@ -20,10 +20,14 @@ export function scopeItemOf(l: Pick<Lead, "code" | "text" | "conclusion">): stri
   return `${s}（并入 ${l.code}）`;
 }
 
-/** 事务里按编号顺序锁线索并返回最新行（已锁过的再锁不阻塞） */
+/**
+ * 事务里按编号顺序锁线索并返回最新行（已锁过的再锁不阻塞）。
+ * 用 FOR NO KEY UPDATE：只挡别的改写，不挡别处写 duplicate_of 等外键时对这行的 KEY SHARE 检查，
+ * 不会和 lead_mark_duplicate 互等（Codex RV-9357e3cc 93917538）；本模块对线索的更新都不改键列。
+ */
 export async function lockLeads(w: WriteScope, ids: string[]): Promise<Lead[]> {
   if (!ids.length) return [];
-  const r = await w.tx.query("select * from lead where id = any($1) order by no for update", [ids]);
+  const r = await w.tx.query("select * from lead where id = any($1) order by no for no key update", [ids]);
   return r.rows.map((x) => Lead.parse(x));
 }
 
