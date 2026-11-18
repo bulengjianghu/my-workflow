@@ -177,7 +177,7 @@ describe("7 测试在首次失败后被改：只提示，不出卡、不阻断�
     expect((await env.db.query(`select test_fingerprint from "check" where id = $1`, [s.checks.C1])).rows[0].test_fingerprint).toBe(locked);
     expect((await call(env, "check_status", { project: "h5player", task: "B-316", mr_iid: 616 })).data.checks[0].state).toBe("pass");
     expect((await call(env, "gate_check", { project: "h5player", mr_iid: 616 })).data.result).toBe("pass");
-    const v = await call(env, "task_get", { project: "h5player", task: "B-316" });
+    const v = await call(env, "task_get", { project: "h5player", task: "B-316", detail: "full" });
     expect(v.data.attention).toContainEqual(expect.objectContaining({ kind: "test_changed", check: "C1", files: [TEST_FILE], commit: sha("f") }));
     expect(v.data.checks.agent[0].test_changed).toMatchObject({ commit: sha("f") });
   });

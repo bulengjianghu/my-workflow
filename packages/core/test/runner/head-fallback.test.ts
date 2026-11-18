@@ -61,8 +61,9 @@ describe("runner：GitLab 不通时退回 GIX 记录的头提交", () => {
     // GitLab 不通时 check_status 也不卡死（用登记的头提交）
     const st = await call(checkStatus, { project: "h5player", task: "B-301", check: "C1" });
     expect(st.data.checks[0]).toMatchObject({ state: "pass", subject_ref: sha("1") });
-    const tl = (await call(taskGet, { project: "h5player", task: "B-301" })).data.process.timeline as Array<{ kind: string; text: string }>;
-    expect(tl.find((x) => x.kind === "runner_run")!.text).toMatch(/头提交未经 GitLab 实时核对/);
+    const tl = (await call(taskGet, { project: "h5player", task: "B-301", detail: "full" })).data.process.timeline as Array<{ kind: string; text: string; head_unverified?: boolean }>;
+    // D3：时间线不再每条拼「头提交未经 GitLab 实时核对」，改为标记（门那里说一次）
+    expect(tl.find((x) => x.kind === "runner_run")!.head_unverified).toBe(true);
   });
 
   it("有从 GitLab 实时核对过的门判 → 优先用它（登记的头提交不同时一并记下）", async () => {
@@ -112,10 +113,10 @@ describe("合入门：GitLab 不通时按回退的头提交判定", () => {
     const row = (await env.db.query(`select head_source from gate_decision where id = $1`, [g.data.gate_decision_id])).rows[0];
     expect(row.head_source).toMatchObject({ source: "gix_record", reason: CF });
 
-    const v = (await call(taskGet, { project: "h5player", task: "B-306" })).data;
+    const v = (await call(taskGet, { project: "h5player", task: "B-306", detail: "full" })).data;
     expect(v.gate.head_note).toMatch(/头提交未经 GitLab 实时核对/);
     expect(v.attention.some((a: { kind: string }) => a.kind === "head_unverified")).toBe(true);
-    expect((v.process.timeline as Array<{ kind: string; text: string }>).filter((x) => x.kind === "gate").at(-1)!.text).toMatch(/未经 GitLab 实时核对/);
+    expect((v.process.timeline as Array<{ kind: string; head_unverified?: boolean }>).filter((x) => x.kind === "gate").at(-1)!.head_unverified).toBe(true);
 
     // 回退判过的门判不算「GitLab 核对过」：之后再回退仍用 task_mr，不用它
     await env.db.query(`update task_mr set head_sha = $1 where mr_iid = 706 and task_id = (select id from task where code = 'B-306')`, [sha("7")]);

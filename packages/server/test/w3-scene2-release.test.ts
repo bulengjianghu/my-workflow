@@ -140,7 +140,7 @@ describe("场景二：5.2.8 发版", () => {
       expect.arrayContaining([expect.objectContaining({ code: "C1", state: "pass" }), expect.objectContaining({ code: "C2", state: "missing", waived: true })]),
     );
     // 任务详情的发版关口
-    expect((await ok("task_get", { task: "R-38" })).data.release).toEqual({ version: "5.2.8", status: "preparing" });
+    expect((await ok("task_get", { task: "R-38", detail: "full" })).data.release).toEqual({ version: "5.2.8", status: "preparing" });
 
     // 智能体在候选包上补跑 ↺B-14，汇报（只给报告位置）→ GIX 取证 → 0 阻塞
     env.deps.ports.localSmoke.put("/reports/rc2-b14.json", l3([["b14-live-delay", "passed"]]));
