@@ -1,7 +1,7 @@
 ---
 name: gix-claim
 description: '做 / 继续做一个 GIX 任务（任务 = GitLab issue，编号写 项目#iid）：task_claim 领任务包 → 开始：用人的语言写任务模型、判断信息齐不齐（不齐才找人对齐）→ 自己定做法 → 期间按需报节点、发问、交方案档案与图解、增改检查项、回答人的追问、记审核意见、取证 → 建合入请求并登记 → 让合入门变绿（不合入，人在 GitLab 点）。用户说「做 media-platform#104」「做 #104」「继续做 #104」「继续做 media-platform#104」「接手 / 开始做 GIX 任务」「有哪些 GIX 任务 / 领一个」时使用。'
-version: 4.7.0
+version: 4.8.0
 ---
 
 # gix-claim：领任务包 → 开始 → 自己做 → 必须上报的都报 → 让门变绿
@@ -174,20 +174,36 @@ token / 耗时由 Claude Code 的 GIX hook 自动报（按 `session_id` 记到�
 { "project": "media-platform", "task": "media-platform#104",
   "body": "markdown：问题 / 根因或目标 / 改哪里、不改哪里 / 怎么证明",   // 缺陷建议写复现（几次几次、什么环境）和根因（指到代码 文件:行）——只是建议，不是关卡
   "impact_paths": ["media-sdk-kits/packages/media-player/src/timeshift/**"],  // 影响范围 glob；命中项目规则时 GIX 自动补规则要求的检查项（返回 rule_added）
-  "summary": "一句话结论（可省，省了取图解第一句）",
+  "summary": "一句话结论（旧字段，进过程与列表；可省，省了取图解第一句）",
+  "outcome": "记线索前先查重、结论能改写；智能体自己建的任务会出现在你的「等你」里",   // 结果一句话：审阅页首屏，见下
+  "deviations": [{ "what": "自建任务不硬拦，改成标出来",                       // 和开工时约定不一样的地方，见下；没有就不给
+     "agreed": "任务只由人发起，智能体不能自建自领", "actual": "能建，但标「智能体自建」进你的「等你」",
+     "why": "你在 K-20 的 q1 选了「不硬拦」", "impact": "你多一张卡要定；想改硬拦要另立任务",
+     "anchor": "self-made", "covers": ["intent:goal", "intent:done"] }],
+  "areas": [{ "name": "记线索：先查重、结论能改写", "paths": ["packages/core/src/modules/lead/**"], "anchor": "area-lead" },
+            { "name": "库：线索加结论", "paths": ["packages/core/migrations/**"], "hard": "数据库表：线索多一列" }],
   "rejected": [{ "option": "拉长等待时间", "why": "收益 / 代价 / 为什么放弃" }],
   "asks": ["K-3"],                                   // 这一版关联的发问卡（可省）
   "explain_path": "/tmp/media-platform-104.html" }    // 图解：本机 .html 文件绝对路径（≤2MB）；或 explain_html 内联，二选一
 ```
-- 返回 `version`、`explain_url`（人看的地址）、`explain_lint`、`rule_added[]`；任务有开着且门判过的合入请求时还有 `regate`（GIX 按新一版自动重判的门）。
+- 返回 `version`、`explain_url`（人看的地址）、`explain_lint`、`brief_lint`（下面三样的核对，只提示）、`rule_added[]`；任务有开着且门判过的合入请求时还有 `regate`（GIX 按新一版自动重判的门）。
 - 方案变了（复现后改判断、审核后改做法、人回答后改方向）就再交一版，旧版留在过程里。改变了「要做什么、怎么算做到」的，同时按「重新进入开始门」交开始档案。
-- 删过检查项、放宽过判据（降低要求、减少场景或次数、从合入前挪到合入后），在正文里写清删了 / 改了哪条、为什么。
+- 删过检查项、放宽过判据（降低要求、减少场景或次数、从合入前挪到合入后），在正文里写清删了 / 改了哪条、为什么，并作为一条 `deviations`（`covers: ["check:C3"]`）交。
+
+**放行门给人看的三样（方案档案里交；人决定合不合只问四件事：改完会怎样、和约定的一样吗、能信吗、要不要我拍板）**：
+- **结果一句话 `outcome`**：合入后人能感受到的变化，≤ 80 字，一两件事。**不写**做法（「加了锁」「改了函数」）、代码标识（`lead_merge`、路径、驼峰 / 下划线名）、内部编号（L-n、K-n、C1、!iid）、审核过程（「审核 5 轮修了 20 条」「方案 v5」）——审核轮数和有没有收尾 GIX 从审核记录算，修过的有分量的问题用 `round_report` 的 `review_risk` 写一句（见 `gix-report`）。不给 `outcome`，审阅页退回用 `summary`（去掉写过程的分句）。
+- **偏离 `deviations`**：只写和开工时约定（开始档案 / 检查项基线 / 方案影响范围）**实质**不一样的地方：范围变了、「做完 / 不做 / 怎么算做到」变了、对外接口或数据库变了、难撤回的。每条四要素都用人话：`agreed` 约定的、`actual` 实际做成的、`why` 为什么、`impact` 对人 / 用户的影响和能不能撤回；`anchor` 写图解里对应元素的 `data-anchor`（同一版图解里要有，人点右栏卡片会滚到那里高亮）；`covers` 写这条说明覆盖 GIX 算出的哪些差异：`intent`（任务模型全部）/ `intent:goal|out|done|now|how` / `check:C3` / `scope`（改到影响范围外）/ `file:<路径>`。
+  - GIX 自己把任务模型新旧版逐条归类：只加编号、旧说法完整保留只补话、只换来源 / 补出处 → **措辞**（审阅页折成「另有 N 处措辞调整」，你不用写）；「做完 / 不做 / 怎么算做到」的增删改、删检查项、放宽判据、挪到合入后、改到范围外 → **实质**：你没说明的，审阅页照样出一张「智能体没说明」的卡。
+  - GIX 判不了的（「现在 / 大致怎么做」的增删、补的话里带「只 / 不 / 必须」这类限制词）：确实只是换说法，给一条 `class: "wording"` 的说明并 `covers` 它；是实质就当实质写。`class: "wording"` 盖不住 GIX 判成实质的差异。
+- **动了哪里 `areas`**：一块一句人话 `name`（不写代码标识）+ 路径 glob `paths`，可带 `anchor`、`hard`（难撤回的说明）。GIX 按合入请求的实际改动把文件归到各块，算文件数和行数、是否在约定范围、是否难撤回（迁移、对外接口、技能按路径判，再并上你的 `hard`）。没写 `areas` 时按影响范围的 glob 退化，人看到的是路径。
 
 **图解（按需，不卡合入门）**：帮人快速建立心智模型的一页图。
 
 要表达什么：
 - **开始门**（开始档案的图解）讲任务：现在是什么情况、做完变成什么样、不做什么、怎么算做到；推断出来、要人确认的地方就地标出来。
 - **放行门**（方案档案的图解）讲方案：怎么解决的、动了哪里、怎么证明做到了、和开始时约定的相比哪里变了（任务模型、检查项的增删改）。人已经拍过板、但合入后用户会感受到的代价，也就地标出来。
+  - 偏离要在图上标得出来：给对应的框 / 段落加 `data-anchor="<名字>"`，和 `deviations[].anchor` 同名；审阅页会在那里加编号角标，点右栏卡片时滚过去高亮。
+  - 「动了哪里」用 `ul.areas`（一行「名字 | 一句话」），**不要套用「怎么证明」的 `ul.checks`**（三列、首列 44px，字会挤成每行五六个——gix#10011 的图解就是这样塌的，`explain_lint` 会报 `template`）。写法见 `explain/TEMPLATE.md` 4.4。
 - 一个任务的方案图解一份，方案改了交新一版。简单的事一两句话就讲清，不必交图解；复杂的才配图。
 
 写法原则：
@@ -293,6 +309,7 @@ GIX 只核对两类事实，其余由人看懂没看懂来反馈：
 - **手动兜底**（服务拉不起审核者，或人要指定别的审核方式）：起审核会话号 `review-<任务号>-<年月日时分>` 写进提示词，再拉起另一种模型的审核者（Codex：`"${GIX3_HOME:-$HOME/.gix3}/bin/gix3-codex" exec -s read-only --json "<提示词>"`）。审核者每次调 gix3 都带 `sessionId: "<审核会话号>"`，新开一轮 `review_finding_add { project, task, text, by_kind: "model", by: "<模型名>", reviewer_executor: "codex", prompt: "<提示词原文>", sessionId }`，返回 `batch` 后同轮每条后续意见都调 `review_finding_add { project, task, by_kind: "model", by: "<模型名>", text, batch: "<第一条返回的 batch>", sessionId }`（`project`、`task`、`by_kind` 必填，少了报 `bad_input`；后续意见不再带 `reviewer_executor` / `prompt`）。手动拉起的审核者身份是自报的，任务页会标出来。本机 `~/.local/bin/codex` 太旧报「model is not supported when using Codex with a ChatGPT account」时，改用 `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`。
 - **每条意见都下结论**：执行者逐条 `review_finding_conclude { project, finding, conclusion: fixed（带 fix_commit）| wont_fix（带 detail 理由）| out_of_scope（带 lead，或不带由 GIX 自动录线索）}`。`round_report.review_findings` 只收人提的意见，以及已有意见（原文一致）的结论；新的模型意见会被拒收。没结论的意见挡门。
 - 报节点「换模型复审」，`note` 写谁审、几条、怎么处理的。
+- 审核修过有分量的问题（并发、丢数据、权限、对外行为）：收尾的 `round_report` 带 `review_risk` 一句人话（什么类的问题、会造成什么、怎么收的），进审阅页顶部「能信吗」。审核过程不写进方案的 `outcome`。
 
 ## 8. 证据与取证
 
@@ -327,7 +344,8 @@ GIX 只认它自己读到的原始记录；你写「通过 / 5/5」不算数。
    - `who: "human"`：要人定的（豁免、取舍、放行）——发问卡（`ask_human`）请人定，或把 `hint` 告诉人；不要自己想办法绕过。
    - `attention[]`：只提示、**不挡门**（如头提交在最近一次交叉审核之后又改过、图解核对没过、任务模型变了 `intent_changed`、检查项相对开始基线被删改 `check_changed`）；看一眼决定要不要处理，不处理也能绿。删改检查项的原因应已写在方案档案里，没写就补一版。
    - `who: "gix"`：GIX 不支持或环境问题（取不到证据、服务故障）——如实告诉人、写进汇报，不要编证据凑。GIX 判完会写 MR 头提交的提交状态 `gix/gate` 和一条 MR 备注（`data.gitlab.status.ok` / `data.gitlab.note.ok` 为 false 表示没写上 GitLab，`next.text` 会说清，把错误告诉人，重跑 `gate_check` 会再写）。
-5. **门绿后不合入**：报节点「门绿」，`round_report` 收尾，告诉人：「门已通过。请打开审阅页 `<data.review_url>` 看结论、图解、检查项和过程，然后在 GitLab 合入请求 !<iid> 上点合入。」（图解是可选项，没交不影响门。）合入由人在 GitLab 点；CI 的 `gix-gate` 作业读 GIX 写的提交状态。
+5. 门绿前看一眼方案档案的三样（`outcome`、`deviations`、`areas`）是不是最新：审核后改了做法、多动了地方，就再 `plan_submit` 一版（`brief_lint` 有提示顺手改）。
+6. **门绿后不合入**：报节点「门绿」，`round_report` 收尾，告诉人：「门已通过。请打开审阅页 `<data.review_url>` 看结论、图解、检查项和过程，然后在 GitLab 合入请求 !<iid> 上点合入。」（图解是可选项，没交不影响门。）合入由人在 GitLab 点；CI 的 `gix-gate` 作业读 GIX 写的提交状态。
 
 ### 本地托管项目（`project_list` 里 `forge: "local"`，如 gix）
 

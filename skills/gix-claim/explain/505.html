@@ -6,7 +6,7 @@
 <title>#505 图解</title>
 <!-- ===== GIX 图解 · 模板第 4 版（<style>、头脚本、<svg> 箭头定义由模板提供，智能体不改；智能体只写 .wrap 里的各节和 #gix-explain 数据块）===== -->
 <style>
-/* ===== GIX 图解 · 模板样式 v4（智能体不改）===== */
+/* ===== GIX 图解 · 模板样式 v5（智能体不改）===== */
 :root{
   --bg:#f4f5f8;--surface:#fff;--surface-2:#f0f2f6;--line:#e1e5ec;--fg:#141821;--fg-2:#545c6b;--fg-3:#8a91a0;
   --accent:#2f5bea;--accent-soft:#eaf0ff;--human:#7440e0;--human-soft:#f2ecff;
@@ -113,6 +113,20 @@ html.embed-review .wrap>section.card:first-of-type{margin-top:0}
 .proofline{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;margin:12px 0 0;padding:10px 14px;border:1px dashed var(--accent);border-radius:10px;background:var(--surface);font-size:14px}
 .proofline .k{font-weight:700;color:var(--accent)}
 
+/* 动了哪里（模板 v5）：一区域一行「名字 | 一句人话」，两列，窄屏叠成一列——不要套用下面「怎么证明」的 ul.checks（三列，首列 44px，会把字挤成每行五六个） */
+.areas{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:8px}
+.areas li{display:grid;grid-template-columns:minmax(88px,max-content) minmax(0,1fr);gap:2px 12px;align-items:baseline;font-size:14px}
+.areas li>b{font-weight:600;white-space:nowrap}
+.areas li>.what{min-width:0}
+.areas li .hard{font-size:12px;color:var(--warn);margin-left:6px}
+/* 防塌（v5）：ul.checks 的行不以检查项编号开头时退成两列 */
+.checks li:not(:has(>[data-ref^="check:"],>.no)){grid-template-columns:minmax(88px,max-content) minmax(0,1fr)}
+/* 偏离锚点（v5）：data-anchor 标在图上和方案档案 deviations[].anchor 同名；审阅页右栏点卡片时在这里加 .gix-focus 高亮 */
+[data-anchor]{scroll-margin:80px}
+.gix-focus{outline:3px solid var(--accent);outline-offset:4px;border-radius:6px}
+svg .gix-focus{outline:none;filter:drop-shadow(0 0 6px var(--accent))}
+@media (max-width:640px){.areas li{grid-template-columns:1fr}}
+
 /* 可点引用：点了由外层页面打开代码 / 证据抽屉；单独打开时只提示会打开什么 */
 a[data-ref]{cursor:pointer}
 a[data-ref^="code:"]{color:var(--fg);border-bottom:1.5px dotted var(--accent);padding-bottom:1px}
@@ -175,10 +189,11 @@ g.gappill text{fill:var(--fg-3);font-size:13px}
   .checks li .what{grid-column:2}
 }
 </style>
-<script>/* GIX 图解 · 模板头脚本 v4（智能体不改）
+<script>/* GIX 图解 · 模板头脚本 v5（智能体不改）
    主题：?theme=light|dark 强制；外层也可发 {type:'gix-theme', theme:'light'|'dark'|null}（null = 跟随系统）。
    篇幅视图：?view=preview|full；外层也可发 {type:'gix-view', view}。preview 只显示到「影响范围」。
    审阅页内嵌：外层发 {type:'gix-view', embed:true} → 隐藏页头和「合入前请留意」（第 1 层已显示）；embed:false 恢复。
+   偏离定位（v5）：外层发 {type:'gix-focus', anchor} → 给 [data-anchor=anchor] 加 .gix-focus 高亮（同源时外层也可直接改 DOM）。
    可点引用：点 [data-ref] → parent.postMessage({type:'gix-ref', issue, ref}, '*')；单独打开时底部提示会打开什么。
    高度：加载、尺寸变化、展开收起时 → parent.postMessage({type:'gix-height', issue, h}, '*')，外层据此设 iframe 高度。 */
 (function(){
@@ -196,6 +211,7 @@ g.gappill text{fill:var(--fg-3);font-size:13px}
   document.addEventListener('keydown',function(e){if(e.key!=='Enter'&&e.key!==' ')return;var el=e.target.closest&&e.target.closest('[data-ref]');if(!el||el.tagName==='A')return;e.preventDefault();open(el)});
   window.addEventListener('message',function(e){if(e.source!==window.parent)return;var d=e.data||{};
     if(d.type==='gix-theme'){if(d.theme==='light'||d.theme==='dark')de.setAttribute('data-theme',d.theme);else de.removeAttribute('data-theme')}
+    if(d.type==='gix-focus'){[].forEach.call(document.querySelectorAll('.gix-focus'),function(x){x.classList.remove('gix-focus')});var fa=d.anchor&&document.querySelector('[data-anchor="'+String(d.anchor).replace(/["\\]/g,'')+'"]');if(fa){fa.classList.add('gix-focus');if(!inFrame)fa.scrollIntoView({block:'center'})}}
     if(d.type==='gix-view'){if(d.view==='preview'||d.view==='full')de.setAttribute('data-view',d.view);if(typeof d.embed==='boolean')de.classList.toggle('embed-review',d.embed)}
     requestAnimationFrame(height)});
   document.addEventListener('DOMContentLoaded',function(){
