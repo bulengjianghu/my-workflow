@@ -1,7 +1,7 @@
 ---
 name: gix-claim
 description: '做 / 继续做一个 GIX 任务（任务 = GitLab issue，编号写 项目#iid）：task_claim 领任务包 → 开始：用人的语言写任务模型、判断信息齐不齐（不齐才找人对齐）→ 自己定做法 → 期间按需报节点、发问、交方案档案与图解、增改检查项、回答人的追问、记审核意见、取证 → 建合入请求并登记 → 让合入门变绿（不合入，人在 GitLab 点）。用户说「做 media-platform#104」「做 #104」「继续做 #104」「继续做 media-platform#104」「接手 / 开始做 GIX 任务」「有哪些 GIX 任务 / 领一个」时使用。'
-version: 4.6.0
+version: 4.6.1
 ---
 
 # gix-claim：领任务包 → 开始 → 自己做 → 必须上报的都报 → 让门变绿
@@ -32,7 +32,7 @@ GIX 只记账和判定，不派活、不规定做法。你领任务包，自己�
 ## 1. 领取：`task_claim { project, task, sessionId, session_id }`
 
 - 人没给编号（「有哪些任务 / 领一个」）：`task_list { project }`（或 `mine: true, sessionId`）列 `ref · title · state_label · now · next.text`，**让人挑，不替人挑**。
-- 先看新动静（可选）：`updates { project, sessionId }`，发问被回答、门判结果、提醒，和你相关的先告诉人；有 `kind: "human_question"`（人在审阅页的追问）按「回答人的追问」一节答。
+- 先看新动静（可选）：`updates { project, sessionId }`，发问被回答、门判结果、提醒，和你相关的先告诉人；返回的 `questions`（人在审阅页的追问，`kind: "human_question"`）按「回答人的追问」一节答。
 - 只想看任务现在怎样（不领取）：`task_get { project, task }` 默认返回**摘要**（状态、门结果与缺项（每条带 `who`）、检查项小结、未答发问、最新方案一句话、`attention`、`next`；`gate.stale: true` = 这是升级前旧规则下的门判，已按新规则过滤显示，重跑 `gate_check`）；要看全量（完整方案、全部证据、过程）再传 `detail: "full"`。
 
 | 返回 | 怎么办 |
@@ -53,7 +53,7 @@ GIX 只记账和判定，不派活、不规定做法。你领任务包，自己�
 | `issue` | issue 原文（标题、描述、标签、指派人）；`fetched=false` 表示 GitLab 没取到，用库里的标题 |
 | `task` | `ref`、类型、事实态 `state_label`、整合结论 / 范围（立项来的才有） |
 | `leads` | 来源线索原文 |
-| `intent` / `checks_baseline` | 最新开始档案（任务模型、`readiness`、`reason`）与当时拍下的检查项基线；没有开始档案为 null（见「开始」一节）。立项卡确认的任务会自带一版 |
+| `intent` / `checks_baseline` / `checks_diff` | 最新开始档案（`{ version, readiness, reason, statements, at, by }`）、它的检查项基线（`{ version, checks }`）、当前检查项相对基线的差异（`added` / `removed` / `changed`）；没有开始档案时都为 null（见「开始」一节）。立项来的任务（带了任务模型的）会自带一版，`by` 是 `system:intake` |
 | `plan` / `plan_history` | 最新方案档案（正文、影响范围、图解地址、核对结果）与历次版本；没交过为 null |
 | `checks` / `missing` | 全部检查项（六状态：通过 / 未通过 / 缺证据 / 证据不完整 / 环境异常 / 冲突）/ 合入前还没过的（带 `reason`、`hint`） |
 | `rules` | 命中的项目规则（改到哪里、必须有什么检查、什么时候验） |
@@ -70,7 +70,9 @@ GIX 只记账和判定，不派活、不规定做法。你领任务包，自己�
 
 **什么时候做**
 - 任务包里 `intent` 为 null（还没有开始档案）：改代码、写方案之前做完下面五步。
-- `intent` 已有（立项卡确认时生成的，或上一段交过的）：先对照 issue、线索和代码核对它还成不成立。成立就直接开工，**不再重复对齐**；不成立按下面「重新进入开始门」办。
+- `intent` 已有（立项时生成的，或上一段交过的）：先对照 issue、线索和代码核对它还成不成立。成立就**不再重复对齐**；不成立按下面「重新进入开始门」办。
+  - 立项卡人确认过的：卡上的范围题回答、人认可的推断项，重交时按回答改文字，来源改成 `{ "kind": "human", "ref": "<立项卡 K-n>" }`，`readiness` 按第 4 步重判，带 `asks: ["K-n"]`（会显示为「任务模型变了」，人看得到对齐改了什么）。没出卡直接建的任务，推断项没经人看过，按第 4、5 步判断要不要发问。
+  - 立项时生成的那版没有检查项基线（`checks_baseline.checks` 为空，立项时还没有检查项）：先 `checks_upsert` 建检查项初版，再交一版 `phase: "start"`，基线就换成这一版。任务模型不用改时**原样重交**（`statements` 的文字和来源、`readiness`、`reason` 都照抄，`done` 上也别补编号）：陈述没变的重交不算「任务模型变了」，审阅页不会提示。要按上一条改的，合在同一次重交里。
 
 **1. 查**：读 issue 原文、线索原文、相关代码、命中的规则（`package.rules`）、已有发问和回答（`package.asks`）。缺陷尽量找到现象对应的代码。
 
@@ -104,7 +106,7 @@ GIX 只记账和判定，不派活、不规定做法。你领任务包，自己�
 - `needs_alignment`：有 `inferred` 的陈述，或有输入没回答的取舍（两种理解都说得通、范围可大可小、「做到」有不同口径）→ 找人对齐（第 5 步）。`reason` 写哪几条需要人看。
 - 线索立项来的任务「要不要做」已在立项卡上由人定了，这里不再问。
 
-**先建检查项初版，再提交**：`done` 对应的检查项先用 `checks_upsert` 建好（第 5 节）。GIX 在提交开始档案时给**当时的**检查项拍一份基线，放行门按它标出之后的增删改。
+**先建检查项初版，再提交**：`done` 对应的检查项先用 `checks_upsert` 建好（第 5 节）。GIX 在提交开始档案时给**当时的**检查项（编号、名字、类别、判据、`when`、来源、证据级别）拍一份基线，放行门按它标出之后的增删改。
 
 **5. 提交开始档案：`plan_submit`（`phase: "start"`）**
 ```jsonc
@@ -118,15 +120,17 @@ GIX 只记账和判定，不派活、不规定做法。你领任务包，自己�
       { "part": "done", "text": "C1：iPhone Safari 往回拖 10 秒，5 次都在 1 秒内出画面", "source": { "kind": "inferred" } } ],
     "readiness": "needs_alignment",
     "reason": "issue 没说「多快算好」，1 秒是我推断的" },
-  "explain_path": "/tmp/media-platform-104-start.html" }   // 可选：任务复杂时配一页图解（第 4 节）；body / impact_paths 开始档案可省
+  "asks": ["K-3"],                                     // 可选：这一版关联的发问卡（对齐后重交时必带那张卡）
+  "explain_path": "/tmp/media-platform-104-start.html" }   // 可选：任务复杂时配一页图解（第 4 节，同样会核对）；body / impact_paths / summary 开始档案可省（body 由任务模型生成，summary 取第一条 goal）
 ```
-- 和方案档案共用一套版本号，只追加。返回 `hint`（例如判了 `ready` 却含 `inferred`）时按它改：要么补出处，要么改判 `needs_alignment`，再交一版。
+- 和方案档案共用一套版本号，只追加。返回 `version`、`phase`、`readiness`、`checks_baseline`、`hint`，带图解时还有 `explain_url`、`explain_lint`。
+- `hint` 不空（判了 `ready` 却有 `inferred` 来源——不分 `part`，`how` 标了推断也算）时按它改：要么补出处，要么改判 `needs_alignment`，再交一版。GIX 不拒，但审阅页看得到你的判断和推断条数。
 - `ready`：交完就开工，不打扰人。
 - `needs_alignment`：马上发 **blocking** `ask_human`（第 6 节）把推断项和取舍项摆给人：
   - `context` 放任务模型正文（或开始档案图解的 `explain_url`），推断项、取舍项就地标出来；
   - 一个独立的取舍一张卡，选项写清每种理解下人会看到什么；只有推断项、没有成对的取舍时，可以合成一张「按这份理解做 / 要改（请写改哪里）」；
   - 人在对话里就按 `gix-decide` 当场摆卡；人不在就 `round_report` 结束这一段等回答。等的时候可以做不受影响的事（读代码、搭测试骨架），不要按推断改方向性的东西。
-  - 人回答后：按回答改任务模型，推断项改成 `{ "kind": "human", "ref": "K-n" }`，交新一版开始档案（这时一般是 `ready`），再开工。
+  - 人回答后：按回答改任务模型，推断项改成 `{ "kind": "human", "ref": "K-n" }`，交新一版开始档案（这时一般是 `ready`），**带 `asks: ["K-n"]` 关联那张卡**，再开工。这一版会在审阅页显示为「任务模型变了」，这是有意的：人能看到对齐改了什么、依据哪张卡。
 
 ### 重新进入开始门
 
@@ -136,7 +140,7 @@ GIX 只记账和判定，不派活、不规定做法。你领任务包，自己�
 - 某条 `done` 取不到证据、要换判据或换验法；
 - 人在对话里改了要求。
 
-做法：更新任务模型 → 交新一版 `phase: "start"`（基线随之换成当时的检查项）→ 按同一判据判 `readiness`，`needs_alignment` 就 blocking 发问。GIX 会在审阅页第一层标出「任务模型变了」和前后差异（只提示，不挡门）。**不要不吭声就换方向**；只是措辞更清楚、意思没变的，不必再交。
+做法：更新任务模型 → 交新一版 `phase: "start"`（基线随之换成当时的检查项）→ 按同一判据判 `readiness`，`needs_alignment` 就 blocking 发问。GIX 会在审阅页第一层标出「任务模型变了」和前后差异（只提示，不挡门）。**不要不吭声就换方向**；只是措辞更清楚、意思没变的，不必再交。因人的回答而改的，带 `asks` 关联那张卡。GIX 按「陈述（`part` + 文字）和来源、`readiness`」比两版：都没变的重交（例如只为更新检查项基线）不算变化。
 
 ## 3. 必须上报什么（GIX 只认上报了的；中间决策、阶段、问答都要完整记在 GIX）
 
@@ -190,11 +194,11 @@ token / 耗时由 Claude Code 的 GIX hook 自动报（按 `session_id` 记到�
 - 篇幅跟着事情走：事情复杂就写长一点，简单就短；不凑字，也不为了显短硬删内容或把文字塞进图里。不写检查项通过与否（审阅页按证据实时显示）。
 
 GIX 只核对两类事实，其余由人看懂没看懂来反馈：
-- **引用真实**：`data-ref` 指的代码位置、检查项编号真实存在（防编造）；
-- **页面能用**：单文件 HTML（≤2MB）、能渲染、不引外部资源、不放按钮和表单。
+- **引用**（`ref`）：`data-ref` 格式对（`code:路径:行` / `code:路径:起-止` / `check:C1`），引用的检查项在任务里真实存在。代码位置只核格式、不核文件在不在，写准靠你自己；
+- **页面能用**（`template`）：有能看的内容、不引外部资源、带高度回报脚本（`gix-height`）；`.html` 普通文件、≤2MB。数据块 `#gix-explain` 可选。
 
-参考材料在本技能目录 `explain/`：`TEMPLATE.md`（引用写法、和审阅页的配合、可选数据块、名词改写参考）和三份参考示例 `498.html`、`505.html`、`501.html`——看看别人怎么讲、怎么画，可以复用它们的样式和头脚本，**结构和篇幅不必照抄**。
-自查（可选）：`explain_lint { project, task, explain_path }`；`plan_submit` 交了图解也会自动核对，结果在 `explain_lint.problems[]`：`ref`（引用对不上）、`template`（页面不合规）要改；`term`（技术名词，带 `use` 改用词、`advice: true`）只是建议，顺手改即可。
+参考材料在本技能目录 `explain/`：`TEMPLATE.md`（引用写法、和审阅页的配合、可选数据块、名词改写参考）和三份参考示例 `498.html`、`505.html`、`501.html`——看看别人怎么讲、怎么画，样式和头脚本（含高度回报）直接拷过来用，**正文结构和篇幅不必照抄**。
+自查（可选）：`explain_lint { project, task, explain_path }`；`plan_submit` 交了图解也会自动核对，结果在 `explain_lint.problems[]`：`ref`、`template` 要改（`ok` 只看这两类）；`term`（技术名词，带 `use` 改用词、`advice: true`）只是建议，顺手改即可。
 
 ## 5. 检查项：`checks_upsert`
 
@@ -257,17 +261,23 @@ GIX 只核对两类事实，其余由人看懂没看懂来反馈：
 
 ## 回答人的追问：`question_reply`
 
-人在审阅页看不懂某条主张，会在旁边写追问（编号 `Q-n`，可能锚在某个检查项、方案、任务模型、偏离项或文件上）。追问通过 `updates` 推给领着这个任务的你：`updates { project, sessionId }` 里 `kind: "human_question"` 的条目带追问号、问题原文和锚点。看不懂缺的是解释，不信缺的是证据，按问的是哪种来答：
+人在审阅页看不懂某条主张，会在旁边写追问（编号 `Q-n`，可以锚在一条主张上：`anchor: { kind: "check" | "plan" | "intent" | "deviation" | "file", ref }`，如检查项 `C2`、方案版本 `2`）。去哪看：
+- `updates { project, sessionId }` 的 `questions`：**你正领着的任务**上还没回答的追问，每条 `{ kind: "human_question", question: "Q-n", task, text, anchor, at, by }`，答了就不再出现；
+- `updates` 的事件流里 `kind: "human_question"` 的条目：你领过 / 建过的任务上人发的追问（这一段结束后也看得到）；
+- `task_get { project, task, detail: "full" }` 的 `feedback.questions`（带 `reply`）和 `deviations` 里 `kind: "human_question"`（还没回答的）。
+
+看不懂缺的是解释，不信缺的是证据，按问的是哪种来答：
 1. 先看锚点指的是哪条，读你当时交的材料和原始证据，弄清人卡在哪。
 2. 回答：
    ```jsonc
    { "project": "media-platform", "task": "media-platform#104", "question": "Q-2", "sessionId": "${CLAUDE_SESSION_ID}",
      "text": "用人的语言直接回答问的那件事",
-     "refs": ["<证据链接：CI 作业 / 检查项证据 / 代码位置 / 审阅页锚点>"] }   // 可选，但涉及「真的做到了吗」一定附原始证据
+     "refs": ["<证据链接：证据 / 流水线 / 作业 / 代码位置 路径:行 / 图解地址>"] }   // 可选；不带时返回 hint 提醒。涉及「真的做到了吗」一定附原始证据
    ```
    只说证据能撑住的话；证据不够就直说不够，并说打算怎么补（补检查项、补证据），不要拿转述代替证据。
 3. 追问暴露出材料本身没讲清：改图解（或方案正文）交新一版 `plan_submit`，在回答里说一句「图解已更新为 v<n>」。追问暴露出任务理解有偏差：按「重新进入开始门」办。
-4. 没领着任务（这一段已汇报结束）时看到追问：先 `task_claim` 再答；答完照常 `round_report`。
+4. 同一条可以再答一次补充，以最新一次为准（返回 `again: true`）。
+5. `question_reply` 不要求你领着任务，这一段结束后也能答；建议在领着任务时答（顺手改图解、补证据都要领着）。
 
 ## 7. 交叉审核与审核意见
 
