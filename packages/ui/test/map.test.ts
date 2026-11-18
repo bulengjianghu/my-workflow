@@ -125,10 +125,10 @@ describe("门的缺项换算", () => {
     expect(t._g).toMatchObject({ k: "red", r: "yours", why: "等智能体处理你的意见" });
     expect(t._g.m[0]).toMatchObject({ k: "yours", text: "「降档时给个提示」", go: "cmt-0" });
   });
-  it("图解没过核对（K3 kind=explain）→ 图解核对缺项，原因去重", () => {
-    const t = M.lvTask(base([{ kind: "explain", ref: "图解 v1", state: "lint_failed", reason: "没过" }], { explain_check: { ok: false, size: "large", words: 802, limit: 750, problems: [{ kind: "words" }, { kind: "words" }, { kind: "term", word: "解码器", use: "把画面解出来的那部分" }] } }), { me: "me" });
+  it("图解没过核对（精简改造 B1：门不再有 explain 缺项）→ 只提示，原因去重", () => {
+    const t = M.lvTask(base([], { explain_check: { ok: false, size: "large", words: 802, limit: 750, problems: [{ kind: "words" }, { kind: "words" }, { kind: "term", word: "解码器", use: "把画面解出来的那部分" }] } }), { me: "me" });
     expect(t._g.m[0].k).toBe("audit");
-    expect(t._g.m[0].text).toBe("图解没通过核对：超出字数（802 / 750） · 用了技术名词「解码器」（改用：把画面解出来的那部分） · 已退回智能体");
+    expect(t._g.m[0].text).toBe("图解核对没过（只提示，不拦门）：超出字数（802 / 750） · 用了技术名词「解码器」（改用：把画面解出来的那部分）");
     expect(t.x).toMatchObject({ audit: false, size: "大版" });
   });
 });

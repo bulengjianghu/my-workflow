@@ -241,7 +241,7 @@ describe("合入门其他拦截项", () => {
     const b = await call(reviewBatchGet, { project: "h5player", task: "B-119", batch: f.data.batch });
     expect(b.data).toMatchObject({ prompt: "审核", raw_output: "完整原始输出", identity_verified: false, finalized_by: "agent:executor-b119", reviewer_session_id: "reviewer-b119" });
     const { taskGet } = await import("../../src/modules/task/index.ts");
-    const tg = await call(taskGet, { project: "h5player", task: "B-119" });
+    const tg = await call(taskGet, { project: "h5player", task: "B-119", detail: "full" });
     expect(tg.data.process.review_rounds.at(-1).reviewer).toMatchObject({ session_id: "reviewer-b119", executor: "codex", has_prompt: true, raw_output_length: "完整原始输出".length, same_as_executor: false, identity: "已登记（审核者自报会话号）", finalized_by: "agent:executor-b119" });
     await call(reviewFindingConclude, { project: "h5player", finding: f.data.finding, conclusion: "wont_fix", detail: "测试结论" });
     expect((await call(gateCheckTool, { project: "h5player", mr_iid: 419 })).data.result).toBe("pass");

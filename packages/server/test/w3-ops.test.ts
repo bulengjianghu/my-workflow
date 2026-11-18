@@ -45,7 +45,7 @@ describe("HTTP 手动触发与 gix3 project", () => {
 
   it("POST /api/reconcile/run（人）；智能体不行", async () => {
     const r = await fetch(`${t.base}/api/reconcile/run`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}`, "x-gix3-actor": HUMAN }, body: "{}" }).then((x) => x.json());
-    expect(r).toMatchObject({ ok: true, data: { projects: [expect.objectContaining({ project: "h5player", kinds: ["stuck", "gate_bypass"] })] } });
+    expect(r).toMatchObject({ ok: true, data: { projects: [expect.objectContaining({ project: "h5player", kinds: ["stuck", "unpushed", "maybe_stale", "gate_bypass"] })] } });
     expect(await t.api("reconcile_run", {})).toMatchObject({ ok: false, code: "forbidden" });
   });
 

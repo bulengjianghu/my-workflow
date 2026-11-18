@@ -103,7 +103,7 @@ describe("命令登记（checks_upsert）", () => {
     expect(st.data.checks[0].state).toBe("missing");
     expect(st.data.checks[0].hint).toMatch(/check_run/);
 
-    const tl = (await call(taskGet, { project: "h5player", task: "B-201" })).data.process.timeline as Array<{ kind: string; text: string }>;
+    const tl = (await call(taskGet, { project: "h5player", task: "B-201", detail: "full" })).data.process.timeline as Array<{ kind: string; text: string }>;
     const sets = tl.filter((x) => x.kind === "check_run_set").map((x) => x.text);
     expect(sets).toEqual(["C1 执行命令登记为：pnpm --filter web test -- --run", "C1 执行命令改为：pnpm test:unit"]);
     expect(tl.some((x) => x.kind === "runner_run" && /通过/.test(x.text))).toBe(true);
@@ -405,7 +405,7 @@ ok 1 - ${TEST_FILE} # time=100ms {
     expect(env.deps.ports.runner.calls[0]!.spec.tap).toBe("out/tests.tap");
 
     // 任务视图把情形和结果带出去（界面没改版前接口先就绪）
-    const v = await call(taskGet, { project: "h5player", task: "B-215" });
+    const v = await call(taskGet, { project: "h5player", task: "B-215", detail: "full" });
     const c = [...v.data.checks.rule, ...v.data.checks.agent].find((x: { code: string }) => x.code === "C1");
     expect(c.criteria.cases).toEqual(CASES);
     expect(c.case_source).toBe("tap");
