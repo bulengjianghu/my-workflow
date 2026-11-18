@@ -181,7 +181,8 @@ export function attentionOf(items: DiffItem[], decls: DeviationDecl[], asks: Arr
   const used = new Set<DiffItem>();
   decls.forEach((d, i) => {
     const cv = d.covers ?? [];
-    const mine = items.filter((x) => !used.has(x) && covers(cv, x.key, x));
+    // 实质说明只吸收实质 / 判不了的差异；只是措辞的差异留在措辞桶，不撑大卡片
+    const mine = items.filter((x) => !used.has(x) && covers(cv, x.key, x) && (d.class === "wording" || x.cls !== "wording"));
     const forced = mine.filter((x) => x.cls === "substantive");
     if (d.class === "wording" && !forced.length) {
       mine.forEach((x) => used.add(x));

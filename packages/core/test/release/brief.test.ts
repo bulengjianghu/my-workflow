@@ -94,6 +94,11 @@ describe("要你看：智能体说明 × GIX 差异", () => {
     expect(r.wording.some((w) => w.by === "gix" && w.key === "intent:out")).toBe(false);
     expect(r.cards.map((c) => c.what)).toEqual(["想藏", "做完改了"]);
   });
+  it("实质说明不吞措辞差异：covers 到的措辞仍留在措辞桶", () => {
+    const r = attentionOf(items, [decl({ covers: ["intent"] })]);
+    expect(r.cards[0]!.gix.map((g) => g.key)).toEqual(["intent:goal", "intent:out"]);
+    expect(r.wording.map((w) => w.key)).toEqual(["intent:now"]);
+  });
   it("先按建议做、没回答的发问也进「要你看」", () => {
     const r = attentionOf([], [], [{ code: "K-3", question: "降档要提示吗？" }]);
     expect(r.cards).toEqual([expect.objectContaining({ type: "ask", ref: "K-3", actual: "降档要提示吗？" })]);
