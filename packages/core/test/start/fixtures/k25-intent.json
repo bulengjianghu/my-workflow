@@ -1,0 +1,106 @@
+{
+  "_note": "K-25（gix#10012 立项卡）11-19 用 card_get 只读取出的任务模型原样（去掉服务端算的 inferred / hint）；IQ 回归样本：改前",
+  "statements": [
+    {
+      "part": "now",
+      "text": "取改动文件的 git 命令没关掉路径转义，中文路径输出成带引号的八进制编码",
+      "source": {
+        "kind": "code",
+        "ref": "packages/server/src/adapters/git-local-cli.ts:72、:108"
+      }
+    },
+    {
+      "part": "now",
+      "text": "审阅页因此把 docs/决策.md 这类中文路径当成「改到了方案没提的地方」",
+      "source": {
+        "kind": "lead",
+        "ref": "L-24"
+      }
+    },
+    {
+      "part": "now",
+      "text": "CLI 断线时，没标只读的调用会被放进离线队列，等恢复后补发",
+      "source": {
+        "kind": "code",
+        "ref": "packages/cli/src/commands/call.ts；cli/src/queue.ts"
+      }
+    },
+    {
+      "part": "now",
+      "text": "ping、gate_check、evidence_fetch、check_run 都没标只读",
+      "source": {
+        "kind": "code",
+        "ref": "core/src/modules/system/index.ts（ping）、gate/、evidence/、runner/ 的 index.ts"
+      }
+    },
+    {
+      "part": "now",
+      "text": "ping 是连通探测，被放进队列后报成「连通成功」，结论正好相反",
+      "source": {
+        "kind": "lead",
+        "ref": "L-27"
+      }
+    },
+    {
+      "part": "goal",
+      "text": "中文路径的改动能正确判断在不在影响范围内",
+      "source": {
+        "kind": "lead",
+        "ref": "L-24"
+      }
+    },
+    {
+      "part": "goal",
+      "text": "断线时 ping 如实报不通",
+      "source": {
+        "kind": "lead",
+        "ref": "L-27"
+      }
+    },
+    {
+      "part": "goal",
+      "text": "断线时判门（gate_check）、取证（evidence_fetch）、本机跑检查（check_run）不进离线队列，直接报「GIX 不通，稍后重试」。为什么这样定：这三个调用按调用那一刻的合入请求和提交来判、来取，断线恢复后自动补发时提交可能已经变了，补出来的绿灯判的是旧代码，会误导你合入；直接报错只是让智能体网恢复后重跑一次，慢一点但不会错。以后想改成入队，只改一个标记。你不同意可以在开始门追问或推翻",
+      "source": {
+        "kind": "inferred",
+        "ref": "智能体定"
+      }
+    },
+    {
+      "part": "out",
+      "text": "离线队列本身怎么排队、怎么补发不改",
+      "source": {
+        "kind": "inferred"
+      }
+    },
+    {
+      "part": "done",
+      "text": "本地托管任务改了 docs/决策.md、方案影响范围含 docs/** 时，审阅页不报范围外（用带中文路径的假 git 输出测）",
+      "source": {
+        "kind": "inferred"
+      }
+    },
+    {
+      "part": "done",
+      "text": "服务停掉时 gix3 ping 报不通、队列里没有它（单测）",
+      "source": {
+        "kind": "inferred"
+      }
+    },
+    {
+      "part": "done",
+      "text": "服务停掉时判门、取证、本机跑检查三个调用直接报不通，离线队列里没有它们（单测）",
+      "source": {
+        "kind": "inferred"
+      }
+    },
+    {
+      "part": "how",
+      "text": "取改动文件的 git 调用关掉路径转义；ping 标成只读；给判门、取证、本机跑检查加「断线不入队」的标记（它们会写记录，不能简单标只读）",
+      "source": {
+        "kind": "inferred"
+      }
+    }
+  ],
+  "readiness": "needs_alignment",
+  "reason": "现状都有代码或线索出处；断线时判门、取证、本机跑检查怎么处理是有明显答案、可撤回的技术取舍，智能体定了（不入队），理由写在那一条，你可以推翻；「怎么算做到」是推断"
+}

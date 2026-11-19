@@ -8,6 +8,7 @@ import { probeChecks } from "./probe.ts";
 import { explainUrl, resolveExplain, taskSlug } from "./explain.ts";
 import { Rejected, submitPlan } from "./service.ts";
 import { Intent } from "./start.ts";
+import { checkIntent } from "./intent-lint.ts";
 import { AreaDecl, DeviationDecl, lintBrief } from "./brief.ts";
 import { lintSummary } from "../explain/lint.ts";
 import { rejudgeIfJudged } from "../gate/service.ts";
@@ -33,7 +34,7 @@ export const planSubmit = defineTool({
     project: Proj,
     task: TaskArg,
     phase: z.enum(["start", "plan"]).default("plan").describe("start = 开始档案（任务模型 + 检查项基线）；plan = 方案档案（默认）"),
-    intent: Intent.optional().describe("任务模型（phase=start 必填）：{ statements: [{ part: now|goal|out|done|how, text, source: { kind: issue|lead|code|rule|human|inferred, ref? } }], readiness: ready|needs_alignment, reason }"),
+    intent: Intent.optional().describe("任务模型（phase=start 必填）：{ statements: [{ part: now|goal|out|done|how, text, source: { kind: issue|lead|code|rule|human|inferred|agent, ref?, why? } }], readiness: ready|needs_alignment, reason }。陈述先用人话、术语放括号里；code 出处写 path:行号（多个用「；」）；agent = 智能体定的，必须带 why。GIX 核对出处和术语，问题在 intent_lint 和 hint 里（只提示）"),
     body: z.string().optional().describe("方案正文（markdown）：问题 / 根因或目标 / 改哪里不改哪里；phase=plan 必填，phase=start 可省（由任务模型生成）"),
     impact_paths: z.array(z.string()).optional().describe("影响范围 glob，如 src/fhls/foreground*；合入审阅会把改到范围外的文件标出来；phase=plan 至少一条，phase=start 可省"),
     summary: z.string().optional().describe("一句话结论（旧字段，进过程与列表）：不给取图解第一句；审阅页首屏用 outcome"),
@@ -48,8 +49,10 @@ export const planSubmit = defineTool({
   async handler(ctx, i) {
     const t0 = await resolveTask(ctx.deps.db, i.task, i.project);
     const ex = await resolveExplain(i);
+    // 任务模型核对（IQ）：agent 缺理由硬拒；出处 / 术语只提示，结果随开始档案存下
+    const iq = i.intent && i.phase === "start" ? await checkIntent(ctx.deps, t0.project_id, i.intent) : null;
     const out = await runWrite(ctx.deps.db, ctx.actor, { action: "plan.submit", projectId: t0.project_id, requestId: ctx.requestId }, (w) =>
-      submitPlan(w, ctx.deps, t0.id, { ...i, explain_html: ex?.html, explain_sha256: ex?.sha256, lint_changes: null }),
+      submitPlan(w, ctx.deps, t0.id, { ...i, intent: iq ? { ...iq.intent, lint: iq.lint } : i.intent, explain_html: ex?.html, explain_sha256: ex?.sha256, lint_changes: null }),
     );
     // 门判过的任务：图解变了要重判（commit status 跟着变）
     const regate = await rejudgeIfJudged(ctx, t0.id);
@@ -71,6 +74,7 @@ export const planSubmit = defineTool({
         phase: out.doc.phase,
         ...(start ? { readiness: out.doc.intent!.readiness, checks_baseline: out.doc.checks_baseline } : {}),
         hint: out.hint,
+        ...(iq ? { intent_lint: iq.lint } : {}),
         summary: out.doc.summary,
         impact_paths: out.doc.impact_paths,
         explain_url: out.doc.explain_path ? explainUrl(ctx.deps.config, p.key, taskSlug(task), out.doc.version) : null,
