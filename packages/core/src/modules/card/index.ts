@@ -12,6 +12,7 @@ import { intentCounts, type StoredIntent } from "../plan/start.ts";
 import { normalizeIntent } from "../plan/intent-lint.ts";
 import { AskOption, AskReversible, askTemplateHint, createAsk, type OptionNote } from "./ask.ts";
 import { checkDecideCaller, decideCard } from "./decide.ts";
+import { Revision, revokeContract, startContractOf } from "../plan/contract.ts";
 
 /**
  * 卡（K1）：card_list / card_get / card_decide / ask_human。
@@ -23,6 +24,7 @@ const Proj = z.string().optional().describe("项目 key；只登记一个项目�
 /** 排序键：数字越小越靠前 */
 export function waitRank(c: Pick<CardRow, "type" | "payload">): number {
   if (c.type === "ask") return c.payload.mode === "proceeding" ? 3 : 1;
+  if (c.type === "start") return 2;
   if (c.type === "intake") return 4;
   return 5;
 }
@@ -40,6 +42,19 @@ export function intakeBlocks(payload: Record<string, unknown>) {
   const pi = (payload.intent as (StoredIntent & Record<string, unknown>) | null | undefined) ?? null;
   const intent = pi && Array.isArray(pi.statements) ? { ...normalizeIntent(pi), ...intentCounts(pi), lint: pi.lint ?? null } : pi;
   return { authorize, intent };
+}
+
+function startBlock(payload: Record<string, unknown>) {
+  return {
+    line: (payload.line as string | undefined) ?? null,
+    worth: (payload.worth as string | undefined) ?? null,
+    cost: payload.cost ?? null,
+    items: (payload.items as unknown[] | undefined) ?? [],
+    rewrite: payload.rewrite ?? null,
+    revoked_from: payload.revoked_from ?? null,
+    prefill: payload.prefill ?? null,
+    doc_version: (payload.doc_version as number | undefined) ?? null,
+  };
 }
 
 async function cardView(q: Queryable, c: CardRow, now: Date) {
@@ -79,6 +94,9 @@ async function cardView(q: Queryable, c: CardRow, now: Date) {
       : null,
     /** 立项卡第一层两块（开始门 S3）：authorize 要不要做 + 轻重缓急；intent 任务模型（没带为 null）。旧卡从 payload 里补 authorize */
     intake: c.type === "intake" ? intakeBlocks(c.payload) : null,
+    /** P1 开始门卡 / 立项卡：条文（带 id，逐条标对错用）、一句话、值不值得做、代价、重写时相对旧卡改了什么；任务当前的开工约定 */
+    start: c.type === "start" || c.type === "intake" ? startBlock(c.payload) : null,
+    start_contract: t && (c.type === "start" || c.type === "intake") ? await startContractOf(q, t.id) : null,
     explain_url: c.explain_url,
     questions: c.questions,
     missing_by_rule: c.missing_by_rule,
@@ -145,14 +163,17 @@ export const cardDecideTool = defineTool({
   description:
     "拍板一张卡（G7）。只在人明确回答后调：智能体必须 via=chat 并把人的原话原样放进 humanQuote，不得替人选；人用 CLI / 客户端时 via=cli / ui。" +
     "发问卡：decision=confirm，answers.q = 选项 id 和 / 或 text = 人写的回答（原话原样记，进过程时间线）。" +
-    "立项卡：confirm 确认（建 issue、建任务）/ revise 要改（必填理由）/ shelve 先放着 / reject 不做（必填理由）。审批 / 绕过卡：confirm / reject（必填理由）。",
+    "立项卡：confirm 确认（建 issue、建任务）/ revise 退回重写（理由或逐条修订至少一样）/ shelve 先放着 / reject 不做（必填理由）。" +
+    "开始门卡（start）：confirm 确认 / 按修订确认（answers 每道方向题都要选；revisions 逐条删掉或改成，人看过的条文来历变成「你确认过的」，方向的验收进约定和检查项）/ revise 退回重写（智能体重写开始档案，新卡只露出改了什么）。" +
+    "立项卡也收 revisions，确认后人改过的条文和方向验收进开工约定。审批 / 绕过卡：confirm / reject（必填理由）。",
   input: z.object({
     project: Proj,
     card: z.string(),
     decision: z.enum(["confirm", "revise", "shelve", "reject"]),
     answers: z.record(z.string(), z.string()).optional().describe("问题 id → 选项 id（发问卡的问题 id 是 q）"),
     text: z.string().optional().describe("发问卡：人写的回答 / 补充"),
-    reason: z.string().optional().describe("理由：要改 / 不做必填"),
+    reason: z.string().optional().describe("理由：不做必填；退回重写时理由和 revisions 至少一样"),
+    revisions: z.array(Revision).optional().describe("开始门卡 / 立项卡：人逐条标的修订 [{ id 条文 id（卡 payload.items[].id）, mode: del 删掉 | rep 改成, text 改成什么, part? }]；人的原话照抄，不替人改写"),
     via: DecideVia,
     humanQuote: z.string().optional().describe("via=chat 时必填：人在对话里的原话"),
   }),
@@ -166,7 +187,9 @@ export const cardDecideTool = defineTool({
     const p = await projectById(ctx.deps.db, c.project_id);
     let next = task ? await computeNext(ctx.deps.db, task) : { text: "已处理", waiting_on: "none" as const };
     if (c.type === "ask") next = { text: `已回答 ${c.code} · 智能体下次查看时会看到（card_get / updates / task_claim）`, waiting_on: "agent", command: task ? `继续做 ${taskRef(p.key, task)}` : undefined };
-    else if (task && i.decision === "confirm") next = { ...next, text: `已确认 ${c.code} · ${next.text}` };
+    else if (c.type === "start" && i.decision === "revise")
+      next = { text: `已退回 ${c.code} · 智能体按人的意见重写任务理解（plan_submit phase=start），新卡只露出改了什么`, waiting_on: "agent", command: task ? `继续做 ${taskRef(p.key, task)}` : undefined };
+    else if (task && i.decision === "confirm") next = { ...next, text: `已确认 ${c.code}，成为开工约定（你确认过的）· ${next.text}` };
     return { data: { card: c.code, status: out.card.status, task: task ? taskRef(p.key, task) : null, effects: out.effects }, next };
   },
 });
@@ -176,7 +199,7 @@ export const askHuman = defineTool({
   description:
     "向人发问（出一张发问卡，进「等你」）。只在你自己认为必须找人时用：判断不了、或判断错了代价大。" +
     "写清题干、问题背景、选项、你的建议与理由（不预选）、为什么需要人；可附一屏图解。mode：blocking = 答之前我先停下；proceeding = 我先按建议做，人可以改。" +
-    "让人看得懂（发问卡模板）：context 用业务语言讲背景（≤ 3 句）；每个选项带 effect（业务上会看到什么）和 change_cost（以后改的代价）；reversible 说能否回退、已做到哪、换选项要返工多少。blocking 卡缺这些不拒，但返回 hint 提示补。" +
+    "让人看得懂（发问卡模板）：context 用业务语言讲背景（不限字数）；每个选项带 effect（业务上会看到什么）和 change_cost（以后改的代价）；reversible 说能否回退、已做到哪、换选项要返工多少。blocking 卡缺这些不拒，但返回 hint 提示补。" +
     "要补齐或改写一张还没答的发问卡：带 replaces: \"K-n\" 重发，旧卡自动作废（不带 replaces 重发，旧卡会继续挡着等人）。" +
     "人的回答用 card_get(K-n) 或 updates 看；领取任务时任务包里也有。问答原话进合入审阅页的过程时间线。",
   input: z.object({
@@ -184,7 +207,7 @@ export const askHuman = defineTool({
     task: z.string().describe("任务：项目#号 / #号 / issue 链接"),
     sessionId: z.string().optional().describe("智能体会话 id"),
     question: z.string().min(1).max(300).describe("题干：一句话"),
-    context: z.string().max(4000).optional().describe("业务背景：用业务语言讲清这件事是什么、为什么现在要定，≤ 3 句，不用技术名词"),
+    context: z.string().max(4000).optional().describe("业务背景：用业务语言讲清这件事是什么、为什么现在要定，不用技术名词（不限字数）"),
     options: z.array(AskOption).max(6).optional().describe("选项；开放问题可不给。每项尽量带 effect（业务上会看到什么）与 change_cost（以后改的代价）"),
     reversible: AskReversible.optional().describe("能否回退：can 能否回头；done_so_far 已做到哪；rework_if_switch 之后换选项要返工多少"),
     suggestion: z.object({ option: z.string(), reason: z.string().min(1) }).optional().describe("你的建议（选项 id）与理由；不预选"),
@@ -214,6 +237,34 @@ export const askHuman = defineTool({
   },
 });
 
-export const module = defineModule({ name: "card", owner: "W1", tools: [cardList, cardGet, cardDecideTool, askHuman] });
+export const startRevoke = defineTool({
+  name: "start_revoke",
+  description:
+    "撤销开工约定的确认（第 17 版 S6：要改约定先撤销）。只在人明确说要撤销后调：智能体 via=chat 并附人的原话；人用 CLI / 客户端 via=cli / ui。" +
+    "GIX 追加一条撤销记录（不改已发生的确认），并按撤销前的条文出一张新的开始门卡（预填原来的方向），人改完再确认。",
+  input: z.object({
+    project: Proj,
+    task: z.string().describe("任务：项目#号 / #号"),
+    reason: z.string().optional().describe("为什么撤销（人的话）"),
+    via: DecideVia,
+    humanQuote: z.string().optional().describe("via=chat 时必填：人在对话里的原话"),
+  }),
+  http: { method: "POST", path: "/api/tasks/start/revoke" },
+  async handler(ctx, i) {
+    checkDecideCaller(ctx.actor, { decision: "confirm", via: i.via, humanQuote: i.humanQuote });
+    const t = await resolveTask(ctx.deps.db, i.task, i.project);
+    const out = await runWrite(ctx.deps.db, ctx.actor, { action: "start.revoke", projectId: t.project_id, requestId: ctx.requestId }, (w) =>
+      revokeContract(w, ctx.deps, t, { reason: i.reason?.trim() || null, via: i.via, quote: i.humanQuote ?? null }),
+    );
+    const task = await taskById(ctx.deps.db, t.id);
+    const p = await projectById(ctx.deps.db, task.project_id);
+    return {
+      data: { task: taskRef(p.key, task), card: out.card, seq: out.seq, start_contract: await startContractOf(ctx.deps.db, task.id) },
+      next: { text: `已撤销 ${taskRef(p.key, task)} 的开工约定确认；新开始门卡 ${out.card} 等人改完再确认（期间按撤销前的约定，不扩大范围）`, waiting_on: "human", command: `gix3 card ${out.card}` },
+    };
+  },
+});
+
+export const module = defineModule({ name: "card", owner: "W1", tools: [cardList, cardGet, cardDecideTool, askHuman, startRevoke] });
 export { createCard, voidPendingCards } from "./create.ts";
 export { registerCardHandler, decideCard } from "./decide.ts";

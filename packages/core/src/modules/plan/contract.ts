@@ -1,0 +1,432 @@
+import { z } from "zod";
+import type { ServiceDeps } from "../../context.ts";
+import type { Queryable } from "../../db/pool.ts";
+import { actorText } from "../../domain/actor.ts";
+import type { CardQuestion } from "../../domain/entities.ts";
+import type { DecideVia } from "../../domain/enums.ts";
+import { GixError } from "../../tools/result.ts";
+import type { WriteScope } from "../../write/run-write.ts";
+import { createCard } from "../card/create.ts";
+import { hardOf } from "../task/release.ts";
+import { CardRow, lockTask, type TaskRow } from "../task/repo.ts";
+import { upsertChecks } from "./checks.ts";
+import { normalizeStatement } from "./intent-lint.ts";
+import { INTENT_PARTS, insertStartDoc, PlanDocRow, startDocs, type IntentStatement, type StartCost, type StoredIntent } from "./start.ts";
+
+/**
+ * 开工约定（P1，第 17 版 S5–S8）：开始门的确认、按修订确认、撤销确认都是**追加**——
+ * 确认 = 同一事务里追加一版开始档案（最终条文）+ 一行 start_confirm(kind=confirm)；撤销 = 追加一行 start_confirm(kind=revoke) 并出一张新的开始门卡。
+ * 当前有效的约定只有一份，由 startContractOf 从这两张表推出；任务视图的 start_contract、放行门「当初要做的」都只读它。
+ *
+ * 来历三种（S7，和原型 gates.js 的 ORG、P3 一致）：you 你确认过的 / agent 开工时智能体的理解（没人看过）/ ai 智能体自己定的（可推翻，不进人确认的条文）。
+ * 注意 origin 和条文出处 source.kind 是两回事：source.kind = agent（智能体定的）对应 origin = ai。
+ */
+
+export const ORIGINS = ["you", "agent", "ai"] as const;
+export type Origin = (typeof ORIGINS)[number];
+export const ORIGIN_LABEL: Record<Origin, string> = { you: "你确认过的", agent: "开工时智能体的理解，你没确认过", ai: "智能体自己定的" };
+
+/** 人对一条条文的修订：删掉 / 改成（可顺带改类别，如把「不做」里的一条转为「怎么算做到」） */
+export const Revision = z.object({
+  id: z.string().min(1).describe("条文 id（卡上 payload.items[].id，如 s3）"),
+  mode: z.enum(["del", "rep"]).describe("del 删掉 / rep 改成 text"),
+  text: z.string().optional().describe("mode=rep：改成什么（人的原话）"),
+  part: z.enum(INTENT_PARTS).optional().describe("mode=rep 时可改类别：now / goal / out / done / how"),
+});
+export type Revision = z.infer<typeof Revision>;
+
+type Part = (typeof INTENT_PARTS)[number];
+type Source = IntentStatement["source"];
+/** 卡上的一条条文（智能体写的原样，带 id） */
+export type CardItem = { id: string; part: Part; text: string; source: Source };
+/** 约定里的一条（P3 只读：id / part / text / origin / source；其余字段是附加） */
+export type ContractItem = { id: string; part: Part; text: string; origin: Origin; source?: Source; was?: string | null; check?: string | null };
+
+export type StartContract = {
+  status: "confirmed" | "unreviewed" | "revoked" | "pending";
+  confirmed_by?: string;
+  confirmed_at?: string;
+  goal_line: string;
+  items: ContractItem[];
+  /* ── 以下为附加字段 ── */
+  status_label: string;
+  /** 约定对应的开始档案版本 */
+  doc_version: number | null;
+  /** 待确认 / 已确认的那张开始门卡（立项卡确认的是立项卡号） */
+  card: string | null;
+  /** 选定的方向（每题一条） */
+  direction: Array<{ q: string; text: string; option: string; label: string; verify: string | null; check: string | null }>;
+  /** 人这次按修订确认改了几条 */
+  revised: number;
+  revoked_by?: string;
+  revoked_at?: string;
+  /** 每次确认 / 撤销（时间线、回看用） */
+  history: Array<{ seq: number; kind: "confirm" | "revoke"; card: string | null; by: string; at: string; doc_version: number | null; revised: number; reason: string | null }>;
+};
+
+/** 任务模型 → 卡上条文（id 按顺序 s1..） */
+export function itemsOfStatements(ss: IntentStatement[]): CardItem[] {
+  return ss.map(normalizeStatement).map((s, k) => ({ id: `s${k + 1}`, part: s.part, text: s.text, source: s.source }));
+}
+
+/** 没带任务模型的旧立项草稿：范围「做什么 / 不做什么」当条文（来源记为推断） */
+export function itemsOfScope(scope: { do: string[]; not: string[] }): CardItem[] {
+  return [
+    ...scope.do.map((t) => ({ part: "goal" as const, text: t })),
+    ...scope.not.map((t) => ({ part: "out" as const, text: t })),
+  ].map((x, k) => ({ id: `s${k + 1}`, ...x, source: { kind: "inferred" as const } }));
+}
+
+/** 按预计改动路径判会不会动难撤回的东西（复用放行门的 HARD_RULES） */
+export function hardAuto(paths: string[]): string[] {
+  return [...new Set(paths.flatMap((p) => hardOf(p)))];
+}
+
+/** 一张卡的代价块：智能体写的 + GIX 按路径补的 */
+export function costBlock(cost: StartCost | undefined | null, paths: string[]) {
+  const auto = hardAuto(paths);
+  if (!cost && !auto.length) return null;
+  return { size: cost?.size ?? null, hard: cost?.hard ?? [], hard_auto: auto, hold: cost?.hold ?? null, drop: cost?.drop ?? null };
+}
+
+/** 新旧两版卡的差异：只露出改了什么（S5 退回重写） */
+export function diffItems(old: CardItem[], cur: CardItem[]) {
+  const key = (x: CardItem) => `${x.part}\u0000${x.text}`;
+  const ko = new Set(old.map(key));
+  const kc = new Set(cur.map(key));
+  return {
+    removed: old.filter((x) => !kc.has(key(x))).map((x) => ({ id: x.id, part: x.part, text: x.text })),
+    added: cur.filter((x) => !ko.has(key(x))).map((x) => ({ id: x.id, part: x.part, text: x.text })),
+    same: cur.filter((x) => ko.has(key(x))).length,
+  };
+}
+
+/** 重写回来的新卡：相对旧卡改了什么 + 人当时的意见 */
+export function rewriteOf(prev: CardRow, items: CardItem[], extra: Record<string, unknown> = {}) {
+  const a = (prev.answers ?? {}) as Record<string, unknown>;
+  return {
+    of: prev.code,
+    of_status: prev.status,
+    by: prev.decided_by,
+    at: prev.decided_at,
+    reason: (a._reason as string | undefined) ?? null,
+    revisions: (a._revisions as Revision[] | undefined) ?? [],
+    ...diffItems((prev.payload.items as CardItem[] | undefined) ?? [], items),
+    ...extra,
+  };
+}
+
+/** 作废被替换的卡（status=void + replaced_by），不再进「等你」 */
+export async function voidReplaced(w: WriteScope, card: CardRow, by: string): Promise<void> {
+  await w.tx.query("update card set status = 'void', payload = payload || $2::jsonb where id = $1", [card.id, JSON.stringify({ replaced_by: by })]);
+  w.emit({ action: "card.void", projectId: card.project_id, subjectType: "card", subjectId: card.id, payload: { card: card.code, task_id: card.task_id, why: `被 ${by} 替换`, replaced_by: by } });
+}
+
+/**
+ * 出开始门卡（plan_submit phase=start 且 needs_alignment 时，或撤销确认后）：
+ * 同任务还没拍板的开始门卡作废、被退回重写的那张也收尾（新卡带相对它改了什么）。
+ */
+export async function openStartCard(
+  w: WriteScope,
+  deps: ServiceDeps,
+  task: TaskRow,
+  doc: PlanDocRow,
+  o: { direction?: CardQuestion | null; revokedFrom?: { card: string | null; seq: number } | null; prefill?: Record<string, unknown> | null },
+): Promise<CardRow> {
+  const intent = doc.intent!;
+  const items = itemsOfStatements(intent.statements);
+  const prevR = await w.tx.query("select * from card where task_id = $1 and type = 'start' and status in ('pending', 'revise') order by no desc", [task.id]);
+  const prevs = prevR.rows.map((x) => CardRow.parse(x));
+  const prev = prevs[0] ?? null;
+  const card = await createCard(w, {
+    projectId: task.project_id,
+    taskId: task.id,
+    type: "start",
+    subjectType: "start",
+    subjectId: doc.id,
+    title: `开始门 · ${task.title}`,
+    reason: prev || o.revokedFrom ? "other" : "first",
+    reasonText: prev ? `重写 ${prev.code}` : o.revokedFrom ? `撤销 ${o.revokedFrom.card ?? "确认"} 后重新确认` : null,
+    createdAt: deps.now().toISOString(),
+    questions: o.direction ? [o.direction] : [],
+    payload: {
+      doc_version: doc.version,
+      line: intent.line?.trim() || intent.statements.find((s) => s.part === "goal")?.text || task.title,
+      worth: intent.worth ?? (task.priority_reason ? `${task.priority ?? ""} · ${task.priority_reason}` : null),
+      cost: costBlock(intent.cost, [...(task.impact_paths ?? []), ...doc.impact_paths]),
+      readiness: intent.readiness,
+      reason: intent.reason,
+      items,
+      rewrite: prev ? rewriteOf(prev, items) : null,
+      revoked_from: o.revokedFrom ?? null,
+      prefill: o.prefill ?? null,
+    },
+  });
+  for (const p of prevs) await voidReplaced(w, p, card.code);
+  return card;
+}
+
+/** 校验并套用修订：返回最终条文（删掉的不在里面）；人看过的非智能体条文来历 = you，智能体定的 = ai */
+export function applyRevisions(items: CardItem[], revisions: Revision[], cardCode: string): { final: ContractItem[]; revised: number } {
+  const byId = new Map(items.map((x) => [x.id, x]));
+  const seen = new Set<string>();
+  for (const r of revisions) {
+    if (!byId.has(r.id)) throw new GixError("bad_input", `${cardCode} 没有条文 ${r.id}`, `条文 id：${items.map((x) => x.id).join("、")}`);
+    if (seen.has(r.id)) throw new GixError("bad_input", `条文 ${r.id} 修订了两次`, "每条只给一个修订");
+    seen.add(r.id);
+    if (r.mode === "rep" && !r.text?.trim()) throw new GixError("need_answer", `条文 ${r.id}「${byId.get(r.id)!.text}」标了不对，但没写改成什么`, "mode=rep 要带 text（人写的改法）；不要这条就用 mode=del；说不清就整张退回重写（decision=revise）");
+  }
+  const rev = new Map(revisions.map((r) => [r.id, r]));
+  const final: ContractItem[] = [];
+  for (const it of items) {
+    const r = rev.get(it.id);
+    if (r?.mode === "del") continue;
+    if (r?.mode === "rep") {
+      final.push({ id: it.id, part: r.part ?? it.part, text: r.text!.trim(), origin: "you", source: { kind: "human", ref: `${cardCode} 改写` }, was: it.text });
+      continue;
+    }
+    final.push({ id: it.id, part: it.part, text: it.text, origin: it.source.kind === "agent" ? "ai" : "you", source: it.source });
+  }
+  return { final, revised: revisions.length };
+}
+
+/** 开工约定里条文写回开始档案时的来源：人确认过的推断改成 human（出处记卡号），有出处的保留原出处，智能体定的不变 */
+function docSource(it: ContractItem, cardCode: string): Source {
+  if (it.origin !== "you" || !it.source) return it.source ?? { kind: "human", ref: cardCode };
+  if (it.source.kind === "inferred") return { kind: "human", ref: `${cardCode} 确认（原为推断）` };
+  return it.source;
+}
+
+const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+/**
+ * 确认（开始门卡 / 立项卡共用）：方向的验收进约定和检查项 → 追加一版开始档案（最终条文，基线随之快照）→ 追加确认记录。
+ * 调用方已锁卡；task 已建好。
+ */
+export async function confirmContract(
+  w: WriteScope,
+  deps: ServiceDeps,
+  task0: TaskRow,
+  o: {
+    card: CardRow;
+    final: ContractItem[];
+    revisions: Revision[];
+    answers: Record<string, string>;
+    line: string;
+    base: Pick<StoredIntent, "worth" | "cost" | "lint"> | null;
+    via: DecideVia;
+    quote: string | null;
+  },
+): Promise<{ doc_version: number; seq: number; checks: string[] }> {
+  const task = await lockTask(w.tx, task0.id);
+  const by = actorText(w.actor);
+  const items = [...o.final];
+  const direction: StartContract["direction"] = [];
+  const dirChecks: Array<{ itemId: string; name: string; category: string; text: string }> = [];
+  for (const q of o.card.questions) {
+    const opt = q.options.find((x) => x.id === o.answers[q.id]);
+    if (!opt) continue;
+    const verify = opt.verify?.trim() || null;
+    direction.push({ q: q.id, text: q.text, option: opt.id, label: opt.label, verify, check: null });
+    if (verify) {
+      const id = `dir:${q.id}`;
+      items.push({ id, part: "done", text: verify, origin: "you", source: { kind: "human", ref: `${o.card.code} 方向：${opt.label}` } });
+      dirChecks.push({ itemId: id, name: cut(verify, 120), category: opt.verify_category ?? "manual", text: verify });
+    }
+  }
+  // 撤销后重新确认：同一道题选的还是同一个方向 → 沿用上次建的检查项；换了方向 → 上次那条作废（还开着的才作废）
+  const prev = (await w.tx.query<{ direction: StartContract["direction"] | null }>("select direction from start_confirm where task_id = $1 and kind = 'confirm' order by seq desc limit 1", [task.id])).rows[0]?.direction ?? [];
+  const active = new Set((await w.tx.query<{ code: string }>(`select code from "check" where task_id = $1 and status = 'active'`, [task.id])).rows.map((r) => r.code));
+  const reuse = new Map<string, string>();
+  const remove: string[] = [];
+  for (const p of prev) {
+    if (!p.check || !active.has(p.check)) continue;
+    const now = direction.find((d) => d.q === p.q);
+    if (now && now.option === p.option && now.verify === p.verify) reuse.set(p.q, p.check);
+    else remove.push(p.check);
+  }
+  const fresh = dirChecks.filter((c) => !reuse.has(c.itemId.slice(4)));
+  const checks: string[] = [];
+  const r = fresh.length || remove.length
+    ? await upsertChecks(w, task, fresh.map((c) => ({ name: c.name, category: c.category as never, when: "pre_merge", criteria: { text: c.text }, needs_red_first: false })), remove)
+    : { added: [] as string[] };
+  const codeOf = new Map(fresh.map((c, k) => [c.itemId, r.added[k] ?? null]));
+  for (const c of dirChecks) {
+    const code = reuse.get(c.itemId.slice(4)) ?? codeOf.get(c.itemId) ?? null;
+    if (code) checks.push(code);
+    items.find((x) => x.id === c.itemId)!.check = code;
+    const d = direction.find((x) => `dir:${x.q}` === c.itemId);
+    if (d) d.check = code;
+  }
+  const revisedN = o.revisions.length;
+  // 一句话随方向定下来：选项写了 line 就用它，否则在原一句话后注明所选方向
+  let line = o.line;
+  for (const q of o.card.questions) {
+    const opt = q.options.find((x) => x.id === o.answers[q.id]);
+    if (opt) line = opt.line?.trim() || `${line}（方向：${opt.label}）`;
+  }
+  const doc = await insertStartDoc(w, deps, task, {
+    intent: {
+      statements: items.map((it) => ({ part: it.part, text: it.text, source: docSource(it, o.card.code) })),
+      readiness: "ready",
+      reason: `${o.card.code} 人确认${revisedN ? `（按修订，改了 ${revisedN} 条）` : ""}`,
+      line,
+      ...(o.base?.worth ? { worth: o.base.worth } : {}),
+      ...(o.base?.cost ? { cost: o.base.cost } : {}),
+      // 出处核对结果按条文序号记：没删条文时序号不变（方向验收追加在末尾），带过去，定位不了的仍标「待补到行」
+      lint: o.revisions.some((r) => r.mode === "del") ? null : (o.base?.lint ?? null),
+    },
+    asks: [o.card.code],
+    created_by: by,
+  });
+  const seq = await nextSeq(w.tx, task.id);
+  const at = deps.now().toISOString();
+  await w.tx.query(
+    `insert into start_confirm(task_id, seq, kind, card_id, doc_version, goal_line, items, direction, revisions, by, via, quote, at)
+     values ($1,$2,'confirm',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+    [task.id, seq, o.card.id, doc.version, line, JSON.stringify(items), JSON.stringify(direction), JSON.stringify(o.revisions), by, o.via, o.quote, at],
+  );
+  w.emit({
+    action: "start.confirm",
+    projectId: task.project_id,
+    subjectType: "task",
+    subjectId: task.id,
+    payload: { task_id: task.id, task: task.code, card: o.card.code, seq, doc_version: doc.version, items: items.length, revised: revisedN, direction: direction.map((d) => `${d.q}=${d.option}`), checks, via: o.via },
+  });
+  return { doc_version: doc.version, seq, checks };
+}
+
+async function nextSeq(q: Queryable, taskId: string): Promise<number> {
+  return ((await q.query<{ n: number }>("select coalesce(max(seq), 0)::int as n from start_confirm where task_id = $1", [taskId])).rows[0]!.n) + 1;
+}
+
+/** 开始门卡「确认 / 按修订确认」（card_decide 落实） */
+export async function confirmStartCard(w: WriteScope, deps: ServiceDeps, card: CardRow, i: { answers: Record<string, string>; revisions: Revision[]; via: DecideVia; quote: string | null }) {
+  if (!card.task_id) throw new GixError("bad_input", `${card.code} 没挂任务`, "开始门卡总挂在任务上");
+  const task = await lockTask(w.tx, card.task_id);
+  const items = (card.payload.items as CardItem[] | undefined) ?? [];
+  const { final } = applyRevisions(items, i.revisions, card.code);
+  if (!final.some((x) => x.origin === "you") && !card.questions.length)
+    throw new GixError("bad_input", `${card.code} 的条文都删掉了`, "全都不对就整张退回重写（decision=revise）");
+  const doc = (await startDocs(w.tx, task.id)).find((d) => d.version === card.payload.doc_version) ?? null;
+  return confirmContract(w, deps, task, {
+    card, final, revisions: i.revisions, answers: i.answers, line: String(card.payload.line ?? task.title),
+    base: doc?.intent ? { worth: doc.intent.worth, cost: doc.intent.cost, lint: doc.intent.lint } : null, via: i.via, quote: i.quote,
+  });
+}
+
+/** 撤销确认（S6：要改约定先撤销）：追加 revoke 记录，按撤销前的约定出一张新的开始门卡（预填原来的方向） */
+export async function revokeContract(w: WriteScope, deps: ServiceDeps, task0: TaskRow, i: { reason: string | null; via: DecideVia; quote: string | null }) {
+  const task = await lockTask(w.tx, task0.id);
+  const c = await startContractOf(w.tx, task.id);
+  if (!c || c.status !== "confirmed")
+    throw new GixError("not_confirmed", `${task.code} 的开工约定现在是「${c?.status_label ?? "还没有"}」，没有可撤销的确认`, "只有已确认的约定能撤销；待确认的直接在开始门卡上改");
+  const last = (await w.tx.query("select * from start_confirm where task_id = $1 and kind = 'confirm' order by seq desc limit 1", [task.id])).rows[0] as ConfirmRow;
+  const lastCard = last.card_id ? CardRow.parse((await w.tx.query("select * from card where id = $1", [last.card_id])).rows[0]) : null;
+  const seq = await nextSeq(w.tx, task.id);
+  const by = actorText(w.actor);
+  const at = deps.now().toISOString();
+  await w.tx.query(
+    `insert into start_confirm(task_id, seq, kind, card_id, doc_version, goal_line, items, reason, by, via, quote, at) values ($1,$2,'revoke',$3,$4,$5,'[]',$6,$7,$8,$9,$10)`,
+    [task.id, seq, last.card_id, last.doc_version, last.goal_line, i.reason, by, i.via, i.quote, at],
+  );
+  // 新卡的条文 = 撤销前生效的条文（方向的验收不进条文，靠方向题重选；智能体定的照旧列出）
+  const doc = (await startDocs(w.tx, task.id)).find((d) => d.version === last.doc_version)!;
+  const dirIds = new Set((last.items as ContractItem[]).filter((x) => x.id.startsWith("dir:")).map((x) => x.text));
+  const statements = doc.intent!.statements.filter((s) => !dirIds.has(s.text));
+  // 一句话回到选方向之前那句（确认时按所选方向改写过）
+  const line0 = (lastCard?.payload.line as string | undefined) ?? doc.intent!.line;
+  const reopened = PlanDocRow.parse({ ...doc, intent: { ...doc.intent!, statements, readiness: "needs_alignment", ...(line0 ? { line: line0 } : {}) } });
+  const prefill: Record<string, unknown> = {};
+  for (const d of (last.direction as StartContract["direction"]) ?? []) prefill[d.q] = d.option;
+  const card = await openStartCard(w, deps, task, reopened, { direction: lastCard?.questions[0] ?? null, revokedFrom: { card: lastCard?.code ?? null, seq: last.seq }, prefill });
+  w.emit({ action: "start.revoke", projectId: task.project_id, subjectType: "task", subjectId: task.id, payload: { task_id: task.id, task: task.code, seq, of_seq: last.seq, card: lastCard?.code ?? null, new_card: card.code, reason: i.reason, via: i.via } });
+  return { seq, card: card.code };
+}
+
+type ConfirmRow = {
+  seq: number; kind: "confirm" | "revoke"; card_id: string | null; card_code?: string | null; doc_version: number | null; goal_line: string | null;
+  items: ContractItem[]; direction: StartContract["direction"] | null; revisions: Revision[]; reason: string | null; by: string; at: string | Date;
+};
+
+const iso = (x: string | Date) => (x instanceof Date ? x.toISOString() : new Date(x).toISOString());
+
+/** 没确认过的开始档案 → 条文（来历：智能体定的 = ai；其余 = 开工时智能体的理解 agent；和上一次确认文本相同的仍算 you） */
+function itemsOfDoc(d: PlanDocRow, confirmed: ContractItem[]): ContractItem[] {
+  const youKey = new Set(confirmed.filter((x) => x.origin === "you").map((x) => `${x.part}\u0000${x.text}`));
+  return itemsOfStatements(d.intent!.statements).map((x) => ({
+    ...x,
+    origin: x.source.kind === "agent" ? "ai" : youKey.has(`${x.part}\u0000${x.text}`) ? "you" : "agent",
+  }));
+}
+
+const STATUS_LABEL: Record<StartContract["status"], string> = {
+  confirmed: "你确认过的",
+  unreviewed: "开工时智能体的理解，你没确认过",
+  revoked: "你撤销了确认，等重新确认",
+  pending: "等你在开始门确认",
+};
+
+/**
+ * 当前有效的开工约定（唯一一份；任务视图、放行门、界面都读它）。没有开始档案也没有确认记录时为 null。
+ * - 最近一条记录是确认、且之后没有更新的开始档案 → confirmed（条文 = 确认时的最终条文）；
+ * - 最近一条是撤销 → revoked（条文仍是撤销前那份，供对照；新开始门卡等人）；
+ * - 否则按最新开始档案：有待确认的开始门卡 → pending，没有 → unreviewed（ready 直接开工、没人看过）。
+ */
+export async function startContractOf(q: Queryable, taskId: string): Promise<StartContract | null> {
+  const recs = (
+    await q.query(
+      `select s.seq, s.kind, s.card_id, c.code as card_code, s.doc_version, s.goal_line, s.items, s.direction, s.revisions, s.reason, s.by, s.at
+         from start_confirm s left join card c on c.id = s.card_id where s.task_id = $1 order by s.seq`,
+      [taskId],
+    )
+  ).rows as ConfirmRow[];
+  const docs = await startDocs(q, taskId);
+  const lastDoc = docs[docs.length - 1] ?? null;
+  const lastRec = recs[recs.length - 1] ?? null;
+  const lastConfirm = [...recs].reverse().find((r) => r.kind === "confirm") ?? null;
+  const pending = (
+    await q.query<{ code: string; doc_version: number | null }>(
+      "select code, (payload->>'doc_version')::int as doc_version from card where task_id = $1 and type = 'start' and status = 'pending' order by no desc limit 1",
+      [taskId],
+    )
+  ).rows[0] ?? null;
+  if (!lastDoc && !lastRec) return null;
+  const history = recs.map((r) => ({ seq: r.seq, kind: r.kind, card: r.card_code ?? null, by: r.by, at: iso(r.at), doc_version: r.doc_version, revised: (r.revisions ?? []).length, reason: r.reason }));
+  const fromRec = (r: ConfirmRow) => ({
+    goal_line: r.goal_line ?? "",
+    items: r.items,
+    doc_version: r.doc_version,
+    direction: r.direction ?? [],
+    revised: (r.revisions ?? []).length,
+  });
+  // 确认之后又交了新版开始档案（中途回开始门，P2）：按新档案推，人确认过的同文条文仍算 you
+  const newerDoc = lastDoc && lastConfirm && lastDoc.version > (lastConfirm.doc_version ?? 0) ? lastDoc : null;
+  if (lastRec?.kind === "confirm" && !newerDoc)
+    return { status: "confirmed", confirmed_by: lastRec.by, confirmed_at: iso(lastRec.at), status_label: STATUS_LABEL.confirmed, card: lastRec.card_code ?? null, ...fromRec(lastRec), history };
+  // 撤销后智能体又交了新开始档案（退回重写回来）：按新档案推；否则仍是「撤销了、等重新确认」
+  if (lastRec?.kind === "revoke" && lastConfirm && !(newerDoc && Date.parse(iso(newerDoc.created_at)) > Date.parse(iso(lastRec.at))))
+    return {
+      status: "revoked", status_label: STATUS_LABEL.revoked, card: pending?.code ?? null, ...fromRec(lastConfirm),
+      items: lastConfirm.items, revoked_by: lastRec.by, revoked_at: iso(lastRec.at), history,
+    };
+  const d = lastDoc!;
+  const status = pending ? "pending" : "unreviewed";
+  return {
+    status,
+    status_label: STATUS_LABEL[status],
+    goal_line: d.intent!.line?.trim() || d.intent!.statements.find((s) => s.part === "goal")?.text || d.summary || "",
+    items: itemsOfDoc(d, lastConfirm?.items ?? []),
+    doc_version: d.version,
+    card: pending?.code ?? null,
+    direction: [],
+    revised: 0,
+    history,
+  };
+}
+
+/** 最近一次确认对应的开始档案版本（放行门对照的基线从它开始；没确认过为 null） */
+export async function confirmedDocVersion(q: Queryable, taskId: string): Promise<number | null> {
+  const r = await q.query<{ v: number }>("select doc_version as v from start_confirm where task_id = $1 and kind = 'confirm' order by seq desc limit 1", [taskId]);
+  return r.rows[0]?.v ?? null;
+}

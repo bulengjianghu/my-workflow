@@ -17,8 +17,8 @@ const Q3 = {
   text: "立项卡等你超过半天没处理，要不要提醒你？",
   situation: "现在立项卡只在「等你」里排着，不推送；你一忙就可能两三天没看到，线索一直挂着。提醒会打断你，不提醒会拖慢立项，这是你的工作习惯问题。",
   options: [
-    { id: "push", label: "超过 4 小时在群里 @你 一次", effect: "10:00 出卡 → 14:00 群里 @你 →（还没看）不再追", pros: "卡不会被忘，立项最多拖半天", cons: "每天可能多 1–3 条打断" },
-    { id: "quiet", label: "不推送，只在「等你」里标红置顶", effect: "10:00 出卡 → 一直在「等你」第一条、标红，你打开 GIX 才看到", pros: "不打断你", cons: "你两天不开 GIX，卡就等两天" },
+    { id: "push", label: "超过 4 小时在群里 @你 一次", effect: "10:00 出卡 → 14:00 群里 @你 →（还没看）不再追", pros: "卡不会被忘，立项最多拖半天", cons: "每天可能多 1–3 条打断", verify: "立项卡出卡 4 小时没人处理，群里收到 1 条 @" },
+    { id: "quiet", label: "不推送，只在「等你」里标红置顶", effect: "10:00 出卡 → 一直在「等你」第一条、标红，你打开 GIX 才看到", pros: "不打断你", cons: "你两天不开 GIX，卡就等两天", verify: "立项卡出卡后「等你」第一条标红置顶，群里没有消息" },
   ],
   suggestion: { option: "quiet", reason: "你每天都会开 GIX 看合入，标红置顶已够；先不打断，嫌慢再改" },
   wrong_cost: "不严重：随时在设置里改，改了下一张卡就生效，不影响已立项的任务",
@@ -68,6 +68,13 @@ describe("intake_draft 带新结构范围题", () => {
     // 回答照旧按选项 id
     const done = await call(env, "card_decide", { card, decision: "confirm", answers: { q1: "quiet" }, via: "cli" }, HUMAN);
     expect(done.data.task).toMatch(/^h5player#\d+$/);
+    // P1：选定方向的「怎么验」进开工约定（你确认过的）和检查项基线
+    const v = (await call(env, "task_get", { task: done.data.task, detail: "full" }, HUMAN)).data;
+    const dir = v.start_contract.items.find((x: { id: string }) => x.id === "dir:q1");
+    expect(dir).toMatchObject({ part: "done", origin: "you", text: Q3.options[1]!.verify, check: expect.stringMatching(/^C\d+$/) });
+    expect(v.start_contract.direction).toEqual([expect.objectContaining({ q: "q1", option: "quiet", verify: Q3.options[1]!.verify, check: dir.check })]);
+    expect(v.checks_diff.added).toEqual([]);
+    expect(v.intent.statements.at(-1)).toMatchObject({ part: "done", text: Q3.options[1]!.verify });
   });
   it("缺字段的范围题 → bad_input，hint 写清缺什么、怎么补，不出卡", async () => {
     const l = (await call(env, "lead_record", { kind: "defect", text: "断线时 ping 被放进离线队列", source_type: "during_work" }, agent("U"))).data.code;

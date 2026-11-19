@@ -48,6 +48,8 @@ export async function buildTaskPackage(q: Queryable, deps: ServiceDeps, task: Ta
     intent: start.intent,
     checks_baseline: start.checks_baseline,
     checks_diff: start.checks_diff,
+    /** P1 开工约定：status confirmed（你确认过的）/ unreviewed（开工时智能体的理解，没人看过）/ pending（开始门卡等人）/ revoked；按它做，动到它要回开始门 */
+    start_contract: start.contract,
     plan: plan ? planDocView(deps.config, p.key, task, plan) : null,
     plan_history: (await planHistory(q, task.id)).map((d) => planDocView(deps.config, p.key, task, d, false)),
     checks: groups.all,

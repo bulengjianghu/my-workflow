@@ -64,8 +64,8 @@ describe("发问卡模板", () => {
     expect(p.data.hint).toBeUndefined();
   });
 
-  it("背景超过 3 句也提示", () => {
-    expect(askTemplateHint({ mode: "proceeding", context: "一。二。三。四。" })).toContain("超过 3 句");
+  it("不限字数（第 17 版 X4）：背景写多长都不提示", () => {
+    expect(askTemplateHint({ mode: "proceeding", context: "一。二。三。四。" })).toBeNull();
     expect(askTemplateHint({ mode: "proceeding", context: "一。二。三。" })).toBeNull();
   });
 

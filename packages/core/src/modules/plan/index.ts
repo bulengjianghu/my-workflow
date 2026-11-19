@@ -12,6 +12,7 @@ import { checkIntent } from "./intent-lint.ts";
 import { AreaDecl, DeviationDecl, lintBrief } from "./brief.ts";
 import { lintSummary } from "../explain/lint.ts";
 import { rejudgeIfJudged } from "../gate/service.ts";
+import { CardQuestion } from "../../domain/entities.ts";
 
 /** 方案档案与检查项（K1，X3 / X4）：plan_submit、checks_upsert。都不出卡、不拦执行。 */
 
@@ -28,13 +29,17 @@ export const planSubmit = defineTool({
     "上报 / 更新方案档案（可多次调，每次追加一版，不锁定、不出卡）：正文 markdown（缺陷建议写复现与根因）、影响范围 glob、图解 HTML、放弃的方案、关联的发问卡、一句话结论（不给取图解第一句）。" +
     "影响范围命中项目规则时，GIX 自动补「规则要求」检查项（返回 rule_added）。合入审阅取最新一版。" +
     "放行门：方案档案带 outcome（结果一句话）、deviations（偏离四要素 + 图解锚点）、areas（动了哪里），GIX 轻核对给 brief_lint 提示（不拒收）。" +
-    "开始门：phase=start 写「开始档案」（领取后、动手前；中途前提被推翻再写一版）：带 intent 任务模型（每条陈述标来源 + 齐备判断 readiness），body / impact_paths 可省；" +
+    "开始门：phase=start 写「开始档案」（领取后、动手前；中途前提被推翻再写一版）：带 intent 任务模型（每条陈述标来源 + 齐备判断 readiness + 一句话 line、值不值得做 worth、代价 cost），body / impact_paths 可省；needs_alignment 时 GIX 出开始门卡（可带 direction 方向题），ready 直接开工；" +
     "GIX 同时把当前检查项快照成基线，之后检查项的增删改在审阅页对照基线提示（只提示，不拦门）。readiness=ready 却有 inferred 来源时不拒，返回 hint。",
   input: z.object({
     project: Proj,
     task: TaskArg,
     phase: z.enum(["start", "plan"]).default("plan").describe("start = 开始档案（任务模型 + 检查项基线）；plan = 方案档案（默认）"),
     intent: Intent.optional().describe("任务模型（phase=start 必填）：{ statements: [{ part: now|goal|out|done|how, text, source: { kind: issue|lead|code|rule|human|inferred|agent, ref?, why? } }], readiness: ready|needs_alignment, reason }。陈述先用人话、术语放括号里；code 出处写 path:行号（多个用「；」）；agent = 智能体定的，必须带 why。GIX 核对出处和术语，问题在 intent_lint 和 hint 里（只提示）"),
+    direction: CardQuestion.optional().describe(
+      "开始门的方向题（phase=start、needs_alignment 时；只到方向，偏好或价值上的取舍才问）：{ id, text 题干, situation 情境, options: [{ id, label 做法, effect 会怎样, pros 好处, cons 代价, verify 怎么验, verify_category? }], wrong_cost 选错的代价和能否撤回, suggestion { option, reason } }。" +
+        "人选定后 verify 那条验收进开工约定和检查项基线（按 verify_category 建检查项，不填按 manual）",
+    ),
     body: z.string().optional().describe("方案正文（markdown）：问题 / 根因或目标 / 改哪里不改哪里；phase=plan 必填，phase=start 可省（由任务模型生成）"),
     impact_paths: z.array(z.string()).optional().describe("影响范围 glob，如 src/fhls/foreground*；合入审阅会把改到范围外的文件标出来；phase=plan 至少一条，phase=start 可省"),
     summary: z.string().optional().describe("一句话结论（旧字段，进过程与列表）：不给取图解第一句；审阅页首屏用 outcome"),
@@ -52,7 +57,7 @@ export const planSubmit = defineTool({
     // 任务模型核对（IQ）：agent 缺理由硬拒；出处 / 术语只提示，结果随开始档案存下
     const iq = i.intent && i.phase === "start" ? await checkIntent(ctx.deps, t0.project_id, i.intent) : null;
     const out = await runWrite(ctx.deps.db, ctx.actor, { action: "plan.submit", projectId: t0.project_id, requestId: ctx.requestId }, (w) =>
-      submitPlan(w, ctx.deps, t0.id, { ...i, intent: iq ? { ...iq.intent, lint: iq.lint } : i.intent, explain_html: ex?.html, explain_sha256: ex?.sha256, lint_changes: null }),
+      submitPlan(w, ctx.deps, t0.id, { ...i, direction: i.direction, intent: iq ? { ...iq.intent, lint: iq.lint } : i.intent, explain_html: ex?.html, explain_sha256: ex?.sha256, lint_changes: null }),
     );
     // 门判过的任务：图解变了要重判（commit status 跟着变）
     const regate = await rejudgeIfJudged(ctx, t0.id);
@@ -62,7 +67,9 @@ export const planSubmit = defineTool({
     const start = out.doc.phase === "start";
     const brief = start ? null : lintBrief({ outcome: i.outcome, deviations: i.deviations, areas: i.areas, explainHtml: ex?.html ?? null });
     const extra =
-      (start ? `这是开始档案（任务模型 ${out.doc.intent!.readiness === "ready" ? "信息齐备" : "需要找人对齐：用 ask_human（blocking）把推断项和取舍摆给人"}；检查项基线 ${out.doc.checks_baseline!.length} 条）。` : "") +
+      (start
+        ? `这是开始档案（${out.doc.intent!.readiness === "ready" ? "任务清楚，直接开工；开工约定标「开工时智能体的理解，你没确认过」，放行门会一并摆给人" : `需要找人对齐：已出开始门卡 ${out.card}，人逐条标对错、选方向后确认（停下等人，期间不要动手改代码）`}；检查项基线 ${out.doc.checks_baseline!.length} 条）。`
+        : "") +
       (out.hint ? `提示：${out.hint}。` : "") +
       (brief && !brief.ok ? `放行门核对（只提示）：${brief.problems.map((p) => p.text).join("；")}。` : "") +
       (out.rule_added.length ? `规则要求的检查项已自动补上：${out.rule_added.join("、")}。` : "") +
@@ -72,7 +79,7 @@ export const planSubmit = defineTool({
         task: taskRef(p.key, task),
         version: out.doc.version,
         phase: out.doc.phase,
-        ...(start ? { readiness: out.doc.intent!.readiness, checks_baseline: out.doc.checks_baseline } : {}),
+        ...(start ? { readiness: out.doc.intent!.readiness, checks_baseline: out.doc.checks_baseline, start_card: out.card } : {}),
         hint: out.hint,
         ...(iq ? { intent_lint: iq.lint } : {}),
         summary: out.doc.summary,

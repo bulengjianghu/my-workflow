@@ -231,6 +231,9 @@ export const CardOption = z.object({
   effect: z.string().optional().describe("会怎样：选了以后谁会看到什么，尽量带一个具体例子或时间线"),
   pros: z.string().optional().describe("好处"),
   cons: z.string().optional().describe("代价"),
+  verify: z.string().optional().describe("怎么验：选了这个方向，用哪条验收证明做到了（人选定后这条进开工约定和检查项基线）"),
+  line: z.string().optional().describe("开始门方向题：选了这个方向后，任务的一句话怎么说（确认后替换 intent.line；不给就在原一句话后面注明所选方向）"),
+  verify_category: E.CheckCategory.optional().describe("这条验收的检查项类别（unit / local_smoke / iphone / android / manual / regression）；不填按 manual 建，之后可用 checks_upsert 改"),
 });
 export const CardQuestion = z.object({
   id: z.string(),

@@ -178,7 +178,8 @@ export async function offlineFlow(t: OfflineApp, log: (s: Step) => void = () => 
   const c1 = await t.ok("checks_upsert", { project: "gix", task: `#${iid}`, checks: [{ code: "C1", name: "说明文件在", category: "unit", criteria: { text: "docs/offline.md 存在" }, run: { commands: ["bash test/check.sh docs/offline.md"] } }] }, agent);
   rec("检查项（登记命令）", !c1.data.no_ci_checks, `checks_upsert C1 带 run → ${c1.data.checks.map((c: { code: string; criteria: { run?: { commands: string[] } } }) => `${c.code}:${c.criteria.run?.commands.join(" && ")}`).join(" ")}`);
   const ps = await t.ok("plan_submit", { project: "gix", task: `#${iid}`, body: "加 docs/offline.md", impact_paths: ["docs/**"], explain_html: html }, agent);
-  rec("方案档案", ps.data.version === 1, `plan_submit → v${ps.data.version}，图解核对 ${ps.data.explain_lint?.ok}`);
+  // P1：立项卡确认先写一版开工约定（开始档案 v1），方案档案是 v2
+  rec("方案档案", ps.data.version === 2, `plan_submit → v${ps.data.version}，图解核对 ${ps.data.explain_lint?.ok}`);
 
   // 4. 在自己的 worktree / 分支里改 → 建本地合入请求
   const w = await t.work(`gix/${iid}`, { "docs/offline.md": "# 离线\n" }, "docs: 离线说明");

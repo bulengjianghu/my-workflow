@@ -35,7 +35,7 @@ export function stateOf(f: StateFacts): TaskState {
 
 export async function stateFactsOf(q: Queryable, taskId: string, status: TaskStatus): Promise<StateFacts> {
   const r = await q.query<{ asks: number; mrs: number }>(
-    `select (select count(*)::int from card where task_id = $1 and type = 'ask' and status = 'pending') as asks,
+    `select (select count(*)::int from card where task_id = $1 and type in ('ask', 'start') and status = 'pending') as asks,
             (select count(*)::int from task_mr where task_id = $1 and state = 'opened') as mrs`,
     [taskId],
   );

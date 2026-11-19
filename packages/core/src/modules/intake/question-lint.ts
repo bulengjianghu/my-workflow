@@ -49,13 +49,13 @@ export function lintQuestions(qs: readonly CardQuestion[]): QuestionProblem[] {
       if (t.length) add(field, `${t.join("、")} 是工具名，要放在括号里、前面先用人话说它做什么，如「判门（${t[0]}）」`);
     }
     if (cjk(stripParens(q.text)) < 4) add("text", "题干没有人话：用一句中文问要定什么");
-    // 每个选项：会怎样 / 好处 / 代价
+    // 每个选项：会怎样 / 好处 / 代价 / 怎么验（第 17 版 S4）
     for (const o of q.options) {
-      const miss = (["effect", "pros", "cons"] as const).filter((k) => blank(o[k]));
+      const miss = (["effect", "pros", "cons", "verify"] as const).filter((k) => blank(o[k]));
       if (miss.length)
         add(
           `options[${o.id}]`,
-          `选项「${o.label}」缺 ${miss.map((k) => ({ effect: "effect（会怎样：选了以后谁会看到什么，带一个例子或时间线）", pros: "pros（好处）", cons: "cons（代价）" })[k]).join("、")}；每个选项都要写，不只建议项`,
+          `选项「${o.label}」缺 ${miss.map((k) => ({ effect: "effect（会怎样：选了以后谁会看到什么，带一个例子或时间线）", pros: "pros（好处）", cons: "cons（代价）", verify: "verify（怎么验：选了这个方向用哪条验收证明做到了，选定后进开工约定）" })[k]).join("、")}；每个选项都要写，不只建议项`,
         );
     }
     if (blank(q.wrong_cost)) add("wrong_cost", "缺选错的代价：选错有多严重、以后能不能改（如「不严重，随时能改设置」/「合入后才发现，要回退数据」）");

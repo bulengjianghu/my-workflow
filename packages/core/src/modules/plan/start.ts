@@ -33,10 +33,24 @@ export const IntentStatement = z.object({
 });
 export type IntentStatement = z.infer<typeof IntentStatement>;
 
+/** 代价（第 17 版 S3）：大概多大、会不会动难撤回的东西；线索还要写「先放着」「不做」各会怎样 */
+export const StartCost = z.object({
+  size: z.string().min(1).describe("大概多大：人话说工作量和规模，如「约 1 天；只动回前台那一处」"),
+  hard: z.array(z.string()).default([]).describe("会动的难撤回的东西（数据库表结构、对外接口、技能分发、发版、删数据……）；不动就给空数组。GIX 另按预计改动路径补一份 hard_auto"),
+  hold: z.string().optional().describe("「先放着」会怎样（一句人话；线索立项时写）"),
+  drop: z.string().optional().describe("「不做」会怎样（一句人话；线索立项时写）"),
+});
+export type StartCost = z.infer<typeof StartCost>;
+
 export const Intent = z.object({
   statements: z.array(IntentStatement).min(1).describe("任务模型：现在 → 做完 → 不做 → 怎么算做到 →（复杂时）大致怎么做"),
-  readiness: z.enum(["ready", "needs_alignment"]).describe("ready = 没有推断、也没有没回答的取舍，直接开工；needs_alignment = 有，要找人对齐（ask_human blocking）"),
+  readiness: z
+    .enum(["ready", "needs_alignment"])
+    .describe("ready = 任务明确、准确、可验证，且没有待拍板的取舍，直接开工（只记一笔）；needs_alignment = 四条有一条不满足，GIX 出开始门卡把推断和取舍摆给人"),
   reason: z.string().min(1).describe("为什么这样判断（一句话）"),
+  line: z.string().optional().describe("一句话：这是什么事（人话，开始门和放行门首层都用它）；不给取「做完」那条"),
+  worth: z.string().optional().describe("值不值得做：轻重缓急与理由（issue 已决定要做时写影响面即可）"),
+  cost: StartCost.optional().describe("代价：大概多大、会不会动难撤回的东西；线索还写先放着 / 不做的后果"),
 });
 export type Intent = z.infer<typeof Intent>;
 

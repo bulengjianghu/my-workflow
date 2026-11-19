@@ -52,7 +52,9 @@ describe("plan_submit phase / intent（S1）", () => {
     expect(a.next.text).toContain("提示：");
     const b = await call(env, "plan_submit", { task: "#2", phase: "start", intent: intent({ inferred: true, readiness: "needs_alignment" }) });
     expect(b.data.hint).toBeNull();
-    expect(b.next.text).toContain("ask_human");
+    // P1：需要对齐出开始门卡，不再用普通发问卡
+    expect(b.data.start_card).toMatch(/^K-/);
+    expect(b.next.text).toContain(`已出开始门卡 ${b.data.start_card}`);
   });
 
   it("默认 phase=plan：仍要 body 和 impact_paths，不收 intent；新列默认 plan / null；版本号与开始档案共用一个序号", async () => {
@@ -223,7 +225,7 @@ describe("中途偏离（S4）与偏离清单（S6）", () => {
 });
 
 describe("线索立项带任务模型（S3）", () => {
-  it("立项卡 payload 分 authorize / intent 两块；确认后写第一版开始档案（system:intake）", async () => {
+  it("立项卡 payload 分 authorize / intent 两块；确认后写第一版开始档案（人确认的，P1 来历改成「你确认过的」）", async () => {
     const l = (await call(env, "lead_record", { kind: "requirement", text: "弹幕要能关", source_type: "conversation" })).data.code;
     const d = (await call(env, "intake_draft", { ...intakeBase, kind: "requirement", title: "弹幕开关", leads: [l], intent: intent({ inferred: true }) })).data;
     expect(d.intent_hint).toMatch(/inferred/);
@@ -236,21 +238,23 @@ describe("线索立项带任务模型（S3）", () => {
     expect(ok.data.effects).toMatchObject({ start_version: 1 });
     const ref = ok.data.effects.task as string;
     const v = (await call(env, "task_get", { task: ref, detail: "full" }, HUMAN)).data;
-    expect(v.intent).toMatchObject({ version: 1, readiness: "ready", by: "system:intake", statements: intent({ inferred: true }).statements });
+    const st = intent({ inferred: true }).statements;
+    expect(v.intent).toMatchObject({ version: 1, readiness: "ready", by: "human:qingkong", inferred: 0, statements: [st[0], { ...st[1], source: { kind: "human", ref: `${d.card} 确认（原为推断）` } }, st[2]] });
+    expect(v.start_contract).toMatchObject({ status: "confirmed", confirmed_by: "human:qingkong", card: d.card, items: st.map((x) => ({ part: x.part, text: x.text, origin: "you" })) });
     expect(v.checks_diff).toEqual({ baseline_version: 1, added: [], removed: [], changed: [] });
     expect(v.plan).toBeNull();
   });
 
-  it("立项不带 intent：不写开始档案；旧立项卡（没有 authorize 块）card_get 从 payload 补出 authorize", async () => {
+  it("立项不带 intent：范围当条文写成开工约定（P1）；旧立项卡（没有 authorize 块）card_get 从 payload 补出 authorize", async () => {
     const l = (await call(env, "lead_record", { kind: "requirement", text: "字幕要能调大小", source_type: "conversation" })).data.code;
     const d = (await call(env, "intake_draft", { ...intakeBase, kind: "requirement", title: "字幕大小", leads: [l] })).data;
     await env.db.query("update card set payload = payload - 'authorize' - 'intent' where code = $1", [d.card]);
     const card = (await call(env, "card_get", { card: d.card }, HUMAN)).data;
     expect(card.intake).toMatchObject({ authorize: { leads: [{ code: l }], priority: { level: "high" } }, intent: null });
     const ok = await call(env, "card_decide", { card: d.card, decision: "confirm", via: "cli" }, HUMAN);
-    expect(ok.data.effects.start_version).toBeNull();
+    expect(ok.data.effects.start_version).toBe(1);
     const v = (await call(env, "task_get", { task: ok.data.effects.task, detail: "full" }, HUMAN)).data;
-    expect(v).toMatchObject({ intent: null, intent_history: [] });
+    expect(v.start_contract).toMatchObject({ status: "confirmed", items: [{ part: "goal", text: "做这件事", origin: "you" }, { part: "out", text: "不做那件事", origin: "you" }] });
   });
 
   it("不出卡直接建任务（人已明说就做）时也把任务模型写成开始档案", async () => {

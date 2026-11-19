@@ -51,7 +51,7 @@ async function loadAll(){
       }));
       const keep={answers:S.answers,polDone:S.polDone,handled:S.handled,notify:S.notify,serverMode:S.serverMode};
       const NS=Object.assign(seed(),keep,{offline:false});
-      NS.tasks=[];NS.asks={};NS.askList=[];NS.pol={};NS.leads=[];NS.rules=[];NS.rel={};
+      NS.tasks=[];NS.asks={};NS.askList=[];NS.pol={};NS.leads=[];NS.rules=[];NS.rel={};NS.startCards=[];
       SCENARIOS.splice(0,SCENARIOS.length);
       for(const k in REVIEW_WAIT)delete REVIEW_WAIT[k];
       let glOk=null;
@@ -61,6 +61,7 @@ async function loadAll(){
         const intakeOf={};
         p.cards.forEach(c=>{
           if(PENDING.has(c.code))return;
+          if(c.type==="start"){NS.startCards.push(Object.assign({},c,{project:p.project}));return} // P1 开始门卡：12-start-gate.js 渲染
           if(c.type==="ask"){const tk=c.task?lvRefKey(c.task.ref,p.project):null;const a=lvAsk(c,tk);NS.askList.push(a);
             const t=NS.tasks.find(x=>x.key===tk);if(t&&(!NS.asks[t.num]||(NS.asks[t.num].mode==="go"&&a.mode==="stop")))NS.asks[t.num]=a;return}
           const pol=lvPolicy(c,ME);pol.id={intake:"in-",bypass:"by-",waiver:"wv-",rule:"ap-"}[pol.kind]+c.code;pol.project=p.project;NS.pol[pol.id]=pol;
@@ -167,12 +168,15 @@ function queue(){
   Object.values(S.pol).forEach(p=>{if(S.polDone[p.id])return;const lab={intake:"立项",rule:"审批 · 规则变更",waiver:"审批 · 发版豁免",bypass:"绕过"}[p.kind];
     it.push({id:p.id,kind:p.kind,grp:p.kind==="intake"?4:5,p,waited:p.waited,lab,one:p.one,href:"#/waiting/"+p.id,f:p.kind==="intake"?"intake":"policy"})});
   lvSelfItems(S.tasks).forEach(x=>{if(!S.polDone[x.id])it.push(x)});
+  // P1 开始门卡（12-start-gate.js）：和立项同一组
+  (S.startCards||[]).forEach(c=>{const id="st-"+c.code;if(S.polDone[id])return;const t=c.task?T(lvRefKey(c.task.ref,c.project)):null;
+    it.push({id,kind:"start",grp:4,t,c,waited:c.waited_minutes||0,lab:c.payload&&c.payload.revoked_from?"开始门 · 撤销后重新确认":c.payload&&c.payload.rewrite?"开始门 · 重写回来":"开始门",one:(c.start&&c.start.line)||c.title,href:"#/waiting/"+id,f:"intake"})});
   it.sort((a,b)=>a.grp-b.grp||b.waited-a.waited);
   return it;
 }
 function railHTML(sel){
   const q=queue();
-  return `<button class="rail-t" data-act="qopen" title="展开队列">≡<span class="count">${q.length}</span></button>${q.map(x=>{const ch={"ask-stop":"问","ask-go":"问",review:"审",intake:"项",self:"建",rule:"批",waiver:"批",bypass:"绕"}[x.kind];return `<a class="ri ${x.id===sel?"on":""} ${x.kind==="ask-stop"?"stop":""}" href="${x.href}" title="${esc(x.lab)} · ${esc(x.t?x.t.ref+" "+x.t.title:x.p.title)}"><b>${ch}</b><small>${esc(x.t?String(x.t.ref).replace("media-platform","mp"):x.p.code)}</small><i>${esc(x.waited>=1440?Math.round(x.waited/1440)+" 天":x.waited>=60?Math.floor(x.waited/60)+" 时":x.waited+" 分")}</i></a>`}).join("")}`;
+  return `<button class="rail-t" data-act="qopen" title="展开队列">≡<span class="count">${q.length}</span></button>${q.map(x=>{const ch={"ask-stop":"问","ask-go":"问",review:"审",intake:"项",start:"始",self:"建",rule:"批",waiver:"批",bypass:"绕"}[x.kind];return `<a class="ri ${x.id===sel?"on":""} ${x.kind==="ask-stop"?"stop":""}" href="${x.href}" title="${esc(x.lab)} · ${esc(x.t?x.t.ref+" "+x.t.title:x.p.title)}"><b>${ch}</b><small>${esc(x.t?String(x.t.ref).replace("media-platform","mp"):x.p.code)}</small><i>${esc(x.waited>=1440?Math.round(x.waited/1440)+" 天":x.waited>=60?Math.floor(x.waited/60)+" 时":x.waited+" 分")}</i></a>`}).join("")}`;
 }
 
 /* ════════ 覆盖：审阅页 ════════ */
