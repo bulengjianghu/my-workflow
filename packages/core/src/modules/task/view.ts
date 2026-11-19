@@ -14,6 +14,9 @@ import { claimCommand, computeNext } from "./next.ts";
 import { dependencies, issuesOf, projectById, taskRef, type TaskRow } from "./repo.ts";
 import { taskStateOf } from "./state.ts";
 import { releaseBrief, trustOf } from "./release.ts";
+import { devVerifyOf, releaseStateOf, reviewSummaryOf } from "./release-state.ts";
+import { missingReasonOf, runScopesOf } from "./run-scope.ts";
+import { startContractOf } from "./contract.ts";
 import { headRunOf, regressionOf, runningOf, runsOf, type RunRec } from "./runs.ts";
 import { selfMadeOf, taskPageUrl } from "./create.ts";
 import { defaultWho, isLegacyGate, LEGACY_GATE_NOTE, normalizeGateMissing } from "./gate-legacy.ts";
@@ -82,10 +85,14 @@ export async function checkGroups(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   // 检查结果绑运行记录 + 回归（runs.ts）
   const runs = await runsOf(q, rows.map((r) => r.id));
   const running = await runningOf(q, t.id, g.subject.head_sha);
+  const scopes = await runScopesOf(q, t.id);
   const findings = (await q.query("select id, text, conclusion, conclusion_detail, fix_commit from review_finding where task_id = $1 order by created_at", [t.id])).rows;
   const runView = (c: { id: string; code: string; name: string; category: string }, rs: RunRec[]) => {
-    const head_run = headRunOf(rs, g.subject.head_sha, running.runner.has(c.id) || (running.pipeline && c.category === "unit"));
-    return { runs: rs, head_run, regression: regressionOf(c, rs, head_run, findings) };
+    const hr = headRunOf(rs, g.subject.head_sha, running.runner.has(c.id) || (running.pipeline && c.category === "unit"));
+    // 验收项 b：这一版没有结果时按固化的运行范围说原因（那次运行时还没有这一项 / 这次没跑到）
+    const why = hr.status === "none" ? missingReasonOf(c.code, g.subject.head_sha, scopes, false) : null;
+    const head_run = { ...hr, reason: why?.reason ?? null, reason_text: why?.text ?? null };
+    return { runs: rs, head_run, regression: regressionOf(c, rs, hr, findings) };
   };
   const list = rows.map((c) => {
     const v = vs.get(c.id);
@@ -107,8 +114,19 @@ export async function checkGroups(q: Queryable, deps: ServiceDeps, t: TaskRow) {
       ...runView(c, runs.get(c.id) ?? []),
     };
   });
+  // 每次运行：开始时固化的验收集合 + 这次运行的结果（按提交 + 运行号读证据；不在那次范围里的项不算进那次）
+  const run_scopes = scopes.map((sc) => ({
+    ...sc,
+    results: sc.checks.map((ck) => {
+      const c = list.find((x) => x.code === ck.code);
+      const hit = c?.runs.find((r) => r.commit === sc.commit && r.run === sc.run);
+      return { code: ck.code, outcome: hit?.outcome ?? null, evidence_id: hit?.evidence_id ?? null };
+    }),
+    later: list.filter((c) => !sc.checks.some((x) => x.code === c.code)).map((c) => ({ code: c.code, text: "那次运行时还没有这一项" })),
+  }));
   return {
     subject: g.subject,
+    run_scopes,
     regressions: list.map((c) => c.regression).filter((x): x is NonNullable<typeof x> => !!x),
     pre_merge_summary: summarize(g.pre_merge),
     accept_summary: summarize(g.post_merge),
@@ -531,7 +549,11 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     timeline.push({ at: qn.at, kind: "human_question", text: qn.text, question: qn.code, anchor: qn.anchor, by: qn.by });
     if (qn.reply) timeline.push({ at: qn.reply.at, kind: "question_reply", text: qn.reply.text, question: qn.code, refs: qn.reply.refs, by: qn.reply.by });
   }
-  for (const r of feedback.rejects) timeline.push({ at: r.at, kind: "reject", text: `打回（${r.reason}）：${r.text}`, reason: r.reason, mr_iid: r.mr_iid, by: r.by });
+  for (const r of feedback.rejects) {
+    const what = r.anchor?.what ?? r.anchor?.ref ?? null;
+    timeline.push({ at: r.at, kind: "reject", text: r.scope === "part" ? `打回这一处「${what ?? ""}」：${r.text}` : `整单打回（${r.reason}）：${r.text}`, reason: r.reason, scope: r.scope, anchor: r.anchor, consequence: r.consequence, mr_iid: r.mr_iid, by: r.by, id: r.id });
+    if (r.withdrawn) timeline.push({ at: r.withdrawn.at, kind: "reject_withdraw", text: r.scope === "part" ? `撤销打回「${what ?? ""}」` : "撤销整单打回", scope: r.scope, by: r.withdrawn.by, id: r.id });
+  }
   timeline.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 
   // Codex r2 G8：起止与 stats cost_distribution 同一个计算（trail/slices.ts taskWindow）
@@ -552,6 +574,49 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
       : next0;
   const conclusion = plan?.summary ?? null;
   const selfReported = await selfReportedOf(q, t.id);
+  const brief = releaseBrief({
+    plan: plan ? { version: plan.version, outcome: plan.outcome, summary: plan.summary, deviations: plan.deviations, areas: plan.areas, impact_paths: plan.impact_paths } : null,
+    intentHistory: start.intent_history,
+    checksDiff: start.checks_diff,
+    checkNames: new Map(groups.all.map((c) => [c.code, c.name])),
+    files: changes.fetched ? changes.files.map((f) => ({ path: f.path, in_scope: f.in_scope, added: fileStats.get(f.path)?.added ?? null, removed: fileStats.get(f.path)?.removed ?? null })) : null,
+    outside: outside.map((f) => f.path),
+    asks: asks.filter((a) => a.status === "pending" && a.mode === "proceeding").map((a) => ({ code: a.code, question: a.question })),
+    answered: new Set(asks.filter((a) => a.answer).map((a) => a.code.toUpperCase())),
+    regressions: groups.regressions,
+    trust: trustOf({
+      gate: { state: gate.state, head_sha: gate.head_sha, judged_head_sha: gate.judged_head_sha, target_moved: "target_moved" in gate ? gate.target_moved : null, checks: { passed: groups.pre_merge_summary.passed, total: groups.pre_merge_summary.total } },
+      rounds: review.rounds,
+      reviewRisk: [...segments].reverse().map((x) => (x.report as { review_risk?: string } | null)?.review_risk).find((x) => !!x) ?? null,
+      selfReported: selfReported.map((x) => x.code),
+      testChanged: groups.all.filter((x) => x.test_changed).map((x) => x.code),
+      questionsOpen: feedback.questions.filter((x) => !x.reply).length,
+    }),
+  });
+  const lastReviewRun = (await q.query<{ status: string; waive_reason: string | null }>("select status, waive_reason from review_run where task_id = $1 order by created_at desc limit 1", [t.id])).rows[0] ?? null;
+  const reviewSummary = reviewSummaryOf({ rounds: review.rounds.filter((r) => r.by_kind !== "human").length, findings: review.findings, regressions: groups.regressions, lastRun: lastReviewRun });
+  const checkLite = groups.all.map((c) => ({ code: c.code, name: c.name, when: c.when, state: c.state, head_run: c.head_run }));
+  const releaseState = releaseStateOf({
+    status: t.status,
+    mr: mr ? { iid: mr.mr_iid, state: mr.state, merged_at: mr.merged_at, merge_commit_sha: mergeCommit } : null,
+    gate: { ...gate, missing: (gate.missing ?? []) as never, merge_check: ("merge_check" in gate ? gate.merge_check : null) as never, target_moved: ("target_moved" in gate ? gate.target_moved : null) as never, stale: "stale" in gate ? !!gate.stale : false },
+    cards: brief.attention.cards,
+    checks: checkLite,
+    checksSummary: { passed: groups.pre_merge_summary.passed, total: groups.pre_merge_summary.total },
+    regressions: groups.regressions,
+    review: reviewSummary,
+    rejects: feedback.rejects.map((r) => ({ id: r.id, scope: r.scope, anchor: r.anchor, text: r.text, reason: r.reason, consequence: r.consequence, at: r.at, by: r.by, finding: r.finding?.conclusion ?? null, withdrawn_at: r.withdrawn?.at ?? null })),
+    agent: null,
+    now: milestones.length ? milestones[milestones.length - 1]!.name : null,
+    title: t.title,
+  });
+  // 每张对照卡：这一版有没有验证、打回状态（放行门直接渲染，不在界面另算）
+  const liveRejects = feedback.rejects.filter((r) => !r.withdrawn && r.scope === "part");
+  for (const c of brief.attention.cards as Array<Record<string, unknown> & (typeof brief.attention.cards)[number]>) {
+    if (c.group !== "ask") c.verified = devVerifyOf(c, checkLite, gate.head_sha);
+    const rj = liveRejects.find((r) => r.anchor?.ref === c.id);
+    c.back = rj ? { id: rj.id, state: rj.finding?.conclusion === "open" ? "open" : "done", consequence: rj.consequence, at: rj.at, text: rj.text } : null;
+  }
 
   return {
     ref, project: p.key, code: t.code, issue_iid: t.issue_iid, title: t.title, kind: t.kind, kind_label: KIND_LABEL[t.kind],
@@ -581,24 +646,14 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     /** S6：偏离清单（只提示） */
     deviations: deviationsOf({ start, plans: history, asks, outside: outside.map((f) => f.path), selfReported, questions: feedback.questions }),
     /** 放行门四层（RG-D*）：结果一句话、能信吗、要你看（实质偏离卡 + 措辞调整）、动了哪里（区域表） */
-    brief: releaseBrief({
-      plan: plan ? { version: plan.version, outcome: plan.outcome, summary: plan.summary, deviations: plan.deviations, areas: plan.areas, impact_paths: plan.impact_paths } : null,
-      intentHistory: start.intent_history,
-      checksDiff: start.checks_diff,
-      checkNames: new Map(groups.all.map((c) => [c.code, c.name])),
-      files: changes.fetched ? changes.files.map((f) => ({ path: f.path, in_scope: f.in_scope, added: fileStats.get(f.path)?.added ?? null, removed: fileStats.get(f.path)?.removed ?? null })) : null,
-      outside: outside.map((f) => f.path),
-      asks: asks.filter((a) => a.status === "pending" && a.mode === "proceeding").map((a) => ({ code: a.code, question: a.question })),
-      regressions: groups.regressions,
-      trust: trustOf({
-        gate: { state: gate.state, head_sha: gate.head_sha, judged_head_sha: gate.judged_head_sha, target_moved: "target_moved" in gate ? gate.target_moved : null, checks: { passed: groups.pre_merge_summary.passed, total: groups.pre_merge_summary.total } },
-        rounds: review.rounds,
-        reviewRisk: [...segments].reverse().map((x) => (x.report as { review_risk?: string } | null)?.review_risk).find((x) => !!x) ?? null,
-        selfReported: selfReported.map((x) => x.code),
-        testChanged: groups.all.filter((x) => x.test_changed).map((x) => x.code),
-        questionsOpen: feedback.questions.filter((x) => !x.reply).length,
-      }),
-    }),
+    brief,
+    /** 放行状态（第 17 版 R3 / X1；task/release-state.ts）：放行门、任务列表、「等你」那一行、角标都只读这一份 */
+    release_state: releaseState,
+    review_summary: reviewSummary,
+    /** 当初要做的（P1 的 start_contract；没有时退回最新开始档案，来历按 agent，见 task/contract.ts） */
+    start_contract: startContractOf({}, start.intent),
+    /** 验收项 b：每次检查运行开始时固化的验收集合与结果 */
+    run_scopes: groups.run_scopes,
     /** S7：人的追问（带最新回答）与打回 */
     feedback,
     checks: {

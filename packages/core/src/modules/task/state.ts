@@ -24,22 +24,37 @@ export interface StateFacts {
   pending_asks: number;
   /** 开着的合入请求数 */
   open_mrs: number;
+  /** 还在生效的整单打回（第 17 版：整单打回 = 本轮结束、任务回到执行中，不再算审阅中） */
+  whole_rejects?: number;
 }
 
 export function stateOf(f: StateFacts): TaskState {
   if (f.status !== "open") return f.status;
   if (f.pending_asks > 0) return "waiting_human";
-  if (f.open_mrs > 0) return "in_review";
+  if (f.open_mrs > 0 && !f.whole_rejects) return "in_review";
   return "open";
 }
 
 export async function stateFactsOf(q: Queryable, taskId: string, status: TaskStatus): Promise<StateFacts> {
-  const r = await q.query<{ asks: number; mrs: number }>(
+  const r = await q.query<{ asks: number; mrs: number; scoped: boolean }>(
     `select (select count(*)::int from card where task_id = $1 and type = 'ask' and status = 'pending') as asks,
-            (select count(*)::int from task_mr where task_id = $1 and state = 'opened') as mrs`,
+            (select count(*)::int from task_mr where task_id = $1 and state = 'opened') as mrs,
+            exists (select 1 from information_schema.columns where table_schema = current_schema() and table_name = 'feedback_reject' and column_name = 'scope') as scoped`,
     [taskId],
   );
-  return { status, pending_asks: r.rows[0]!.asks, open_mrs: r.rows[0]!.mrs };
+  const { asks, mrs, scoped } = r.rows[0]!;
+  // 整单打回只在有开着的合入请求时才影响事实态；迁移 1020 之前的库（迁移测试停在旧版本）没有这一列
+  const rejs =
+    mrs > 0 && scoped
+      ? (
+          await q.query<{ n: number }>(
+            `select count(*)::int as n from feedback_reject r join review_finding f on f.id = r.finding_id
+              where r.task_id = $1 and r.scope = 'whole' and r.withdrawn_at is null and f.conclusion = 'open'`,
+            [taskId],
+          )
+        ).rows[0]!.n
+      : 0;
+  return { status, pending_asks: asks, open_mrs: mrs, whole_rejects: rejs };
 }
 
 export async function taskStateOf(q: Queryable, t: { id: string; status: TaskStatus }): Promise<{ state: TaskState; state_label: string }> {

@@ -1,4 +1,5 @@
 import { actorText, type Actor } from "../../domain/actor.ts";
+import { recordRunScope } from "../task/run-scope.ts";
 import { GateDecision, type Project, type Task } from "../../domain/entities.ts";
 import type { ServiceDeps, ToolCtx } from "../../context.ts";
 import { allocNo } from "../../db/numbering.ts";
@@ -263,6 +264,8 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
   const { decision, missing, pass } = await runWrite(deps.db, ctx.actor, { action: "gate.check", projectId: project.id, requestId: ctx.requestId }, async (w) => {
     // r3 H1：先锁任务行（与 review_waive / review_run 开审同序：任务 → 审核），再在 reviewMissingInTx 里锁最新一次审核、同一事务读状态与开放意见
     await lockTask(w.tx, task.id);
+    // 验收项 b：这次运行开始时的验收集合（同一运行只记第一次，之后的增删不改写）
+    if (head) await recordRunScope(w.tx, task.id, head, ciPipelineId ? `流水线 #${ciPipelineId}` : "合入门", "gate", deps.now().toISOString());
     const review = await reviewMissingInTx(w.tx, project, task, head);
     attention.unshift(...review.attention);
     const missing: GateMissing[] = [...before, ...review.findings, ...review.run, ...depMissing];

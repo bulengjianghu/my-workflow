@@ -172,14 +172,32 @@ export function classifyScope(outside: string[], impact: string[]): DiffItem[] {
 const covers = (cv: string[], key: string, item?: DiffItem) =>
   cv.some((c) => c === key || (c === "intent" && key.startsWith("intent")) || (key === "scope" && c.startsWith("file:") && !!item?.actual?.includes(c.slice(5))));
 
+/**
+ * 对照里的分组（第 17 版 R2、M5、S7）：
+ * - dev：和约定不一样，而且没回开始门问你（智能体说明的，或 GIX 自动看出来的）——首层逐处摆出；
+ * - authorized：回开始门问过、你已授权的改动——一句话带过；
+ * - decided：约定没说、智能体自己定的——知会，可推翻；
+ * - ask：智能体先按建议做、等你拍板的旧发问卡（P2 之后不再出现）。
+ */
+export type AttnGroup = "dev" | "authorized" | "decided" | "ask";
 export interface AttnCard {
   id: string;
   type: "agent" | "gix" | "ask";
+  group: AttnGroup;
   what: string;
   agreed: string | null;
   actual: string | null;
   why: string | null;
   impact: string | null;
+  /** 会波及谁 / 最坏怎样 / 有没有兜底 / 打回代价（智能体写的；旧写法只有 impact） */
+  reach: string | null;
+  worst: string | null;
+  fallback: string | null;
+  back_cost: string | null;
+  /** 智能体写的核实（验的是改后哪一句、哪一版、证据引用）；这一版有没有验证由放行状态按检查项结果算 */
+  verify: DeviationDecl["verify"] | null;
+  /** 回开始门授权的卡号（智能体说的；group=authorized 表示 GIX 核到你答过） */
+  asked: string | null;
   anchor: string | null;
   /** GIX 算出来、被这张卡覆盖的差异 */
   gix: Array<{ key: string; label: string; what: string }>;
@@ -205,7 +223,13 @@ export interface WordingItem {
  * GIX 判不了的：智能体说明里 covers 到的跟着那条说明的 class 走，没 covers 的归措辞桶并标「没说明」。
  * 智能体只能把「判不了」归成措辞；GIX 判成实质的，智能体标 wording 也照样进「要你看」（附上它的说明）。
  */
-export function attentionOf(items: DiffItem[], decls: DeviationDecl[], asks: Array<{ code: string; question: string }> = []): { cards: AttnCard[]; wording: WordingItem[] } {
+const NO_DETAIL = { reach: null, worst: null, fallback: null, back_cost: null, verify: null, asked: null };
+export function attentionOf(
+  items: DiffItem[],
+  decls: DeviationDecl[],
+  asks: Array<{ code: string; question: string }> = [],
+  answered: Set<string> = new Set(),
+): { cards: AttnCard[]; wording: WordingItem[] } {
   const cards: AttnCard[] = [];
   const wording: WordingItem[] = [];
   const used = new Set<DiffItem>();
@@ -220,17 +244,24 @@ export function attentionOf(items: DiffItem[], decls: DeviationDecl[], asks: Arr
       return;
     }
     mine.forEach((x) => used.add(x));
-    cards.push({ id: `d${i + 1}`, type: "agent", what: d.what, agreed: d.agreed, actual: d.actual, why: d.why, impact: d.impact, anchor: d.anchor ?? null, gix: mine.map((x) => ({ key: x.key, label: x.label, what: x.what })), explained: true });
+    const asked = d.asked ? d.asked.trim().toUpperCase() : null;
+    // 智能体自己定的只在没吸收到 GIX 判成实质的差异时成立；吸收到了就是改了约定
+    const group: AttnGroup = asked && answered.has(asked) ? "authorized" : d.class === "decided" && !forced.length ? "decided" : "dev";
+    cards.push({
+      id: `d${i + 1}`, type: "agent", group, what: d.what, agreed: d.agreed, actual: d.actual, why: d.why, impact: d.impact ?? null,
+      reach: d.reach ?? null, worst: d.worst ?? null, fallback: d.fallback ?? null, back_cost: d.back_cost ?? null, verify: d.verify ?? null, asked,
+      anchor: d.anchor ?? null, gix: mine.map((x) => ({ key: x.key, label: x.label, what: x.what })), explained: true,
+    });
   });
   let g = 0;
   for (const x of items) {
     if (used.has(x)) continue;
     if (x.cls === "substantive")
-      cards.push({ id: `g${++g}`, type: "gix", what: x.what, agreed: x.agreed, actual: x.actual, why: null, impact: null, anchor: null, gix: [{ key: x.key, label: x.label, what: x.what }], explained: false, auto: true });
+      cards.push({ id: `g${++g}`, type: "gix", group: "dev", what: x.what, agreed: x.agreed, actual: x.actual, why: null, impact: null, ...NO_DETAIL, anchor: null, gix: [{ key: x.key, label: x.label, what: x.what }], explained: false, auto: true });
     else wording.push({ key: x.key, label: x.label, what: x.what, agreed: x.agreed, actual: x.actual, by: "gix", ...(x.cls === "unknown" ? { unexplained: true } : {}) });
   }
   asks.forEach((a, i) =>
-    cards.push({ id: `a${i + 1}`, type: "ask", what: "智能体先按建议做了，等你拍板", agreed: null, actual: a.question, why: null, impact: null, anchor: null, gix: [], explained: true, ref: a.code }),
+    cards.push({ id: `a${i + 1}`, type: "ask", group: "ask", what: "智能体先按建议做了，等你拍板", agreed: null, actual: a.question, why: null, impact: null, ...NO_DETAIL, anchor: null, gix: [], explained: true, ref: a.code }),
   );
   return { cards, wording };
 }
@@ -355,7 +386,8 @@ export function formatOf(plan: { outcome: string | null; deviations: DeviationDe
   const missing: string[] = [];
   if (!plan.outcome) missing.push("没写结果一句话");
   const gix = cards.filter((c) => c.type === "gix");
-  if (plan.deviations.some((d) => !d.why || !d.impact) || gix.length) missing.push(gix.length && !plan.deviations.length ? "偏离没写约定 / 实际 / 为什么 / 影响" : "有的偏离没写为什么 / 影响");
+  const thin = (d: DeviationDecl) => d.class !== "wording" && (!d.why || (!d.impact && !(d.reach && d.worst && d.fallback)) || (d.class !== "decided" && !d.back_cost) || !d.verify);
+  if (plan.deviations.some(thin) || gix.length) missing.push(gix.length && !plan.deviations.length ? "偏离没写约定 / 实际 / 为什么 / 影响" : "有的偏离没写全（会波及谁、最坏怎样、有没有兜底、打回代价、核实）");
   if (cards.some((c) => c.type !== "ask" && !c.anchor)) missing.push("图上没标位置");
   return { ok: missing.length === 0, missing, auto: gix.length };
 }
@@ -370,6 +402,8 @@ export function releaseBrief(o: {
   files: FileStat[] | null;
   outside: string[];
   asks: Array<{ code: string; question: string }>;
+  /** 人答过的卡号（回开始门授权用；P2 换成待授权提案） */
+  answered?: Set<string>;
   /** 当前头提交上回归的检查项（runs.ts） */
   regressions?: Regression[];
   trust: ReturnType<typeof trustOf>;
@@ -377,7 +411,7 @@ export function releaseBrief(o: {
   const h = o.intentHistory;
   const intentItems = h.length >= 2 ? classifyIntent(h[0]!, h[h.length - 1]!) : [];
   const items = [...intentItems, ...classifyChecks(o.checksDiff, o.checkNames), ...classifyScope(o.outside, o.plan?.impact_paths ?? [])];
-  const att = attentionOf(items, o.plan?.deviations ?? [], o.asks);
+  const att = attentionOf(items, o.plan?.deviations ?? [], o.asks, o.answered ?? new Set());
   const outcome = o.plan?.outcome ? { text: o.plan.outcome, source: "outcome" as const, trimmed: false } : fallbackOutcome(o.plan?.summary);
   const areas = areasOf(o.files, o.plan?.areas ?? [], o.plan?.impact_paths ?? []);
   const hard = areas ? [...new Set(areas.flatMap((a) => a.hard))] : [];

@@ -37,9 +37,11 @@ describe("验收标准写细了 → 措辞", () => {
 });
 
 describe("方案有没有按新规范写（formatOf）", () => {
-  const gixCard = { id: "g1", type: "gix" as const, what: "x", agreed: null, actual: null, why: null, impact: null, anchor: null, gix: [], explained: false, auto: true };
-  const agentCard = (anchor: string | null) => ({ id: "d1", type: "agent" as const, what: "x", agreed: "a", actual: "b", why: "c", impact: "d", anchor, gix: [], explained: true });
-  const decl = { what: "x", agreed: "a", actual: "b", why: "c", impact: "d", class: "substantive" as const };
+  const nd = { reach: null, worst: null, fallback: null, back_cost: null, verify: null, asked: null };
+  const gixCard = { id: "g1", type: "gix" as const, group: "dev" as const, what: "x", agreed: null, actual: null, why: null, impact: null, ...nd, anchor: null, gix: [], explained: false, auto: true };
+  const agentCard = (anchor: string | null) => ({ id: "d1", type: "agent" as const, group: "dev" as const, what: "x", agreed: "a", actual: "b", why: "c", impact: "d", ...nd, anchor, gix: [], explained: true });
+  // 第 17 版：偏离要写到能决定（影响三项、打回代价、核实）
+  const decl = { what: "x", agreed: "a", actual: "b", why: "c", impact: "d", back_cost: "约 30 分钟", verify: { claim: "x", refs: ["check:C1"] }, class: "substantive" as const };
   it("新规范写全 → ok", () => {
     expect(formatOf({ outcome: "改完怎样", deviations: [decl] }, [agentCard("s")])).toEqual({ ok: true, missing: [], auto: 0 });
   });
@@ -47,7 +49,7 @@ describe("方案有没有按新规范写（formatOf）", () => {
     expect(formatOf({ outcome: null, deviations: [] }, [gixCard, { ...gixCard, id: "g2" }])).toEqual({ ok: false, missing: ["没写结果一句话", "偏离没写约定 / 实际 / 为什么 / 影响", "图上没标位置"], auto: 2 });
   });
   it("写了偏离但没给锚点、缺影响", () => {
-    expect(formatOf({ outcome: "x", deviations: [{ ...decl, impact: "" }] }, [agentCard(null)])).toMatchObject({ ok: false, missing: ["有的偏离没写为什么 / 影响", "图上没标位置"] });
+    expect(formatOf({ outcome: "x", deviations: [{ ...decl, impact: "" }] }, [agentCard(null)])).toMatchObject({ ok: false, missing: ["有的偏离没写全（会波及谁、最坏怎样、有没有兜底、打回代价、核实）", "图上没标位置"] });
   });
   it("没交方案 → null；releaseBrief 带 format", () => {
     expect(formatOf(null, [])).toBeNull();

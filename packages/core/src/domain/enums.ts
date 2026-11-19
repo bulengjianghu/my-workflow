@@ -68,7 +68,7 @@ export const VerdictState = z.enum(["pass", "fail", "missing", "incomplete", "en
 /** 审核意见来源：换模型审核 / 人 */
 export const FindingBy = z.enum(["model", "human"]);
 /** 审核意见结论：未结论 / 已改 / 不改 / 范围外 */
-export const FindingConclusion = z.enum(["open", "fixed", "wont_fix", "out_of_scope"]);
+export const FindingConclusion = z.enum(["open", "fixed", "wont_fix", "out_of_scope", "withdrawn"]);
 export const GateResult = z.enum(["pass", "fail"]);
 /** 发版状态：准备中 / 可发 / 已发 */
 export const ReleaseStatus = z.enum(["preparing", "ready", "released"]);

@@ -99,6 +99,9 @@ export interface RejectRow {
   mr_iid: number | null;
   reason: RejectReason;
   text: string;
+  scope: "whole" | "part";
+  anchor: (Anchor & { what?: string }) | null;
+  consequence: string | null;
   created_by: string;
   created_at: string;
   /** 同一事务里记的人工审核意见（review_finding.id） */
@@ -106,8 +109,32 @@ export interface RejectRow {
 }
 
 /** 打回对应的审核意见原文：带理由分类和原话；末尾带打回记录号，保证每次打回都是一条新意见（同原文的意见会被复用） */
-export const rejectFindingText = (o: { reason: RejectReason; text: string; id: string }) =>
-  `【人打回 · ${REASON_LABEL[o.reason]}】${o.text}（打回记录 ${o.id.slice(0, 8)}；处理后用 review_finding_conclude 下结论：修了 fixed / 不改 wont_fix 并说明）`;
+export const rejectFindingText = (o: { reason: RejectReason; text: string; id: string; scope?: "whole" | "part"; what?: string | null }) =>
+  o.scope === "part"
+    ? `【人打回这一处 · ${o.what ?? "某处偏离"}】${o.text}（打回记录 ${o.id.slice(0, 8)}；撤出这处改动、重跑检查后用 review_finding_conclude 下结论 fixed；其余改动不动）`
+    : `【人打回 · ${REASON_LABEL[o.reason]}】${o.text}（打回记录 ${o.id.slice(0, 8)}；处理后用 review_finding_conclude 下结论：修了 fixed / 不改 wont_fix 并说明）`;
+
+/** 整单打回的后果（确认时给人看，原样存进打回记录） */
+export const WHOLE_CONSEQUENCE = "这次合入停止，本轮结束，任务回到执行中；智能体按你的意见改，预计半天起（看意见要改多少）；现有改动留在合入请求的分支上，不删";
+/** 只打回某一处、智能体没写打回代价时的后果 */
+export const PART_CONSEQUENCE = "智能体撤出这处改动、重跑检查，大概多久看这处改动大小；其余改动不动；撤出之前不能合";
+
+/**
+ * 打回某一处的锚点：deviation 锚到放行门对照里的一张卡（d1 / g1，见 task/release.ts attentionOf）。
+ * 智能体说明的卡（dN）取最新方案档案第 N 条偏离的标题和打回代价；GIX 自动看出的卡（gN）用人给的标题、通用后果。
+ */
+async function partOf(q: Queryable, task: TaskRow, a: Anchor & { what?: string }): Promise<{ anchor: Anchor & { what?: string }; consequence: string }> {
+  if (a.kind !== "deviation") return { anchor: a, consequence: PART_CONSEQUENCE };
+  const m = /^d(\d+)$/.exec(a.ref);
+  if (m) {
+    const doc = (await q.query<{ deviations: Array<{ what: string; back_cost?: string }> }>("select deviations from plan_doc where task_id = $1 order by version desc limit 1", [task.id])).rows[0];
+    const d = doc?.deviations?.[Number(m[1]) - 1];
+    if (!d) throw new GixError("bad_input", `${task.code} 最新方案里没有第 ${m[1]} 处偏离`, "anchor.ref 填放行门对照卡的编号（d1、d2…；GIX 自动看出的是 g1…）");
+    return { anchor: { ...a, what: d.what }, consequence: d.back_cost || PART_CONSEQUENCE };
+  }
+  if (!/^g\d+$/.test(a.ref)) throw new GixError("bad_input", `打回锚点 ${a.ref} 认不出`, "anchor.ref 填放行门对照卡的编号（d1、g1…）");
+  return { anchor: a, consequence: PART_CONSEQUENCE };
+}
 
 /** 选 MR：给了就核对属于本任务；没给取本任务最近登记的一个（优先没关的）；没有 MR 返回 null（只记打回、不写备注） */
 async function pickMr(q: Queryable, task: TaskRow, mrIid?: number): Promise<number | null> {
@@ -124,27 +151,65 @@ async function pickMr(q: Queryable, task: TaskRow, mrIid?: number): Promise<numb
  * 打回：记打回 + 同一事务里记一条人的审核意见（走 review 模块的 recordReportFindings，来源 human），意见号回填打回记录。
  * 未下结论的意见挡合入门（缺项 review_finding、who=agent），智能体下结论后门按现有规则放行。
  */
-export async function createReject(w: WriteScope, deps: ServiceDeps, taskId: string, i: { mr_iid?: number; reason: RejectReason; text: string }): Promise<RejectRow> {
+export async function createReject(
+  w: WriteScope,
+  deps: ServiceDeps,
+  taskId: string,
+  i: { mr_iid?: number; reason: RejectReason; text: string; anchor?: Anchor & { what?: string } },
+): Promise<RejectRow> {
   const task = await lockTask(w.tx, taskId);
+  if (CLOSED.includes(task.status) || task.status === "merged") throw new GixError("task_closed", `${task.code} 已是「${task.status}」`, "已合入 / 关了的任务不打回；要撤回走回退");
   const mr = await pickMr(w.tx, task, i.mr_iid);
+  const part = i.anchor ? await partOf(w.tx, task, i.anchor) : null;
+  const scope = part ? "part" : "whole";
+  const consequence = part ? part.consequence : WHOLE_CONSEQUENCE;
   const ins = await w.tx.query<{ id: string }>(
-    "insert into feedback_reject(project_id, task_id, mr_iid, reason, text, created_by) values ($1,$2,$3,$4,$5,$6) returning id",
-    [task.project_id, task.id, mr, i.reason, i.text, actorText(w.actor)],
+    "insert into feedback_reject(project_id, task_id, mr_iid, reason, text, created_by, scope, anchor, consequence) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id",
+    [task.project_id, task.id, mr, i.reason, i.text, actorText(w.actor), scope, part ? JSON.stringify(part.anchor) : null, consequence],
   );
   const id = ins.rows[0]!.id;
   const round = await w.tx.query<{ id: string }>("select id from round where task_id = $1 order by (ended_at is null) desc, n desc limit 1", [task.id]);
   // review_batch.round_id 可空（review_finding_add 没有执行段时也记 null）；recordReportFindings 的签名写成 string，这里照传
   const [f] = await recordReportFindings(w, task, (round.rows[0]?.id ?? null) as string, [
-    { text: rejectFindingText({ reason: i.reason, text: i.text, id }), by_kind: "human", by: actorText(w.actor), conclusion: "open" },
+    { text: rejectFindingText({ reason: i.reason, text: i.text, id, scope, what: part?.anchor.what ?? null }), by_kind: "human", by: actorText(w.actor), conclusion: "open" },
   ], deps.now());
   const r = await w.tx.query<RejectRow>(
     `update feedback_reject set finding_id = $2 where id = $1
-     returning id, task_id, mr_iid, reason, text, created_by, created_at, finding_id`,
+     returning id, task_id, mr_iid, reason, text, created_by, created_at, finding_id, scope, anchor, consequence`,
     [id, f!.id],
   );
   const row = r.rows[0]!;
-  w.emit({ action: "review.reject", projectId: task.project_id, subjectType: "reject", subjectId: row.id, payload: { task_id: task.id, task: task.code, mr_iid: mr, reason: i.reason, text: i.text, finding_id: f!.id } });
+  w.emit({ action: "review.reject", projectId: task.project_id, subjectType: "reject", subjectId: row.id, payload: { task_id: task.id, task: task.code, mr_iid: mr, reason: i.reason, text: i.text, finding_id: f!.id, scope, anchor: part?.anchor ?? null, consequence } });
   return row;
+}
+
+/**
+ * 撤销打回（第 17 版 R5：能撤销）：打回记录本身不删，记下谁在什么时候撤销；对应的人工审核意见结论记成 withdrawn，不再挡门。
+ * 不给 reject 时撤销本任务最近一条还在生效的打回。智能体已经处理过（意见有了结论）的打回不能再撤销。
+ */
+export async function withdrawReject(w: WriteScope, now: Date, taskId: string, i: { reject?: string; note?: string }) {
+  const task = await lockTask(w.tx, taskId);
+  const r = await w.tx.query<{ id: string; finding_id: string | null; scope: string; anchor: unknown; conclusion: string | null; text: string }>(
+    `select r.id, r.finding_id, r.scope, r.anchor, r.text, f.conclusion from feedback_reject r left join review_finding f on f.id = r.finding_id
+      where r.task_id = $1 and r.withdrawn_at is null and ($2::text is null or r.id::text like $2 || '%')
+      order by r.created_at desc, r.id desc limit 1`,
+    [task.id, i.reject ?? null],
+  );
+  const row = r.rows[0];
+  if (!row) throw new GixError("not_found", `${task.code} 上没有还在生效的打回${i.reject ? ` ${i.reject}` : ""}`, "feedback.rejects 里 withdrawn_at 为空的才能撤销");
+  if (row.conclusion && row.conclusion !== "open")
+    throw new GixError("already_handled", `这条打回智能体已经处理过（审核意见结论：${row.conclusion}），不能再撤销`, "要改主意就再追问或再打回");
+  // 打回记录的时间是库里的 now()（created_at 默认值），撤销也用库的时间，时间线先后才对得上；可控时钟只在它更晚时用
+  const at = (
+    await w.tx.query<{ at: string }>(
+      "update feedback_reject set withdrawn_at = greatest(now(), $2::timestamptz, created_at), withdrawn_by = $3, withdrawn_note = $4 where id = $1 returning withdrawn_at as at",
+      [row.id, now.toISOString(), actorText(w.actor), i.note ?? null],
+    )
+  ).rows[0]!.at;
+  if (row.finding_id)
+    await w.tx.query("update review_finding set conclusion = 'withdrawn', conclusion_detail = $2, concluded_at = $3 where id = $1 and conclusion = 'open'", [row.finding_id, `人撤销了打回${i.note ? `：${i.note}` : ""}`, at]);
+  w.emit({ action: "review.reject_withdraw", projectId: task.project_id, subjectType: "reject", subjectId: row.id, payload: { task_id: task.id, task: task.code, scope: row.scope, anchor: row.anchor, finding_id: row.finding_id, note: i.note ?? null } });
+  return { id: row.id, scope: row.scope as "whole" | "part", anchor: row.anchor, text: row.text, at, task };
 }
 
 export const REJECT_NOTE_HEAD = "**GIX 打回**";
@@ -179,7 +244,12 @@ export async function writeRejectNote(deps: ServiceDeps, db: Queryable, rej: Rej
 
 export interface Feedback {
   questions: Array<{ code: string; text: string; anchor: Anchor | null; at: string; by: string; reply: { text: string; refs: string[]; at: string; by: string } | null }>;
-  rejects: Array<{ reason: RejectReason; text: string; at: string; by: string; mr_iid: number | null; finding: { id: string; conclusion: string } | null; note: { ok: boolean; id: string | null; error: string | null } | null }>;
+  rejects: Array<{
+    id: string; reason: RejectReason; text: string; at: string; by: string; mr_iid: number | null;
+    scope: "whole" | "part"; anchor: (Anchor & { what?: string }) | null; consequence: string | null;
+    withdrawn: { at: string; by: string; note: string | null } | null;
+    finding: { id: string; conclusion: string } | null; note: { ok: boolean; id: string | null; error: string | null } | null;
+  }>;
 }
 
 /** 任务的追问（带最新回答）与打回，供任务视图接入（接口约定第 6 条） */
@@ -193,7 +263,8 @@ export async function feedbackOf(q: Queryable, taskId: string): Promise<Feedback
     [taskId],
   );
   const rs = await q.query(
-    `select r.reason, r.text, r.created_at as at, r.created_by as by, r.mr_iid, r.note_id, r.note_error, r.note_at, r.finding_id, f.conclusion as finding_conclusion
+    `select r.id, r.reason, r.text, r.created_at as at, r.created_by as by, r.mr_iid, r.note_id, r.note_error, r.note_at, r.finding_id, f.conclusion as finding_conclusion,
+            r.scope, r.anchor, r.consequence, r.withdrawn_at, r.withdrawn_by, r.withdrawn_note
        from feedback_reject r left join review_finding f on f.id = r.finding_id where r.task_id = $1 order by r.created_at, r.id`,
     [taskId],
   );
@@ -207,6 +278,11 @@ export async function feedbackOf(q: Queryable, taskId: string): Promise<Feedback
       reply: x.r_at ? { text: x.r_text, refs: x.r_refs ?? [], at: x.r_at, by: x.r_by } : null,
     })),
     rejects: rs.rows.map((x) => ({
+      id: x.id,
+      scope: x.scope,
+      anchor: x.anchor ?? null,
+      consequence: x.consequence ?? null,
+      withdrawn: x.withdrawn_at ? { at: x.withdrawn_at, by: x.withdrawn_by, note: x.withdrawn_note ?? null } : null,
       reason: x.reason,
       text: x.text,
       at: x.at,

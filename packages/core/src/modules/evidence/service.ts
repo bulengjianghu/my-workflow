@@ -1,4 +1,6 @@
 import { actorText } from "../../domain/actor.ts";
+import { recordRunScope } from "../task/run-scope.ts";
+import { runLabel } from "../task/runs.ts";
 import type { Queryable } from "../../db/pool.ts";
 import type { Project, Task, VerifyRegistration } from "../../domain/entities.ts";
 import type { EvidenceLevel, EvidenceOutcome } from "../../domain/enums.ts";
@@ -50,6 +52,8 @@ const emptyResult = (): FetchResult => ({ fetched: [], locked: [], test_changed:
 /** 写一条证据 + 记该检查项在该对象上的判定 */
 export async function writeEvidence(ctx: ToolCtx, w: WriteScope, project: Project, task: Task, check: CheckRow, e: EvidenceInsert): Promise<FetchedItem> {
   const ev = await insertEvidence(w, project.id, e, ctx.deps.now(), actorText(ctx.actor));
+  // 验收项 b：GIX 第一次看到这次运行时记下当时的验收集合（同一运行只记一次）
+  await recordRunScope(w.tx, task.id, e.commit_sha, runLabel({ source: ev.source, job_ref: ev.job_ref, facts: ev.facts }), e.source === "runner" ? "runner" : "evidence", ctx.deps.now().toISOString());
   const v: CheckVerdict = await judgeCheck(w.tx, check, {
     headSha: e.commit_sha ?? (await latestTaskMr(w.tx, task.id))?.head_sha ?? null,
     packageFp: e.subject_fingerprint ?? null,
