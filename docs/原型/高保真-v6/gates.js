@@ -663,6 +663,21 @@ function rightHTML(){
   return h;
 }
 SRC['cmp10011'] = {t:'开工约定新旧', s:'gix#10011', fn:function(){ return cmpHTML(); }};
+/* 开工时的完整任务理解：只读重放开始门那一刻——来历、当初要做的、原来怎样、开工约定（开工时的版本）、开工那一笔；放行门首层只放一句话，详的在这里 */
+SRC['start'] = {t:'开工时的完整任务理解', tfn:function(){ return '开工时的完整任务理解'; }, s:'只读 · 开始门那一刻定下的，之后的变化看「开工约定新旧」', fn:function(){ return startHTML(); }};
+function startHTML(){
+  var sec = function(h, b){ return '<div class="blk" style="margin-bottom:10px"><div class="bl">'+h+'</div>'+b+'</div>'; };
+  if(!TD) return sec('怎么定下来的', ORG.you+' K-20 立项时你认可的 9 条 + 第 1 题（11-18 09:55 立项，10:02 开工约定定稿）· <a class="link" href="#a">重放立项卡 K-20 ›</a>')+
+    sec('当初要做的', wasHTML())+
+    sec('开工约定（开工时的版本）', '<div class="small">11 条：立项认可的 9 条 + 第 1 题答案 + 智能体定的 1 条。逐条原文和来历在「开工约定新旧」左栏。</div><button class="link" data-src="cmp10011">看开工约定逐条 ›</button>');
+  var c = TD.contract||[], f = TD.flow||[], t0 = (TD.tl||[])[0];
+  return sec('怎么定下来的', ORG[TD.origin||'you']+(TD.startNote ? '<div class="small" style="margin-top:4px">'+TD.startNote+'</div>' : ''))+
+    sec('当初要做的', '<b>'+esc(TD.goal||'')+'</b>')+
+    (f.length ? sec('原来怎样（和方案图解的每一行对齐）', '<ul class="small" style="margin:0;padding-left:18px">'+f.map(function(l){ return '<li><b>'+l[0]+'：</b>'+(l[1][0] ? l[1][0][0] : '')+'</li>'; }).join('')+'</ul>') : '')+
+    sec('开工约定（开工时的版本，逐条带来历）', c.length ? '<dl class="kv">'+c.map(function(r){ return '<dt>'+r[0]+'</dt><dd>'+r[1]+' '+ORG[r[4]||'you']+'</dd>'; }).join('')+'</dl>' : '<span class="muted small">还没有开工约定。</span>')+
+    (t0 ? sec('开工那一笔', '<span class="muted small">'+t0[0]+'</span> '+t0[1]) : '')+
+    '<div class="small"><button class="link" data-src="cmp">后来改了哪些 → 开工约定新旧 ›</button> · <span class="muted">issue 原文在 GitLab '+TD.ref+'</span></div>';
+}
 /* 证据：谁取的、验的是哪一版；换模型审核；撤回 */
 var HOWSRC = {'单测':'GitLab 自动测试报告','真机':'真机平台原始报告','真机录音':'真机平台原始报告','冒烟':'本机冒烟封存报告','人工听':'人勾选','人工看':'人勾选','流水线':'GitLab 流水线'};
 function resCell(id, why){ var x = resOf(id), p = prevRun();
@@ -695,7 +710,7 @@ function taskHTML(){
   ['#c-plan','#c-right','#c-evid'].forEach(function(id){ $(id).hidden = np; });
   if(np){ $('#c-goal').innerHTML = esc(TD.goal||''); $('#c-origin').innerHTML = ORG[TD.origin||'you']; $('#c-startnote').innerHTML = ''; $('#c-leadlbl').textContent = '现在进行到哪'; $('#c-lead').innerHTML = progressHTML(); return; }
   $('#c-goal').innerHTML = TD ? esc(TD.goal||'') : wasHTML();
-  $('#c-origin').innerHTML = TD ? ORG[TD.origin||'you'] : ORG.you+' <span class="muted small" style="font-weight:400">K-20 立项时你认可的 9 条 + 第 1 题 · <a class="link" href="#a">看立项卡 K-20（11-18 09:55 已立项，可重放）›</a></span>';
+  $('#c-origin').innerHTML = (TD ? ORG[TD.origin||'you'] : ORG.you+' <span class="muted small" style="font-weight:400">K-20 立项时你认可的 9 条 + 第 1 题</span>')+' <button class="link small" data-src="start" style="font-weight:400">看开工时的完整任务理解 ›</button>';
   $('#c-startnote').innerHTML = TD && TD.startNote ? '<div class="startnote">'+TD.startNote+'</div>' : '';
   $('#c-leadlbl').textContent = mg ? '改完会怎样（'+mg.at+' 已合入）' : '改完会怎样';
   $('#c-lead').innerHTML = TD ? esc(TD.lead) : '记线索前先查重（宁可多提示），能改写结论、原话不动；并入后任务页看得到追加的范围；立项卡能把同主题的线索攒成一批，两人同时立项只建一个任务；智能体自建的任务先开工、进「等你」。'+(RAS['gix-10011'] && RAS['gix-10011'].v==='B' ? '另外按你回开始门授权的 B：旧 46 条线索也补扫，出疑似重复卡（C8）。' : '')+(devOf('dev') ? '<div class="small" style="font-weight:500;margin-top:6px">另外，立项卡指向已有任务时也会并入：<b>这处和约定不一样</b>，见下面对照。</div>' : '');
