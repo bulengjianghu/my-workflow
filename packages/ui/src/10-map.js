@@ -99,7 +99,7 @@ function lvCheck(c,evs,merged){
 }
 
 /* 审核意见 → 原型 comments */
-const LV_CONCL={fixed:"改了",wont_fix:"不改",out_of_scope:"范围外",open:"没结论"};
+const LV_CONCL={fixed:"改了",wont_fix:"不改",out_of_scope:"范围外",withdrawn:"已撤销",open:"没结论"};
 function lvComments(rounds,me){
   const out=[];
   (rounds||[]).forEach(r=>(r.findings||[]).forEach(f=>{

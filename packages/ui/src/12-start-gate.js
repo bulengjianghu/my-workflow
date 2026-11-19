@@ -71,14 +71,17 @@ function sgDirHTML(c,st,ro){
       <h3>${esc(q.text)}</h3>${q.situation?`<p><b>情境：</b>${esc(q.situation)}</p>`:""}
       <div class="tw"><table class="tbl sg-qt"><thead><tr><th></th>${os.map(o=>`<th>${esc(o.id)} ${esc(o.label)}</th>`).join("")}</tr></thead><tbody>
       ${row("会怎样","effect")}${row("好处","pros")}${row("代价","cons")}
-      <tr class="sg-verify"><th>怎么验</th>${os.map(o=>`<td class="${st.ans[q.id]===o.id?"on":""}">${o.verify?`选 ${esc(o.id)} 时验：${esc(o.verify)}`:'<span class="faint">（没写）</span>'}</td>`).join("")}</tr></tbody></table></div>
-      <div class="sg-cards">${os.map(o=>`<div class="sg-oc ${st.ans[q.id]===o.id?"on":""}"><b>${esc(o.id)} ${esc(o.label)}</b>${o.effect?`<p><span class="faint">会怎样</span> ${esc(o.effect)}</p>`:""}${o.pros?`<p><span class="faint">好处</span> ${esc(o.pros)}</p>`:""}${o.cons?`<p><span class="faint">代价</span> ${esc(o.cons)}</p>`:""}<p><span class="faint">怎么验</span> ${esc(o.verify||"（没写）")}</p></div>`).join("")}</div>
+      <tr class="sg-verify"><th>怎么验</th>${os.map(o=>`<td class="${st.ans[q.id]===o.id?"on":""}">${o.verify?`选 ${esc(o.id)} 时验：${esc(o.verify)}`:'<span class="faint">（没写）</span>'}</td>`).join("")}</tr>${ro?"":`<tr class="sg-pickrow"><th></th>${os.map(o=>`<td>${sgPickGo(c,q,o)}</td>`).join("")}</tr>`}</tbody></table></div>
+      <div class="sg-cards">${os.map(o=>`<div class="sg-oc ${st.ans[q.id]===o.id?"on":""}"><b>${esc(o.id)} ${esc(o.label)}</b>${o.effect?`<p><span class="faint">会怎样</span> ${esc(o.effect)}</p>`:""}${o.pros?`<p><span class="faint">好处</span> ${esc(o.pros)}</p>`:""}${o.cons?`<p><span class="faint">代价</span> ${esc(o.cons)}</p>`:""}<p><span class="faint">怎么验</span> ${esc(o.verify||"（没写）")}</p>${ro?"":sgPickGo(c,q,o)}</div>`).join("")}</div>
       ${q.wrong_cost?`<p><b>选错的代价和能否撤回：</b>${esc(q.wrong_cost)}</p>`:""}
       ${so?`<p><b>建议 ${esc(so.id)}：</b>${esc(sug.reason||"")}</p>`:""}
       ${prev?`<p class="xs faint">撤销前你选的是 ${esc(prev)}；这次仍要你重新选</p>`:""}
       <div class="sg-pick"><span class="faint">你选</span>${os.map(o=>`<label class="opt ${st.ans[q.id]===o.id?"on":""} ${ro?"dis":""}"><input type="radio" name="q-${esc(c.code)}-${esc(q.id)}" data-sgc="ans" data-c="${esc(c.code)}" data-q="${esc(q.id)}" value="${esc(o.id)}" ${st.ans[q.id]===o.id?"checked":""} ${ro?"disabled":""}> ${esc(o.id)} ${esc(o.label)}</label>`).join("")}
       ${!ro&&st.ans[q.id]?`<button class="btn sm human" data-sg="goconfirm" data-c="${esc(c.code)}">选好了，去确认 ↓</button>`:""}</div></section>`}).join("");
 }
+
+/* P4（X3）：方向选项旁直接进确认清单——选中这个方向并打开「你确认的 · 生效 N 条」 */
+function sgPickGo(c,q,o){return `<button class="btn sm human sg-pickgo" data-sg="pickgo" data-c="${esc(c.code)}" data-q="${esc(q.id)}" data-o="${esc(o.id)}">选 ${esc(o.id)}，看确认清单 ↓</button>`}
 
 /* ── 确认清单：列出随这次确认生效的全部条文（有出处的也列，带出处），改过的加粗，删掉的划掉 ── */
 function sgFinalHTML(c,st){
@@ -245,6 +248,7 @@ document.addEventListener("click",e=>{
   else if(a==="no"){if(st.rev[id])delete st.rev[id];else{st.rev[id]={mode:"rep",text:""};st.ok[id]=false;const it=(c.start.items||[]).find(x=>x.id===id);if(it&&sgKind(it)==="src")st.srcOpen=true}}
   else if(a==="undo-rev")delete st.rev[id];
   else if(a==="jumpq"){const q=sgUnanswered(c,st)[0]||(c.questions||[])[0];if(q)sgScroll(`#sg-q-${CSS.escape(code)}-${CSS.escape(q.id)}`);return}
+  else if(a==="pickgo"){st.ans[b.dataset.q]=b.dataset.o;st.dec="go";st.hint=null;const rc=sgCounts(st);if(!sgUnanswered(c,st).length&&!rc.bad)st.sheet="go";render();sgScroll(`#sg-decide-${CSS.escape(code)}`);return}
   else if(a==="goconfirm"||a==="mgo"){st.dec="go";st.hint=null;const rc=sgCounts(st);if(!sgUnanswered(c,st).length&&!rc.bad)st.sheet="go";render();sgScroll(`#sg-decide-${CSS.escape(code)}`);return}
   else if(a==="mother"){render();sgScroll(`#sg-decide-${CSS.escape(code)}`);return}
   else if(a==="decide"){if(st.dec==="go")st.sheet="go";else if(st.dec==="back")st.sheet="back";else{sgSubmit(code);return}}

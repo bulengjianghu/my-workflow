@@ -156,7 +156,11 @@ async function seed() {
   await lead("defect", "「弹幕层会挡住字幕」", "meeting", { source_ref: "周会纪要 11-12" });
   await lead("requirement", "接入文档评审：「缺少低延迟直播参数说明」", "document", {}, HUMAN);
 
-  const claim = (iid: number, sess: string, project = "h5player") => ok("task_claim", { project, task: `#${iid}`, sessionId: sess }, `agent:${sess}`);
+  // P4：人先建任务再让智能体领（智能体 task_claim 顺手建的算「智能体自建」，演示里只留 #543 一个）
+  const claim = async (iid: number, sess: string, project = "h5player") => {
+    await ok("task_open", { project, task: `#${iid}` }, HUMAN).catch(() => null);
+    return ok("task_claim", { project, task: `#${iid}`, sessionId: sess }, `agent:${sess}`);
+  };
   const ms = (iid: number, sess: string, name: string, note?: string, project = "h5player") => ok("milestone", { project, task: `#${iid}`, sessionId: sess, name, note }, `agent:${sess}`);
   const plan = (iid: number, sess: string, body: string, impact: string[], html: string, rejected: Array<{ option: string; why: string }> = [], project = "h5player") =>
     ok("plan_submit", { project, task: `#${iid}`, body, summary: summaryOf(html, body), impact_paths: impact, explain_html: html, rejected }, `agent:${sess}`);
@@ -458,6 +462,103 @@ async function seed() {
     suggestion: { option: "B", reason: "范围外的新问题默认记成线索另做" },
   }, "agent:sess-517");
   await trail(517, "sess-517", "claude-opus", 120, 30000, 8.2);
+
+  /* ── 等你 / 任务列表第 17 版（落地 P4）：issue 开始门、退回重写、智能体自建（等你 / 叫停）、一条时间线走全（授权 → 打回 → 撤销 → 合入） ── */
+  const startIntent = (ref: string, o: { readiness?: "ready" | "needs_alignment" } = {}) => ({
+    line: "iPhone 上看直播，切到后台约 20 秒再回来，画面停住、声音也没了；改成回来后画面和声音都恢复，恢复后播哪里等你定。只切走一下的照旧。Android 不动。",
+    worth: "高 · iPhone 直播用户每次切后台都会撞上 · 无依赖 · issue 已决定要做",
+    cost: { size: "约 1 天；只动回前台那一处", hard: [] },
+    statements: [
+      { part: "now", text: "切到别的 App 约 20 秒再切回来，画面停在切走那一刻、没声音，要手动刷新", source: { kind: "issue", ref } },
+      { part: "now", text: "回到前台时只看播放状态，不看画面有没有在动", source: { kind: "code", ref: "src/fhls/foreground.ts:31" } },
+      { part: "out", text: "Android 不动", source: { kind: "issue", ref } },
+      { part: "goal", text: "回来后画面和声音自己恢复，不用手动刷新", source: { kind: "inferred" } },
+      { part: "done", text: "iPhone 真机切后台 20 秒再回来，从回到前台起 2 秒内画面继续动、声音恢复 ×5", source: { kind: "inferred" } },
+      { part: "how", text: "判断「卡住」用「画面或声音超过 1 秒没动」", source: { kind: "agent", why: "1 秒以内人感觉不到；以后改一个常数就能调" } },
+    ],
+    readiness: o.readiness ?? "needs_alignment",
+    reason: "issue 没写怎么算修好、回来以后应该播哪里",
+  });
+  const direction = {
+    id: "dir", text: "直播切后台回来，跳到最新画面，还是接着从停住的地方播？",
+    situation: "切走 20 秒，直播已经往前走了 20 秒。两种方向都先恢复画面和声音，只差恢复后从哪播。技术上没有对错，看产品更想要哪种体验。",
+    options: [
+      { id: "A", label: "跳到最新画面", effect: "恢复后看到的是正在发生的画面；中间 20 秒没看到", pros: "和别人看的同步，弹幕、互动对得上", cons: "错过切走期间的 20 秒", verify: "恢复后的画面和直播最新进度相差不超过 3 秒 ×5", verify_category: "iphone" },
+      { id: "B", label: "接着从停住处播", effect: "不漏内容，但开头比直播晚约 20 秒；1.1 倍速约 3 分 20 秒追上", pros: "不错过内容", cons: "约 3 分 20 秒里和弹幕对不上；切走越久追得越久", verify: "恢复后接着播的位置离停住的那一秒不超过 2 秒 ×5", verify_category: "iphone" },
+    ],
+    wrong_cost: "代价小，能撤回。两种只差回来那一刻怎么拉流，改起来约半天；合入前改不用重做别的。",
+    suggestion: { option: "A", reason: "直播的价值在「正在发生」，大多数直播 App 回来也是跳到最新" },
+  };
+  // #540 issue 没写怎么验 → 开始门卡（等你 · 开始门 · 看验收）
+  issue(540, "iPhone 切后台 20 秒回来，画面卡住（开始门演示）", ["bug"]);
+  ago(95);
+  await claim(540, "sess-540");
+  await ok("plan_submit", { task: "#540", sessionId: "sess-540", phase: "start", impact_paths: ["src/fhls/foreground.ts"], intent: startIntent("#540"), direction }, "agent:sess-540");
+  // #541 开始门卡被整张退回重写（任务列表：开始门 · 智能体在重写）
+  issue(541, "弱网下切清晰度后字幕不同步", ["bug"]);
+  ago(70);
+  await claim(541, "sess-541");
+  const s541 = await ok("plan_submit", { task: "#541", sessionId: "sess-541", phase: "start", intent: { ...startIntent("#541"), line: "弱网切清晰度后字幕慢半拍；改成切完字幕仍对齐" } }, "agent:sess-541");
+  ago(50);
+  const k541 = (await q("select code from card where type = 'start' and status = 'pending' and task_id = (select id from task where issue_iid = 541)")).rows[0]?.code ?? s541.card;
+  await ok("card_decide", { card: k541, decision: "revise", reason: "「做完」那两条写的是切后台，和这条 issue 无关，重写", via: "ui" }, HUMAN);
+  // #543 智能体自建（等你 · 智能体自建 · 去处理）；#542 智能体自建后人叫停（任务列表：已叫停）
+  issue(543, "埋点上报合并成一批发");
+  issue(542, "播放器日志改成彩色");
+  ago(45);
+  await ok("task_claim", { task: "#543", sessionId: "sess-543" }, "agent:sess-543");
+  await ok("task_claim", { task: "#542", sessionId: "sess-542" }, "agent:sess-542");
+  ago(30);
+  await ok("task_self_made_ack", { task: "#542", decision: "stop", reason: "范围外的小事，录线索攒批再立项" }, HUMAN);
+  // #544 一条时间线走全：开始门确认 → 回开始门授权 → 交方案、门绿 → 打回一处 → 撤销打回 → 合入
+  issue(544, "回放进度条拖动时显示缩略图");
+  ago(400);
+  await claim(544, "sess-544");
+  await ok("plan_submit", { task: "#544", sessionId: "sess-544", phase: "start", intent: {
+    line: "回放拖进度条时看不到画面，只能松手再看；改成拖动时显示缩略图", readiness: "needs_alignment", reason: "issue 没写缩略图多大、多密",
+    statements: [
+      { part: "now", text: "回放拖进度条时只显示时间，看不到画面", source: { kind: "issue", ref: "#544" } },
+      { part: "goal", text: "拖动时进度条上方显示当前位置的缩略图", source: { kind: "issue", ref: "#544" } },
+      { part: "out", text: "直播不做缩略图", source: { kind: "inferred" } },
+      { part: "done", text: "拖动时缩略图 200 毫秒内出现 ×5", source: { kind: "inferred" } },
+    ],
+  } }, "agent:sess-544");
+  ago(380);
+  const k544 = (await q("select code from card where type = 'start' and status = 'pending' and task_id = (select id from task where issue_iid = 544)")).rows[0]!.code as string;
+  await ok("card_decide", { card: k544, decision: "confirm", via: "ui" }, HUMAN);
+  await checks(544, "sess-544", [unit("拖动缩略图 200 毫秒内出现", "拖动时 200 毫秒内显示缩略图"), { name: "人工 · 拖动看缩略图 5 次", category: "manual", criteria: { text: "人看缩略图跟手" } }]);
+  ago(300);
+  const b544 = await ok("start_back", {
+    task: "#544", sessionId: "sess-544", case: "loosen", title: "缩略图 200 毫秒验不到：老机型要 400 毫秒", targets: ["s4"],
+    situation: "iPhone 8 上解码一帧缩略图要 300～400 毫秒，200 毫秒的验收在老机型上过不了；新机型都在 150 毫秒内。",
+    options: [
+      { id: "A", label: "放宽到 400 毫秒", effect: "改验收，不改代码", pros: "老机型也能验过", cons: "新机型其实更快，验收松了", after: "拖动时缩略图 400 毫秒内出现 ×5（含 iPhone 8）", edits: [{ id: "s4", mode: "rep", text: "拖动时缩略图 400 毫秒内出现 ×5（含 iPhone 8）" }] },
+      { id: "B", label: "老机型不显示缩略图", effect: "多半天：iPhone 8 及以下只显示时间", pros: "验收不松", cons: "老机型没有这个功能", after: "新机型 200 毫秒内出现 ×5；iPhone 8 及以下只显示时间", edits: [{ id: "s4", mode: "rep", text: "新机型拖动时缩略图 200 毫秒内出现 ×5；iPhone 8 及以下只显示时间" }] },
+    ],
+    wrong_cost: "都能撤回：合入前可以再改", suggestion: { option: "A", reason: "400 毫秒人仍觉得跟手" },
+  }, "agent:sess-544");
+  ago(280);
+  await ok("card_decide", { card: b544.card, decision: "confirm", answers: { q: "A" }, via: "ui", text: "放宽到 400 吧" }, HUMAN);
+  ago(260);
+  await plan(544, "sess-544", "拖动时按位置取最近的关键帧解码成缩略图，缓存最近 20 张。", ["src/player/seek/thumb.ts"], oneScreen({ issue: 544, type: "需求", title: "回放拖动缩略图", summary: "拖动时按位置取关键帧解成缩略图。", before: "拖动只显示时间", after: "拖动显示缩略图", proof: "自动测试 + 人工拖动 5 次。", scope: ["src/player/seek/thumb.ts"] }));
+  ago(200);
+  seedCi({ deps } as never, { mrIid: 344, head: sha("4"), pipelineId: 8844, jobId: 98844, junit: junit("pass"), testFileSha: hex64("4") });
+  ports.gitlab.seedMrChanges(GL_PATH, 344, ["src/player/seek/thumb.ts", "test/player/thumb.test.ts"]);
+  await report(544, "sess-544", 344, sha("4"));
+  await ok("evidence_fetch", { task: "#544", source: "manual", check: "C2", outcome: "pass", quote: "拖了 5 次都跟手", commit: sha("4") }, HUMAN);
+  await judge(344, "sess-544");
+  ago(120);
+  await ok("review_reject", { task: "#544", reason: "other", text: "缓存 20 张会不会太占内存？先撤出缓存这块", anchor: { kind: "plan", ref: "缓存最近 20 张" } }, HUMAN).catch(() => ok("review_reject", { task: "#544", reason: "other", text: "缓存 20 张会不会太占内存？先别合" }, HUMAN));
+  ago(100);
+  await ok("review_reject_undo", { task: "#544", note: "看了内存曲线，20 张不到 2MB，撤销打回" }, HUMAN);
+  await judge(344, "sess-544").catch(() => null);
+  ago(60);
+  ports.gitlab.seedMr(GL_PATH, { iid: 344, sha: sha("4"), state: "merged", merged_at: clock.now.toISOString(), merge_commit_sha: "a".repeat(40), source_branch: "feat/544-thumb" } as never);
+  await reconcileAll(deps, {}, { project: "h5player" });
+  await trail(544, "sess-544", "claude-opus", 400, 41000, 11.3);
+  // #498 整单打回（任务列表：已整单打回；不进等你）
+  ago(10);
+  await ok("review_reject", { task: "#498", reason: "direction", text: "「关于」入口放到设置页最底下，不要放第一行" }, HUMAN);
 
   /* ── 需要留意（演示直接写，真实由定时对账生成） ── */
   await q(`insert into reminder(project_id, kind, task_id, detail, dedupe_key, first_seen, last_seen) select t.project_id, 'stuck', t.id, $2::jsonb, 'stuck:' || t.code, now(), now() from task t join project p on p.id = t.project_id where p.key = 'media-platform' and t.code = $1`, ["#509", JSON.stringify({ task: "#509", text: "7 小时没报阶段" })]);

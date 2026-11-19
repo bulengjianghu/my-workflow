@@ -191,7 +191,7 @@ function rgChecksHTML(t){
     :`${ex.length?`<div class="ckgrp">${ex.map(k=>ckRow(t,k)).join("")}</div>`:""}${(t.ruleMiss||[]).map(r=>`<p class="sm warnt">规则要求 · 没有：${esc(r.cat)}</p>`).join("")}${removedRows(t)}${allOk?'<p class="sm muted">都通过，和开工时约定的一样</p>':""}<button class="tlink" data-act="rg-ck" data-key="${t.key}">看全部 ${c.n} 项与原始报告 ▸</button>`;
   return rgFold(t,"checks","检查项",esc(sum),body,!allOk);
 }
-const RG_ORDER={没结论:0,不改:1,范围外:2,改了:3};
+const RG_ORDER={没结论:0,不改:1,范围外:2,改了:3,已撤销:4};
 function rgReviewHTML(t){
   const cm=(t.comments||[]).map((c,i)=>Object.assign({i},c)), b=rgB(t), r=b&&b.trust.review;
   if(!cm.length)return t.mr?rgFold(t,"review","审核","没有审核意见",`<p class="sm muted">${r&&r.rounds?"审过，没有意见":"没做交叉审核"}</p>`,false):"";
@@ -200,8 +200,8 @@ function rgReviewHTML(t){
   const rk=c=>regOf(c)?-1:(RG_ORDER[c.c]??9);
   const sorted=cm.slice().sort((a,b)=>rk(a)-rk(b)||a.i-b.i);
   const how=c=>c.c==="改了"&&regOf(c)?(r=>`<span class="cc bad">修过（${esc(r.fixed.commit?rgS(r.fixed.commit):"提交没记")}），${esc(rgS(r.head))} 回归</span> <button class="tlink" data-act="ev" data-key="${t.key}" data-id="${esc(r.check)}">失败报告</button> <button class="tlink" data-act="rg-regdiff" data-key="${t.key}" data-id="${esc(r.check)}">相关改动</button>`)(regOf(c))
-    :c.c==="改了"?`<span class="cc ok">修了${c.commit?" · 提交 "+esc(c.commit):""}</span>`:c.c==="不改"?`<span class="cc warn">不改 · ${esc(cutT(c.why||"没写理由",80))}</span>`:c.c==="范围外"?`<span class="cc">记成线索${c.lead?` <a href="#/tasks/leads/${esc(c.lead)}">${esc(c.lead)}</a>`:""}</span>`:`<span class="cc bad">还没结论</span>`;
-  const sum=`${r?r.rounds:"—"} 轮 · ${cm.length} 条 · ${open?`<b class="badt">${open} 条没结论</b>`:"都已收尾"}（修了 ${cm.filter(c=>c.c==="改了").length}${cm.some(c=>c.c==="范围外")?` · 记成线索 ${cm.filter(c=>c.c==="范围外").length}`:""}${cm.some(c=>c.c==="不改")?` · 不改 ${cm.filter(c=>c.c==="不改").length}`:""}）`;
+    :c.c==="改了"?`<span class="cc ok">修了${c.commit?" · 提交 "+esc(c.commit):""}</span>`:c.c==="不改"?`<span class="cc warn">不改 · ${esc(cutT(c.why||"没写理由",80))}</span>`:c.c==="范围外"?`<span class="cc">记成线索${c.lead?` <a href="#/tasks/leads/${esc(c.lead)}">${esc(c.lead)}</a>`:""}</span>`:c.c==="已撤销"?`<span class="cc">你撤销了这次打回</span>`:`<span class="cc bad">还没结论</span>`;
+  const sum=`${r?r.rounds:"—"} 轮 · ${cm.length} 条 · ${open?`<b class="badt">${open} 条没结论</b>`:"都已收尾"}（修了 ${cm.filter(c=>c.c==="改了").length}${cm.some(c=>c.c==="已撤销")?` · 撤销打回 ${cm.filter(c=>c.c==="已撤销").length}`:""}${cm.some(c=>c.c==="范围外")?` · 记成线索 ${cm.filter(c=>c.c==="范围外").length}`:""}${cm.some(c=>c.c==="不改")?` · 不改 ${cm.filter(c=>c.c==="不改").length}`:""}）`;
   const line=c=>{const k="rgcm-"+t.key+c.i,op=RG.cmt[k],long=String(c.t).length>140;
     return `<div class="cmt ${c.c==="没结论"?"open":""}" id="cmt-${c.i}"><span class="grow">${how(c)}<span class="rgct">${esc(op||!long?c.t:cutT(lvPlain(c.t),140))}${long?` <button class="tlink" data-act="rg-cmt" data-k="${k}">${op?"收起":"全文"}</button>`:""}</span><small class="faint">第 ${esc(c.round||"—")} 轮 · ${esc(c.who)}</small></span></div>`};
   return rgFold(t,"review","审核",sum,`<p class="xs faint">按要紧程度排：没结论 › 不改 › 记成线索 › 修了</p>${sorted.map(line).join("")}`,!!open);
@@ -383,7 +383,8 @@ function rgAct(a,d,el,e,t){
       if(!txt){toast("写一句打回的意见，智能体按它改",{bad:true});return true}
       rgSend(t,"review_reject",{text:txt,reason:r},()=>{RG.rej[d.key]=false})}return true;
     case "rg-undo":if(t)rgSend(t,"review_reject_undo",{reject:d.id});return true;
-    case "rg-rail":{const r=$("#rgrail");if(r){r.scrollIntoView({block:"nearest",behavior:"smooth"});r.classList.add("flash");setTimeout(()=>r.classList.remove("flash"),1200)}return true}
+    /* P4（X3）：顶部「去看」和手机底栏的结论点到第一张和约定不一样的偏离卡（没有偏离卡时到对照栏） */
+    case "rg-rail":{const r=$("#rgrail");if(r){const c=r.querySelector(".rgc:not(.dec):not(.ask)")||r;c.scrollIntoView({block:c===r?"nearest":"center",behavior:"smooth"});c.classList.add("flash");setTimeout(()=>c.classList.remove("flash"),1200)}return true}
   }
   return false;
 }
