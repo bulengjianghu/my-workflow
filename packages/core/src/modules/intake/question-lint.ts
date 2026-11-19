@@ -72,6 +72,6 @@ export function assertQuestions(qs: readonly CardQuestion[] | undefined): void {
     "bad_input",
     `范围题结构不全（${ps.length} 处）：人要一次读懂、当场决定`,
     `${ps.map((p) => `${p.q}.${p.field}：${p.detail}`).join("；")}。` +
-      "先想清楚这道题该不该问人：有明显答案、可撤回的技术取舍由你定，写进任务模型（source.kind = inferred、ref = 「智能体定」，text 写定了什么和理由），不出范围题（见 gix-intake 2.3.1）",
+      "先想清楚这道题该不该问人：有明显答案、可撤回的技术取舍由你定，写成任务模型里「智能体定的」陈述（source.kind = agent、source.why 写理由，text 写定了什么），不出范围题（见 gix-intake 2.3.1）",
   );
 }
