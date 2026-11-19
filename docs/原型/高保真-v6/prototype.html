@@ -2979,11 +2979,12 @@ window.addEventListener("message",e=>{ const d=e.data||{}, fr=document.getElemen
 /* 新模型下的任务状态：等你合入 / 开始门 / 停在对话里等你 / 不能合 / 进行中 / 已合入（不再有「等你认可 / 等你拍板」） */
 function st5(key){ const s=stOf(key)||{}, T5=GD.T[key]||{};
   if(s.k==="start")return {c:"hum",t:"开始门 · 等你确认",g:"hum",line:s.sub};
-  if(s.k==="ok")return {c:"hum",t:"等你合入",g:"hum",line:s.sub};
+  if(s.k==="rewrite")return {c:"agent",t:s.main,g:"doing",line:s.sub};
+  if(s.k==="ok")return {c:"hum",t:s.ra?"等你合入 · 回开始门待答":"等你合入",g:"hum",line:s.sub+(s.ra?"；"+s.ra:"")};
   if(s.k==="blocked")return {c:"bad",t:/项等你/.test(s.sub)?"不能合 · 有项等你":/先合入/.test(s.sub)?"不能合 · 等依赖":/冲突/.test(s.sub)?"不能合 · 和主干冲突":/没有智能体领/.test(s.sub)?"不能合 · 没人领":"不能合 · 智能体在处理",g:/项等你/.test(s.sub)?"hum":"bad",line:s.sub};
   if(s.k==="back")return {c:"agent",t:"等撤出打回的那处",g:"doing",line:s.sub};
   if(s.k==="rejected")return {c:"agent",t:"已整单打回",g:"doing",line:s.sub};
-  if(s.k==="closed")return {c:"done",t:s.main,g:"merged",line:s.sub};
+  if(s.k==="closed")return {c:"done",t:s.main,g:"closed",line:s.sub};
   if(s.k==="merged")return T5.merged&&T5.merged.bypass?{c:"bad",t:"已合入 · 没过门",g:"merged",line:T5.merged.bypass}:{c:"done",t:T5.post&&/排队/.test(T5.post)?"已合入 · 验收中":"已合入",g:"merged",line:T5.post||"合入 "+s.sub};
   if(s.k==="none")return T5.wait?{c:"hum",t:"停在对话里等你回答",g:"hum",line:"等了 "+(T5.wait.min>=60?Math.round(T5.wait.min/60)+" 小时":T5.wait.min+" 分钟")+" · 回答在 "+T5.wait.who+" 的对话里"}:{c:"agent",t:"进行中",g:"doing",line:s.sub||T5.nomr};
   return {c:"agent",t:"进行中",g:"doing",line:""}; }
@@ -2994,14 +2995,14 @@ gate=function(t){ const s=t&&stOf(t.key); if(!s)return _v4gate(t); const x=st5(t
 const _v4tc=taskCounts; taskCounts=function(){ const c=_v4tc(); c.all=GD.LIST.length; return c; };
 renderTasks=function(){ const q=CUR.qs, ty=q.get("type")||"", f=q.get("f")||"";
   let list=GD.LIST.map(l=>({l,x:st5(l.key)})); const list0=list.slice();
-  const cnt=g=>list.filter(r=>r.x.g===g).length, all=list.length;
+  const cnt=g=>list0.filter(r=>r.x.g===g).length, all=list0.length;
   if(ty)list=list.filter(r=>r.l.type===(ty==="req"?"需求":"缺陷")); if(f)list=list.filter(r=>r.x.g===f);
-  const ord={hum:0,bad:1,doing:2,merged:3}; list.sort((a,b)=>ord[a.x.g]-ord[b.x.g]);
+  const ord={hum:0,bad:1,doing:2,merged:3,closed:4}; list.sort((a,b)=>ord[a.x.g]-ord[b.x.g]);
   const tab=(v,l,n)=>`<a class="${ty===v?"on":""}" href="#/tasks${v?"?type="+v:""}">${l} <span class="n">${n}</span></a>`;
   const ch=(v,l)=>`<a class="chip ${f===v?"on":""}" href="#/tasks${f===v?"":"?f="+v}">${l} ${cnt(v)}</a>`;
   const rows=list.map(r=>{ const l=r.l, x=r.x; return `<tr class="click ${x.g==="hum"?"humrow5":""}" tabindex="0" data-href="#/tasks/${l.key}"><td><span class="st5 ${l.type==="缺陷"?"bad":"agent"}" style="font-size:12px">${l.type}</span></td><td class="t"><div class="row wrap"><span class="tid">${esc(l.ref)}</span><span class="tt">${esc(l.title)}</span></div><small class="faint">${esc(l.repo)}${l.mr?" · "+esc(l.mr):""}</small></td><td><span class="st5 ${x.c}">${esc(x.t)}</span></td><td class="sm muted">${esc(x.line||"")}</td></tr>`; }).join("");
-  return `<div class="page lp"><div class="page-h"><div><h1>任务</h1><p class="concl-line">按任务数：<b>${all}</b> 个任务 · 等你合入 <b>${list0.filter(r=>r.x.t==="等你合入").length}</b> · 停在对话里等你回答 <b>${list0.filter(r=>/对话/.test(r.x.t)).length}</b> · 开始门等你确认 <b>${list0.filter(r=>/开始门/.test(r.x.t)).length}</b> · 有项等你 <b>${list0.filter(r=>/有项等你/.test(r.x.t)).length}</b> · 不能合 <b>${cnt("bad")}</b> · 进行中 <b>${cnt("doing")}</b> · 已合入 <b>${cnt("merged")}</b></p></div></div>
-    <div class="stk">${segHTML("tasks")}<div class="seg">${tab("","全部",GD.LIST.length)}${tab("req","需求",GD.LIST.filter(l=>l.type==="需求").length)}${tab("bug","缺陷",GD.LIST.filter(l=>l.type==="缺陷").length)}</div>${ch("hum","要你出手的任务")}${ch("bad","不能合")}${ch("doing","进行中")}${ch("merged","已合入")}</div>
+  return `<div class="page lp"><div class="page-h"><div><h1>任务</h1><p class="concl-line">按任务数（全部任务，不随下面的筛选变）：<b>${all}</b> 个任务 · 等你合入 <b>${list0.filter(r=>/^等你合入/.test(r.x.t)).length}</b> · 停在对话里等你回答 <b>${list0.filter(r=>/对话/.test(r.x.t)).length}</b> · 开始门等你确认 <b>${list0.filter(r=>r.x.t==="开始门 · 等你确认").length}</b> · 有项等你 <b>${list0.filter(r=>/有项等你/.test(r.x.t)).length}</b> · 不能合 <b>${cnt("bad")}</b> · 进行中 <b>${cnt("doing")}</b> · 已合入 <b>${cnt("merged")}</b>${cnt("closed")?` · 已叫停 <b>${cnt("closed")}</b>`:""}</p></div></div>
+    <div class="stk">${segHTML("tasks")}<div class="seg">${tab("","全部",GD.LIST.length)}${tab("req","需求",GD.LIST.filter(l=>l.type==="需求").length)}${tab("bug","缺陷",GD.LIST.filter(l=>l.type==="缺陷").length)}</div>${ch("hum","要你出手的任务")}${ch("bad","不能合")}${ch("doing","进行中")}${ch("merged","已合入")}${cnt("closed")?ch("closed","已叫停"):""}</div>${f||ty?`<p class="xs faint">筛选后显示 ${list.length} 个任务</p>`:""}
     <div class="card"><table class="tbl tasks"><thead><tr><th style="width:64px">类型</th><th>任务</th><th style="width:170px">状态</th><th>为什么</th></tr></thead><tbody>${rows||'<tr><td colspan="4" class="faint">没有符合的任务</td></tr>'}</tbody></table></div>
     <p class="xs faint" style="margin-top:12px">状态来自放行门：检查按这一版的运行记录判；和约定不一样只提示，不拦合入。「停在对话里等你回答」只是状态，回答在智能体自己的对话里。紫色左边线 = 要你出手。侧栏「等你」的数按等你页逐行算，还包括立项卡、回开始门、绕过核对、智能体自建，所以和这里按任务数的不一样。点行进任务页。</p></div>`; };
 /* 发版冻结（C1）：入口拿掉，旧链接只显示冻结说明 */
