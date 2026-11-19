@@ -14,6 +14,9 @@ import { lintForTask } from "../explain/service.ts";
 import type { LintResult } from "../explain/lint.ts";
 import { insertStartDoc, intentHint, nextDocVersion, PlanDocRow, type StoredIntent } from "./start.ts";
 import { lintText } from "./intent-lint.ts";
+import { openStartCard } from "./contract.ts";
+import { assertQuestions } from "../intake/question-lint.ts";
+import type { CardQuestion } from "../../domain/entities.ts";
 
 /**
  * 方案档案（K1，X3）：plan_submit = 上报 / 更新方案，可多次调，每次追加一版（只追加、不锁定、不出卡）。
@@ -53,6 +56,8 @@ export interface PlanSubmitInput {
   phase?: "start" | "plan";
   /** 已由 checkIntent 归一并附上核对结果（lint） */
   intent?: StoredIntent;
+  /** 开始门的方向题（needs_alignment 时随开始门卡出；每个选项带「怎么验」） */
+  direction?: CardQuestion;
   body?: string;
   impact_paths?: string[];
   summary?: string;
@@ -73,8 +78,12 @@ export async function submitPlan(
   deps: ServiceDeps,
   taskId: string,
   i: PlanSubmitInput,
-): Promise<{ doc: PlanDocRow; rule_added: string[]; lint: LintResult | null; hint: string | null }> {
+): Promise<{ doc: PlanDocRow; rule_added: string[]; lint: LintResult | null; hint: string | null; card: string | null }> {
   const phase = i.phase ?? "plan";
+  if (i.direction && phase !== "start") throw new GixError("bad_input", "direction 只用于开始档案", "方向题带 phase: \"start\"");
+  if (i.direction && i.intent?.readiness === "ready")
+    throw new GixError("bad_input", "有方向题就是有待拍板的取舍，readiness 要写 needs_alignment", "readiness=needs_alignment：GIX 出开始门卡，把推断和方向题摆给人");
+  if (i.direction) assertQuestions([i.direction]);
   if (phase === "start" && !i.intent) throw new GixError("bad_input", "phase=start 要带 intent（任务模型）", "intent = { statements: [{ part, text, source: { kind, ref? } }], readiness, reason }");
   if (phase === "plan") {
     if (i.intent) throw new GixError("bad_input", "intent 只用于开始档案", "写任务模型带 phase: \"start\"；方案档案不带 intent");
@@ -90,8 +99,9 @@ export async function submitPlan(
   const asks: string[] = [];
   for (const a of i.asks ?? []) {
     const code = a.trim().toUpperCase();
-    const c = await w.tx.query("select 1 from card where task_id = $1 and code = $2 and type = 'ask'", [task.id, code]);
-    if (!c.rows[0]) throw new GixError("bad_input", `${code} 不是 ${task.code} 的发问卡`, "asks 填这个任务上 ask_human 返回的卡号 K-n");
+    // L-36：立项卡（确认后挂到建成的任务上）、开始门卡也认
+    const c = await w.tx.query("select 1 from card where task_id = $1 and code = $2 and type in ('ask', 'intake', 'start')", [task.id, code]);
+    if (!c.rows[0]) throw new GixError("bad_input", `${code} 不是 ${task.code} 的发问卡、立项卡或开始门卡`, "asks 填这个任务上的卡号 K-n：ask_human 返回的发问卡、立项时的立项卡、开始门卡");
     asks.push(code);
   }
   const n = await nextDocVersion(w.tx, task.id);
@@ -105,7 +115,9 @@ export async function submitPlan(
     });
     const lint = i.explain_html ? await backfillLint(w, task, doc, i) : null;
     const hint = [intentHint(i.intent!), i.intent!.lint ? lintText(i.intent!.lint) : null].filter(Boolean).join(" ") || null;
-    return { doc, rule_added, lint, hint };
+    // P1：需要对齐 → 出开始门卡（推断 + 方向题 + 全部条文的确认清单），不再用普通发问卡；ready → 直接开工，约定标「开工时智能体的理解，你没确认过」
+    const card = i.intent!.readiness === "needs_alignment" ? (await openStartCard(w, deps, task, doc, { direction: i.direction ?? null })).code : null;
+    return { doc, rule_added, lint, hint, card };
   }
   const r = await w.tx.query(
     `insert into plan_doc(task_id, version, body, summary, explain_path, explain_sha256, impact_paths, rejected, ask_codes, created_by, created_at, outcome, deviations, areas)
@@ -124,7 +136,7 @@ export async function submitPlan(
   await w.tx.query("update task set updated_at = now() where id = $1", [task.id]);
   const rule_added = await ensureRuleChecks(w, task);
   const lint = i.explain_html ? await backfillLint(w, task, doc, i) : null;
-  return { doc, rule_added, lint, hint: null };
+  return { doc, rule_added, lint, hint: null, card: null };
 }
 
 /** K3（X7）：规则要求项补上后再核图解（引用的检查项要存在），结果回填进这一版（plan_doc 唯一允许的一次更新） */

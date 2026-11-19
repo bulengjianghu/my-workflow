@@ -164,11 +164,14 @@ describe("提交时核对", () => {
     expect(c.intake.intent).toMatchObject({ inferred: 8, unlocated: 3, agent: 1 });
     expect(c.intake.intent.statements[7].source).toMatchObject({ kind: "agent", why: expect.stringMatching(/^这三个调用/) });
     expect(c.intake.intent.lint.problems).toHaveLength(13);
-    // 确认后成为开始档案：类别、理由、核对结果都带过去
+    // 确认后成为开始档案：类别、理由、核对结果都带过去；人确认过的推断改成「人确认」（P1 修掉确认后来历不变），定位不了的代码出处仍算待补到行
     await call(env, "card_decide", { project: "gix", card: d.card, decision: "confirm", via: "cli" }, HUMAN);
     const tasks = (await call(env, "task_list", { project: "gix" }, HUMAN)).data.tasks as Array<{ ref: string }>;
     const t = (await call(env, "task_get", { task: tasks[0]!.ref, detail: "full" }, HUMAN)).data;
-    expect(t.intent).toMatchObject({ inferred: 8, unlocated: 3, agent: 1, lint: { ok: false } });
+    expect(t.intent).toMatchObject({ inferred: 3, unlocated: 3, agent: 1, lint: { ok: false } });
+    expect(t.start_contract).toMatchObject({ status: "confirmed", card: d.card });
+    expect(t.start_contract.items.filter((x: { origin: string }) => x.origin === "agent")).toHaveLength(1);
+    expect(t.start_contract.items.filter((x: { origin: string }) => x.origin === "ai")).toHaveLength(0);
     expect(t.intent.statements.find((s: { source: { kind: string } }) => s.source.kind === "agent").source.why).toMatch(/^这三个调用/);
   });
 

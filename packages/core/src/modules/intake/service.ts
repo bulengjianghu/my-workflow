@@ -16,6 +16,8 @@ import { insertStartDoc, Intent, intentCounts, intentHint, StoredIntent } from "
 import { lintText, normalizeIntent, type IntentLint } from "../plan/intent-lint.ts";
 import { saveExplain } from "../plan/explain.ts";
 import { lockLeads, mergeLeadsIntoTask, type MergeResult } from "../lead/merge.ts";
+import { applyRevisions, confirmContract, costBlock, itemsOfScope, itemsOfStatements, rewriteOf, type CardItem, type Revision } from "../plan/contract.ts";
+import type { DecideVia } from "../../domain/enums.ts";
 import { similarLeads, type SimilarLead } from "../lead/similar.ts";
 
 /**
@@ -332,6 +334,7 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i0: IntakeIn
     await voidOld(w, project, old, taskRef(project.key, task));
     return { task, card: null, skipped_reason: skip.join("；"), split_leads: split, issue: { iid: iss.iid, url: iss.web_url || null }, start_version, intent_hint: i.intent ? hintOf(i.intent) : null, ...extra };
   }
+  const items = i.intent ? itemsOfStatements(i.intent.statements) : itemsOfScope(draft.scope);
   const card = await createCard(w, {
     projectId: project.id,
     type: "intake",
@@ -359,6 +362,12 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i0: IntakeIn
         depends_on: draft.depends_on,
       },
       intent: i.intent ? { ...i.intent, ...intentCounts(i.intent), hint: intentHint(i.intent) } : null,
+      // P1：和开始门卡同一套确认组件——条文带 id（逐条标对错、就地改写），一句话、值不值得做、代价；重写时只露出相对旧卡改了什么
+      items,
+      line: i.intent?.line?.trim() || i.summary,
+      worth: `${{ high: "高", medium: "中", low: "低" }[i.priority.level]} · ${i.priority.reason}`,
+      cost: costBlock(i.intent?.cost, i.paths),
+      rewrite: old ? rewriteOf(old, items, { title: old.title === `立项 · ${i.title}` ? null : { from: old.title.replace(/^立项 · /, ""), to: i.title } }) : null,
     },
   });
   if (explainHtml) {
@@ -374,7 +383,12 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i0: IntakeIn
 }
 
 /** 立项卡确认：建 issue → 按 issue 建任务（并入线索、依赖）。返回 effects（含 task_id）。 */
-export async function confirmIntake(w: WriteScope, deps: ServiceDeps, card: CardRow): Promise<{ task_id: string; task: string; issue: { iid: number; url: string | null }; start_version: number | null }> {
+export async function confirmIntake(
+  w: WriteScope,
+  deps: ServiceDeps,
+  card: CardRow,
+  c: { answers: Record<string, string>; revisions: Revision[]; via: DecideVia; quote: string | null } = { answers: {}, revisions: [], via: "ui", quote: null },
+): Promise<{ task_id: string; task: string; issue: { iid: number; url: string | null }; start_version: number | null }> {
   const project = (await w.tx.query("select * from project where id = $1", [card.project_id])).rows[0] as Project;
   const d = card.payload.draft as Draft;
   // 卡已被 card_decide 锁住；再按编号锁线索、复核，之后才在 GitLab 建 issue（不留没有任务的 issue，Codex RV-18c38571 203e3df4）
@@ -385,10 +399,22 @@ export async function confirmIntake(w: WriteScope, deps: ServiceDeps, card: Card
   const b = await buildTask(w, deps, project, d, iss, card.payload.issue as IssuePlan, "card", card.code);
   const task = b.task;
   await w.tx.query("update card set task_id = $2 where id = $1", [card.id, task.id]);
-  // S3：立项卡上的任务模型 = 任务第一版开始档案（旧卡没有 intent 块：不写）；被抢建的任务已有开始档案就不覆盖
+  // P1：立项卡确认 = 开工约定的确认（修掉「确认后来历不变」）：人看过的条文来历变成「你确认过的」，改写 / 删掉按修订生效，方向的验收进约定和检查项；
+  // 写一版开始档案（最终条文）+ 一条确认记录。被抢建的任务已有开始档案就不覆盖（那是别人的约定）。
   const pi = card.payload.intent as StoredIntent | undefined;
-  const intent = pi ? normalizeIntent(StoredIntent.parse({ statements: pi.statements, readiness: pi.readiness, reason: pi.reason, lint: pi.lint ?? null })) : null;
-  const start_version = b.merged ? await startDocIfNone(w, deps, task, intent) : await intakeStartDoc(w, deps, task, intent);
+  const items = (card.payload.items as CardItem[] | undefined) ?? (pi ? itemsOfStatements(normalizeIntent(StoredIntent.parse({ statements: pi.statements, readiness: pi.readiness, reason: pi.reason })).statements) : itemsOfScope(d.scope));
+  const { final } = applyRevisions(items, c.revisions, card.code);
+  let start_version: number | null = null;
+  const hasStart = b.merged ? (await w.tx.query("select 1 from plan_doc where task_id = $1 and phase = 'start' limit 1", [task.id])).rowCount : 0;
+  if (!hasStart) {
+    await ensureRuleChecks(w, task);
+    start_version = (
+      await confirmContract(w, deps, task, {
+        card, final, revisions: c.revisions, answers: c.answers, line: String(card.payload.line ?? d.summary),
+        base: pi ? { worth: pi.worth, cost: pi.cost, lint: pi.lint ?? null } : null, via: c.via, quote: c.quote,
+      })
+    ).doc_version;
+  }
   return { task_id: task.id, task: taskRef(project.key, task), issue: { iid: iss.iid, url: iss.web_url || null }, start_version };
 }
 

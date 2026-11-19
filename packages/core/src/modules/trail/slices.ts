@@ -194,7 +194,7 @@ export async function taskSlices(q: Queryable, taskId: string, start: string | n
   const asks = await q.query(
     `select c.created_at as f,
             case when c.status = 'void' then coalesce(${VOID_AT_SQL}, c.created_at) else c.decided_at end as t
-       from card c where c.task_id = $1 and c.type = 'ask' and coalesce(c.payload->>'mode', 'blocking') = 'blocking'`,
+       from card c where c.task_id = $1 and (c.type = 'start' or (c.type = 'ask' and coalesce(c.payload->>'mode', 'blocking') = 'blocking'))`,
     [taskId],
   );
   const mergeWait = await taskMergeWait(q, taskId, e);

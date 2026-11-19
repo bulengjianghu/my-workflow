@@ -6,6 +6,7 @@ import type { WriteScope } from "../../write/run-write.ts";
 import { closeIntake, confirmIntake } from "../intake/service.ts";
 import { applyRuleChange, applyScenarioChange, type RuleChange, type ScenarioChange } from "../rule/service.ts";
 import { CardRow } from "../task/repo.ts";
+import { confirmStartCard, type Revision } from "../plan/contract.ts";
 
 /**
  * 人拍板（G7）：校验入口与原话 → 记答案 → 按卡类型落实。
@@ -22,6 +23,8 @@ export interface DecideInput {
   humanQuote?: string | null;
   /** 发问卡：人写的回答 / 补充（ui / cli 时就是人的原话） */
   text?: string | null;
+  /** 开始门卡 / 立项卡：人逐条标的修订（删掉 / 改成）；确认时按修订生效，退回重写时交给智能体 */
+  revisions?: Revision[];
 }
 
 /** 外部模块（W3 归因 / 豁免、W2 绕过）挂自己的落实逻辑：按卡对象登记 */
@@ -37,8 +40,10 @@ const ALLOWED: Record<string, Decision[]> = {
   ask: ["confirm"],
   approval: ["confirm", "reject"],
   bypass: ["confirm", "reject"],
+  // P1 开始门卡：确认（含按修订确认）/ 退回重写；issue 已有人决定要做，没有先放着 / 不做
+  start: ["confirm", "revise"],
 };
-const DECISION_LABEL: Record<Decision, string> = { confirm: "确认 / 回答", revise: "要改", shelve: "先放着", reject: "不做 / 驳回" };
+const DECISION_LABEL: Record<Decision, string> = { confirm: "确认 / 回答", revise: "要改 / 退回重写", shelve: "先放着", reject: "不做 / 驳回" };
 
 /** 入口校验（不碰库）：chat 必须带人原话；智能体只能经对话内确认；系统不能拍板 */
 export function checkDecideCaller(actor: Actor, i: DecideInput): void {
@@ -56,8 +61,11 @@ export async function decideCard(w: WriteScope, deps: ServiceDeps, card0: CardRo
   if (card.status !== "pending") throw new GixError("card_not_pending", `${card.code} 已是「${card.status}」`, "只能拍板待确认的卡；用 card_list 看待确认");
   const allowed = ALLOWED[card.type] ?? ["confirm", "reject"];
   if (!allowed.includes(i.decision)) throw new GixError("bad_input", `${card.code} 不能「${DECISION_LABEL[i.decision]}」`, `可选：${allowed.map((d) => DECISION_LABEL[d]).join(" / ")}`);
-  if ((i.decision === "reject" || i.decision === "revise") && !i.reason?.trim())
-    throw new GixError("need_reason", `「${DECISION_LABEL[i.decision]}」必须写理由`, "带 reason：为什么不做 / 要改什么");
+  const revisions = i.revisions ?? [];
+  if (revisions.length && !["start", "intake"].includes(card.type)) throw new GixError("bad_input", `${card.code} 不收逐条修订`, "revisions 只用于开始门卡和立项卡");
+  // 退回重写：写一句理由，或至少标错一条（开始门卡 / 立项卡）
+  if ((i.decision === "reject" || (i.decision === "revise" && !revisions.length)) && !i.reason?.trim())
+    throw new GixError("need_reason", `「${DECISION_LABEL[i.decision]}」必须写理由`, "带 reason：为什么不做 / 要改什么；开始门卡和立项卡也可以用 revisions 逐条标错");
   const answers: Record<string, string> = { ...(i.answers ?? {}) };
   for (const [k, v] of Object.entries(answers)) {
     const q = card.questions.find((x) => x.id === k);
@@ -78,8 +86,11 @@ export async function decideCard(w: WriteScope, deps: ServiceDeps, card0: CardRo
 
   switch (card.type) {
     case "intake":
-      if (i.decision === "confirm") Object.assign(effects, await confirmIntake(w, deps, card));
+      if (i.decision === "confirm") Object.assign(effects, await confirmIntake(w, deps, card, { answers, revisions, via: i.via, quote: i.humanQuote ?? null }));
       else if (i.decision !== "revise") await closeIntake(w, card, i.decision, i.reason ?? null);
+      break;
+    case "start":
+      if (i.decision === "confirm") Object.assign(effects, await confirmStartCard(w, deps, card, { answers, revisions, via: i.via, quote: i.humanQuote ?? null }));
       break;
     case "approval":
       // 归因来的规则变更由 trace 模块的 handler 一并落实（先补回归场景再改规则）
@@ -100,7 +111,7 @@ export async function decideCard(w: WriteScope, deps: ServiceDeps, card0: CardRo
     "update card set status = $2, answers = $3, decided_by = $4, decided_at = $5, via = $6, quote = $7 where id = $1 returning *",
     [
       card.id, STATUS_OF[i.decision],
-      JSON.stringify({ ...answers, ...(i.reason ? { _reason: i.reason } : {}), ...(text ? { _text: text } : {}) }),
+      JSON.stringify({ ...answers, ...(i.reason ? { _reason: i.reason } : {}), ...(text ? { _text: text } : {}), ...(revisions.length ? { _revisions: revisions } : {}) }),
       by, deps.now().toISOString(), i.via, quote ?? null,
     ],
   );
@@ -112,7 +123,7 @@ export async function decideCard(w: WriteScope, deps: ServiceDeps, card0: CardRo
     subjectId: card.id,
     payload: {
       card: card.code, type: card.type, reason: card.reason, decision: i.decision, status: decided.status, task_id: card.task_id, via: i.via,
-      answers, text, decide_reason: i.reason ?? null, quote: quote ?? null, mode: card.payload.mode ?? null, created_at: card.created_at, decided_at: decided.decided_at,
+      answers, text, revisions: revisions.length, decide_reason: i.reason ?? null, quote: quote ?? null, mode: card.payload.mode ?? null, created_at: card.created_at, decided_at: decided.decided_at,
       wait_ms: Date.parse(decided.decided_at!) - Date.parse(card.created_at),
     },
   });

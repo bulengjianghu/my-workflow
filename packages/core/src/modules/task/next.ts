@@ -7,6 +7,7 @@ import { isLegacyGate, LEGACY_GATE_NOTE, normalizeGateMissing } from "./gate-leg
 
 export const CARD_TYPE_LABEL: Record<string, string> = {
   intake: "立项卡",
+  start: "开始门",
   ask: "发问",
   approval: "审批卡",
   bypass: "绕过卡",
@@ -25,6 +26,9 @@ export async function computeNext(q: Queryable, t: TaskRow): Promise<Next> {
     "select code, title, payload->>'mode' as mode from card where task_id = $1 and type = 'ask' and status = 'pending' order by no",
     [t.id],
   );
+  // P1：开始门卡没确认前智能体停着等（开始门比普通发问先）
+  const sc = (await q.query<{ code: string }>("select code from card where task_id = $1 and type = 'start' and status = 'pending' order by no desc limit 1", [t.id])).rows[0];
+  if (sc) return { text: `等人在开始门确认 ${sc.code}：逐条看任务理解对不对${asks.rows.length ? `（另有 ${asks.rows.length} 个发问）` : ""}`, waiting_on: "human", command: `gix3 card ${sc.code}` };
   const blocking = asks.rows.find((a) => a.mode !== "proceeding");
   if (blocking) return { text: `等人回答 ${blocking.code}：${blocking.title}${asks.rows.length > 1 ? `（共 ${asks.rows.length} 个发问）` : ""}`, waiting_on: "human", command: `gix3 card ${blocking.code}` };
   const seg = await q.query<{ n: number; actor: string; expires_at: string }>("select n, actor, expires_at from round where task_id = $1 and ended_at is null", [t.id]);

@@ -4,6 +4,7 @@ import { taskCostSplit, taskSlices, taskWindow, VOID_AT_SQL } from "../trail/sli
 import type { Queryable } from "../../db/pool.ts";
 import type { Project } from "../../domain/entities.ts";
 import { latestPlanDoc, planDocView, planHistory } from "../plan/service.ts";
+import { confirmedDocVersion, startContractOf } from "../plan/contract.ts";
 import { checksDiffOf, intentBrief, intentDiff, intentView, PART_LABEL, snapshotChecks, startDocs, type ChecksDiff, type IntentView } from "../plan/start.ts";
 import { stableHash } from "../evidence/hash.ts";
 import { CATEGORY_LABEL, pathHits } from "../rule/match.ts";
@@ -260,12 +261,14 @@ async function gateExtrasOf(q: Queryable, t: TaskRow, plan: Awaited<ReturnType<t
 
 /** 最新开始档案、历次开始档案、相对基线的检查项差异（没有开始档案：intent / checks_diff 为 null，历史为空） */
 export async function startOf(q: Queryable, taskId: string) {
-  const docs = await startDocs(q, taskId);
+  // P1：约定只有一份——人确认过之后，对照（任务模型改过、检查项基线）从最近一次确认的那版开始；确认前的草稿是开始门里的事，不算偏离
+  const confirmedAt = await confirmedDocVersion(q, taskId);
+  const docs = (await startDocs(q, taskId)).filter((d) => confirmedAt === null || d.version >= confirmedAt);
   const history = docs.map(intentView).filter((x): x is IntentView => !!x);
   const last = docs[docs.length - 1] ?? null;
   const baseline = last ? { version: last.version, checks: last.checks_baseline ?? [] } : null;
   const checks_diff = baseline ? checksDiffOf(baseline, await snapshotChecks(q, taskId)) : null;
-  return { intent: history[history.length - 1] ?? null, intent_history: history, checks_diff, checks_baseline: baseline };
+  return { intent: history[history.length - 1] ?? null, intent_history: history, checks_diff, checks_baseline: baseline, contract: await startContractOf(q, taskId) };
 }
 
 const FIELD_LABEL: Record<string, string> = { name: "名字", category: "类别", criteria: "判据", when: "什么时候跑", required_level: "证据级别" };
@@ -493,6 +496,11 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   for (const m of milestones) timeline.push({ at: m.created_at, kind: "milestone", text: m.name, note: m.note, actor: m.actor });
   for (const d of history) timeline.push({ at: d.created_at, kind: "plan", text: `方案 v${d.version}`, version: d.version, explain_url: planDocView(deps.config, p.key, t, d, false).explain_url, by: d.created_by });
   for (const d of start.intent_history) timeline.push({ at: d.at, kind: "intent", text: `开始档案 v${d.version}（${d.readiness === "ready" ? "信息齐备" : "需要对齐"}）`, version: d.version, readiness: d.readiness, by: d.by });
+  for (const h of start.contract?.history ?? [])
+    timeline.push({
+      at: h.at, kind: h.kind === "confirm" ? "start_confirm" : "start_revoke", by: h.by, card: h.card,
+      text: h.kind === "confirm" ? `开始门确认${h.card ? ` ${h.card}` : ""}${h.revised ? `（按修订，改了 ${h.revised} 条）` : ""}：成为开工约定 v${h.doc_version}` : `撤销开工约定的确认${h.reason ? `：${h.reason}` : ""}`,
+    });
   for (const a of asks) {
     timeline.push({ at: a.asked_at, kind: "ask", text: a.question, card: a.code, mode: a.mode, by: a.asked_by });
     if (a.answer) timeline.push({ at: a.answer.at!, kind: "answer", text: a.answer.quote ?? a.answer.text ?? a.answer.option_label ?? "", card: a.code, option: a.answer.option_label, by: a.answer.by });
@@ -576,6 +584,8 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     /** 开始门（S1 / S6）：最新开始档案的任务模型（没有为 null）与历次版本 */
     intent: start.intent,
     intent_history: start.intent_history,
+    /** P1 开工约定（唯一一份；放行门「当初要做的」、开始门回看都读它）：{ status, confirmed_by?, confirmed_at?, goal_line, items: [{ id, part, text, origin: you|ai|agent, source? }] }；没有开始档案为 null */
+    start_contract: start.contract,
     /** S2：相对最新开始档案基线的检查项差异（没有开始档案为 null） */
     checks_diff: start.checks_diff,
     /** S6：偏离清单（只提示） */
@@ -671,6 +681,8 @@ export function taskSummary(v: Awaited<ReturnType<typeof taskView>>) {
     plan: v.plan ? { version: (v.plan as Record<string, unknown>).version, summary: cut(v.conclusion, 240), explain_url: (v.plan as Record<string, unknown>).explain_url ?? null } : null,
     /** 开始门：{ readiness, goal, inferred }（没有开始档案为 null） */
     intent: ((b) => (b ? { ...b, goal: cut(b.goal, 200) } : null))(intentBrief(v.intent)),
+    /** P1 开工约定（同 detail=full） */
+    start_contract: v.start_contract,
     attention: v.attention.map((a) => ({ kind: a.kind, text: cut(a.text, 200) })),
     review: { rounds: v.process.review_rounds.length, open: v.review_findings.filter((f) => f.conclusion === "open").length },
     time: { duration_ms: sum.duration_ms, headline: sum.headline, slices: sum.slices ? { agent_ms: sum.slices.agent_ms, human_ms: sum.slices.human_ms, external_ms: sum.slices.external_ms, unclassified_ms: sum.slices.unclassified_ms } : null },

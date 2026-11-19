@@ -118,17 +118,15 @@ function optionNotes(options: Array<z.infer<typeof AskOption>>): Record<string, 
   return out;
 }
 
-const sentences = (s: string) => s.split(/[。！？!?；;]|\.(?:\s|$)/).filter((x) => x.trim()).length;
-
 /**
  * 发问卡模板提示（D4，只提示不拒）：blocking 卡缺业务背景 / 选项的「业务上会看到什么」「以后改的代价」/ 能否回退时，
- * 返回一句话告诉智能体补什么、补齐后带 replaces 重发；背景超过 3 句也提一下。齐了返回 null。
+ * 返回一句话告诉智能体补什么、补齐后带 replaces 重发。齐了返回 null。不限字数（第 17 版 X4）：背景写多长都不提示。
  */
 export function askTemplateHint(i: Pick<AskInput, "mode" | "context" | "options" | "reversible">, card?: string): string | null {
   const miss: string[] = [];
   const ctx = i.context?.trim();
   if (i.mode === "blocking") {
-    if (!ctx) miss.push("context（用业务语言讲清背景，≤ 3 句）");
+    if (!ctx) miss.push("context（用业务语言讲清背景）");
     const opts = i.options ?? [];
     const noEffect = opts.filter((o) => !o.effect?.trim()).map((o) => o.id);
     const noCost = opts.filter((o) => !o.change_cost?.trim()).map((o) => o.id);
@@ -136,11 +134,8 @@ export function askTemplateHint(i: Pick<AskInput, "mode" | "context" | "options"
     if (noCost.length) miss.push(`选项 ${noCost.join("、")} 的 change_cost（以后改的代价）`);
     if (!i.reversible) miss.push("reversible（能否回退：can、已做到哪 done_so_far、换选项要返工多少 rework_if_switch）");
   }
-  const tooLong = ctx && sentences(ctx) > 3;
-  if (!miss.length && !tooLong) return null;
-  const parts: string[] = [];
-  if (miss.length) parts.push(`这张停着等的卡人可能看不懂，请补上：${miss.join("；")}`);
-  if (tooLong) parts.push("context 超过 3 句，请压到 3 句以内");
+  if (!miss.length) return null;
+  const parts: string[] = [`这张停着等的卡人可能看不懂，请补上：${miss.join("；")}`];
   // 旧卡会继续挡着等人：补齐后带 replaces 重发，GIX 在同一事务里作废旧卡、新卡替它等人（Codex r1 F14）
   return `${parts.join("。")}。补齐后带 replaces: "${card ?? "K-n"}" 重发 ask_human（旧卡自动作废，新卡替它等人；不带 replaces 重发会留下两张卡）。`;
 }
