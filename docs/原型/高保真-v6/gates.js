@@ -136,14 +136,14 @@ var CARD = {
              {id:'s4',sec:'有出处',t:'范围：声音在范围里（原话说「声音也没有」）',src:[['i-issue','issue 原文']]},
              {id:'s5',sec:'有出处',t:'不做：Android 不改（原话说 Android 没这个问题）',src:[['i-issue','issue 原文']]},
              {id:'i1',sec:'怎么算做到（推断）',t:'iPhone 真机切后台 20 秒再回来，从回到前台起 2 秒内画面继续动、声音恢复 ×5'},
-             {id:'i2',sec:'怎么算做到（推断）',t:'只切走 5 秒以内的，回来不黑、不重新拉流、声音不断'}], rev:{}, dec:null, why:'', sheet:null, done:null, q:true, issue:true}
+             {id:'i2',sec:'怎么算做到（推断）',t:'只切走 5 秒以内、回来播放正常的，不黑、不重新拉流、声音不断；短切回来也卡住的，同样按上一条恢复 ×5'}], rev:{}, dec:null, why:'', sheet:null, done:null, q:true, issue:true}
 };
 function qOf(k){ return k==='a' ? Q1 : k==='i' ? QI : true; }
 function r1done(){ return !Q1 ? '先列相似的 · <span class="pill d">松紧等你定</span> 看第 1 题' : Q1==='A' ? '先列相似的，宁可多提示（重合 3 处或改同一块代码就列）' : '先列相似的，宁可少打扰（重合 6 处以上才列）'; }
 function rowDone(r){ if(r.id==='r1') return r1done(); if(CARD.a.redo==='new' && REDO_NEW[r.id]) return REDO_NEW[r.id]; return r.done; }
 function rowsOf(k){ return CARD[k].rows || []; }
 function rowText(r){ return r.no+(r.name ? ' '+r.name : '')+'：'+r.now+' → '+rowDone(r).replace(/<[^>]+>/g,''); }
-var DIRV = {A:'选 A 时验：恢复后的画面和直播最新进度相差不超过 3 秒 ×5', B:'选 B 时验：恢复后从停住的那一秒前后 2 秒内接着播 ×5'};
+var DIRV = {A:'选 A 时验：恢复后的画面和直播最新进度相差不超过 3 秒 ×5', B:'选 B 时验：恢复后接着播的位置离停住的那一秒不超过 2 秒 ×5'};
 function scopeOf(k){ var c = CARD[k]; if(k==='a' && c.redo==='new') return c.scope.filter(function(it){ return it.id!=='a2'; });
   if(k==='i' && QI) return c.scope.concat([{id:'d'+QI, sec:'所选方向的验收（推断）', t:DIRV[QI]}]);
   return c.scope; }
@@ -169,7 +169,7 @@ function infBtns(k, id){ var rv = CARD[k].rev[id]; return '<span class="inf'+(rv
 function rowItem(r){ return {id:r.id, sec:'现在 → 做完', row:r}; }
 function rowsHTML(k){ k = k || 'a'; var c = CARD[k], v = k==='a' && c.redo==='new';
   return '<tr><th style="width:'+(k==='a' ? 26 : 64)+'px">'+(k==='a' ? '' : '哪里')+'</th><th>现在</th><th>做完</th><th style="width:150px">出处</th><th style="width:64px"></th></tr>' + rowsOf(k).map(function(r){ var rv = c.rev[r.id], mark = v && REDO_NEW[r.id] ? ' <span class="pill k">改</span>' : '';
-    return '<tr'+(rv?' class="rowrev"':'')+'><td class="no">'+r.no+'</td><td>'+(rv && rv.mode==='now' ? '<s>'+r.now+'</s>' : r.now)+(r.note ? '<div class="small muted">'+r.note+'</div>' : '')+'</td><td>'+(rv && rv.mode!=='now' ?'<s>'+rowDone(r)+'</s>':rowDone(r))+mark+'</td><td><span class="srcs">'+srcBtns(r)+'</span></td><td>'+infBtns(k, r.id)+'</td></tr>'+
+    return '<tr'+(rv?' class="rowrev"':'')+'><td class="no">'+r.no+'</td><td>'+(rv && rv.mode==='now' ? '<s>'+r.now+'</s>' : r.now)+(r.note ? '<div class="small muted">'+r.note+'</div>' : '')+'</td><td>'+(rv && rv.mode!=='now' ?'<s>'+rowDone(r)+'</s>':rowDone(r))+mark+'</td><td><span class="srcs">'+srcBtns(r)+'</span></td><td>'+(c.done==='go' ? '' : infBtns(k, r.id))+'</td></tr>'+
       (rv ? '<tr class="rowrev"><td></td><td colspan="4">'+revpHTML(k, rowItem(r), 'd')+'</td></tr>' : ''); }).join(''); }
 function cardsHTML(ctx){ var c = CARD.a; ctx = ctx || 'n';
   return ROWS.map(function(r){ var rv = c.rev[r.id]; return '<div class="mcard"><b>'+r.no+' '+r.name+'</b> '+infBtns('a', r.id)+'<div><span class="muted">'+r.now+'</span> → '+(rv?'<s>'+rowDone(r)+'</s>':rowDone(r))+'</div><span class="srcs">'+srcBtns(r)+'</span>'+(rv ? revpHTML('a', rowItem(r), ctx) : '')+'</div>'; }).join(''); }
@@ -293,14 +293,15 @@ function syncLight(k){
   if(k==='i'){ $('#i-decide').innerHTML = railDecide('i'); }
   var ss = $('#'+k+'-scopestate'); if(ss){ var n = itemN(k); ss.innerHTML = '<span class="k">'+(c.rows ? '现在→做完 + 推断' : k==='i' ? '推断' : '范围')+' '+n+' 条</span>' + (rc.n ? '<b>改了 '+rc.n+' 条</b>'+(rc.bad?' · '+rc.bad+' 条没写清':'') : '不对的点 ✕'); }
   if(k==='a'){
-    $('#a-qstate').innerHTML = '<span class="k">第 1 题</span>' + (Q1 ? '<b>'+qLabel('a')+'</b> · 随立项生效 · <button class="link" data-jump="#qa1">改</button>' : '<b>未答</b> · <button class="link" data-jump="#qa1">去答 ↓</button>');
+    $('#a-qstate').innerHTML = '<span class="k">第 1 题</span>' + (Q1 && c.done==='go' ? '<b>'+qLabel('a')+'</b> · 已立项（要改先撤销）' : Q1 ? '<b>'+qLabel('a')+'</b> · 随立项生效 · <button class="link" data-jump="#qa1">改</button>' : '<b>未答</b> · <button class="link" data-jump="#qa1">去答 ↓</button>');
     var bar = mbarHTML('a'); $$('[data-mbar=a]').forEach(function(el){ el.innerHTML = bar; }); $('#m-a-bar').innerHTML = bar;
     var show = !c.done && !!c.sheet;
     $$('[data-msheet=a]').forEach(function(el){ el.hidden = !show; el.innerHTML = show ? sheetHTML('a') : ''; });
   }
-  if(k==='i'){ $('#i-qstate').innerHTML = '<span class="k">方向题</span>' + (QI ? '<b>'+qLabel('i')+'</b> · <button class="link" data-jump="#qi">改</button>' : '<b>未答</b> · <button class="link" data-jump="#qi">去答 ↓</button>'); }
+  if(k==='i'){ $('#i-qstate').innerHTML = '<span class="k">方向题</span>' + (QI && CARD.i.done==='go' ? '<b>'+qLabel('i')+'</b> · 已确认（要改先撤销确认）' : QI ? '<b>'+qLabel('i')+'</b> · <button class="link" data-jump="#qi">改</button>' : '<b>未答</b> · <button class="link" data-jump="#qi">去答 ↓</button>'); }
   if(typeof renderW==='function' && W_READY) renderW();
 }
+function goConfirm(k){ var c = CARD[k]; if(c.done) return; c.dec = 'go'; c.sheet = 'go'; syncCard(k); setTimeout(function(){ var sh = $('#'+k+'-decide .sheet') || $('[data-decide="'+k+'"] .sheet'); if(sh){ sh.scrollIntoView({block:'start'}); pulse(sh); } }, 30); }
 function syncCard(k){
   $$('[data-scopelist="'+k+'"]').forEach(function(el){ el.innerHTML = scopeHTML(k, el.dataset.ctx, el.dataset.sec); });
   if(k==='a'){
@@ -317,16 +318,24 @@ function syncCard(k){
   }
   if(k==='a2' || k==='a3'){ $('#'+k+'-rows').innerHTML = rowsHTML(k); }
   if(k==='i'){
-    $('#i-lead').innerHTML = leadI(); $('#i-diagram').innerHTML = diagramI();
+    $('#i-lead').innerHTML = leadI(); $('#i-diagram').innerHTML = diagramI(); syncQiText();
     $$('input[name=qi]').forEach(function(r){ r.checked = (r.value===QI); });
   }
   syncLight(k);
 }
 /* 在确认清单里打字时，不重画清单（会丢焦点），只把上方的一句话、图、任务清单换成将生效的文本 */
 function syncUpper(k){ $$('[data-scopelist="'+k+'"]').forEach(function(el){ el.innerHTML = scopeHTML(k, el.dataset.ctx, el.dataset.sec); });
-  if(k==='i'){ $('#i-lead').innerHTML = leadI(); $('#i-diagram').innerHTML = diagramI(); }
+  if(k==='i'){ $('#i-lead').innerHTML = leadI(); $('#i-diagram').innerHTML = diagramI(); syncQiText(); }
   if(k==='a'){ $('#a-rows').innerHTML = rowsHTML(); }
   if(k==='a2' || k==='a3'){ $('#'+k+'-rows').innerHTML = rowsHTML(k); } }
+/* 方向题里出现的恢复时限和两条方向验收，都从确认区的同一份条文取 */
+function dirText(v){ return QI===v ? (effText('i','d'+v) || '（你删了这条）') : DIRV[v]; }
+function syncQiText(){ var e1 = effText('i','i1');
+  $$('[data-qi=shared]').forEach(function(x){ x.innerHTML = e1===null ? '（你删了共用的恢复验收）' : e1; });
+  $$('[data-qi=A]').forEach(function(x){ x.innerHTML = dirText('A'); }); $$('[data-qi=B]').forEach(function(x){ x.innerHTML = dirText('B'); });
+  var lock = CARD.i.done==='go'; $$('input[name=qi]').forEach(function(r){ r.disabled = lock; });
+  var gb = $('#qi-go'); if(gb) gb.hidden = lock || !QI || !!CARD.i.done;
+  var lk = $('#qi-lock'); if(lk) lk.hidden = !lock; var dh = $('#i-dirhint'); if(dh) dh.hidden = !!QI; }
 function syncA(){ syncCard('a'); }
 function cardAct(k, act){
   var c = CARD[k];
@@ -343,11 +352,14 @@ function leadI(){ var snd = effText('i','s4')!==null;
   return 'iPhone 上看直播，切到后台约 20 秒再回来，画面停住、声音也没了；改成回来后'+(snd ? '画面和声音都恢复' : '画面恢复（你把「声音在范围里」删了）')+'，'+(QI ? '恢复后<b>'+(QI==='A' ? '跳到最新画面' : '从停住的地方接着播')+'</b>' : '<b>恢复后播哪里等你定</b>')+'。只切走一下的照旧。Android 不动。'+(revCounts('i').n ? '<div class="small" style="margin-top:4px">你改了 '+revCounts('i').n+' 条，上面的图和清单都按将生效的文本显示。</div>' : ''); }
 function diagramI(){
   var ar = '<span class="ar">→</span>', e1 = effText('i','i1'), e2 = effText('i','i2'), ed = QI ? effText('i','d'+QI) : null;
-  var q = !QI ? '<div class="nd ask" data-jumpq="i" role="button" tabindex="0"><span class="badge">?</span>恢复后播哪里 → 方向题<span class="cond">A 跳到最新 · B 从停住处接着播</span></div>' : '<div class="nd fix">恢复后'+(QI==='A' ? '跳到最新画面' : '从停住那一秒接着播，1.1 倍速追')+'<span class="cond">你选的 '+QI+(ed ? '：'+ed : '')+'</span></div>';
+  var q = !QI ? '<div class="nd ask" data-jumpq="i" role="button" tabindex="0"><span class="badge">?</span>恢复后播哪里 → 方向题<span class="cond">A 跳到最新 · B 从停住处接着播</span></div>' : '<div class="nd fix">恢复后'+(QI==='A' ? '跳到最新画面' : '从停住那一秒接着播，1.1 倍速追')+'<span class="cond">你'+(CARD.i.done==='go' ? '确认' : '选')+'的 '+QI+(ed ? '：'+ed : '')+'</span></div>';
   return '<div class="flow">'+
-    '<div class="lane"><div class="ln">复现（现在）</div><div class="row"><div class="nd">切到别的 App 约 20 秒</div>'+ar+'<div class="nd">切回来，只看播放状态<span class="lid">foreground.ts:31</span></div>'+ar+'<div class="nd fix">画面停住、没声音<span class="cond">要手动刷新</span></div></div></div>'+
-    '<div class="lane"><div class="ln">异常恢复（要改）</div><div class="row"><div class="nd">回前台</div>'+ar+'<div class="nd fix">画面或声音超过 1 秒没动？<span class="cond">智能体建议的实现判据（智能体自己定的，可推翻），不是你确认的验收</span></div>'+ar+'<div class="nd fix">重新拉流<span class="cond">验收：'+(e1===null ? '（你删了这条）' : e1)+'</span></div>'+ar+q+'</div></div>'+
-    '<div class="lane"><div class="ln">短切照旧</div><div class="row"><div class="nd">只切走 5 秒以内</div>'+ar+'<div class="nd">画面、声音还在动</div>'+ar+'<div class="nd">什么都不做<span class="cond">验收：'+(e2===null ? '（你删了这条）' : e2)+'</span></div></div></div>'+
+    '<div class="lane"><div class="ln">现在（复现）</div><div class="row"><div class="nd">切到别的 App 约 20 秒</div>'+ar+'<div class="nd">切回来，只看播放状态<span class="lid">foreground.ts:31</span></div>'+ar+'<div class="nd fix">画面停住、没声音<span class="cond">要手动刷新</span></div></div></div>'+
+    '<div class="lane"><div class="ln">要改：回到前台时</div><div class="row"><div class="nd">回到前台，看播放是否正常<span class="cond">怎么判断「卡住」是智能体定的：画面或声音超过 1 秒没动（可推翻）</span></div>'+ar+
+      '<div class="stack">'+
+        '<div class="nd"><span class="cond">回来时播放正常 →</span>什么都不做：不黑、不重新拉流<span class="cond">验收场景：只切走 5 秒以内、回来正常（'+(e2===null ? '你删了这条' : '确认区第 2 条')+'）</span></div>'+
+        '<div class="nd fix"><span class="cond">回来时卡住 →</span>重新拉流，恢复画面和声音<span class="cond">验收场景：切后台 20 秒回来卡住；短切回来也卡住同样走这条（'+(e1===null ? '你删了这条' : '确认区第 1 条：'+e1)+'）</span></div>'+
+      '</div>'+ar+q+'</div></div>'+
     '</div>';
 }
 /* ---------- A0 ---------- */
@@ -1228,7 +1240,9 @@ document.addEventListener('click', function(e){
   var c = t.closest('[data-focus]'); if(c && !t.closest('a,input,label,summary,details,button:not(.hd),.qbox')){ var ph = c.closest('.phone'); if(ph){ var ib = $('.infobody', c); if(ib) ib.hidden = !ib.hidden; return; } focusId(c.dataset.focus, true); return; }
   var nd = t.closest('#c-diagram [data-node]'); if(nd && $('[data-screen=c] .card[data-focus="'+nd.dataset.node+'"]')){ focusId(nd.dataset.node, false); $('[data-screen=c] .card[data-focus="'+nd.dataset.node+'"]').scrollIntoView({behavior:'smooth', block:'nearest'}); return; }
   if(t.closest('#c-showall')){ var on=$('[data-screen=c] .card.on'); if(on) focusId(on.dataset.focus); return; }
+  var sc = t.closest('[data-sc]'); if(sc && CARD[sc.dataset.sc.split('|')[0]].done==='go') return;
   var sc = t.closest('[data-sc]'); if(sc){ var p = sc.dataset.sc.split('|'), C = CARD[p[0]]; if(p[2]==='no'){ if(!C.rev[p[1]]) C.rev[p[1]] = {mode:null, text:''}; } else delete C.rev[p[1]]; C.done=null; syncCard(p[0]); return; }
+  var gc = t.closest('[data-goconfirm]'); if(gc){ goConfirm(gc.dataset.goconfirm); return; }
   var ad = t.closest('[data-ad]'); if(ad){ var q = ad.dataset.ad.split('|'); cardAct(q[0], q[1]); return; }
   var rd = t.closest('[data-redo]'); if(rd){ CARD.a.redo = rd.dataset.redo; if(CARD.a.redo){ CARD.a.done = null; CARD.a.sheet = null; CARD.a.rev = {}; CARD.a.dec = null; } syncCard('a'); window.scrollTo(0,0); return; }
   var jq = t.closest('[data-jumpq]'); if(jq){ var ph2 = jq.closest('.phone'), k2 = jq.dataset.jumpq; var tq = ph2 ? $('#m-q') : (k2==='i' ? $('#qi') : $('#qa1')); tq.scrollIntoView({behavior:'smooth', block:'start'}); pulse(tq); return; }
@@ -1246,7 +1260,7 @@ document.addEventListener('click', function(e){
   var rs = t.closest('[data-rasubmit]'); if(rs){ var rid = rs.dataset.rasubmit, pk = RAPICK[rid]; if(!pk){ var ans = rs.closest('.answer'); if(ans) pulse(ans); return; } raAnswer(rid, pk); return; }
   var ru = t.closest('[data-raundo]'); if(ru){ var uid = ru.dataset.raundo; if(uid==='gix-10011') bAsk = '1'; raAnswer(uid, null); return; }
   var av = t.closest('[data-a0]'); if(av){ a0v = av.dataset.a0; $$('#a0-var button').forEach(function(b){b.classList.toggle('on',b===av)}); syncA0(); return; }
-  var qv = t.closest('[data-q1var]'); if(qv){ Q1 = qv.dataset.q1var || null; syncA(); return; }
+  var qv = t.closest('[data-q1var]'); if(qv){ if(CARD.a.done==='go') return; Q1 = qv.dataset.q1var || null; syncA(); return; }
   var dg = t.closest('[data-diag]'); if(dg){ var scr = dg.closest('[data-screen]'); scr.classList.toggle('showdiag'); dg.textContent = scr.classList.contains('showdiag') ? '收起任务图解' : '看任务图解 ›'; return; }
   var ds = t.closest('[data-dsubmit]'); if(ds){ var id = ds.dataset.dsubmit, r = $('input[name="dec-'+id+'"]:checked'); if(!r){ pulse($('.dopts')); return; } var ntt = $('#dnote');
     DONE[id] = {i:+r.value, note: ntt ? ntt.value.trim() : '', at:'11-18 16:42'}; renderDec(id); renderW(); return; }
@@ -1261,8 +1275,8 @@ document.addEventListener('click', function(e){
 });
 document.addEventListener('change', function(e){
   var t = e.target;
-  if(t.name==='q1' || t.name==='q1m'){ Q1 = t.value; syncA(); }
-  if(t.name==='qi'){ QI = t.value; syncCard('i'); }
+  if(t.name==='q1' || t.name==='q1m'){ if(CARD.a.done==='go'){ syncA(); return; } Q1 = t.value; syncA(); }
+  if(t.name==='qi'){ if(CARD.i.done==='go'){ syncCard('i'); return; } QI = t.value; syncCard('i'); }
   if(t.dataset.rapick){ RAPICK[t.dataset.rapick] = t.value; }
   if(t.dataset.rvm){ var p = t.dataset.rvm.split('|'), C = CARD[p[0]], ctx = t.closest('.sheet') ? 's' : t.closest('[data-ctx]') ? t.closest('[data-ctx]').dataset.ctx : (t.closest('.mcards.narrow-only') ? 'n' : t.closest('[data-cards]') ? 'm' : 'd'); if(C.rev[p[1]].mode && C.rev[p[1]].mode!==p[2]) C.rev[p[1]].text = ''; C.rev[p[1]].mode = p[2]; syncCard(p[0]);
     if(p[2]==='rep' || p[2]==='todo'){ setTimeout(function(){ var inp = $('#rvt-'+ctx+'-'+p[0]+'-'+p[1]); if(inp) inp.focus(); }, 0); } }

@@ -1016,26 +1016,26 @@ body:has(.frame>.msheet:not([hidden])) .htools{display:none}
                 <details class="sec"><summary><b>有出处的 4 条</b><span class="muted small">现在怎样 · 范围（含声音）· 不做 ›</span></summary><div class="in scopelist" data-scopelist="i" data-sec="有出处" data-ctx="d"></div><div class="muted small" style="margin-top:6px">同类问题点播已在 h5player#501 修过（看最后一帧是几秒前的）；这条是直播。</div></details>
               </div>
               <div class="box" id="i-scope" data-d1>
-                <div class="lbl">要你看的推断 · 3 条 <span class="r">原话没直接写，是智能体推的；不对点 ✕</span></div>
+                <div class="lbl">确认区 · 要你看的条文 <span class="r">推断 3 条 + 所选方向的验收 1 条；恢复时限只在这里定义，不对点 ✕</span></div>
                 <div class="scopelist" data-scopelist="i" data-sec="做完（推断）" data-ctx="d"></div><div class="scopelist" data-scopelist="i" data-sec="怎么算做到（推断）" data-ctx="d"></div>
+                <div class="scopelist" data-scopelist="i" data-sec="所选方向" data-ctx="d"></div><div class="small muted" id="i-dirhint">所选方向的验收：先在下面选方向，选了 A 或 B，对应那条就出现在这里。</div>
                 <div class="small muted" style="margin-top:6px">智能体自己定的（不在你确认的条文里，可推翻）：判断「卡住」用「画面或声音超过 1 秒没动」。</div>
               </div>
               <div class="box q" id="qi">
                 <div class="lbl">方向取舍 · 请你拍板 <span class="r">不预选 · 随确认生效</span></div>
                 <div style="font-weight:650;font-size:13.5px">直播切后台回来，跳到最新画面，还是接着从停住的地方播？</div>
-                <div class="small" style="margin-top:4px"><b>情境：</b>切走 20 秒，直播已经往前走了 20 秒。两种方向共用同一条恢复验收（从回到前台起 2 秒内画面和声音都恢复），只差恢复后从哪播；每个方向再加一条自己的验收，选了哪个就写进约定。技术上没有对错，看产品更想要哪种体验。</div>
+                <div class="small" style="margin-top:4px"><b>情境：</b>切走 20 秒，直播已经往前走了 20 秒。两种方向共用确认区第 1 条恢复验收（现在写的是：<span data-qi="shared"></span>），只差恢复后从哪播；每个方向再加一条自己的验收，选了哪个就进确认区。技术上没有对错，看产品更想要哪种体验。</div>
                 <div class="ruler">
                   <div class="h"></div><div class="opth">A 跳到最新画面</div><div class="opth">B 接着从停住处播</div>
                   <div class="h">做法</div><div>恢复时直接拉最新的直播画面</div><div>恢复时从停住的那一秒续上，之后 1.1 倍速慢慢追</div>
                   <div class="h">会怎样</div><div>恢复后看到的是正在发生的画面；中间 20 秒没看到</div><div>不漏内容，但开头比直播晚约 20 秒；1.1 倍速每秒只追回 0.1 秒，约 3 分 20 秒追上</div>
                   <div class="h">好处</div><div>和别人看的同步，弹幕、互动对得上</div><div>不错过内容</div>
-                  <div class="h">怎么验</div><div>恢复后的画面和直播最新进度相差不超过 3 秒 ×5</div><div>恢复后从停住的那一秒前后 2 秒内接着播 ×5</div>
+                  <div class="h">怎么验</div><div><span data-qi="A"></span><div class="muted small">另加共用的恢复验收（确认区第 1 条）</div></div><div><span data-qi="B"></span><div class="muted small">另加共用的恢复验收（确认区第 1 条）</div></div>
                   <div class="h last">代价</div><div class="last">错过切走期间的 20 秒</div><div class="last">约 3 分 20 秒里和弹幕对不上；切走越久追得越久（切走 60 秒要追 10 分钟）</div>
                 </div>
                 <div class="small" style="margin-top:6px"><b>选错的代价和能否撤回：</b>代价小，能撤回。两种只差回来那一刻怎么拉流，改起来约半天；合入前改不用重做别的。</div>
                 <div class="small" style="margin-top:4px;background:var(--fill);padding:6px 8px;border-radius:3px"><b>建议 A：</b>直播的价值在「正在发生」，大多数直播 App 回来也是跳到最新。</div>
-                <div class="answer"><b class="small">你选</b><label><input type="radio" name="qi" value="A" id="qia"> A 跳到最新画面</label><label><input type="radio" name="qi" value="B" id="qib"> B 接着从停住处播</label></div>
-                <div class="scopelist" data-scopelist="i" data-sec="所选方向" data-ctx="d" style="margin-top:6px"></div>
+                <div class="answer"><b class="small">你选</b><label><input type="radio" name="qi" value="A" id="qia"> A 跳到最新画面</label><label><input type="radio" name="qi" value="B" id="qib"> B 接着从停住处播</label><button class="btn p" id="qi-go" data-goconfirm="i" hidden>选好了，去确认 ↓</button><span class="small muted" id="qi-lock" hidden>已确认，方向锁住；要改先在右侧撤销确认</span></div>
               </div>
             </div>
             <div class="decide">
