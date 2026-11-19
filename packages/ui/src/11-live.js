@@ -522,7 +522,7 @@ function intakeCard(x){
   /* 先建心智模型：一句话 + 说明图 → 任务模型（推断就地标出，出处可点开看原文）→ 要不要做（轻重缓急 / 依赖）→ 线索原文折叠 */
   const main=`<div class="ablk"><div class="bh"><b>这件事</b><small>一句话</small></div><div class="bb">${one}${pic}</div></div>
     <div class="ablk"><div class="bh"><b>任务模型</b><small>每条标出处，点出处看原文；标「推断」的要你确认</small></div><div class="bb">
-      ${p.intent?intentCard(null,{intent:p.intent,noVer:true,noTitle:true,inferred:p.intent.inferred,hint:p.intent.hint,src:srcDrill,minor:["done","how"]}):`<div class="card pad"><h3>范围 <small class="faint">（这张卡是旧格式，没有任务模型）</small></h3>${scope}</div>`}</div></div>
+      ${p.intent?intentCard(null,{intent:p.intent,noVer:true,noTitle:true,inferred:p.intent.inferred,hint:p.intent.hint,src:srcDrill,minor:["done","how"],project:p.project}):`<div class="card pad"><h3>范围 <small class="faint">（这张卡是旧格式，没有任务模型）</small></h3>${scope}</div>`}</div></div>
     ${iqMainHTML(qs,x,qa,p)}
     <div class="ablk"><div class="bh"><b>要不要做</b><small>轻重缓急、依赖、来自哪些线索</small></div><div class="bb">
       <dl class="kv"><dt>轻重缓急</dt><dd>${pr}</dd><dt>依赖</dt><dd class="${(au.depends_on||p.deps||[]).length?"":"muted"}">${esc((au.depends_on||p.deps||[]).join("、")||"无")}</dd>${(p.dups||[]).length||(p.split||[]).length?`<dt>整合</dt><dd>${(p.dups||[]).length?`判为重复：${esc(p.dups.map(x=>x.code||x.lead||x).join("、"))}`:""}${(p.split||[]).length?` · 拆出 ${esc(p.split.map(x=>x.code||x.title||x).join("、"))}`:""}</dd>`:""}</dl>
