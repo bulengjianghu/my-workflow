@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { PortError, type GitLabPort, type GlBlameRange, type GlBridge, type GlCommit, type GlCommitStatusInput, type GlFileMeta, type GlIssue, type GlJob, type GlMr, type GlNote, type GlPipeline, type GlTestReport } from "@gix3/core";
+import { mergeabilityFromGitlab, PortError, type GitLabPort, type GlBlameRange, type GlBridge, type GlCommit, type GlCommitStatusInput, type GlFileMeta, type GlIssue, type GlJob, type GlMr, type GlNote, type GlPipeline, type GlTestReport } from "@gix3/core";
 
 /**
  * GitLab 真实现（REST v4，fetch）。决策 M-5：gitlab.iptco.me 外网被 Cloudflare 403，
@@ -207,6 +207,30 @@ export class GitLabHttp implements GitLabPort {
   async getMr(projectPath: string, iid: number) {
     const m = await this.get<J>(`/projects/${this.pid(projectPath)}/merge_requests/${iid}`);
     return m ? this.mr(m) : null;
+  }
+  /**
+   * L-40：能不能干净合进目标分支——读 MR 详情的 has_conflicts / detailed_merge_status（GitLab 在目标分支前进后重算），
+   * 目标分支头取 repository/branches/:branch；有冲突时再试 merge_requests/:iid/conflicts 取冲突文件（GitLab 解不了的冲突这个接口 404，文件留空）。
+   */
+  async getMrMergeability(projectPath: string, iid: number) {
+    const m = await this.get<J>(`/projects/${this.pid(projectPath)}/merge_requests/${iid}`);
+    if (!m) return null;
+    const target = String(m.target_branch);
+    const target_sha = await this.getBranchHead(projectPath, target).catch(() => null);
+    const r = mergeabilityFromGitlab({ has_conflicts: m.has_conflicts ?? null, detailed_merge_status: m.detailed_merge_status ?? null, merge_status: m.merge_status ?? null, target_branch: target }, { target_sha });
+    if (r.state !== "conflict") return r;
+    try {
+      const cs = (await this.get<J[]>(`/projects/${this.pid(projectPath)}/merge_requests/${iid}/conflicts`)) ?? [];
+      r.files = [...new Set(cs.map((c) => String(c.new_path ?? c.old_path ?? "")).filter(Boolean))];
+    } catch {
+      /* 取不到冲突文件不影响「有冲突」的结论 */
+    }
+    return r;
+  }
+  async getBranchHead(projectPath: string, branch: string): Promise<string | null> {
+    const b = await this.get<J>(`/projects/${this.pid(projectPath)}/repository/branches/${encodeURIComponent(branch)}`);
+    const sha = b?.commit?.id;
+    return typeof sha === "string" ? sha.toLowerCase() : null;
   }
   /**
    * MR 改动路径：先 GET merge_requests/:iid/diffs（分页，GitLab 15.7+），取不到再退回 merge_requests/:iid/changes（老接口）。

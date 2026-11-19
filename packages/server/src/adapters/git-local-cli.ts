@@ -128,6 +128,17 @@ export class GitLocalCli implements GitLocalPort {
     return { files, lines };
   }
 
+  /**
+   * L-40：`git merge-tree --write-tree --name-only --no-messages target source`（git ≥ 2.38）：只在对象库里算合并结果，不动工作目录和分支。
+   * 退出码 0 = 能干净合入；1 = 有冲突，第一行是树对象，之后每行一个冲突文件；其他 = 出错（PortError）。
+   */
+  async mergeTree(repoPath: string, target: string, source: string): Promise<{ clean: boolean; files: string[] }> {
+    const r = await this.raw(repoPath, ["-c", "core.quotepath=off", "merge-tree", "--write-tree", "--name-only", "--no-messages", target, source], 60000);
+    if (r.code === 0) return { clean: true, files: [] };
+    if (r.code === 1) return { clean: false, files: [...new Set(r.stdout.split("\n").slice(1).map((x) => x.trim()).filter(Boolean))] };
+    throw new PortError("gitLocal", `git merge-tree 失败（${repoPath}）：${(r.stderr || r.stdout).trim().split("\n")[0]}`);
+  }
+
   async isAncestor(repoPath: string, ancestor: string, ref: string): Promise<boolean> {
     const r = await this.raw(repoPath, ["merge-base", "--is-ancestor", ancestor, ref]);
     if (r.code === 0) return true;

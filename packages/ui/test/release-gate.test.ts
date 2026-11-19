@@ -50,11 +50,12 @@ const brief = (o: Record<string, unknown> = {}) => ({
 const task = (b: unknown, o: Record<string, unknown> = {}) => ({ key: "gix-10011", x: { version: "v3", file: "gix/10011/v3", audit: true }, mr: "!10007", _v: b === undefined ? {} : { brief: b }, ...o });
 
 describe("放行门四层 · 界面块", () => {
-  it("要你看：有锚点的卡编号、GIX 卡标「智能体没说明」、措辞调整折成一行", () => {
+  it("要你看：有锚点的卡编号、GIX 卡标「GIX 自动判断」（第 16 条：不再逐张写「智能体没说明」）、措辞调整折成一行", () => {
     const h = R.rgRailHTML(task(brief()), brief());
     expect(h).toContain("要你看 2 处");
     expect(h).toMatch(/data-anchor="self-made"[\s\S]*?<span class="rgn">1<\/span>/);
-    expect(h).toContain("智能体没说明");
+    expect(h).toContain("GIX 自动判断");
+    expect(h).not.toContain("智能体没说明");
     expect(h).toContain("另有 1 处措辞调整");
     expect(h).not.toContain("加编号");
     R.RG.wording["gix-10011"] = true;
@@ -85,9 +86,10 @@ describe("放行门四层 · 界面块", () => {
     const t = task(undefined, { unpushed: false });
     expect(R.rgFacts(t, null)).toEqual([]);
     expect(R.rgRailHTML(t, null)).toBe("");
-    expect(R.rgOutcomeHTML(t, null)).toContain("方案没写结果一句话");
+    expect(R.rgOutcomeHTML(t, null)).toContain('<span class="faint">—</span>');
     expect(R.rgAreasHTML(t, null)).toContain("没取到改动");
-    const legacy = brief({ outcome: { text: "网变慢时自动降一档", source: "summary", trimmed: true } });
+    const legacy = brief({ outcome: { text: "网变慢时自动降一档", source: "summary", trimmed: true }, format: { ok: false, missing: ["没写结果一句话"], auto: 0 } });
     expect(R.rgOutcomeHTML(task(legacy), legacy)).toContain("取自旧的一句话结论（去掉了审核、版本这类过程信息）");
+    expect(R.rgOutcomeHTML(task(legacy), legacy)).toContain("这一版方案没按新格式写");
   });
 });

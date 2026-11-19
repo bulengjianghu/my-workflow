@@ -14,6 +14,7 @@ import { claimCommand, computeNext } from "./next.ts";
 import { dependencies, issuesOf, projectById, taskRef, type TaskRow } from "./repo.ts";
 import { taskStateOf } from "./state.ts";
 import { releaseBrief, trustOf } from "./release.ts";
+import { headRunOf, regressionOf, runningOf, runsOf, type RunRec } from "./runs.ts";
 import { selfMadeOf, taskPageUrl } from "./create.ts";
 import { defaultWho, isLegacyGate, LEGACY_GATE_NOTE, normalizeGateMissing } from "./gate-legacy.ts";
 
@@ -40,6 +41,7 @@ const GATE_LABEL: Record<string, string> = {
 
 import { headNote, type HeadSource } from "../gate/head.ts";
 import { forgeOf, localBaseUrl } from "../../forge/index.ts";
+import type { MrMergeability } from "../../ports/index.ts";
 import { feedbackOf, type Feedback } from "../feedback/service.ts";
 const RUN_OUTCOME: Record<string, string> = { pass: "通过", fail: "未通过", env_error: "环境异常", incomplete: "证据不完整" };
 export async function issueOf(deps: ServiceDeps, project: Project, t: TaskRow) {
@@ -77,6 +79,14 @@ export async function checkGroups(q: Queryable, deps: ServiceDeps, t: TaskRow) {
       ).rows
     : [];
   const evBy = new Map(evRows.map((e) => [e.check_id, e]));
+  // 检查结果绑运行记录 + 回归（runs.ts）
+  const runs = await runsOf(q, rows.map((r) => r.id));
+  const running = await runningOf(q, t.id, g.subject.head_sha);
+  const findings = (await q.query("select id, text, conclusion, conclusion_detail, fix_commit from review_finding where task_id = $1 order by created_at", [t.id])).rows;
+  const runView = (c: { id: string; code: string; name: string; category: string }, rs: RunRec[]) => {
+    const head_run = headRunOf(rs, g.subject.head_sha, running.runner.has(c.id) || (running.pipeline && c.category === "unit"));
+    return { runs: rs, head_run, regression: regressionOf(c, rs, head_run, findings) };
+  };
   const list = rows.map((c) => {
     const v = vs.get(c.id);
     const ch = changes.filter((x) => x.check === c.code);
@@ -94,10 +104,12 @@ export async function checkGroups(q: Queryable, deps: ServiceDeps, t: TaskRow) {
       test_changed: ch.length ? ch[ch.length - 1]! : null,
       case_source: (facts.case_source as string | undefined) ?? null,
       case_results: (facts.case_results as Array<Record<string, unknown>> | undefined) ?? null,
+      ...runView(c, runs.get(c.id) ?? []),
     };
   });
   return {
     subject: g.subject,
+    regressions: list.map((c) => c.regression).filter((x): x is NonNullable<typeof x> => !!x),
     pre_merge_summary: summarize(g.pre_merge),
     accept_summary: summarize(g.post_merge),
     rule: list.filter((c) => c.source === "rule"),
@@ -182,10 +194,21 @@ export async function reviewRounds(q: Queryable, taskId: string) {
 }
 
 /** 门的状态（第 1 层大标签）+ 最近一次判定的缺项 */
-async function gateOf(q: Queryable, t: TaskRow, head: string | null, mr: { mr_iid: number; state: string } | null) {
-  if (t.status === "merged" || t.status === "done") return { state: "merged", label: GATE_LABEL.merged!, mr_iid: mr?.mr_iid ?? null, head_sha: head, judged_head_sha: null, at: null, missing: [] as unknown[] };
+/** L-40：门判时目标分支头 vs 现在；前进了 → 这条门判过期（要重判） */
+export interface TargetMoved {
+  branch: string;
+  from: string;
+  to: string;
+}
+
+async function gateOf(q: Queryable, t: TaskRow, head: string | null, mr: { mr_iid: number; state: string } | null, branchHead?: (branch: string) => Promise<string | null>) {
+  if (t.status === "merged" || t.status === "done") {
+    // 第 17 条：已合入的任务按合入前最后一次门绿说「验的是哪个提交」，不再拿合入后的头提交比
+    const pass = mr ? (await q.query("select head_sha, created_at from gate_decision where task_id = $1 and mr_iid = $2 and result = 'pass' order by created_at desc limit 1", [t.id, mr.mr_iid])).rows[0] : null;
+    return { state: "merged", label: GATE_LABEL.merged!, mr_iid: mr?.mr_iid ?? null, head_sha: head, judged_head_sha: (pass?.head_sha as string | undefined) ?? null, at: (pass?.created_at as string | undefined) ?? null, missing: [] as unknown[] };
+  }
   if (!mr || mr.state !== "opened") return { state: "not_yet", label: GATE_LABEL.not_yet!, mr_iid: mr?.mr_iid ?? null, head_sha: head, judged_head_sha: null, at: null, missing: [] as unknown[] };
-  const d = (await q.query("select result, missing, head_sha, created_at, head_source, rules_version from gate_decision where task_id = $1 and mr_iid = $2 order by created_at desc limit 1", [t.id, mr.mr_iid])).rows[0];
+  const d = (await q.query("select result, missing, head_sha, created_at, head_source, rules_version, merge_check from gate_decision where task_id = $1 and mr_iid = $2 order by created_at desc limit 1", [t.id, mr.mr_iid])).rows[0];
   if (!d) return { state: "unjudged", label: GATE_LABEL.unjudged!, mr_iid: mr.mr_iid, head_sha: head, judged_head_sha: null, at: null, missing: [] as unknown[] };
   const newCommits = !!head && d.head_sha !== head;
   // R-D12：head_source 非空 = 这次门判的头提交未经 GitLab 实时核对（GitLab 不通时用 GIX 记录回退）
@@ -193,11 +216,21 @@ async function gateOf(q: Queryable, t: TaskRow, head: string | null, mr: { mr_ii
   // Codex r2 F11：按 rules_version 判旧规则（旧绿灯的 missing=[] 看不出来）；旧绿灯不再是「可以合」，state 改 stale（要重判），旧红灯照旧 fail + 归一缺项
   const norm = normalizeGateMissing(d.missing);
   const legacy = isLegacyGate(d);
-  const state = newCommits || (legacy && d.result === "pass") ? "stale" : d.result;
-  const label = !newCommits && legacy && d.result === "pass" ? GATE_LABEL.legacy! : GATE_LABEL[state]!;
+  // L-40：门判时记下的目标分支头已经不是现在的 → 目标分支前进了，旧门判（绿灯也好、冲突也好）过期要重判
+  const mc = (d.merge_check ?? null) as MrMergeability | null;
+  let targetMoved: TargetMoved | null = null;
+  if (mc?.target_sha && branchHead) {
+    const now = await branchHead(mc.target_branch).catch(() => null);
+    if (now && now.toLowerCase() !== mc.target_sha.toLowerCase()) targetMoved = { branch: mc.target_branch, from: mc.target_sha, to: now.toLowerCase() };
+  }
+  const state = newCommits || targetMoved || (legacy && d.result === "pass") ? "stale" : d.result;
+  const label = !newCommits && targetMoved ? `${targetMoved.branch} 在门判后前进了，要重新判定` : !newCommits && legacy && d.result === "pass" ? GATE_LABEL.legacy! : GATE_LABEL[state]!;
   return {
     state, label, mr_iid: mr.mr_iid, head_sha: head, judged_head_sha: d.head_sha as string, at: d.created_at as string, missing: norm.missing as unknown[],
     new_commits: newCommits,
+    /** L-40：判门时核对的能不能干净合入（之前的门判为 null）与目标分支是否已前进 */
+    merge_check: mc,
+    target_moved: targetMoved,
     head_source: (d.head_source ?? null) as HeadSource | null, head_note: headNote(d.head_source) || null,
     ...(legacy ? { stale: true as const, stale_note: LEGACY_GATE_NOTE, rules_version: (d.rules_version ?? null) as number | null } : {}),
   };
@@ -376,7 +409,8 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   const mrs = (await q.query("select mr_iid, source_branch, head_sha, state, merged_at from task_mr where task_id = $1 order by mr_iid", [t.id])).rows;
   const mr = mrs.find((m) => m.state === "opened") ?? mrs.find((m) => m.state === "merged") ?? mrs[mrs.length - 1] ?? null;
   const head = groups.subject.head_sha;
-  const gate = await gateOf(q, t, head, mr ? { mr_iid: mr.mr_iid, state: groups.subject.mr_iid === mr.mr_iid && groups.subject.mr_state ? groups.subject.mr_state : mr.state } : null);
+  const forge0 = forgeOf(deps, p);
+  const gate = await gateOf(q, t, head, mr ? { mr_iid: mr.mr_iid, state: groups.subject.mr_iid === mr.mr_iid && groups.subject.mr_state ? groups.subject.mr_state : mr.state } : null, forge0.getBranchHead ? (b) => forge0.getBranchHead!(p.gitlab_path, b) : undefined);
   const asks = await asksOf(q, t.id);
   const milestones = await milestonesOf(q, t.id);
   const review = await reviewRounds(q, t.id);
@@ -420,6 +454,15 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     }
   }
 
+  // 第 17 条：已合入的回退入口要合入提交
+  let mergeCommit: string | null = null;
+  if (mr && mr.state === "merged")
+    try {
+      mergeCommit = (await forgeOf(deps, p).getMr(p.gitlab_path, mr.mr_iid))?.merge_commit_sha ?? null;
+    } catch {
+      /* 降级：回退说明里不写合入提交 */
+    }
+
   // 要你留意（GIX 自动算，只放会改变合不合决定的事）
   const attention: Array<Record<string, unknown>> = [];
   const outside = changes.files.filter((f) => f.in_scope === false);
@@ -431,6 +474,8 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   for (const a of asks.filter((x) => x.status === "pending" && x.mode === "proceeding"))
     attention.push({ kind: "ask_unanswered", text: `智能体先按建议做了、你没回答过：${a.question}`, card: a.code, suggestion: a.suggestion });
   for (const d of deps2.filter((x) => !x.merged)) attention.push({ kind: "dependency", text: `依赖 ${d.ref} 还没合入`, task: d.ref });
+  if ("target_moved" in gate && gate.target_moved && !gate.new_commits)
+    attention.push({ kind: "target_moved", text: `目标分支 ${gate.target_moved.branch} 在门判后前进了（${gate.target_moved.from.slice(0, 8)} → ${gate.target_moved.to.slice(0, 8)}），能不能干净合入要重判：智能体先同步 ${gate.target_moved.branch} 再 gate_check`, mr_iid: gate.mr_iid });
   if ("new_commits" in gate && gate.new_commits) attention.push({ kind: "new_commits", text: `合入请求在门判后又有新提交（${String(gate.judged_head_sha).slice(0, 8)} → ${String(head).slice(0, 8)}），证据要按新提交重判`, mr_iid: gate.mr_iid });
   if ("stale_note" in gate && gate.stale_note) attention.push({ kind: "gate_legacy", text: gate.stale_note, mr_iid: gate.mr_iid });
   if ("head_note" in gate && gate.head_note) attention.push({ kind: "head_unverified", text: `最近一次门判${gate.head_note}：GitLab 恢复后重跑 gate_check 核对`, head_source: gate.head_source });
@@ -499,7 +544,12 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   // D2：耗时按「谁在等」切片 + 花费按读 / 写 / 缓存拆
   const slices = await taskSlices(q, t.id, first, end);
   const costSplit = await taskCostSplit(q, t.id, deps.config.pricing);
-  const next = await computeNext(q, t);
+  const next0 = await computeNext(q, t);
+  // L-40：目标分支在门判后前进了——旧门判过期，不管它原来红绿，都要执行端先同步目标分支再重判
+  const next =
+    "target_moved" in gate && gate.target_moved && !gate.new_commits
+      ? { text: `${ref} 的合入请求 !${gate.mr_iid} 门判后目标分支 ${gate.target_moved.branch} 前进了：智能体先同步 ${gate.target_moved.branch}（合进来或 rebase）再 gate_check`, waiting_on: "agent" as const, command: claimCommand(ref, true) }
+      : next0;
   const conclusion = plan?.summary ?? null;
   const selfReported = await selfReportedOf(q, t.id);
 
@@ -512,7 +562,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     issue: await issueOf(deps, p, t),
     /** LF-D1：托管端（local 时 issue / 合入请求链接指向 GIX 本地页面，合入由人在审阅页点或 gix3 mr merge） */
     forge: p.forge,
-    mr: mr ? { iid: mr.mr_iid, source_branch: mr.source_branch, head_sha: head ?? mr.head_sha, state: mr.state, merged_at: mr.merged_at, web_url: p.forge === "local" ? `${localBaseUrl(deps, p)}/-/merge_requests/${mr.mr_iid}` : null } : null,
+    mr: mr ? { iid: mr.mr_iid, source_branch: mr.source_branch, head_sha: head ?? mr.head_sha, state: mr.state, merged_at: mr.merged_at, merge_commit_sha: mergeCommit, web_url: p.forge === "local" ? `${localBaseUrl(deps, p)}/-/merge_requests/${mr.mr_iid}` : null } : null,
     mrs,
     gate: {
       ...gate,
@@ -539,8 +589,9 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
       files: changes.fetched ? changes.files.map((f) => ({ path: f.path, in_scope: f.in_scope, added: fileStats.get(f.path)?.added ?? null, removed: fileStats.get(f.path)?.removed ?? null })) : null,
       outside: outside.map((f) => f.path),
       asks: asks.filter((a) => a.status === "pending" && a.mode === "proceeding").map((a) => ({ code: a.code, question: a.question })),
+      regressions: groups.regressions,
       trust: trustOf({
-        gate: { state: gate.state, head_sha: gate.head_sha, judged_head_sha: gate.judged_head_sha, checks: { passed: groups.pre_merge_summary.passed, total: groups.pre_merge_summary.total } },
+        gate: { state: gate.state, head_sha: gate.head_sha, judged_head_sha: gate.judged_head_sha, target_moved: "target_moved" in gate ? gate.target_moved : null, checks: { passed: groups.pre_merge_summary.passed, total: groups.pre_merge_summary.total } },
         rounds: review.rounds,
         reviewRisk: [...segments].reverse().map((x) => (x.report as { review_risk?: string } | null)?.review_risk).find((x) => !!x) ?? null,
         selfReported: selfReported.map((x) => x.code),

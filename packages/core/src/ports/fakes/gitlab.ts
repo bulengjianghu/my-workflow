@@ -1,4 +1,5 @@
 import { PortError } from "../index.ts";
+import { mergeabilityFromGitlab, type GlMergeFields } from "../../forge/mergeability.ts";
 import type { GitLabPort, GlBlameRange, GlBridge, GlCommit, GlCommitStatus, GlCommitStatusInput, GlFileMeta, GlIssue, GlJob, GlMr, GlNote, GlPipeline, GlTestReport } from "../gitlab.ts";
 
 interface ProjectState {
@@ -29,6 +30,10 @@ interface ProjectState {
   statuses: Map<string, GlCommitStatus[]>;
   /** MR iid → 显式挂到该 MR 流水线列表的流水线 id（listMrPipelines） */
   mrPipelines: Map<number, number[]>;
+  /** L-40：MR iid → GitLab 合入请求的冲突状态字段（没灌 = has_conflicts false）与 /conflicts 接口给的冲突文件 */
+  mergeFields: Map<number, Omit<GlMergeFields, "target_branch"> & { conflict_files?: string[] }>;
+  /** 分支名 → 头提交 */
+  branches: Map<string, string>;
 }
 
 const empty = (): ProjectState => ({
@@ -50,6 +55,8 @@ const empty = (): ProjectState => ({
   mrLines: new Map(),
   statuses: new Map(),
   mrPipelines: new Map(),
+  mergeFields: new Map(),
+  branches: new Map(),
 });
 
 /** 内存假 GitLab：测试用 seed* 灌数据，服务层按 GitLabPort 读写；calls 记录每次调用供断言。 */
@@ -185,6 +192,25 @@ export class FakeGitLab implements GitLabPort {
     if (st) return st.map((x) => ({ ...x }));
     const c = s.mrChanges.get(iid);
     return (Array.isArray(c) ? c : []).map((p) => ({ path: p, added: null, removed: null }));
+  }
+  /** 测试用：灌 MR 的冲突状态字段（同 GitLab：has_conflicts / detailed_merge_status / merge_status）与冲突文件 */
+  seedMergeFields(path: string, iid: number, f: Omit<GlMergeFields, "target_branch"> & { conflict_files?: string[] }): void {
+    this.p(path).mergeFields.set(iid, f);
+  }
+  seedBranch(path: string, branch: string, sha: string): void {
+    this.p(path).branches.set(branch, sha);
+  }
+  async getMrMergeability(path: string, iid: number) {
+    this.log("getMrMergeability", path, iid);
+    const s = this.p(path);
+    const m = s.mrs.get(iid);
+    if (!m) return null;
+    const f = s.mergeFields.get(iid) ?? { has_conflicts: false, detailed_merge_status: "mergeable" };
+    return mergeabilityFromGitlab({ ...f, target_branch: m.target_branch }, { target_sha: s.branches.get(m.target_branch) ?? null, files: f.conflict_files ?? [] });
+  }
+  async getBranchHead(path: string, branch: string) {
+    this.log("getBranchHead", path, branch);
+    return this.p(path).branches.get(branch) ?? null;
   }
   async addMrNote(path: string, iid: number, body: string): Promise<GlNote> {
     this.log("addMrNote", path, iid, body);

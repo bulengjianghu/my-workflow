@@ -35,7 +35,7 @@ export const gateCheckTool = defineTool({
     const sup = r.gitlab.superseded;
     const data = {
       result: r.decision.result, task: r.task, mr_iid: i.mr_iid, head_sha: r.head_sha, head_source: r.head_source, head_note: r.head_note, version: r.version, package_fingerprint: r.package_fingerprint,
-      missing: r.missing, attention: r.attention, pipeline: r.pipeline, rule_added: r.rule_added, checks: r.verdicts, explain_check: r.explain_check, gitlab: r.gitlab, note: r.note, review_url: r.review_url,
+      missing: r.missing, attention: r.attention, pipeline: r.pipeline, merge_check: r.merge_check, rule_added: r.rule_added, checks: r.verdicts, explain_check: r.explain_check, gitlab: r.gitlab, note: r.note, review_url: r.review_url,
       forge: r.forge, merge_where: r.merge_where,
       gate_decision_id: r.decision.id, ...(sup ? { superseded_by: sup.by } : {}), auto_fetch: r.auto_fetch, auto_fetch_errors: r.auto_fetch_errors,
     };

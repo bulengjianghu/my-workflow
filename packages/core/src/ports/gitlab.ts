@@ -134,6 +134,20 @@ export interface MrFileStat {
   removed: number | null;
 }
 
+/**
+ * 合入请求能不能干净合进目标分支（L-40）：本地托管按 `git merge-tree` 实算，GitLab 读合入请求的冲突状态字段（has_conflicts / detailed_merge_status）。
+ * clean = 能干净合入；conflict = 有冲突（files 尽量给出冲突文件，GitLab 取不到时为空）；checking = 托管端还在算（目标分支刚动过）；unknown = 取不到。
+ */
+export interface MrMergeability {
+  state: "clean" | "conflict" | "checking" | "unknown";
+  target_branch: string;
+  /** 判的时候目标分支的头提交（取不到为 null）；门判记下它，目标分支前进后旧门判过期 */
+  target_sha: string | null;
+  files: string[];
+  /** 托管端给的原始状态（GitLab 的 detailed_merge_status / merge_status），给人看 */
+  detail?: string | null;
+}
+
 export interface GitLabPort {
   createIssue(projectPath: string, input: { title: string; description: string; labels?: string[] }): Promise<GlIssue>;
   getIssue(projectPath: string, iid: number): Promise<GlIssue | null>;
@@ -156,6 +170,10 @@ export interface GitLabPort {
   getMrChanges(projectPath: string, iid: number): Promise<string[] | null>;
   /** 放行门「动了哪里」：每个改动文件的增删行数（取不到某文件行数给 null）；MR 不存在返回 null。可选：没实现的托管端审阅页只显示文件数 */
   getMrFileStats?(projectPath: string, iid: number): Promise<MrFileStat[] | null>;
+  /** L-40：合入请求能不能干净合进目标分支；MR 不存在返回 null。可选：没实现的托管端门判不核冲突（记 merge_check = null） */
+  getMrMergeability?(projectPath: string, iid: number): Promise<MrMergeability | null>;
+  /** L-40：分支现在的头提交（判门判是否因目标分支前进而过期）；分支不存在返回 null */
+  getBranchHead?(projectPath: string, branch: string): Promise<string | null>;
   /** 近期已合入的 MR（绕过核对用），按 merged_at 倒序 */
   listMergedMrs(projectPath: string, opts: { since: string; targetBranch?: string }): Promise<GlMr[]>;
 

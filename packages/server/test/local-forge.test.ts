@@ -45,13 +45,24 @@ describe("并发与合入保护", () => {
   it("两个智能体各自的任务、各自分支：同时点合入串行执行，两份改动都进 feat/gix3", async () => {
     const a = await greenTask("并发 A", "gix/a", { "docs/a.md": "a\n" }, "agent:sess-x");
     const b = await greenTask("并发 B", "gix/b", { "docs/b.md": "b\n" }, "agent:sess-y");
-    const [ra, rb] = await Promise.all([t.api("mr_merge", { project: "gix", mr_iid: a.mr }, HUMAN), t.api("mr_merge", { project: "gix", mr_iid: b.mr }, HUMAN)]);
-    expect([ra.ok, rb.ok]).toEqual([true, true]);
+    const [ra0, rb0] = await Promise.all([t.api("mr_merge", { project: "gix", mr_iid: a.mr }, HUMAN), t.api("mr_merge", { project: "gix", mr_iid: b.mr }, HUMAN)]);
+    // 串行：先合的那个成功；后一个的门判是在目标分支前进之前判的 → L-40 过期，要重判
+    expect([ra0.ok, rb0.ok].filter(Boolean)).toHaveLength(1);
+    const [win, lose, loser] = ra0.ok ? [ra0, rb0, b] : [rb0, ra0, a];
+    expect(lose).toMatchObject({ ok: false, code: "gate_not_passed" });
+    expect(lose.message).toMatch(/目标分支前进了/);
+    const v = (await t.ok("task_get", { task: loser.ref, detail: "full" }, HUMAN)).data;
+    expect(v.gate).toMatchObject({ state: "stale", target_moved: { branch: TARGET, to: win.data.merge_sha } });
+    // 重判：两边改的文件不同，能干净合入 → 门绿 → 合入
+    const g = await t.ok("gate_check", { project: "gix", mr_iid: loser.mr }, "agent:sess-x");
+    expect(g.data).toMatchObject({ result: "pass", merge_check: { state: "clean", target_sha: win.data.merge_sha } });
+    const second = await t.api("mr_merge", { project: "gix", mr_iid: loser.mr }, HUMAN);
+    expect(second.ok).toBe(true);
     const files = git(t.repo, "ls-tree", "-r", "--name-only", TARGET);
     expect(files).toContain("docs/a.md");
     expect(files).toContain("docs/b.md");
     // 第二个合入建在第一个之上（串行，没有互相覆盖）
-    expect(ra.data.target_before === rb.data.merge_sha || rb.data.target_before === ra.data.merge_sha).toBe(true);
+    expect(second.data.target_before).toBe(win.data.merge_sha);
   }, 180_000);
 
   it("别的任务不能抢同一分支；门绿后又提交 → 拒绝合入要求重判", async () => {
@@ -85,6 +96,15 @@ describe("并发与合入保护", () => {
     const e = await greenTask("冲突 E", "gix/e", { "docs/same.md": "e\n" }, "agent:sess-e");
     expect((await t.api("mr_merge", { project: "gix", mr_iid: d.mr }, HUMAN)).ok).toBe(true);
     const before = git(t.repo, "rev-parse", TARGET);
+    // L-40：E 的门绿是在 D 合入前判的 → 过期；重判用 git merge-tree 查出冲突，门不过、写冲突文件
+    expect(await t.api("mr_merge", { project: "gix", mr_iid: e.mr }, HUMAN)).toMatchObject({ ok: false, code: "gate_not_passed" });
+    const ge = await t.ok("gate_check", { project: "gix", mr_iid: e.mr }, "agent:sess-e");
+    expect(ge.data.result).toBe("fail");
+    expect(ge.data.missing).toEqual([expect.objectContaining({ kind: "merge", state: "conflict", who: "agent", reason: expect.stringContaining("docs/same.md") })]);
+    expect(ge.data.merge_check).toMatchObject({ state: "conflict", target_branch: TARGET, target_sha: before, files: ["docs/same.md"] });
+    expect(git(t.repo, "worktree", "list")).not.toContain("gix3-merge-");
+    // L-40 之前判的绿灯（没有 merge_check）：合入时 mergeInto 照样拦冲突
+    await t.env.db.query("update gate_decision set result = 'pass', missing = '[]', merge_check = null where id = (select id from gate_decision where mr_iid = $1 order by created_at desc limit 1)", [e.mr]);
     const ce = await t.api("mr_merge", { project: "gix", mr_iid: e.mr }, HUMAN);
     expect(ce).toMatchObject({ ok: false, code: "merge_conflict" });
     expect(ce.message).toContain("docs/same.md");
