@@ -317,7 +317,7 @@ export interface ReviewRoundLite {
   findings: Array<{ conclusion?: unknown }>;
 }
 export function trustOf(o: {
-  gate: { state: string; head_sha?: string | null; judged_head_sha?: string | null; checks: { passed: number; total: number } };
+  gate: { state: string; head_sha?: string | null; judged_head_sha?: string | null; target_moved?: unknown; checks: { passed: number; total: number } };
   rounds: ReviewRoundLite[];
   reviewRisk: string | null;
   selfReported: string[];
@@ -326,7 +326,8 @@ export function trustOf(o: {
 }) {
   const fs = o.rounds.flatMap((r) => r.findings);
   const by = (c: string) => fs.filter((f) => String(f.conclusion) === c).length;
-  const onHead = o.gate.state === "pass" && !!o.gate.head_sha && o.gate.judged_head_sha === o.gate.head_sha;
+  // 门判判的就是现在的头提交 → 检查是对最新提交判的，不管门红绿（L-40：冲突挡门、目标分支前进时，过期的是「能不能干净合入」，不是检查）
+  const onHead = o.gate.state !== "merged" && !!o.gate.head_sha && o.gate.judged_head_sha === o.gate.head_sha;
   // 第 17 条：已合入 → 合入前最后一次门绿验的是哪个提交（不和合入后的头提交比）
   const merged = o.gate.state === "merged";
   return {

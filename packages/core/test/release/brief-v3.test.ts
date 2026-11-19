@@ -59,3 +59,14 @@ describe("方案有没有按新规范写（formatOf）", () => {
     expect(b.format).toEqual({ ok: false, missing: ["没写结果一句话"], auto: 0 });
   });
 });
+
+describe("L-40：门判的就是现在的头提交（冲突挡门 / 只是目标分支前进）时检查仍算对最新提交判的", () => {
+  const tr = (gate: Record<string, unknown>) => trustOf({ gate: { checks: { passed: 2, total: 2 }, head_sha: "a".repeat(40), judged_head_sha: "a".repeat(40), ...gate } as never, rounds: [], reviewRisk: null, selfReported: [], testChanged: [], questionsOpen: 0 }).checks;
+  it("stale + target_moved（头提交没变）→ on_head；stale 因新提交 → 不是", () => {
+    expect(tr({ state: "stale", target_moved: { branch: "main" } }).on_head).toBe(true);
+    expect(tr({ state: "stale", head_sha: "b".repeat(40) }).on_head).toBe(false);
+    expect(tr({ state: "pass" }).on_head).toBe(true);
+    expect(tr({ state: "fail" }).on_head).toBe(true);
+    expect(tr({ state: "merged" }).on_head).toBe(false);
+  });
+});

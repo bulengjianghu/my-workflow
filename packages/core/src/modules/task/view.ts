@@ -591,7 +591,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
       asks: asks.filter((a) => a.status === "pending" && a.mode === "proceeding").map((a) => ({ code: a.code, question: a.question })),
       regressions: groups.regressions,
       trust: trustOf({
-        gate: { state: gate.state, head_sha: gate.head_sha, judged_head_sha: gate.judged_head_sha, checks: { passed: groups.pre_merge_summary.passed, total: groups.pre_merge_summary.total } },
+        gate: { state: gate.state, head_sha: gate.head_sha, judged_head_sha: gate.judged_head_sha, target_moved: "target_moved" in gate ? gate.target_moved : null, checks: { passed: groups.pre_merge_summary.passed, total: groups.pre_merge_summary.total } },
         rounds: review.rounds,
         reviewRisk: [...segments].reverse().map((x) => (x.report as { review_risk?: string } | null)?.review_risk).find((x) => !!x) ?? null,
         selfReported: selfReported.map((x) => x.code),
