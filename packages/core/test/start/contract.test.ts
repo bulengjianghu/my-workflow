@@ -27,7 +27,7 @@ const dir312 = {
   text: "切后台回来，跳到最新画面，还是接着从停住的地方播？",
   situation: "切走 20 秒，直播已经往前走了 20 秒；两种方向都先恢复画面和声音，只差恢复后从哪播。技术上没有对错，看产品更想要哪种体验。",
   options: [
-    { id: "A", label: "跳到最新画面", effect: "看到正在发生的画面，中间 20 秒没看到", pros: "和别人同步", cons: "错过 20 秒", verify: "恢复后的画面和直播最新进度相差不超过 3 秒 ×5", verify_category: "iphone" },
+    { id: "A", label: "跳到最新画面", line: "iPhone 切后台约 20 秒回来画面停住；改成回来后自己恢复，并跳到最新画面", effect: "看到正在发生的画面，中间 20 秒没看到", pros: "和别人同步", cons: "错过 20 秒", verify: "恢复后的画面和直播最新进度相差不超过 3 秒 ×5", verify_category: "iphone" },
     { id: "B", label: "接着从停住处播", effect: "不漏内容，但比直播晚约 20 秒", pros: "不错过内容", cons: "约 3 分钟和弹幕对不上", verify: "恢复后接着播的位置离停住的那一秒不超过 2 秒 ×5", verify_category: "iphone" },
   ],
   wrong_cost: "代价小，能撤回：改起来约半天",
@@ -108,7 +108,7 @@ describe("needs_alignment：开始门卡 → 逐条标对错 → 选方向 → �
     }, HUMAN);
     expect(r.data.effects).toMatchObject({ doc_version: 2, seq: 1, checks: [expect.stringMatching(/^C\d+$/)] });
     const c = await contract("h5player#312");
-    expect(c).toMatchObject({ status: "confirmed", status_label: "你确认过的", confirmed_by: "human:qingkong", card, goal_line: intent312.line, doc_version: 2, revised: 1 });
+    expect(c).toMatchObject({ status: "confirmed", status_label: "你确认过的", confirmed_by: "human:qingkong", card, goal_line: dir312.options[0]!.line, doc_version: 2, revised: 1 });
     expect(c.items.map((x: { id: string; origin: string }) => `${x.id}:${x.origin}`)).toEqual(["s1:you", "s2:you", "s3:you", "s4:you", "s5:agent", "dir:dir:you"]);
     expect(c.items[3]).toMatchObject({ text: "iPhone 真机切后台 20 秒再回来，3 秒内画面继续动、声音恢复 ×5", was: intent312.statements[3]!.text, source: { kind: "human", ref: `${card} 改写` } });
     expect(c.items[5]).toMatchObject({ part: "done", text: dir312.options[0]!.verify, check: r.data.effects.checks[0] });
@@ -143,7 +143,7 @@ describe("needs_alignment：开始门卡 → 逐条标对错 → 选方向 → �
     const old = (await contract("h5player#312")).direction?.[0]?.check;
     const r2 = await call(env, "card_decide", { card: nc, decision: "confirm", answers: { dir: "B" }, via: "ui" }, HUMAN);
     const c = await contract("h5player#312");
-    expect(c).toMatchObject({ status: "confirmed", card: nc, direction: [expect.objectContaining({ option: "B" })] });
+    expect(c).toMatchObject({ status: "confirmed", card: nc, direction: [expect.objectContaining({ option: "B" })], goal_line: `${intent312.line}（方向：接着从停住处播）` });
     expect(c.history.map((h: { kind: string }) => h.kind)).toEqual(["confirm", "revoke", "confirm"]);
     expect(c.items.find((x: { id: string }) => x.id === "dir:dir").text).toBe(dir312.options[1]!.verify);
     const st = (await env.db.query(`select c.code, c.status from "check" c join task t on t.id = c.task_id where t.issue_iid = 312 order by c.code`)).rows;

@@ -258,12 +258,18 @@ export async function confirmContract(
     if (d) d.check = code;
   }
   const revisedN = o.revisions.length;
+  // 一句话随方向定下来：选项写了 line 就用它，否则在原一句话后注明所选方向
+  let line = o.line;
+  for (const q of o.card.questions) {
+    const opt = q.options.find((x) => x.id === o.answers[q.id]);
+    if (opt) line = opt.line?.trim() || `${line}（方向：${opt.label}）`;
+  }
   const doc = await insertStartDoc(w, deps, task, {
     intent: {
       statements: items.map((it) => ({ part: it.part, text: it.text, source: docSource(it, o.card.code) })),
       readiness: "ready",
       reason: `${o.card.code} 人确认${revisedN ? `（按修订，改了 ${revisedN} 条）` : ""}`,
-      line: o.line,
+      line,
       ...(o.base?.worth ? { worth: o.base.worth } : {}),
       ...(o.base?.cost ? { cost: o.base.cost } : {}),
       // 出处核对结果按条文序号记：没删条文时序号不变（方向验收追加在末尾），带过去，定位不了的仍标「待补到行」
@@ -277,7 +283,7 @@ export async function confirmContract(
   await w.tx.query(
     `insert into start_confirm(task_id, seq, kind, card_id, doc_version, goal_line, items, direction, revisions, by, via, quote, at)
      values ($1,$2,'confirm',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-    [task.id, seq, o.card.id, doc.version, o.line, JSON.stringify(items), JSON.stringify(direction), JSON.stringify(o.revisions), by, o.via, o.quote, at],
+    [task.id, seq, o.card.id, doc.version, line, JSON.stringify(items), JSON.stringify(direction), JSON.stringify(o.revisions), by, o.via, o.quote, at],
   );
   w.emit({
     action: "start.confirm",
@@ -327,7 +333,9 @@ export async function revokeContract(w: WriteScope, deps: ServiceDeps, task0: Ta
   const doc = (await startDocs(w.tx, task.id)).find((d) => d.version === last.doc_version)!;
   const dirIds = new Set((last.items as ContractItem[]).filter((x) => x.id.startsWith("dir:")).map((x) => x.text));
   const statements = doc.intent!.statements.filter((s) => !dirIds.has(s.text));
-  const reopened = PlanDocRow.parse({ ...doc, intent: { ...doc.intent!, statements, readiness: "needs_alignment" } });
+  // 一句话回到选方向之前那句（确认时按所选方向改写过）
+  const line0 = (lastCard?.payload.line as string | undefined) ?? doc.intent!.line;
+  const reopened = PlanDocRow.parse({ ...doc, intent: { ...doc.intent!, statements, readiness: "needs_alignment", ...(line0 ? { line: line0 } : {}) } });
   const prefill: Record<string, unknown> = {};
   for (const d of (last.direction as StartContract["direction"]) ?? []) prefill[d.q] = d.option;
   const card = await openStartCard(w, deps, task, reopened, { direction: lastCard?.questions[0] ?? null, revokedFrom: { card: lastCard?.code ?? null, seq: last.seq }, prefill });
