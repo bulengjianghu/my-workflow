@@ -152,12 +152,13 @@ function blockerOf(g: GateLite, checks: CheckLite[], agent: string): { kind: str
   if (mc?.state === "conflict" || g.missing.some((m) => m.kind === "merge" && m.state === "conflict"))
     return { kind: "conflict", text: `和 ${mc?.target_branch ?? "主干"} 冲突${mc?.files?.length ? ` ${mc.files.length} 个文件` : ""}，${agent}在同步`, who: "agent" };
   const head = short(g.head_sha);
+  // 旧规则下的门判（task/gate-legacy.ts 标 stale:true）：不是「在跑」，要智能体按新规则重判
+  if (g.stale) return { kind: "legacy", text: "门是按旧规则判的，要重判", who: "agent" };
   if (g.state === "stale") {
     if (g.target_moved && !g.new_commits) return { kind: "stale", text: `${g.target_moved.branch} 在判门后前进了，${agent}同步后重判`, who: "agent" };
     return { kind: "running", text: `这一版 ${head ?? ""} 的检查还在跑`.replace("  ", " "), who: "gix" };
   }
   if (g.state === "unjudged") return { kind: "unjudged", text: `这一版 ${head ?? ""} 还没判门，${agent}判门后这里更新`, who: "agent" };
-  if (g.stale) return { kind: "stale", text: "门是按旧规则判的，要重判", who: "agent" };
   const ms = [...g.missing].sort((a, b) => MISS_ORDER.indexOf(a.kind) - MISS_ORDER.indexOf(b.kind));
   const first = ms[0];
   const running = checks.filter((c) => c.when === "pre_merge" && c.head_run?.status === "running");

@@ -143,27 +143,13 @@ function judgeLine(t){
   if(t.commit)parts.push(green&&t.checks.length?`验的就是最新提交 ${t.commit}`:`最新提交 ${t.commit}`);
   return parts.join(" · ");
 }
-function attention(t){
-  const g=gate(t); if(g.k==="merged"||g.k==="bypass"||g.k==="none")return [];
-  const out=[];
-  (t.agentAttn||[]).forEach(a=>out.push({src:"智能体写的",text:a}));
-  (t._v.attention||[]).forEach(a=>{
-    if(a.kind==="out_of_scope")(a.files||[]).filter(f=>!isTest(f)).forEach(f=>out.push({src:"GIX 算的",text:`改到了图解没提的地方：${f}`,link:"看这个文件的改动 ›",act:"to-file",path:f}));
-    else if(a.kind==="test_changed")out.push({src:"GIX 算的",text:`${a.check} 这条测试第一次失败后被改过`,link:"看改了什么 ›",act:"ev-changed",id:a.check});
-    else if(a.kind==="wont_fix"){const c=(t.comments||[]).find(x=>x.id===a.finding);out.push({src:"GIX 算的",text:c?`有一条审核意见不改：「${c.t}」· 理由「${a.detail||c.why||"—"}」`:(a.text||"有不改的审核意见")})}
-    else if(a.kind==="ask_unanswered"){const as=(S.askList||[]).find(x=>x.id===a.card);out.push({src:"GIX 算的",text:as?`智能体先按建议做的发问你还没回答：「${as.q.replace(/？$/,"")}」${as.hasRec?`（按建议 ${as.opts[as.recIdx].t} 在做）`:""}`:(a.text||"有先按建议做、你还没回答的发问"),link:"去回答 ›",href:"#/waiting/ask-"+a.card})}
-    else if(a.kind==="dependency")out.push({src:"GIX 算的",text:a.text||`依赖 ${a.task} 还没合入`});
-    else if(a.kind==="head_unverified")out.unshift({src:"GIX 算的",text:a.text||"头提交未经 GitLab 实时核对"});
-    else if(a.kind==="new_commits"&&g.k!=="re")out.push({src:"GIX 算的",text:a.text||"门判后又有新提交，证据要重新判定"});
-  });
-  return out;
-}
+/* 第 17 版 X1：「要你留意」不再在客户端另算——放行门首层的对照、证据、结论都读服务端 release_state / brief（10-x-release.js） */
 function queue(){
   const it=[];
   (S.askList||[]).forEach(a=>{if(S.answers[a.id])return;const t=T(a.task);if(!t)return;
     it.push({id:"ask-"+a.id,kind:a.mode==="stop"?"ask-stop":"ask-go",grp:a.mode==="stop"?1:3,t,a,waited:a.waited,lab:a.mode==="stop"?"发问 · 停着等你":"发问 · 先按建议做",one:a.q+(a.mode==="go"&&a.hasRec?`（按建议 ${a.opts[a.recIdx].t} 在做）`:""),href:"#/waiting/ask-"+a.id,f:"ask"})});
   // Codex r3 F11：旧规则下的门判（服务端 gate.stale===true）不进合入审阅队列；lvGate 已把它判成红，这里再按服务端标志兜一层
-  S.tasks.forEach(t=>{const g=gate(t);if((g.k==="green"||g.k==="re")&&!t.merged&&!g.legacy&&!lvLegacyGate(t))it.push({id:"rv-"+t.key,kind:"review",grp:2,t,waited:REVIEW_WAIT[t.num]||0,lab:"合入审阅",one:t.x&&t.x.summary?t.x.summary:t.title,href:`#/tasks/${t.key}?from=waiting`,f:"review",re:g.k==="re"})});
+  S.tasks.forEach(t=>{const g=gate(t);if((g.k==="green"||g.k==="re")&&!t.merged&&!g.legacy&&!lvLegacyGate(t))it.push({id:"rv-"+t.key,kind:"review",grp:2,t,waited:REVIEW_WAIT[t.num]||0,lab:"合入审阅",one:g.rs?g.rs.line:t.title,href:`#/tasks/${t.key}?from=waiting`,f:"review",re:g.k==="re"})});
   Object.values(S.pol).forEach(p=>{if(S.polDone[p.id])return;const lab={intake:"立项",rule:"审批 · 规则变更",waiver:"审批 · 发版豁免",bypass:"绕过"}[p.kind];
     it.push({id:p.id,kind:p.kind,grp:p.kind==="intake"?4:5,p,waited:p.waited,lab,one:p.one,href:"#/waiting/"+p.id,f:p.kind==="intake"?"intake":"policy"})});
   lvSelfItems(S.tasks).forEach(x=>{if(!S.polDone[x.id])it.push(x)});
@@ -372,11 +358,17 @@ function openCode(t,ref){
   DR.hist=hist; DR.cur={k:"code",key:t?t.key:null,ref};
   setQ("code",ref);setQ("ev",null);
 }
+/* 完整方案图解（验收项 c）：和放行门读同一份当前状态（release_state / brief），能回到发起它的放行门 */
 function explainFull(t){
-  const g=gate(t), c=checkCount(t);
-  return `<div class="fswrap"><div class="fshead"><a class="btn sm" href="#/tasks/${t.key}#explain">${ICON.back} 回审阅页</a><b>${esc(t.ref)} ${esc(t.title)}</b><span class="faint">${esc(t.x?sizeTxt(t.x):"")}</span><span class="sp faint xs"><kbd>Esc</kbd> 回审阅页</span></div>
+  const rs=(t._v&&t._v.release_state)||null, b=(t._v&&t._v.brief)||null;
+  const cur=t._v&&t._v.plan?t._v.plan.version:null;
+  const devs=b?b.attention.cards.filter(c=>c.group==="dev"):[];
+  return `<div class="fswrap"><div class="fshead"><a class="btn sm" href="#/tasks/${t.key}#explain">${ICON.back} 回到放行门</a><b>${esc(t.ref)} ${esc(t.title)}</b><span class="faint">${cur?`方案 v${esc(cur)} 的图解 · 当前这一版`:""}</span><span class="sp faint xs"><kbd>Esc</kbd> 回到放行门</span></div>
     <div class="fsgrid"><div class="fsleft">${t.x&&t.x.file?xslot(t.x.file,"full"):`<div class="xnative">${esc(t.x?t.x.summary:"还没交方案")}</div>`}</div>
-    <aside class="fsright card">${gateTag(g)}<p class="sm muted">${esc(judgeLine(t))}</p><p class="sm">检查项 ${c.ok}/${c.n} 通过</p><div class="stack s8">${actionsHTML(t,false)}</div></aside></div></div>`;
+    <aside class="fsright card"><p class="sm"><b>${esc(rs?rs.main:"还没到合入")}</b>${rs&&rs.sub?` · ${esc(rs.sub)}`:""}</p>
+      ${rs&&rs.k!=="none"?`<p class="sm">${esc(rs.facts.checks.text)}</p><p class="sm">${esc(rs.facts.review.text)}</p>`:""}
+      ${devs.length?`<p class="sm warnt">和约定不一样 ${devs.length} 处：${devs.map(c=>esc(c.what)).join("；")}</p>`:""}
+      <a class="btn sm" href="#/tasks/${t.key}">回到放行门看对照和证据 →</a></aside></div></div>`;
 }
 function clickGitlab(t){
   const g=gate(t); if(g.k!=="green")return;
@@ -404,7 +396,7 @@ function submitChange(key){
   const project=t.repo, mr=t.mrIid, lab=LV_REJ[r];
   withUndo(`已打回（${lab}）`,()=>{t.comments.push({t:`［${lab}］${txt}`,who:"你",c:"没结论",human:true});t.tl.push({t:"刚刚",k:"you",title:`你：打回 · ${lab}`,note:`「${txt}」`});
       t.fb.rejects.push({reason:r,text:txt,at:new Date().toISOString(),by:"human:"+ME,mr_iid:mr||null,note:null});
-      t._g={k:"red",why:"等智能体处理你的意见",r:"yours",m:[{k:"yours",lab:"你的意见",text:`「${txt}」`,go:"cmt-"+(t.comments.length-1)}]};UI.chg[key]=false;UI.chgText[key]="";UI.chgErr[key]=false;UI.rej[key]=null;UI.rejErr[key]=false},
+      UI.chg[key]=false;UI.chgText[key]="";UI.chgErr[key]=false;UI.rej[key]=null;UI.rejErr[key]=false},
     {onUndo:()=>{UI.chg[key]=snapUI.o;UI.chgText[key]=snapUI.t;UI.rej[key]=snapUI.r},
      onExpire:()=>api("review_reject",{project,task:t.code,reason:r,text:txt,...(mr?{mr_iid:mr}:{})})
        .then(j=>{if(j.next&&j.next.text)toast(j.next.text);return reload()})

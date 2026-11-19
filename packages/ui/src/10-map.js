@@ -88,11 +88,11 @@ function lvCheck(c,evs,merged){
   const cur=hr?lvShort(hr.commit):"", prev=runs.find(r=>r.commit&&r.commit!==cur)||null;
   const resTxt=x=>x==="pass"?"通过":x==="fail"?"未通过":x==="incomplete"?"不完整":x==="env_error"?"环境异常":"没有结果";
   let why=st==="ok"?"":(c.reason||"");
-  if(!merged&&!post&&hr&&(hr.status==="none"||hr.status==="running"))why=`${hr.status==="running"?`当前提交 ${cur} 运行中`:`当前提交 ${cur} 尚无验证记录`}${prev?`；上次 ${prev.commit} ${resTxt(prev.res)}（不算当前提交）`:""}`;
+  if(!merged&&!post&&hr&&(hr.status==="none"||hr.status==="running"))why=`${hr.status==="running"?`当前提交 ${cur} 运行中`:`当前提交 ${cur} ${hr.reason_text||"尚无验证记录"}`}${prev?`；上次 ${prev.commit} ${resTxt(prev.res)}（不算当前提交）`:""}`;
   if(!merged&&reg)why=`回归：${reg.passed_commit?`${lvShort(reg.passed_commit)} 通过过`:"审核时修过"}${reg.fixed&&reg.passed_commit?`（审核时修过 ${lvShort(reg.fixed.commit)||""}）`:""}，当前 ${lvShort(reg.head)} 未通过`;
   return {id:c.code,src:c.source==="rule"?"rule":"self",st,tier,from:e0?lvEvFrom(e0):(c.reason||"还没有证据"),
     name:c.name,kind:c.category_label||LV_CAT[c.category]||c.category,cat:c.category,when:post?"合入后":(c.when==="release"?"发版时":undefined),
-    runs,headRun:hr?{commit:cur,status:hr.status,run:hr.run}:null,reg,
+    runs,headRun:hr?{commit:cur,status:hr.status,run:hr.run,reason:hr.reason||null,reason_text:hr.reason_text||null}:null,reg,
     why,hint:c.hint||"",res:e0?lvEvSummary(e0):"",reuse:c.reused?"别的检查项":null,
     changed:c.test_changed?1:0,tc:c.test_changed||null,criteria:c.criteria||null,needsRed:!!c.needs_red_first,scen:c.scenario_ref||null,
     ev:used,evAll:mine,fp:c.test_fingerprint||null};
@@ -109,23 +109,21 @@ function lvComments(rounds,me){
   return out;
 }
 
-/* 门：服务端 gate → 原型 gate()（k / why / r / m） */
+/* 门：服务端放行状态 release_state（task/release-state.ts，第 17 版 R3 / X1）→ 原型 gate()（k / why / r / m）。
+   结论（k、why）只读服务端那一份；这里只把门的缺项摆成可点的明细，不在客户端另算结论。
+   没有 release_state 的旧数据（老服务端）一律当「还没到合入」，不再按门的字段另算。 */
 function lvGate(v,checks,comments,me){
-  const g=v.gate||{}, att=v.attention||[];
-  if(g.state==="merged"||v.status==="merged"||v.status==="done")return att.some(a=>a.kind==="gate_bypass")?{k:"bypass"}:{k:"merged"};
-  // Codex r3 F11：旧规则下的门判（服务端标 stale:true，见 task/gate-legacy.ts）不是「可以合」也不是「新提交重判中」——
-  // 要智能体重跑 gate_check，按红灯处理（不进合入审阅队列、不出合入按钮）；state==="stale" 但没有 stale:true 的才是门判后有新提交
-  const legacy=g.stale===true;
-  // L-40：判门时核对的能不能干净合入（merge_check）与目标分支是否在门判后前进（target_moved）
+  const g=v.gate||{}, att=v.attention||[], rs=v.release_state||null;
   const mc=g.merge_check||null, mx=mc?{merge:{state:mc.state,branch:mc.target_branch,files:mc.files||[],at:lvShort(mc.target_sha)}}:{};
-  if(g.state==="pass"&&!legacy)return {k:"green",...mx};
-  if(g.state==="stale"&&!legacy)return g.target_moved&&!g.new_commits?{k:"re",...mx,moved:{branch:g.target_moved.branch,from:lvShort(g.target_moved.from),to:lvShort(g.target_moved.to)}}:{k:"re",...mx};
-  if(legacy&&g.state!=="fail"){
-    const lm=[{k:"miss",lab:"旧规则门判",text:g.stale_note||"这是旧规则下的门判，重跑 gate_check",hint:"智能体重跑 gate_check",who:"agent"}];
-    return {k:"red",why:"旧规则下判的，要重跑 gate_check",r:"agent",legacy:true,m:lm};
-  }
-  if(g.state==="unjudged")return {k:"none",unjudged:true};
-  if(g.state!=="fail")return {k:"none"};
+  if(!rs)return {k:"none"};
+  const base={rs,...mx};
+  if(rs.k==="merged")return att.some(a=>a.kind==="gate_bypass")?{k:"bypass",...base}:{k:"merged",...base};
+  if(rs.k==="none")return {k:"none",unjudged:false,...base};
+  if(rs.k==="ok")return {k:"green",dev:rs.dev,...base};
+  if(rs.k==="rejected")return {k:"red",why:rs.main,r:"yours",rejected:true,m:[{k:"yours",lab:"你整单打回了",text:rs.sub}],...base};
+  if(rs.k==="back")return {k:"red",why:rs.sub,r:"yours",m:[{k:"yours",lab:"你打回的那处",text:rs.sub}],...base};
+  const b=rs.blocker||{kind:"",text:rs.sub,who:"agent"};
+  if(b.kind==="running"||b.kind==="stale")return {k:"re",why:b.text,...base,...(g.target_moved&&!g.new_commits?{moved:{branch:g.target_moved.branch,from:lvShort(g.target_moved.from),to:lvShort(g.target_moved.to)}}:{})};
   const name=code=>{const c=checks.find(x=>x.id===code);return c?`${c.id} ${c.kind}`:code};
   const m=[];
   (g.missing||[]).forEach(x=>{
@@ -144,16 +142,10 @@ function lvGate(v,checks,comments,me){
     else if(x.kind==="dependency")m.push({k:"dep",lab:"依赖",text:`依赖 ${x.ref} 还没合入`,dep:lvRefKey(x.ref,v.project)});
     else m.push({k:"miss",lab:x.kind==="env"?"环境异常":"缺项",text:x.reason||x.ref||"",hint:x.hint});
   }
-  if(legacy)m.unshift({k:"miss",lab:"旧规则门判",text:g.stale_note||"这是旧规则下的门判，重跑 gate_check",hint:"智能体重跑 gate_check",who:"agent"});
-  const xc=lvExplainCheck(g.explain_check);
-  if(xc&&!xc.passed&&!m.some(x=>x.k==="audit"))m.push({k:"audit",lab:"图解核对",text:`图解核对没过（只提示，不拦门）：${xc.why.join(" · ")||"—"}`,go:"explain"});
-  if(!m.length)m.push({k:"miss",lab:"还不能合",text:g.label||"还不能合"});
-  if(m.some(x=>x.k==="yours"))return {k:"red",why:"等智能体处理你的意见",r:"yours",m};
-  if(m.every(x=>x.k==="dep"))return {k:"red",why:"等依赖",r:"dep",m,...mx};
-  // L-40：和目标分支冲突——执行端去同步，人不用做什么；冲突文件进证据抽屉
-  const conflict=mc&&mc.state==="conflict"?{branch:mc.target_branch,files:mc.files||[],at:lvShort(mc.target_sha)}:null;
-  if(conflict)return {k:"red",why:`和 ${conflict.branch} 有冲突`,r:"conflict",conflict,m,...mx};
-  return {k:"red",why:"智能体在补",r:"agent",m,...mx,...(legacy?{legacy:true}:{})};
+  if(b.kind==="legacy")m.unshift({k:"miss",lab:"旧规则门判",text:g.stale_note||b.text,hint:"智能体重跑 gate_check",who:"agent"});
+  if(!m.length)m.push({k:"miss",lab:"还不能合",text:b.text});
+  const conflict=b.kind==="conflict"&&mc?{branch:mc.target_branch,files:mc.files||[],at:lvShort(mc.target_sha)}:null;
+  return {k:"red",why:b.text,r:conflict?"conflict":b.kind==="dependency"?"dep":b.who==="human"?"human":"agent",m,...base,...(conflict?{conflict}:{}),...(g.stale===true?{legacy:true}:{})};
 }
 
 /* 过程时间线 → 原型 N 节点 */
