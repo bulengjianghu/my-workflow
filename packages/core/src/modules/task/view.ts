@@ -191,7 +191,11 @@ export interface TargetMoved {
 }
 
 async function gateOf(q: Queryable, t: TaskRow, head: string | null, mr: { mr_iid: number; state: string } | null, branchHead?: (branch: string) => Promise<string | null>) {
-  if (t.status === "merged" || t.status === "done") return { state: "merged", label: GATE_LABEL.merged!, mr_iid: mr?.mr_iid ?? null, head_sha: head, judged_head_sha: null, at: null, missing: [] as unknown[] };
+  if (t.status === "merged" || t.status === "done") {
+    // 第 17 条：已合入的任务按合入前最后一次门绿说「验的是哪个提交」，不再拿合入后的头提交比
+    const pass = mr ? (await q.query("select head_sha, created_at from gate_decision where task_id = $1 and mr_iid = $2 and result = 'pass' order by created_at desc limit 1", [t.id, mr.mr_iid])).rows[0] : null;
+    return { state: "merged", label: GATE_LABEL.merged!, mr_iid: mr?.mr_iid ?? null, head_sha: head, judged_head_sha: (pass?.head_sha as string | undefined) ?? null, at: (pass?.created_at as string | undefined) ?? null, missing: [] as unknown[] };
+  }
   if (!mr || mr.state !== "opened") return { state: "not_yet", label: GATE_LABEL.not_yet!, mr_iid: mr?.mr_iid ?? null, head_sha: head, judged_head_sha: null, at: null, missing: [] as unknown[] };
   const d = (await q.query("select result, missing, head_sha, created_at, head_source, rules_version, merge_check from gate_decision where task_id = $1 and mr_iid = $2 order by created_at desc limit 1", [t.id, mr.mr_iid])).rows[0];
   if (!d) return { state: "unjudged", label: GATE_LABEL.unjudged!, mr_iid: mr.mr_iid, head_sha: head, judged_head_sha: null, at: null, missing: [] as unknown[] };
@@ -439,6 +443,15 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     }
   }
 
+  // 第 17 条：已合入的回退入口要合入提交
+  let mergeCommit: string | null = null;
+  if (mr && mr.state === "merged")
+    try {
+      mergeCommit = (await forgeOf(deps, p).getMr(p.gitlab_path, mr.mr_iid))?.merge_commit_sha ?? null;
+    } catch {
+      /* 降级：回退说明里不写合入提交 */
+    }
+
   // 要你留意（GIX 自动算，只放会改变合不合决定的事）
   const attention: Array<Record<string, unknown>> = [];
   const outside = changes.files.filter((f) => f.in_scope === false);
@@ -538,7 +551,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     issue: await issueOf(deps, p, t),
     /** LF-D1：托管端（local 时 issue / 合入请求链接指向 GIX 本地页面，合入由人在审阅页点或 gix3 mr merge） */
     forge: p.forge,
-    mr: mr ? { iid: mr.mr_iid, source_branch: mr.source_branch, head_sha: head ?? mr.head_sha, state: mr.state, merged_at: mr.merged_at, web_url: p.forge === "local" ? `${localBaseUrl(deps, p)}/-/merge_requests/${mr.mr_iid}` : null } : null,
+    mr: mr ? { iid: mr.mr_iid, source_branch: mr.source_branch, head_sha: head ?? mr.head_sha, state: mr.state, merged_at: mr.merged_at, merge_commit_sha: mergeCommit, web_url: p.forge === "local" ? `${localBaseUrl(deps, p)}/-/merge_requests/${mr.mr_iid}` : null } : null,
     mrs,
     gate: {
       ...gate,

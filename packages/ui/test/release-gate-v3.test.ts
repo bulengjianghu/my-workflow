@@ -29,7 +29,7 @@ const X: any = (() => {
   };
   const ctx = vm.createContext(stub);
   vm.runInContext(
-    `${readFileSync(path.join(SRC_DIR, "10-map.js"), "utf8")}\n${readFileSync(path.join(SRC_DIR, "10-x-release.js"), "utf8")}\n;globalThis.__X={lvGate,rgVerdict,rgFacts,rgActions,rgMergeFact,rgOpenConflict,rgRailHTML,rgOutcomeHTML,rgFormatHTML,RG,drawers};`,
+    `${readFileSync(path.join(SRC_DIR, "10-map.js"), "utf8")}\n${readFileSync(path.join(SRC_DIR, "10-x-release.js"), "utf8")}\n;globalThis.__X={lvGate,rgVerdict,rgFacts,rgActions,rgMergeFact,rgOpenConflict,rgRailHTML,rgOutcomeHTML,rgFormatHTML,rgOpenRevert,RG,drawers};`,
     ctx,
   );
   return (ctx as { __X: unknown }).__X;
@@ -120,5 +120,32 @@ describe("第 16 条：退化提示整页只说一次", () => {
   });
   it("按新规范写全了（format.ok）→ 不出提示", () => {
     expect(X.rgFormatHTML(brief({ format: { ok: true, missing: [], auto: 0 } }))).toBe("");
+  });
+});
+
+describe("第 17 条：已合入", () => {
+  const b = brief({
+    trust: trust({ checks: { passed: 3, total: 3, on_head: false, head: "9e1f0aa1", merged: true, verified: "20575b7a" } }),
+    areas: [{ name: "数据库迁移", named: true, anchor: null, paths: [], files: [], n: 1, added: 5, removed: 0, scope: "in", hard: ["数据库表"], test: false }],
+    hard: ["数据库表"],
+  });
+  const g = { k: "merged" };
+  const t = { key: "gix-10012", _g: g, _v: { brief: b }, mr: "!10008", forge: "local", merged: { at: "11-19 01:00", commit: "7f7c5881", target: "main" } };
+
+  it("顶部：「合入前检查 n/n，验的是 <提交>」「合入时认可的 N 处」，不写「不是对最新提交判的」；有回退入口", () => {
+    const f = X.rgFacts(t, b, g).join("");
+    expect(f).toContain("合入前检查 3/3，验的是 <span class=\"mono\">20575b7a</span>");
+    expect(f).toContain("合入时认可的 1 处");
+    expect(f).not.toContain("不是对最新提交");
+    expect(f).not.toContain("要你看");
+    expect(X.rgActions(t, g)).toContain('data-act="rg-revert"');
+    expect(X.rgRailHTML(t, b)).toContain("合入时认可的 1 处");
+  });
+  it("回退抽屉：本地托管给 git revert -m 1 <合入提交>；难撤回的部分写要另做什么", () => {
+    X.rgOpenRevert(t);
+    const d = X.drawers[X.drawers.length - 1];
+    expect(d).toContain("git revert -m 1 7f7c5881");
+    expect(d).toContain("数据库表：回退代码不会撤掉已经执行的迁移");
+    expect(d).toContain("合入时你认可了 1 处");
   });
 });

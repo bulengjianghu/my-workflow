@@ -34,18 +34,22 @@ function rgFacts(t,b,g){
   const c=tr.checks;
   if(c.total){
     const all=c.passed===c.total;
-    out.push(`<span class="rgf ${all&&c.on_head?"ok":"warn"}" title="合入前检查项">${all?"✓":"◐"} 检查 ${c.passed}/${c.total}${c.on_head?` · 验的最新提交 <span class="mono">${esc(c.head)}</span>`:c.head?` · <b>不是对最新提交 ${esc(c.head)} 判的</b>`:""}${tr.self_reported.length?` · ${tr.self_reported.length} 项只是自述`:""}${tr.test_changed.length?` · ${esc(tr.test_changed.join("、"))} 的测试失败后改过`:""}</span>`);
+    // 第 17 条：已合入 → 「合入前检查 n/n，验的是 <提交>」，不再拿合入后的头提交比
+    if(c.merged)out.push(`<span class="rgf ${all?"ok":"warn"}" title="合入前最后一次门绿">${all?"✓":"◐"} 合入前检查 ${c.passed}/${c.total}${c.verified?`，验的是 <span class="mono">${esc(c.verified)}</span>`:""}</span>`);
+    else out.push(`<span class="rgf ${all&&c.on_head?"ok":"warn"}" title="合入前检查项">${all?"✓":"◐"} 检查 ${c.passed}/${c.total}${c.on_head?` · 验的最新提交 <span class="mono">${esc(c.head)}</span>`:c.head?` · <b>不是对最新提交 ${esc(c.head)} 判的</b>`:""}${tr.self_reported.length?` · ${tr.self_reported.length} 项只是自述`:""}${tr.test_changed.length?` · ${esc(tr.test_changed.join("、"))} 的测试失败后改过`:""}</span>`);
   }else out.push(`<span class="rgf idle">没有合入前检查项</span>`);
   const r=tr.review;
   if(r.rounds)out.push(`<span class="rgf ${r.open?"bad":"ok"}">${r.open?"◐":"✓"} 审核 ${r.rounds} 轮 · ${r.open?`<b>${r.open} 条意见没结论</b>`:"意见都已收尾"}</span>`);
   else out.push(`<span class="rgf idle">没做交叉审核</span>`);
   const n=b.attention.cards.length;
   const mf=rgMergeFact(t,g||{}); if(mf)out.push(mf);
-  out.push(`<button class="rgf ${n?"look":"ok"}" data-act="rg-rail">${n?`要你看 ${n} 处`:"✓ 和开工时约定的一致"}${b.hard.length?` · 含难撤回：${esc(b.hard.join("、"))}`:""}</button>`);
+  const mg=c.merged;
+  out.push(`<button class="rgf ${n&&!mg?"look":"ok"}" data-act="rg-rail">${mg?(n?`合入时认可的 ${n} 处`:"✓ 合入时和开工约定一致"):n?`要你看 ${n} 处`:"✓ 和开工时约定的一致"}${b.hard.length?` · 含难撤回：${esc(b.hard.join("、"))}`:""}</button>`);
   return out;
 }
 function rgActions(t,g){
   if(g.k==="green"||g.k==="re")return `<button class="btn" data-act="chg-open" data-key="${t.key}">打回</button><button class="btn human" data-act="gitlab" data-key="${t.key}" ${g.k==="re"?`disabled title="${g.moved?"目标分支前进了，等执行端同步后重判":"等判定完"}"`:""}>${mergeBtnLabel(t)}</button>`;
+  if(g.k==="merged"||g.k==="bypass")return `<button class="btn" data-act="rg-revert" data-key="${t.key}">回退怎么做 ›</button>`;
   if(g.k==="red"&&g.conflict)return "";
   if(g.k==="red")return `<button class="btn" data-act="nudge" data-key="${t.key}">复制催办指令</button>`;
   if(g.k==="none"&&askOpen(t))return `<a class="btn human" href="#/waiting/ask-${askOpen(t).id}">它在等你回答 →</a>`;
@@ -100,7 +104,7 @@ function rgRailHTML(t,b){
   let k=0;const nums=cards.map(c=>c.anchor?++k:0);
   const base=a.base.intent_from!=null?`开工时约定的 = 开始档案 v${a.base.intent_from}${a.base.intent_to!==a.base.intent_from?`，现在 v${a.base.intent_to}`:""}`:"这个任务没有开始档案，只对照方案的影响范围";
   const words=wd.length?`<button class="tlink rgw" data-act="rg-wording" data-key="${t.key}" aria-expanded="${!!open}">${open?"收起":"另有"} ${wd.length} 处措辞调整 ${open?"▴":"›"}</button>${open?`<ul class="rgwl">${wd.map(w=>`<li><span class="tg">${esc(w.label)}</span>${w.unexplained?'<span class="tg auto">GIX 判不了</span>':""} ${esc(w.what)}${w.agreed||w.actual?`<div class="xs faint">${w.agreed?`约定「${esc(cutT(w.agreed,90))}」`:""}${w.agreed&&w.actual?" → ":""}${w.actual?`现在「${esc(cutT(w.actual,90))}」`:""}</div>`:""}</li>`).join("")}</ul>`:""}`:"";
-  return `<aside class="rgrail card" id="rgrail"><div class="rgr-h"><h2>${cards.length?`要你看 ${cards.length} 处`:"和开工时约定的一致"}</h2><span class="xs faint">${esc(base)}</span></div>
+  return `<aside class="rgrail card" id="rgrail"><div class="rgr-h"><h2>${b.trust&&b.trust.checks.merged?(cards.length?`合入时认可的 ${cards.length} 处`:"合入时和开工约定一致"):cards.length?`要你看 ${cards.length} 处`:"和开工时约定的一致"}</h2><span class="xs faint">${esc(base)}</span></div>
     ${cards.length?cards.map((c,i)=>rgCardHTML(t,c,i,nums[i])).join(""):`<p class="sm muted">没有实质变化：范围、怎么算做到、对外接口和数据库都和约定的一样</p>`}
     ${words}<button class="tlink xs rgraw" data-act="rg-raw" data-key="${t.key}">原始差异（任务模型逐条 −/+）›</button></aside>`;
 }
@@ -194,6 +198,19 @@ function rgOpenConflict(t){
     <h4 class="rgdh">冲突文件</h4>${list}</div>`,"rg");
 }
 
+/* 第 17 条：已合入的回退入口——整批回退的命令、难撤回的部分各要另做什么 */
+function rgOpenRevert(t){
+  const b=rgB(t), m=t.merged||{}, tgt=m.target||"目标分支";
+  const how=t.forge==="local"
+    ?`<p class="sm">在本机仓库的 ${esc(tgt)} 上撤销这次合入${m.commit?`（合入提交 <span class="mono">${esc(m.commit)}</span>）`:""}：</p><pre class="code">git revert -m 1 ${esc(m.commit||"<合入提交>")}</pre><p class="sm muted">回退提交照常走一个新任务：建合入请求、过合入门再合入。</p>`
+    :`<p class="sm">在 GitLab 合入请求页点 <b>Revert</b>${m.commit?`（合入提交 <span class="mono">${esc(m.commit)}</span>）`:""}，GitLab 会建一个回退的合入请求，照常过合入门再合入。${t.mrUrl?` ${extA("打开合入请求",t.mrUrl)}`:""}</p>`;
+  const hard=(b&&b.areas||[]).filter(a=>a.hard.length);
+  const H={"数据库表":"回退代码不会撤掉已经执行的迁移：要另写一个回退迁移，或确认旧代码能读新表结构","对外接口":"调用方可能已经按新接口改了：先确认没人在用新字段 / 新工具再回退","技能":"已经装到智能体上的技能要重装：回退后跑一次技能同步，正在跑的智能体重连"};
+  const hardHTML=hard.length?`<h4 class="rgdh">难撤回的部分</h4>${hard.map(a=>`<div class="blk"><b>${esc(a.name)}</b>${a.hard.map(h=>`<p class="sm">${esc(h)}：${esc(H[h]||"回退前先确认影响")}</p>`).join("")}</div>`).join("")}`:`<p class="sm muted">这次没有动数据库、对外接口或技能，整批回退只是代码回退。</p>`;
+  const n=b?b.attention.cards.length:0;
+  openDrawer(rgDrawerHead("回退怎么做",`已合入 ${esc(m.at||"")} · ${esc(t.mr||"")}`)+`<div class="dr-b">${how}${hardHTML}${n?`<p class="sm muted">合入时你认可了 ${n} 处和开工约定不一样的地方，回退会把它们一起撤掉。</p>`:""}</div>`,"rg");
+}
+
 /* ── 图解定位：同源直接读 iframe 文档（跨源时退回 postMessage gix-focus，头脚本 v5 处理） ── */
 const RG_FRAME_CSS=`[data-anchor].gix-dev{outline:2px dashed #c27400;outline-offset:3px;border-radius:6px}
 svg [data-anchor].gix-dev{outline:none;filter:drop-shadow(0 0 2px #c27400)}
@@ -261,6 +278,7 @@ function rgAct(a,d,el,e,t){
     case "rg-area":if(t)rgOpenArea(t,d.i);return true;
     case "rg-raw":if(t)rgOpenRaw(t);return true;
     case "rg-conflict":if(t)rgOpenConflict(t);return true;
+    case "rg-revert":if(t)rgOpenRevert(t);return true;
     case "rg-rail":{const r=$("#rgrail");if(r){r.scrollIntoView({block:"nearest",behavior:"smooth"});r.classList.add("flash");setTimeout(()=>r.classList.remove("flash"),1200)}return true}
   }
   return false;

@@ -326,8 +326,14 @@ export function trustOf(o: {
   const fs = o.rounds.flatMap((r) => r.findings);
   const by = (c: string) => fs.filter((f) => String(f.conclusion) === c).length;
   const onHead = o.gate.state === "pass" && !!o.gate.head_sha && o.gate.judged_head_sha === o.gate.head_sha;
+  // 第 17 条：已合入 → 合入前最后一次门绿验的是哪个提交（不和合入后的头提交比）
+  const merged = o.gate.state === "merged";
   return {
-    checks: { passed: o.gate.checks.passed, total: o.gate.checks.total, on_head: onHead, head: o.gate.head_sha ? o.gate.head_sha.slice(0, 8) : null },
+    checks: {
+      // 已合入且有门绿记录：门绿 = 当时合入前检查项全过（合入后再按新头提交现算会因证据绑在门绿那个提交上而显示没过）
+      passed: merged && o.gate.judged_head_sha ? o.gate.checks.total : o.gate.checks.passed, total: o.gate.checks.total, on_head: onHead, head: o.gate.head_sha ? o.gate.head_sha.slice(0, 8) : null,
+      merged, verified: (onHead || merged) && o.gate.judged_head_sha ? o.gate.judged_head_sha.slice(0, 8) : null,
+    },
     review: { rounds: o.rounds.length, findings: fs.length, open: by("open"), fixed: by("fixed"), wont_fix: by("wont_fix"), out_of_scope: by("out_of_scope"), risk: o.reviewRisk },
     self_reported: o.selfReported,
     test_changed: o.testChanged,

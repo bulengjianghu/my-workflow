@@ -247,7 +247,7 @@ function lvTask(v,o){
     comments,tl:lvTimeline(v,comments,me,plan&&plan.version),
     src:leads.length?`线索 ${leads.map(l=>l.code||l).join("、")}`:`${v.forge==="local"?"本地 issue":"GitLab issue"} ${v.ref}`,links:otherIssues.join("、")||"—",
     deps:deps.map(d=>d.key),depsInfo:deps,depBy:[],
-    merged:merged?{at:lvMd(mr&&mr.merged_at),by:"—"}:null,done:v.status==="done",
+    merged:merged?{at:lvMd(mr&&mr.merged_at),by:"—",commit:lvShort(mr&&mr.merge_commit_sha,8)||null,target:(v.gate&&v.gate.merge_check&&v.gate.merge_check.target_branch)||null}:null,done:v.status==="done",
     shelf:v.status==="shelved",dropped:v.status==="dropped",
     watch:watchA&&!merged?{k:LV_WATCH[watchA.kind][0],ic:LV_WATCH[watchA.kind][1],t:LV_WATCH[watchA.kind][2],d:watchA.text||(watchA.detail&&watchA.detail.text)||""}:null,
     unpushed:(v.attention||[]).some(a=>a.kind==="unpushed"),

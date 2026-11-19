@@ -111,3 +111,19 @@ describe("GitLab 项目：冲突挡门、目标分支前进后门判过期", () 
     expect((await view(701)).gate).toMatchObject({ state: "pass", target_moved: null });
   });
 });
+
+describe("第 17 条：已合入的任务按合入前最后一次门绿说验的是哪个提交", () => {
+  it("合入后头提交变了也不说「不是对最新提交判的」：trust.checks.merged + verified = 门绿那个提交；带合入提交（回退入口用）", async () => {
+    const head = sha("7");
+    await setup(702, head);
+    expect((await judge(702)).data.result).toBe("pass");
+    // 合入：任务、合入请求都标已合入；合入后 MR 头提交在 GitLab 上记成合入后的（模拟和门判时不同）
+    gl().seedMr(GL, { iid: 702, sha: sha("8"), state: "merged", merge_commit_sha: sha("m"), merged_at: "2026-11-19T01:00:00Z" });
+    await env.db.query("update task_mr set state = 'merged', merged_at = now() where mr_iid = 702");
+    await env.db.query("update task set status = 'merged' where id = (select task_id from task_mr where mr_iid = 702)");
+    const v = await view(702);
+    expect(v.gate).toMatchObject({ state: "merged", judged_head_sha: head });
+    expect(v.brief.trust.checks).toMatchObject({ merged: true, verified: head.slice(0, 8), passed: 1, total: 1 });
+    expect(v.mr).toMatchObject({ state: "merged", merge_commit_sha: sha("m") });
+  });
+});
