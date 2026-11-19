@@ -1,0 +1,1416 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>GIX 开始门与放行门</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* 线框 v5.1：左边界面（灰阶方框、真实文案），右边设计注记（蓝色，可整栏关）。抽屉打开时把页面推窄，不盖住出处。 */
+:root{
+  --bg:#efefec; --paper:#ffffff; --ink:#1c1c1e; --mute:#6c6c70; --faint:#9a9a9e;
+  --line:#c7c7ca; --fill:#ececea; --fill2:#dcdcd9; --hl:#1c1c1e;
+  --note:#2a55c9; --notebg:#eef2fc; --noteline:#b9c8f0;
+  --sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Noto Sans SC","Microsoft YaHei",sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  --dw:400px; --navh:48px;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#141416; --paper:#1e1e21; --ink:#ececee; --mute:#a0a0a6; --faint:#76767c;
+  --line:#3e3e44; --fill:#28282c; --fill2:#36363b; --hl:#ececee;
+  --note:#8fb0ff; --notebg:#1a2236; --noteline:#34466e; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#141416; --paper:#1e1e21; --ink:#ececee; --mute:#a0a0a6; --faint:#76767c;
+  --line:#3e3e44; --fill:#28282c; --fill2:#36363b; --hl:#ececee;
+  --note:#8fb0ff; --notebg:#1a2236; --noteline:#34466e; color-scheme:dark}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{background:var(--bg);color:var(--ink);font:13px/1.55 var(--sans);margin:0}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+button:disabled{cursor:not-allowed}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(--note);outline-offset:2px}
+input[type=radio],input[type=checkbox]{accent-color:var(--ink);margin:0}
+
+/* 顶部导航 */
+.top{position:sticky;top:env(safe-area-inset-top,0px);z-index:20;background:var(--paper);border-bottom:1px solid var(--line);
+  padding-block:8px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));
+  display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:30;background:var(--paper)}
+.top h1{font-size:14px;margin:0;font-weight:650;white-space:nowrap}
+.tabs{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.tabs .grp{font-size:11px;color:var(--faint);letter-spacing:.06em;margin:0 2px 0 8px}
+.tabs a{display:inline-block;padding:3px 9px;border:1px solid var(--line);border-radius:3px;color:var(--ink);text-decoration:none;font-size:12px;white-space:nowrap}
+.tabs a.on{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+.notetoggle{margin-left:auto;font-size:12px;color:var(--note);border:1px dashed var(--noteline);padding:3px 9px;border-radius:3px}
+
+main{padding-block:16px 60px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));transition:padding-right .18s ease}
+body.dopen main{padding-right:calc(var(--dw) + 16px)}
+body.dopen .note{display:none}
+body.dopen .screen{grid-template-columns:minmax(0,1fr)}
+.screen{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:18px;align-items:start;max-width:1500px;margin:0 auto}
+body.nonotes .screen{grid-template-columns:minmax(0,1fr)}
+body.nonotes .note{display:none}
+@media (max-width:1180px){.screen{grid-template-columns:minmax(0,1fr)}}
+.stage{min-width:0}
+.cap{font-size:12px;color:var(--mute);margin:0 0 6px}
+.cap b{color:var(--ink)}
+
+/* 线框窗口：不设 overflow，好让右栏 sticky 生效 */
+.frame{position:relative;background:var(--paper);border:1.5px solid var(--ink);border-radius:4px}
+.chrome{display:flex;gap:10px;align-items:center;border-bottom:1px solid var(--line);padding:7px 12px;font-size:12px;color:var(--mute);background:var(--fill);border-radius:3px 3px 0 0}
+.chrome .dots{letter-spacing:2px;color:var(--faint)}
+.app{display:grid;grid-template-columns:96px minmax(0,1fr)}
+.side{border-right:1px solid var(--line);padding:10px 8px;display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--mute)}
+.side .it{padding:4px 7px;border-radius:3px}
+.side .it.on{background:var(--fill2);color:var(--ink);font-weight:600}
+.body{padding:14px 16px 18px;min-width:0}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) 250px;gap:14px;align-items:start}
+.cols.rel{grid-template-columns:minmax(0,1fr) 310px}
+@media (max-width:820px){.drawer{width:100%;left:0}body.dopen main{padding-right:max(16px,env(safe-area-inset-right,0px))}.app{grid-template-columns:minmax(0,1fr)}.side{display:none}.cols,.cols.rel{grid-template-columns:minmax(0,1fr)}}
+
+/* 线框元件 */
+.box{border:1px solid var(--line);border-radius:3px;background:var(--paper);padding:10px 12px}
+.box+.box{margin-top:10px}
+.lbl{font-size:11px;color:var(--mute);letter-spacing:.06em;margin-bottom:4px;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+.lbl .r{margin-left:auto;letter-spacing:0}
+h2.t{font-size:17px;margin:0;font-weight:650;text-wrap:balance}
+.meta{font-size:12px;color:var(--mute)}
+.lead{font-size:15px;font-weight:600;line-height:1.5;text-wrap:balance}
+.pill{display:inline-block;border:1px solid var(--line);border-radius:3px;padding:0 6px;font-size:11px;color:var(--mute);white-space:nowrap;line-height:18px}
+.pill.k{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+.pill.d{border-style:dashed}
+.src{display:inline-block;border:1px solid var(--line);border-radius:3px;padding:0 5px;font-size:11px;color:var(--mute);font-family:var(--mono);line-height:17px;white-space:nowrap;vertical-align:1px;background:var(--paper)}
+.src:hover{border-color:var(--ink);color:var(--ink)}
+.src.on{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+.src.you{font-family:var(--sans)}
+.src.vague{border-style:dashed;font-family:var(--sans)}
+.inf{display:inline-flex;gap:3px;align-items:center;border:1px dashed var(--mute);border-radius:3px;padding:0 3px 0 5px;font-size:10.5px;color:var(--mute);line-height:16px;vertical-align:1px;white-space:nowrap}
+.inf button{width:15px;height:15px;border:1px solid var(--line);border-radius:2px;font-size:10px;line-height:13px;color:var(--mute);background:var(--paper)}
+.inf button:hover{border-color:var(--ink);color:var(--ink)}
+.inf.ok{border-style:solid;color:var(--ink)}
+.inf.no{border-style:solid;border-color:var(--ink);background:var(--fill2);color:var(--ink)}
+.btn{display:inline-block;border:1px solid var(--ink);border-radius:3px;padding:4px 12px;font-size:12px;white-space:nowrap;text-align:center}
+.btn.p{background:var(--ink);color:var(--paper)}
+.btn.g{border-color:var(--line);color:var(--mute)}
+.btn:disabled{opacity:.4}
+.link{text-decoration:underline;text-underline-offset:2px;color:var(--ink);font-size:12px}
+.muted{color:var(--mute)}
+.small{font-size:12px}
+.hatch{background:repeating-linear-gradient(135deg,transparent 0 5px,var(--fill2) 5px 6px)}
+.term{border-bottom:1px dotted var(--mute)}
+
+/* 共用流程图：开始门和放行门同一张 */
+.dscroll{overflow-x:auto;padding:10px 4px 6px}
+.flow{display:grid;gap:12px;min-width:540px}
+.lane{display:grid;grid-template-columns:44px minmax(0,1fr);gap:6px;align-items:center}
+.lane .ln{font-size:11px;color:var(--mute)}
+.row{display:flex;align-items:center;gap:6px}
+.ar{color:var(--faint);font-size:14px;flex:none}
+.nd{position:relative;border:1px solid var(--mute);border-radius:3px;padding:5px 8px;font-size:12px;line-height:1.35;background:var(--paper);min-width:0;flex:1;color:var(--mute)}
+.nd.fix{border:1.5px dashed var(--ink);color:var(--ink)}
+.nd.done{border:1.5px solid var(--ink);color:var(--ink);font-weight:600}
+.nd.extra{border:2.5px dashed var(--ink);color:var(--ink);font-weight:600;background:var(--fill)}
+.nd .no{font-weight:700;margin-right:3px}
+.nd .lid{position:absolute;top:-8px;right:6px;background:var(--paper);font-size:10px;font-family:var(--mono);padding:0 3px;color:var(--mute);border:1px solid var(--line);border-radius:2px;line-height:13px;font-weight:400}
+.nd .badge{position:absolute;top:-9px;left:-8px;min-width:18px;height:18px;border-radius:9px;background:var(--ink);color:var(--paper);font-size:10.5px;display:grid;place-items:center;font-weight:700;padding:0 4px}
+.nd .badge.i{background:var(--paper);color:var(--ink);border:1.5px solid var(--ink)}
+.nd.hl{outline:3px solid var(--hl);outline-offset:3px}
+.nd.ask{border:1.5px dotted var(--ink);color:var(--ink);background:var(--fill);font-weight:600}
+body.dopen .flow{min-width:0}
+@media (max-width:600px){.flow{min-width:0}.lane{grid-template-columns:minmax(0,1fr)}.row{flex-direction:column;align-items:stretch}.row .ar{transform:rotate(90deg);align-self:center}.stack{flex:none}}
+.phone .flow{min-width:0}.phone .lane{grid-template-columns:minmax(0,1fr)}.phone .row{flex-direction:column;align-items:stretch}.phone .row .ar{transform:rotate(90deg);align-self:center}.phone .stack{flex:none}
+.infx{display:block;width:100%;margin-top:3px;font:inherit;font-size:12px;border:1px solid var(--ink);border-radius:3px;padding:3px 6px;background:var(--paper);color:var(--ink)}
+.flow.focus .nd:not(.hl){opacity:.35}
+.stack{display:flex;flex-direction:column;gap:10px;flex:1.3;min-width:0}
+.legend{display:flex;gap:6px 16px;font-size:11px;color:var(--mute);margin-top:6px;flex-wrap:wrap;align-items:center}
+.legend i{display:inline-block;width:20px;height:11px;vertical-align:-1px;margin-right:4px;border-radius:2px;border:1px solid var(--mute)}
+.legend i.fix{border:1.5px dashed var(--ink)}
+.legend i.done{border:1.5px solid var(--ink)}
+.legend i.extra{border:2.5px dashed var(--ink);background:var(--fill)}
+
+/* 对照表 */
+.tbl{width:100%;border-collapse:collapse;font-size:12px}
+.tbl th{font-weight:500;color:var(--mute);text-align:left;font-size:11px;padding:5px 6px;border-bottom:1px solid var(--ink)}
+.tbl td{padding:6px;border-bottom:1px solid var(--line);vertical-align:top}
+.tbl .num{font-family:var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+.tbl td.no{font-weight:700;white-space:nowrap}
+.tbl .srcs{display:flex;flex-wrap:wrap;gap:3px}
+.tscroll{overflow-x:auto}
+.tscroll .tbl{min-width:520px}
+.kvrow{display:grid;grid-template-columns:72px minmax(0,1fr);border-top:1px solid var(--line)}
+.kvrow>.k{font-size:12px;color:var(--mute);padding:6px 0}
+.kvrow>.v{padding:4px 0}
+.kvrow ul{margin:0;padding:0;list-style:none}
+.kvrow li{padding:2px 0;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+.kvrow li .tx{flex:1;min-width:12em}
+
+/* 决策栏 */
+.decide{position:sticky;top:calc(var(--navh) + 10px)}
+.rail{border:1.5px solid var(--ink);border-radius:3px;padding:10px 12px;background:var(--paper);display:flex;flex-direction:column;gap:9px}
+.rail .row2{font-size:12px}
+.rail .row2 .k{font-size:11px;color:var(--mute);display:block}
+.rail label{display:flex;gap:6px;align-items:center;font-size:12px;padding:2px 0}
+.rail .opts{display:grid;grid-template-columns:1fr 1fr;gap:2px 8px}
+.qstate b{font-weight:650}
+.qstate.done b::after{content:" ✓"}
+
+/* 范围题 */
+.q{border:1.5px solid var(--ink)}
+.ruler{display:grid;grid-template-columns:62px 1fr 1fr;border:1px solid var(--line);border-radius:3px;margin-top:8px}
+.ruler>div{padding:6px 8px;border-bottom:1px solid var(--line);font-size:12px;min-width:0}
+.ruler>div.last{border-bottom:0}
+.ruler .h{font-size:11px;color:var(--mute);background:var(--fill)}
+.ruler .opth{font-weight:650;background:var(--fill)}
+.ruler label{display:flex;gap:6px;align-items:center;font-weight:650;cursor:pointer}
+.tlwrap{position:relative;height:30px;border-bottom:1px solid var(--mute);margin:0 6px}
+.tlwrap .ev{position:absolute;bottom:-4px;transform:translateX(-50%);font-size:10.5px;white-space:nowrap}
+.tlwrap .ev i{display:block;width:7px;height:7px;border-radius:50%;background:var(--ink);margin:0 auto}
+.tlwrap .ev span{position:absolute;bottom:11px;left:50%;transform:translateX(-50%);color:var(--mute)}
+.tlwrap .wait{position:absolute;bottom:-2px;height:4px;background:var(--fill2)}
+.answer{display:flex;gap:6px 14px;align-items:center;flex-wrap:wrap;margin-top:8px;padding:8px;border:1.5px solid var(--ink);border-radius:3px}
+.answer label{display:flex;gap:6px;align-items:center;font-weight:650;cursor:pointer;font-size:12.5px}
+
+/* 放行门 */
+.bar0{border:1.5px solid var(--ink);border-radius:3px;padding:8px 12px;display:flex;gap:6px 10px;align-items:center;flex-wrap:wrap;background:var(--paper)}
+.verdict{font-weight:700;font-size:13.5px;padding:2px 10px;border:1.5px solid var(--ink);border-radius:3px}
+.verdict.no{border-style:dashed}
+.verdict .sub{font-weight:500;font-size:12px}
+.fact{font-size:12px;color:var(--ink);white-space:nowrap}
+.fact::before{content:"✓ ";color:var(--mute)}
+.fact.x::before{content:"✕ "}
+.fact.w::before{content:"! "}
+button.fact{text-decoration:underline dotted;text-underline-offset:3px}
+.bar0 .acts{margin-left:auto;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.bar0 .hint{font-size:11px;color:var(--mute);width:100%;text-align:right}
+.risk{margin-top:6px;border-left:3px solid var(--ink);padding:4px 10px;font-size:12px;background:var(--fill)}
+.risk b{margin-right:6px}
+.cgrp{font-size:11px;color:var(--mute);letter-spacing:.06em;margin:10px 0 4px;display:flex;gap:6px;align-items:baseline}
+.cgrp:first-child{margin-top:0}
+.cgrp b{color:var(--ink);font-size:12.5px;letter-spacing:0}
+.card{border:1px solid var(--line);border-radius:3px;padding:8px 10px;background:var(--paper)}
+.card{cursor:pointer}
+.card.must{border:1.5px solid var(--ink)}
+.card .loc{font-weight:400;font-size:11px;color:var(--mute);margin-left:auto;white-space:nowrap;padding-left:6px}
+.card.on{box-shadow:3px 3px 0 var(--fill2);border-color:var(--ink)}
+.card .hd{display:flex;gap:6px;align-items:flex-start;font-weight:650;font-size:12.5px;cursor:pointer;width:100%;text-align:left}
+.card .bd{flex:none;min-width:17px;height:17px;border-radius:9px;background:var(--ink);color:var(--paper);font-size:10.5px;display:grid;place-items:center;margin-top:1px;padding:0 3px}
+.card .bd.i{background:var(--paper);color:var(--ink);border:1.5px solid var(--ink)}
+.kv{display:grid;grid-template-columns:3em minmax(0,1fr);gap:2px 8px;font-size:12px;margin:5px 0 0}
+.kv>dt{color:var(--mute)}
+.kv>dd{margin:0}
+.card .acts{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;align-items:center}
+.card .state{font-size:12px;margin-top:8px;padding:5px 8px;background:var(--fill);border-radius:3px}
+.more{margin-top:8px;font-size:12px}
+.more summary{cursor:pointer;color:var(--ink);list-style:none}
+.more summary::-webkit-details-marker{display:none}
+.more ol{margin:6px 0 0;padding-left:18px;color:var(--mute)}
+.more li{margin:2px 0}
+.sec{border:1px solid var(--line);border-radius:3px;margin-top:10px}
+.sec>summary{cursor:pointer;padding:8px 12px;font-size:12.5px;list-style:none;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+.sec>summary::-webkit-details-marker{display:none}
+.sec>summary::before{content:"▸";color:var(--mute)}
+.sec[open]>summary::before{content:"▾"}
+.sec>summary b{font-size:13px}
+.sec .in{padding:0 12px 10px}
+
+/* 等你 */
+.inbox{display:flex;flex-direction:column}
+.inrow{display:grid;grid-template-columns:86px minmax(0,1fr) 110px 150px;gap:10px;align-items:center;padding:9px 4px;border-bottom:1px solid var(--line);font-size:12.5px}
+.inrow .wt{font-size:12px;color:var(--mute);font-variant-numeric:tabular-nums}
+.inrow .ac{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap}
+.inrow .sub{font-size:12px;color:var(--mute)}
+.inhd{font-size:11px;color:var(--mute);letter-spacing:.06em;padding:12px 4px 4px;border-bottom:1px solid var(--ink)}
+@media (max-width:820px){.inrow{grid-template-columns:minmax(0,1fr)}.inrow .ac{justify-content:flex-start}}
+
+/* 全局抽屉：固定在视口右侧，打开时把页面推窄 */
+.drawer{position:fixed;top:0;right:0;bottom:0;width:var(--dw);max-width:100%;background:var(--paper);border-left:1.5px solid var(--ink);transform:translateX(105%);transition:transform .18s ease;z-index:40;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);padding-right:env(safe-area-inset-right,0px)}
+.drawer.open{transform:none}
+.drawer .dh{padding:10px 14px;border-bottom:1px solid var(--line);display:flex;gap:8px;align-items:baseline}
+.drawer .dh b{font-size:14px}
+.drawer .dh .x{margin-left:auto;font-size:16px;color:var(--mute);padding:0 4px}
+.drawer .nav{display:flex;align-items:center;gap:8px;padding:6px 14px;border-bottom:1px solid var(--line);font-size:12px}
+.drawer .nav .pos{flex:1;text-align:center;color:var(--mute);font-variant-numeric:tabular-nums}
+.drawer .nav button{border:1px solid var(--line);border-radius:3px;padding:2px 8px}
+.drawer .nav button:disabled{opacity:.35}
+.drawer .db{padding:12px 14px;overflow:auto;flex:1;font-size:12.5px}
+.blk{border-left:2px solid var(--line);padding:2px 0 2px 10px;margin:0 0 10px}
+.blk.cur{border-left:3px solid var(--ink);background:var(--fill);padding:6px 10px}
+.blk .bl{font-size:11px;color:var(--mute)}
+.blk s{color:var(--faint)}
+pre.code{margin:6px 0;font:11.5px/1.6 var(--mono);background:var(--fill);border-radius:3px;padding:6px 0;overflow-x:auto}
+pre.code span{display:block;padding:0 10px;white-space:pre}
+pre.code span.h{background:var(--fill2);box-shadow:inset 3px 0 0 var(--ink)}
+pre.code span.add::before{content:"+ "}
+pre.code span.del::before{content:"− "}
+pre.code span.ctx::before{content:"  "}
+pre.code span.del{color:var(--mute);text-decoration:line-through}
+.dtabs{display:flex;gap:2px;border-bottom:1px solid var(--line);padding:0 10px;overflow-x:auto}
+.dtabs button{padding:7px 10px;font-size:12px;color:var(--mute);border-bottom:2px solid transparent;white-space:nowrap}
+.dtabs button.on{color:var(--ink);border-bottom-color:var(--ink);font-weight:600}
+.cmp{display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:12px}
+.cmp>div{border:1px solid var(--line);border-radius:3px;padding:6px 8px}
+.cmp>div.hd{border:0;padding:0;color:var(--mute);font-size:11px}
+.cmp .chg{background:var(--fill);outline:1.5px solid var(--ink)}
+.tline{list-style:none;margin:0;padding:0 0 0 14px;border-left:1.5px solid var(--line)}
+.tline li{position:relative;padding:0 0 10px 6px;font-size:12px}
+.tline li::before{content:"";position:absolute;left:-19px;top:5px;width:7px;height:7px;border-radius:50%;background:var(--paper);border:1.5px solid var(--ink)}
+.tline li.k::before{background:var(--ink)}
+.tline .tm{font-family:var(--mono);color:var(--mute);font-size:11px;margin-right:6px}
+.c3wrap{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,560px)}
+.c3wrap .dim{opacity:.4;pointer-events:none}
+.c3panel{border-left:1.5px solid var(--ink);display:flex;flex-direction:column;min-height:620px}
+@media (max-width:820px){.c3wrap{grid-template-columns:minmax(0,1fr)}.c3wrap .dim{display:none}.c3panel{border-left:0}}
+
+/* 手机线框 */
+.phones{display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start}
+.phone{width:360px;max-width:100%;border:1.5px solid var(--ink);border-radius:18px;background:var(--paper);overflow:hidden;display:flex;flex-direction:column;height:740px}
+.phone .pt{font-size:11px;color:var(--mute);text-align:center;padding:6px;border-bottom:1px solid var(--line)}
+.phone .ps{flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:10px}
+.phone .pb{border-top:1.5px solid var(--ink);padding:8px 12px;display:flex;gap:8px;align-items:center;background:var(--paper)}
+.phone .pb .btn{flex:1}
+.phone .ord{font-size:10px;font-family:var(--mono);color:var(--note);margin-right:4px}
+.mcard{border:1px solid var(--line);border-radius:3px;padding:6px 8px;font-size:12px}
+.mcard b{font-size:12px}
+
+/* 演示：被点到的元素闪一下 */
+.pulse{animation:pulse 1s ease 2}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 0 transparent}50%{box-shadow:0 0 0 5px var(--noteline)}}
+@media (prefers-reduced-motion:reduce){.pulse{animation:none;outline:3px solid var(--note)}.drawer,main{transition:none}}
+
+/* 设计注记 */
+.note{background:var(--notebg);border:1px dashed var(--noteline);border-radius:4px;padding:12px 14px;color:var(--ink);font-size:12.5px;position:sticky;top:calc(var(--navh) + 10px);max-height:calc(100vh - var(--navh) - 20px);overflow:auto}
+@media (max-width:1180px){.note{position:static;max-height:none}}
+.note h3{font-size:12px;color:var(--note);margin:10px 0 4px;letter-spacing:.04em}
+.note h3:first-child{margin-top:0}
+.note ul,.note ol{margin:0;padding-left:16px}
+.note li{margin:2px 0}
+.note code{font-family:var(--mono);font-size:11.5px;color:var(--note)}
+.note .dec{font-family:var(--mono);font-size:11px;color:var(--note);font-weight:700}
+.demo{display:flex;flex-direction:column;gap:5px}
+.demo button{text-align:left;border:1px solid var(--noteline);border-radius:3px;padding:5px 8px;background:var(--paper);font-size:12px;color:var(--ink)}
+.demo button:hover{border-color:var(--note)}
+.demo button .n{color:var(--note);font-weight:700;margin-right:4px}
+.wc{font-size:12px;border-top:1px dashed var(--noteline);padding-top:6px;margin-top:10px}
+.wc b{font-family:var(--mono);color:var(--note)}
+.variant{display:flex;gap:4px;flex-wrap:wrap}
+.variant button{border:1px solid var(--noteline);border-radius:3px;padding:3px 8px;font-size:12px;background:var(--paper)}
+.variant button.on{background:var(--note);color:var(--paper);border-color:var(--note)}
+
+/* ---- v5.3 追加 ---- */
+.state{font-size:12px;margin-top:8px;padding:5px 8px;background:var(--fill);border-radius:3px}
+.sticky0{position:sticky;top:var(--navh);z-index:6;background:var(--paper);padding-bottom:6px}
+.undo{font-size:12px;margin-top:6px;display:flex;gap:4px 10px;flex-wrap:wrap;align-items:baseline;padding:4px 10px;border:1px dashed var(--line);border-radius:3px}
+.undo b{font-size:11px;color:var(--mute);font-weight:500}
+.nd .tg{font-size:10px;color:var(--mute);font-weight:400;margin-left:4px;border:1px solid var(--line);border-radius:2px;padding:0 3px;white-space:nowrap}
+.nd .cond{display:block;font-size:10.5px;color:var(--mute);font-weight:400}
+.drawer .tgt{outline:2px solid var(--ink);background:var(--fill2)}
+.evt{display:grid;grid-template-columns:46px minmax(0,1fr);gap:1px 6px;font-size:11.5px}
+.evt .tm{font-family:var(--mono);color:var(--mute)}
+.assume{font-size:11px;color:var(--mute);margin-top:4px}
+.scope li .lbl2{font-size:11px;color:var(--mute);white-space:nowrap}
+.warn{border:1.5px solid var(--ink);border-radius:3px;padding:6px 8px;font-size:12px;background:var(--fill)}
+.inline-confirm{margin-top:8px;padding:6px 8px;border:1px dashed var(--ink);border-radius:3px;font-size:12px}
+.mbar{display:none}
+.phone .pb .st{font-size:11.5px;color:var(--mute);flex:none;max-width:40%}
+@media (max-width:820px){
+  .mbar{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:30;background:var(--paper);border-top:1.5px solid var(--ink);gap:8px;align-items:center;
+    padding:8px max(16px,env(safe-area-inset-right,0px)) calc(8px + env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px))}
+  .mbar .btn{flex:1}
+  .mbar .st{font-size:11.5px;color:var(--mute);max-width:38%}
+  main{padding-bottom:96px}
+  .decide{position:static}
+  .sticky0{position:static}
+}
+body.dopen .mbar{display:none}
+.diagtoggle{display:none}
+@media (max-width:820px){
+  [data-screen=a] .cols [data-diagram=a], [data-screen=a] .cols .box .legend{display:none}
+  [data-screen=a].showdiag .cols [data-diagram=a], [data-screen=a].showdiag .cols .box .legend{display:block}
+  [data-screen=a] .diagtoggle{display:inline-block;order:9}
+}
+/* ---- v5.4 ---- */
+.narrow-only{display:none}
+@media (max-width:820px){.wide-only{display:none!important}.narrow-only{display:block}.mcards{display:flex;flex-direction:column;gap:6px}}
+.revp{flex-basis:100%;margin:4px 0 2px;padding:6px 8px;border:1px dashed var(--ink);border-radius:3px;display:flex;flex-direction:column;gap:3px}
+.revp .revm{display:flex;gap:14px;flex-wrap:wrap}
+.revp label{display:flex;gap:6px;align-items:center;font-size:12px;cursor:pointer}
+.sheet{display:flex;flex-direction:column;gap:4px;border:1.5px solid var(--ink);border-radius:3px;padding:8px;background:var(--paper)}
+.sheet ol li{margin:1px 0}
+.msheet{display:none}
+@media (max-width:820px){.frame>.msheet:not([hidden]){display:block;position:fixed;left:0;right:0;bottom:56px;z-index:31;padding:8px 16px;background:var(--paper);border-top:1.5px solid var(--ink);max-height:62vh;overflow:auto}}
+.phone .msheet:not([hidden]){display:block;padding:8px;border-top:1.5px solid var(--ink);max-height:320px;overflow:auto;background:var(--paper)}
+.nd.ask{cursor:pointer}
+/* 窄屏阅读顺序和 M 屏一致：判断材料在前，图在后 */
+@media (max-width:820px){
+  [data-screen=a] .cols{display:flex;flex-direction:column;align-items:stretch}
+  [data-screen=a] .cols>div:first-child{display:contents}
+  [data-screen=a] .cols>div:first-child>*{order:3}
+  [data-screen=a] .cols>div:first-child>*:nth-child(1){order:0}
+  [data-screen=a] .cols>div:first-child>*:nth-child(2){order:1}
+  [data-screen=a] .decide{order:2}
+  [data-screen=a] .cols>div:first-child>*, [data-screen=a] .decide, [data-screen=c] .cols.rel>*, [data-screen=c] .cols.rel>.box:first-child>*{min-width:0;max-width:100%}
+  [data-screen=a] .cols>div:first-child>.box:nth-child(2){display:contents}
+  [data-screen=a] #a-lead{order:1}
+  [data-screen=a] .cols [data-diagram=a]{order:9}
+  [data-screen=a] .cols>div:first-child>.box:nth-child(2)>.legend{order:10}
+}
+</style>
+<style id="hifi">
+/* ══ 高保真 v5：视觉 token 与 v4.1 原型一致（INTERACTION.md D 节）；信息架构与文案沿用低保真 v5.8 ══ */
+:root{
+  --bg:#f4f5f8; --paper:#fff; --ink:#141821; --mute:#545c6b; --faint:#8a91a0;
+  --line:#e1e5ec; --line2:#cfd5df; --fill:#f0f2f6; --fill2:#e6e9f0; --hl:#2f5bea;
+  --accent:#2f5bea; --accent-soft:#eaf0ff; --human:#7440e0; --human-soft:#f2ecff; --agent:#5b6b84; --agent-soft:#eaeef4;
+  --ok:#14804a; --ok-soft:#e6f5ec; --warn:#b25a00; --warn-soft:#fdf1e0; --danger:#c42b2b; --danger-soft:#fdeceb; --on:#fff;
+  --note:#2f5bea; --notebg:#fff; --noteline:#e1e5ec;
+  --shadow:0 2px 8px rgba(20,24,33,.08),0 16px 48px rgba(20,24,33,.18); --sh1:0 1px 2px rgba(20,24,33,.05);
+  --sans:-apple-system,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif; --mono:"SF Mono",Menlo,monospace;
+  --navh:0px; --dw:440px; color-scheme:light;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#0b0e16; --paper:#11151f; --ink:#e5e9f2; --mute:#a0a8ba; --faint:#737b90;
+  --line:#222939; --line2:#2f374b; --fill:#171c29; --fill2:#1f2535; --hl:#6a92ff;
+  --accent:#6a92ff; --accent-soft:#16204a; --human:#ad8cff; --human-soft:#231a44; --agent:#93a3bd; --agent-soft:#1a2131;
+  --ok:#43cf86; --ok-soft:#0e2a1d; --warn:#f2a64b; --warn-soft:#2e2010; --danger:#ff7070; --danger-soft:#341618; --on:#0b0e16;
+  --note:#6a92ff; --notebg:#11151f; --noteline:#222939;
+  --shadow:0 2px 8px rgba(0,0,0,.4),0 16px 48px rgba(0,0,0,.55); --sh1:0 1px 2px rgba(0,0,0,.3); color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#0b0e16; --paper:#11151f; --ink:#e5e9f2; --mute:#a0a8ba; --faint:#737b90;
+  --line:#222939; --line2:#2f374b; --fill:#171c29; --fill2:#1f2535; --hl:#6a92ff;
+  --accent:#6a92ff; --accent-soft:#16204a; --human:#ad8cff; --human-soft:#231a44; --agent:#93a3bd; --agent-soft:#1a2131;
+  --ok:#43cf86; --ok-soft:#0e2a1d; --warn:#f2a64b; --warn-soft:#2e2010; --danger:#ff7070; --danger-soft:#341618; --on:#0b0e16;
+  --note:#6a92ff; --notebg:#11151f; --noteline:#222939;
+  --shadow:0 2px 8px rgba(0,0,0,.4),0 16px 48px rgba(0,0,0,.55); --sh1:0 1px 2px rgba(0,0,0,.3); color-scheme:dark}
+html{background:var(--bg)}
+body{font:14px/1.55 var(--sans);-webkit-font-smoothing:antialiased;background:var(--bg);color:var(--ink)}
+input[type=radio],input[type=checkbox]{accent-color:var(--accent);width:15px;height:15px}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
+
+/* 外壳：导航交给 prototype.html；这里只有内容 */
+.top{display:none}
+body::before{display:none}
+main{padding:24px 32px 96px;transition:padding-right .2s ease}
+.screen{grid-template-columns:minmax(0,1fr)!important;max-width:1280px}
+.cap{display:none}
+.frame{border:0;background:transparent;border-radius:0}
+.chrome,.app>.side{display:none}
+.app{display:block}
+.body{padding:0}
+@media (min-width:821px){.cols{grid-template-columns:minmax(0,1fr) 300px;gap:20px}.cols.rel{grid-template-columns:minmax(0,1fr) 380px;gap:20px}}
+@media (max-width:820px){main{padding:16px 16px 120px}}
+
+/* 卡片 / 文字 */
+.box{border:1px solid var(--line);border-radius:12px;padding:16px 20px;box-shadow:var(--sh1)}
+.box+.box{margin-top:12px}
+.lbl{font-size:12px;color:var(--faint);letter-spacing:0;font-weight:600;margin-bottom:8px}
+h2.t{font-size:20px;font-weight:650;line-height:1.3}
+.meta{font-size:13px;color:var(--mute)}
+.lead{font-size:16px;font-weight:600;line-height:1.55}
+.small{font-size:13px}
+.muted{color:var(--mute)}
+.link{color:var(--accent);text-decoration:none;font-size:13px;font-weight:500}
+.link:hover{text-decoration:underline}
+.pill{border:0;border-radius:6px;padding:0 8px;font-size:12px;line-height:22px;background:var(--fill2);color:var(--mute);font-weight:500}
+.pill.k{background:var(--human-soft);color:var(--human)}
+.pill.d{background:var(--agent-soft);color:var(--agent);border:0}
+.src{border:1px solid var(--line2);border-radius:6px;padding:0 7px;font-size:12px;line-height:20px;background:var(--fill);color:var(--mute);vertical-align:1px}
+.src:hover{border-color:var(--accent);color:var(--accent)}
+.src.on{background:var(--accent);color:var(--on);border-color:var(--accent)}
+.src.you{background:var(--human-soft);color:var(--human);border-color:transparent}
+.src.vague{border-style:dashed;background:transparent}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 14px;border-radius:8px;border:1px solid var(--line2);background:var(--paper);font-weight:500;font-size:13px;color:var(--ink)}
+.btn:hover{border-color:var(--faint)}
+.btn.p{background:var(--accent);border-color:var(--accent);color:var(--on)}
+.btn.p:hover{filter:brightness(1.08)}
+.btn.g{background:transparent;border-color:transparent;color:var(--mute)}
+.btn.g:hover{background:var(--fill);color:var(--ink)}
+.btn:disabled{opacity:.45;filter:saturate(.4)}
+.inf{border:0;padding:0;gap:4px;font-size:12px;background:none}
+.inf button{width:24px;height:24px;border:1px solid var(--line2);border-radius:6px;font-size:12px;line-height:22px;color:var(--mute);background:var(--paper)}
+.inf button:hover{border-color:var(--accent);color:var(--accent)}
+.inf.no button:last-child{background:var(--danger-soft);border-color:var(--danger);color:var(--danger)}
+.infx{border:1px solid var(--line2);border-radius:8px;padding:6px 10px;font-size:13px;margin-top:6px;background:var(--paper)}
+.infx:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+
+/* 流程图 */
+.dscroll{padding:14px 4px 6px}
+.flow{gap:14px}
+.lane .ln{font-size:12px;color:var(--faint);font-weight:600}
+.ar{color:var(--line2)}
+.nd{border:1px solid var(--line2);border-radius:8px;padding:7px 10px;font-size:13px;background:var(--paper);color:var(--mute)}
+.nd.fix{border:1.5px dashed var(--accent);color:var(--ink);background:var(--accent-soft)}
+.nd.done{border:1.5px solid var(--ok);color:var(--ink);background:var(--ok-soft);font-weight:600}
+.nd.extra{border:2px dashed var(--warn);color:var(--ink);background:var(--warn-soft);font-weight:600}
+.nd.ask{border:1.5px dashed var(--human);color:var(--human);background:var(--human-soft)}
+.nd .lid{background:var(--paper);border-color:var(--line);color:var(--faint);border-radius:4px}
+.nd .badge{background:var(--warn);color:#fff;min-width:20px;height:20px;border-radius:10px;font-size:11px}
+.nd .badge.okb{background:var(--ok)}
+.nd .badge.i{background:var(--paper);color:var(--accent);border:1.5px solid var(--accent)}
+.nd.ask .badge{background:var(--human)}
+.nd.hl{outline:3px solid var(--accent);outline-offset:3px}
+.nd .cond{color:var(--faint)}
+.nd .tg{border-color:var(--line)}
+.legend{font-size:12px;color:var(--faint);gap:6px 18px}
+.legend i{border-radius:4px;border:1px solid var(--line2)}
+.legend i.fix{border:1.5px dashed var(--accent);background:var(--accent-soft)}
+.legend i.done{border:1.5px solid var(--ok);background:var(--ok-soft)}
+.legend i.extra{border:2px dashed var(--warn);background:var(--warn-soft)}
+
+/* 表格、键值 */
+.tbl{font-size:13px}
+.tbl th{font-size:12px;color:var(--faint);font-weight:600;padding:6px 8px;border-bottom:1px solid var(--line2)}
+.tbl td{padding:8px;border-bottom:1px solid var(--line)}
+.tbl tr:last-child td{border-bottom:0}
+.tbl .num{font-family:var(--mono);font-size:12px}
+.kvrow{grid-template-columns:84px minmax(0,1fr);border-top:1px solid var(--line)}
+.kvrow>.k{font-size:12px;color:var(--faint);font-weight:600;padding:8px 0}
+.kvrow>.v{padding:6px 0}
+
+/* 决策栏 */
+.decide{top:16px}
+.rail{border:1px solid var(--line);border-radius:12px;padding:16px;box-shadow:var(--sh1);gap:12px}
+.rail .row2{font-size:13px}
+.rail .row2 .k{font-size:12px;color:var(--faint);font-weight:600;margin-bottom:2px}
+.rail label{font-size:13px;padding:3px 0}
+.q{border:1px solid var(--line);border-left:3px solid var(--human)}
+.q>.lbl{color:var(--human)}
+.ruler{border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.ruler>div{padding:8px 10px;border-bottom:1px solid var(--line);font-size:13px}
+.ruler .h{font-size:12px;color:var(--faint);background:var(--fill);font-weight:600}
+.ruler .opth{background:var(--human-soft);color:var(--human)}
+.answer{border:1px solid var(--line2);border-radius:10px;background:var(--fill);padding:10px 12px;gap:8px 18px}
+.answer label{font-size:13.5px}
+.evt{font-size:12.5px}
+.assume{font-size:12px;color:var(--faint)}
+.revp{border:1px solid var(--warn);background:var(--warn-soft);border-radius:8px;padding:8px 10px}
+.sheet{border:1px solid var(--accent);border-radius:12px;padding:12px;gap:6px;box-shadow:0 0 0 3px var(--accent-soft)}
+.mcard{border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:13px;background:var(--paper)}
+
+/* 放行门 */
+.bar0{border:1px solid var(--line);border-radius:12px;padding:10px 14px;gap:8px 10px;box-shadow:var(--sh1)}
+.verdict{font-weight:700;font-size:15px;padding:4px 12px;border:0;border-radius:8px;background:var(--ok-soft);color:var(--ok)}
+.verdict::before{content:"● ";font-size:11px;vertical-align:2px}
+.verdict.v-ok{background:var(--ok);color:var(--on)}
+.verdict.v-pending{background:var(--human-soft);color:var(--human)}
+.verdict.no{background:var(--danger-soft);color:var(--danger);border:0}
+.verdict.v-merged,.verdict.v-rejected{background:var(--fill2);color:var(--ink)}
+.verdict .sub{font-weight:500;font-size:13px;color:inherit;opacity:.9}
+.fact{font-size:12.5px;color:var(--mute);padding:2px 8px;border-radius:6px;background:var(--fill);border:1px solid transparent}
+.fact::before{content:"✓ ";color:var(--ok);font-weight:700}
+.fact.x{background:var(--danger-soft);color:var(--danger)}
+.fact.x::before{content:"✕ ";color:var(--danger)}
+.fact.w{background:var(--warn-soft);color:var(--warn)}
+.fact.w::before{content:"! ";color:var(--warn)}
+button.fact{text-decoration:none}
+button.fact:hover{border-color:var(--line2)}
+.bar0 .hint{font-size:12px;color:var(--human)}
+.risk{border-left:3px solid var(--warn);background:var(--warn-soft);border-radius:8px;padding:8px 12px;font-size:13px;margin-top:10px}
+.risk.bad{border-left-color:var(--danger);background:var(--danger-soft)}
+.risk.bad>b{color:var(--danger)}
+.cgrp{font-size:12px;color:var(--faint);letter-spacing:0;margin:14px 0 6px}
+.cgrp b{font-size:13.5px}
+.card{border:1px solid var(--line);border-radius:10px;padding:12px 14px;transition:border-color .15s,box-shadow .15s}
+.card.must{border:1px solid var(--line);border-left:3px solid var(--warn)}
+.card.on{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.card.must.on{border-left-color:var(--warn)}
+.card .hd{font-size:14px;gap:8px}
+.card .bd{min-width:20px;height:20px;border-radius:10px;background:var(--warn);color:#fff;font-size:11px}
+.card .bd.okb{background:var(--ok)}
+.card .bd.i{background:var(--paper);color:var(--accent);border:1.5px solid var(--accent)}
+.card .loc{color:var(--accent);font-size:12px}
+.kv{grid-template-columns:3.6em minmax(0,1fr);gap:4px 10px;font-size:13px;margin-top:8px}
+.kv>dt{color:var(--faint);font-weight:600;font-size:12px;padding-top:1px}
+.state,.card .state{font-size:13px;margin-top:10px;padding:8px 10px;background:var(--fill);border-radius:8px}
+.inline-confirm{margin-top:10px;padding:10px 12px;border:1px solid var(--warn);background:var(--warn-soft);border-radius:10px;font-size:13px}
+.inline-confirm .acts,.card .acts{gap:8px}
+.undo{font-size:12.5px;border:1px dashed var(--line2);border-radius:8px;padding:6px 12px;color:var(--mute)}
+.undo b{font-size:12px;color:var(--faint);font-weight:600}
+.sticky0{background:var(--bg);padding:0 0 8px}
+.more{font-size:13px}
+.more summary{color:var(--accent)}
+.sec{border:1px solid var(--line);border-radius:12px;margin-top:12px;background:var(--paper);box-shadow:var(--sh1)}
+.sec>summary{padding:12px 16px;font-size:13.5px}
+.sec>summary b{font-size:14px}
+.sec .in{padding:0 16px 14px}
+.warn{border:1px solid var(--warn);background:var(--warn-soft);border-radius:8px}
+
+/* 等你 */
+.inbox{background:var(--paper);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-top:14px;box-shadow:var(--sh1)}
+.inhd{font-size:12px;color:var(--faint);font-weight:600;letter-spacing:0;padding:12px 16px 6px;border-bottom:0;background:var(--fill)}
+.inrow{grid-template-columns:96px minmax(0,1fr) 110px 190px;gap:12px;padding:12px 16px;border-bottom:1px solid var(--line);font-size:14px}
+.inrow .sub{font-size:13px}
+.inrow:hover{background:var(--fill)}
+
+/* 抽屉 */
+.drawer{background:var(--paper);border-left:1px solid var(--line);box-shadow:var(--shadow)}
+.drawer .dh{padding:14px 18px;border-bottom:1px solid var(--line)}
+.drawer .dh b{font-size:15px}
+.drawer .nav{padding:8px 18px;font-size:12.5px}
+.drawer .nav button{border:1px solid var(--line2);border-radius:6px;padding:2px 10px;background:var(--paper)}
+.drawer .db{padding:16px 18px;font-size:13.5px}
+.blk{border-left:2px solid var(--line2)}
+.blk.cur{border-left:3px solid var(--accent);background:var(--fill);border-radius:0 8px 8px 0;padding:8px 12px}
+.blk.bad{border-left-color:var(--danger);background:var(--danger-soft)}
+.blk .bl{font-size:12px;color:var(--faint);font-weight:600}
+pre.code{font:12px/1.65 var(--mono);background:var(--fill);border-radius:8px;padding:8px 0;border:1px solid var(--line)}
+pre.code span.h{background:var(--accent-soft);box-shadow:inset 3px 0 0 var(--accent)}
+pre.code span.add{color:var(--ok);background:var(--ok-soft)}
+pre.code span.del{color:var(--danger);background:var(--danger-soft);text-decoration:none}
+pre.code span.fail{color:var(--danger);font-weight:600}
+.runhd{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;font-size:12.5px;color:var(--mute);margin:2px 0 4px}
+.runhd b{color:var(--ink);font-family:var(--mono);font-size:12px}
+.dtabs{padding:0 12px}
+.dtabs button{padding:10px 12px;font-size:13px;color:var(--mute)}
+.dtabs button.on{color:var(--ink);border-bottom-color:var(--accent)}
+.cmp{font-size:13px;gap:8px}
+.cmp>div{border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.cmp>div.hd{color:var(--faint);font-weight:600;font-size:12px}
+.cmp .chg{background:var(--warn-soft);outline:0;border-color:var(--warn)}
+.drawer .tgt{outline:2px solid var(--accent);background:var(--accent-soft)}
+.tline{border-left:2px solid var(--line)}
+.tline li{font-size:13px;padding-bottom:12px}
+.tline li::before{border:2px solid var(--accent);background:var(--paper);width:8px;height:8px;left:-20px}
+.tline li.k::before{background:var(--accent)}
+.tline li.bad::before{border-color:var(--danger);background:var(--danger)}
+.tline .tm{font-size:12px;color:var(--faint)}
+.c3wrap{background:var(--paper);border:1px solid var(--line);border-radius:12px;overflow:hidden;box-shadow:var(--sh1)}
+.c3wrap .dim{padding:16px}
+.c3panel{border-left:1px solid var(--line)}
+.hatch{background:repeating-linear-gradient(135deg,transparent 0 6px,var(--fill) 6px 7px);border-radius:12px}
+
+/* 手机：底栏、弹层 */
+@media (max-width:820px){
+  .mbar{background:var(--paper);border-top:1px solid var(--line);box-shadow:0 -6px 16px -12px rgba(20,24,33,.35)}
+  .mbar .st{font-size:12.5px}
+  .frame>.msheet:not([hidden]){background:var(--paper);border-top:1px solid var(--line);box-shadow:var(--shadow);border-radius:14px 14px 0 0;bottom:58px}
+  .inrow{grid-template-columns:minmax(0,1fr)}
+  .box{padding:14px 14px}
+  h2.t{font-size:18px}
+  .lead{font-size:15px}
+}
+.phone{border:1px solid var(--line2);border-radius:24px;background:var(--paper);box-shadow:var(--shadow)}
+.phone .pt{color:var(--faint);border-bottom:1px solid var(--line)}
+.phone .pb{border-top:1px solid var(--line)}
+
+/* 演示面板与设计注记：默认收起，不打扰阅读 */
+.note{position:fixed!important;top:0;right:0;bottom:0;width:360px;max-width:92vw;max-height:none!important;border:0;border-left:1px solid var(--line);border-radius:0;background:var(--paper);box-shadow:var(--shadow);z-index:60;transform:translateX(105%);transition:transform .2s ease;padding:16px 18px 80px;font-size:13px;display:block!important;overflow:auto}
+body.notes-open .screen:not([hidden]) .note{transform:none}
+.note h3{color:var(--accent);font-size:12.5px}
+.note .notehd{display:flex;align-items:center;gap:8px;margin:-4px 0 10px;font-weight:650;font-size:14px}
+.note .notehd button{margin-left:auto;color:var(--faint);font-size:16px;padding:0 4px}
+.note .notecap{font-size:12.5px;color:var(--mute);margin-bottom:8px}
+body.notes-open main{padding-right:392px}
+@media (max-width:1100px){body.notes-open main{padding-right:32px}}
+.wc{border-top:1px solid var(--line)}
+.wc b{color:var(--accent)}
+.htools{position:fixed;right:16px;bottom:16px;z-index:55;display:flex;gap:8px}
+.htools button{height:32px;padding:0 12px;border-radius:16px;border:1px solid var(--line2);background:var(--paper);font-size:12.5px;color:var(--mute);box-shadow:var(--sh1)}
+.htools button:hover,.htools button.on{color:var(--accent);border-color:var(--accent)}
+@media (max-width:820px){.htools{bottom:72px;right:12px}.htools button{height:28px;padding:0 10px;font-size:12px}}
+body.dopen .htools{display:none}
+.dpop{position:fixed;right:16px;bottom:58px;z-index:56;width:360px;max-width:calc(100vw - 32px);max-height:70vh;overflow:auto;background:var(--paper);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:12px 14px;font-size:13px}
+@media (max-width:820px){.dpop{bottom:108px;right:12px;max-height:60vh}}
+.dpop h4{margin:10px 0 6px;font-size:12px;color:var(--faint);font-weight:600}
+.dpop h4:first-child{margin-top:0}
+.dpop h3{margin:10px 0 6px;font-size:12px;color:var(--faint);font-weight:600}
+.dpop .jump{display:flex;flex-wrap:wrap;gap:4px}
+.dpop .jump a{padding:2px 8px;border-radius:6px;border:1px solid var(--line2);font-size:12px;color:var(--mute);text-decoration:none}
+.dpop .jump a.on{background:var(--accent);border-color:var(--accent);color:var(--on)}
+.variant button{border:1px solid var(--line2);border-radius:6px;padding:3px 9px;font-size:12px;background:var(--paper);color:var(--mute)}
+.variant button.on{background:var(--accent);color:var(--on);border-color:var(--accent)}
+.demo button{border:1px solid var(--line2);border-radius:8px;padding:6px 10px;font-size:12.5px;background:var(--paper);color:var(--ink)}
+.demo button .n{color:var(--accent)}
+.pulse{animation:pulse 1s ease 2}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 0 transparent}50%{box-shadow:0 0 0 5px var(--accent-soft)}}
+/* 抽屉打开时：右栏落到图下面，图保持横排可滚动，不挤成竖条 */
+body.dopen .cols.rel,body.dopen .cols{grid-template-columns:minmax(0,1fr)}
+@media (min-width:821px){body.dopen .flow{min-width:540px}}
+body.dopen .decide{position:static}
+a.btn{text-decoration:none}
+.inrow .ac a.btn{border-color:var(--human);color:var(--human)}
+@media (max-width:820px){.inrow{gap:4px 10px;padding:12px 14px}.inrow>.pill{justify-self:start}.inrow .wt{font-size:12px}}
+[data-screen=c2] td:first-child>.pill.k{background:var(--danger-soft);color:var(--danger)}
+/* 手机：整单打回的确认只在底部弹层出现一次；弹层开着时收起演示按钮 */
+@media (max-width:820px){.bar0 .inline-confirm{display:none}}
+body:has(.frame>.msheet:not([hidden])) .htools{display:none}
+.sheet .opts{display:flex;flex-wrap:wrap;gap:6px 18px;margin:6px 0}
+.sheet .opts label{display:flex;gap:6px;align-items:center;font-size:13.5px}
+.verdict.v-none{background:var(--fill2);color:var(--ink)}
+.dopts{display:flex;flex-direction:column;gap:6px;margin-top:4px}
+.dopt{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid var(--line2);border-radius:10px;cursor:pointer;background:var(--paper)}
+.dopt:hover{border-color:var(--human)}
+.dopt input{margin-top:3px}
+.dopt:has(input:checked){border-color:var(--human);box-shadow:0 0 0 3px var(--human-soft)}
+.lane{grid-template-columns:72px minmax(0,1fr)}
+@media (max-width:600px){.lane{grid-template-columns:minmax(0,1fr)}}
+.kv{grid-template-columns:4.8em minmax(0,1fr)}
+.ingrp>summary{cursor:pointer;list-style:none}
+.ingrp>summary::-webkit-details-marker{display:none}
+.ingrp>summary::before{content:"▸ ";color:var(--faint)}
+.ingrp[open]>summary::before{content:"▾ "}
+.inrow.okagg{display:block;padding:0}
+.inrow.okagg>summary{display:grid;grid-template-columns:96px minmax(0,1fr) 110px 190px;gap:12px;align-items:center;padding:12px 16px;cursor:pointer;list-style:none}
+.inrow.okagg>summary::-webkit-details-marker{display:none}
+.inrow.okagg[open]>summary .ac .btn{opacity:.5}
+.inrow.okagg>.inrow{padding-left:40px;background:var(--fill)}
+@media (max-width:820px){.inrow.okagg>summary{grid-template-columns:minmax(0,1fr)}.inrow.okagg>summary>.pill{justify-self:start}}
+@media (max-width:820px){
+  .inrow,.inrow.okagg>summary{grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;padding:10px 14px}
+  .inrow>.pill,.inrow>div,.inrow>.wt,.inrow.okagg>summary>.pill,.inrow.okagg>summary>div,.inrow.okagg>summary>.wt{grid-column:1}
+  .inrow>.ac,.inrow.okagg>summary>.ac{grid-column:2;grid-row:1 / span 3;align-self:center}
+  .inrow .wt{font-size:12px}
+  .inrow.okagg{padding:0}
+  .inrow.okagg>.inrow{padding-left:22px}
+}
+
+</style>
+<style id="v6">
+/* ══ v6（第 17 版）：放行门首层单列（任务 → 方案 → 对照 → 证据）、约定来历、回开始门、追问 ══ */
+.rel1{display:flex;flex-direction:column;gap:12px;margin-top:12px}
+.rel1>.box+.box{margin-top:0}
+/* 宽屏两栏：左「要做什么 + 怎么做的」，右常驻「和约定对照」（偏离卡，随滚动固定，点卡定位到图）；证据通栏在下 */
+@media (min-width:1101px){
+  .rel1{display:grid;grid-template-columns:minmax(0,1fr) 400px;grid-template-areas:"task right" "plan right" "evid evid";align-items:start}
+  #c-task{grid-area:task} #c-plan{grid-area:plan} #c-evid{grid-area:evid}
+  #c-right{grid-area:right;position:sticky;top:112px;max-height:calc(100vh - 124px);overflow:auto;align-self:start}
+  body.dopen .rel1{grid-template-columns:minmax(0,1fr);grid-template-areas:"task" "right" "plan" "evid"}
+  body.dopen #c-right{position:static;max-height:none}
+}
+/* 窄屏一列：先任务、再偏离（要判断的）、再图、再证据 */
+@media (max-width:1100px){#c-task{order:1}#c-right{order:2}#c-plan{order:3}#c-evid{order:4}}
+.goal{font-size:15px;font-weight:600;line-height:1.55}
+.startnote{margin-top:8px;font-size:13px;padding:8px 10px;border-radius:8px;background:var(--warn-soft);border-left:3px solid var(--warn)}
+.org{display:inline-block;font-size:11.5px;font-weight:600;line-height:20px;padding:0 7px;border-radius:6px;margin-left:4px;vertical-align:1px;white-space:nowrap}
+.org.you{background:var(--human-soft);color:var(--human)}
+.org.agent{background:var(--warn-soft);color:var(--warn)}
+.org.ai{background:var(--agent-soft);color:var(--agent)}
+.nd .how{display:block;font-size:11.5px;font-weight:400;color:var(--mute);margin-top:3px;line-height:1.45;max-width:230px}
+.nd.extra .how{color:var(--ink)}
+.cgrp{display:flex;align-items:baseline;gap:8px;margin:12px 0 6px;font-size:13.5px}
+.cgrp:first-child{margin-top:0}
+.cgrp .sub2{font-size:12px;color:var(--mute);font-weight:400}
+.authline{font-size:13px;padding:8px 10px;border-radius:8px;background:var(--fill);margin-top:6px}
+.authline .ok2{color:var(--ok);font-weight:600}
+.okline{font-size:13px;color:var(--mute);margin-top:8px}
+.cat{display:inline-block;font-size:11.5px;color:var(--warn);background:var(--warn-soft);border-radius:6px;padding:0 7px;line-height:20px;margin-bottom:4px}
+.cat.noback{color:var(--danger);background:var(--danger-soft)}
+.touch{font-size:12.5px;margin-top:8px;padding:6px 10px;border-radius:8px;background:var(--accent-soft);color:var(--ink)}
+.vrow b.no2{color:var(--warn)}
+.evtbl{width:100%;border-collapse:collapse;font-size:13px}
+.evtbl td{padding:7px 6px;border-top:1px solid var(--line);vertical-align:top}
+.evtbl tr:first-child td{border-top:0}
+.evtbl .who{color:var(--mute);font-size:12px}
+.evtbl{table-layout:fixed}
+.evtbl td:nth-child(2){width:34%}
+.evtbl td:nth-child(3){width:84px;text-align:right}
+.evtbl td[colspan]{width:auto}
+.evtbl .r{white-space:normal;overflow-wrap:anywhere}
+@media (max-width:520px){.evtbl td:nth-child(3){width:64px}.evtbl td:nth-child(2){width:38%}}
+.evtbl .bad2{color:var(--danger);font-weight:600}
+.evtbl .wait2{color:var(--warn);font-weight:600}
+.qbox{margin-top:8px;padding:10px 12px;border:1px solid var(--accent);background:var(--accent-soft);border-radius:10px;font-size:13px}
+.qbox .acts{display:flex;gap:8px;margin-top:6px}
+.qthread{margin-top:8px;font-size:12.5px;border-left:2px solid var(--accent);padding-left:8px}
+.qthread .q{font-weight:600}
+.btnlike{display:inline-block;font-size:12px;padding:3px 10px;border:1px solid var(--line2);border-radius:14px;color:var(--mute);text-decoration:none;margin:2px 4px 2px 0}
+.btnlike:hover{color:var(--accent);border-color:var(--accent)}
+.waitpill{display:inline-block;font-size:12px;font-weight:600;padding:2px 10px;border-radius:12px;background:var(--warn-soft);color:var(--warn)}
+.inrow.ro{opacity:.92}
+.inrow.ro .pill{background:var(--fill2);color:var(--mute)}
+.inhd .ro2{font-weight:400;color:var(--faint);font-size:12px}
+.redo{border:1px solid var(--accent);background:var(--accent-soft);border-radius:12px;padding:12px 16px;margin-bottom:12px;font-size:13px}
+.redo.void{border-color:var(--line2);background:var(--fill)}
+.redo .tbl td{background:transparent}
+.voided{opacity:.45;pointer-events:none;filter:grayscale(.6)}
+.ra-ba{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px}
+.ra-ba>div{border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px}
+.ra-ba .h3{font-size:12px;color:var(--faint);font-weight:600;margin-bottom:2px}
+.ra-ba .bef{background:var(--fill)}
+.ra-ba .aft{border-color:var(--human);background:var(--human-soft)}
+.ra-case{display:inline-block;font-size:12px;font-weight:650;color:var(--human);background:var(--human-soft);border-radius:6px;padding:2px 8px}
+.ra-five{font-size:12px;color:var(--mute);margin-top:4px}
+.ra-five b{color:var(--human)}
+@media (max-width:820px){.ra-ba{grid-template-columns:1fr}.nd .how{max-width:none}}
+.rowrev td{background:var(--warn-soft)!important}
+.c7grp{border:1px solid var(--danger);background:var(--danger-soft);border-radius:8px;padding:8px 10px;margin-bottom:10px;font-size:13px}
+.c7grp ol{margin:4px 0 0;padding-left:18px}
+/* 375 宽：表格改成一条一张卡片，条文、出处、证据状态、操作在同一视口；状态说明完整换行 */
+.bar0 .fact,.fact{white-space:normal;max-width:100%}
+@media (max-width:600px){
+  main .tscroll{overflow:visible}
+  main .tbl,main .tbl tbody,main .tbl tr,main .tbl td,main .evtbl,main .evtbl tbody,main .evtbl tr,main .evtbl td{display:block;width:auto!important}
+  main .tbl tr:has(>th){display:none}
+  main .tbl,main .evtbl{min-width:0!important;max-width:100%}
+  main .tbl tr,main .evtbl tr{border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:0 0 8px}
+  main .tbl td,main .evtbl td{border:0!important;padding:2px 0!important;white-space:normal!important;text-align:left!important}
+  main .tbl td.num{white-space:normal}
+  main .tbl td .inf{margin-left:0}
+  #c2-areas .tbl td:nth-child(1){font-weight:600}
+  #c2-areas .tbl td:nth-child(2)::before{content:"规模：";color:var(--faint);font-size:12px}
+  #c2-areas .tbl td:nth-child(3)::before{content:"约定：";color:var(--faint);font-size:12px}
+  #c2-areas .tbl:not(.g4) td:nth-child(4)::before{content:"难撤回：";color:var(--faint);font-size:12px}
+  #a2-rows td:nth-child(2)::before,#a3-rows td:nth-child(2)::before{content:"现在：";color:var(--faint);font-size:12px}
+  #a2-rows td:nth-child(3)::before,#a3-rows td:nth-child(3)::before{content:"做完：";color:var(--faint);font-size:12px}
+  #c2-audit .tbl td:nth-child(3)::before{content:"怎么处理的：";color:var(--faint);font-size:12px}
+  .evtbl td .who{display:block}
+}
+#a-rows td .inf{margin-left:6px;vertical-align:middle}
+.fl{margin:2px 0 4px;padding-left:18px;font-size:12.5px}
+.fl li{margin:2px 0}
+.fl .tg{font-size:11px;color:var(--faint);margin-left:6px}
+.fl .pill{margin-left:6px}
+.verdict.v-okdev{background:var(--warn-soft);color:var(--warn)}
+.org.src{background:var(--ok-soft);color:var(--ok)}
+.nd.bad{border:2px solid var(--danger);background:var(--danger-soft);color:var(--ink);font-weight:600}
+.kv{grid-template-columns:4.8em minmax(0,1fr)!important}
+.was{margin:6px 0 0;padding-left:0;list-style:none;font-size:13.5px}
+.was li{padding:3px 0;border-top:1px dashed var(--line)}
+.was li:first-child{border-top:0}
+.was .no{font-weight:700;color:var(--mute);margin-right:4px}
+.inrow .sub.devsub{color:var(--warn)}
+.mbar .st.stlink,.phone .pb .st.stlink{background:none;border:0;padding:0;text-align:left;color:var(--warn);text-decoration:underline;cursor:pointer;max-width:58%}
+</style>
+
+
+<header class="top" id="topnav">
+  <h1>GIX 高保真 v6</h1>
+  <nav class="tabs" aria-label="屏">
+    <a href="#w">等你</a><a href="#a0">记线索</a><a href="#a">立项卡</a><a href="#a2">小缺陷卡</a><a href="#i">issue 开始门</a><a href="#b">开工约定</a><a href="#r@h5player-517">回开始门</a><a href="#c">放行门</a><a href="#c2">展开层</a><a href="#c3">证据</a><a href="#m">手机</a>
+  </nav>
+  <button class="notetoggle" id="notetoggle" type="button">隐藏设计注记</button>
+</header>
+
+<main>
+
+<!-- ============================ W 等你 ============================ -->
+<section class="screen" data-screen="w" hidden>
+  <div class="stage">
+    <p class="cap"><b>等你</b> · 两道门的共同入口：放行门、开始门、智能体自建，另列停在对话里等你回答的任务（只读）</p>
+    <div class="frame">
+      <div class="app">
+        <div class="body">
+          <h2 class="t">等你 · <span data-wn>—</span> 件事</h2>
+          <div class="meta" id="w-meta">按道门分组；组内先排等得久的。这里按「件事」数：标题 = 下面各组件数之和；同一个任务有两件事等你，就算两件。</div>
+          <div class="inbox" id="w-inbox"></div>
+          <div id="w-selfhold" hidden>
+            <div class="inrow" id="w-self"><span class="pill d">智能体自建</span><div>gix#10014 线索页列表分页偶发重复<div class="sub">codex 做 gix#10011 时建的，已开工 · 你看到后留着或叫停</div><div id="w-selfout"></div></div><span class="wt">1 小时</span><span class="ac" data-d1><button class="btn" data-w="keep">留着</button><button class="btn g" data-w="drop">叫停</button></span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <aside class="note">
+    <h3>这屏回答</h3>
+    <ol><li>现在有几件事在等我？先处理哪件？</li><li>哪些任务停在智能体的对话里等我回答？</li></ol>
+    <h3>按第 17 版</h3>
+    <ul>
+      <li>分组按两道门排：<b>放行门</b>（可以合的任务；绕过核对是放行门的例外，合成一张汇总卡）→ <b>开始门</b>（立项卡、已有 issue 的开始门、回开始门重新授权）→ <b>智能体自建</b>（不拦，进人的待办，留着或叫停）→ <b>停在对话里等你</b>（只读）。</li>
+      <li>放行门那一行只在「可以合」时出现，写「可以合 · 有 N 处和约定不一样」；检查没过、冲突、在跑时不进等你，人不用做什么。</li>
+      <li>中途问答留在智能体自己的对话里。GIX 不出题，「停在对话里等你」一组只写任务、哪个智能体、等了多久，没有题目和回答按钮。</li>
+      <li>标题计数和各组计数是同一种口径：都按行数算；标题 = 各组之和（默认 7 + 4 + 1 + 3 = 15）。K-20 是 gix#10011 立项时的卡，已立项，不进等你。</li><li>有偏离的「可以合」那一行用琥珀色，写法和放行门顶部一样（含「没回开始门问你」「其中 N 处这一版还没验证」）。</li><li>回开始门还没答就合入了，这道题自动作废，这一行随之消失，时间线记一笔。</li>
+      <li>已冻结的发版豁免卡、规则变更审批卡、带红合入审批都已拿掉。</li>
+    </ul>
+    <h3>刻意不放</h3>
+    <ul><li>卡的类型说明、优先级数字；对话里问的题目原文。</li></ul>
+  </aside>
+</section>
+
+<!-- ============================ A0 记线索 ============================ -->
+<section class="screen" data-screen="a0" hidden>
+  <div class="stage">
+    <p class="cap"><b>记线索</b> · 讨论里冒出一句话，随手记；记之前 GIX 先查重，并给出建议</p>
+    <div class="frame">
+      <div class="app">
+        <div class="body">
+          <div class="box">
+            <div class="lbl">原话（照录，不加工）<span class="r">你说的 · 11-18 15:02</span></div>
+            <div style="border:1px solid var(--line);border-radius:3px;padding:8px" id="a0-raw"></div>
+          </div>
+          <div class="box">
+            <div class="lbl">记之前先看：可能是同一件事</div>
+            <div class="tscroll"><table class="tbl">
+              <tr><th style="width:84px">是什么</th><th>说的是</th><th style="width:40%">建议</th></tr>
+              <tr style="background:var(--fill)"><td><span class="pill">待立项线索</span></td><td><b>L-36</b> 并入后没通知正在做的智能体 <button class="src" data-src="L-36">看原话与结论</button></td><td id="a0-sug1"></td></tr>
+              <tr><td><span class="pill">在做的任务</span></td><td><b>gix#10011</b> 线索到任务的入口</td><td class="small">不建议并入：会给它追加一条范围「并入后通知在做的智能体」。范围变了要回开始门请你重新授权，这个任务会变大</td></tr>
+            </table></div>
+            <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap" data-d1 id="a0-acts"></div>
+            <div class="muted small" style="margin-top:4px">新记会另建 L-43，标「和 L-36 相似」，立项时再提醒合并。</div>
+            <div id="a0-out"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <aside class="note">
+    <h3>这屏回答</h3>
+    <ol><li>这句话以前有人说过吗？有任务在做吗？</li><li>补进旧线索、改写它的结论、并进在做的任务，还是新记？各会留下什么？</li></ol>
+    <h3>看另一种</h3>
+    <div class="variant" id="a0-var"><button class="on" data-a0="add">原话只是补充</button><button data-a0="new">原话带来新结论</button></div>
+    <h3>按第 17 版</h3>
+    <ul>
+      <li>线索、issue、对话都只是输入。记线索不查代码、不加工；查重后给建议，建议放第一个按钮。</li>
+      <li>并进在做的任务等于改了它的范围：写明会回开始门请人重新授权。</li>
+    </ul>
+    <h3>演示</h3>
+    <div class="demo"><button data-demo="[data-screen=a0] [data-src='L-36']"><span class="n">1</span>点「看原话与结论」→ 抽屉里当前结论在前</button></div>
+  </aside>
+</section>
+
+<!-- ============================ A 立项卡 K-20 ============================ -->
+<section class="screen" data-screen="a" hidden>
+  <div class="stage">
+    <p class="cap"><b>立项卡（开始门）</b> · K-20 是 gix#10011 立项时的卡（11-18 09:55 已立项），可以重放体验；重放不改变 gix#10011</p>
+    <div class="frame">
+      <div class="app">
+        <div class="body">
+          <div id="a-redo"></div>
+          <div class="cols" id="a-cols">
+            <div>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><span class="pill">需求</span><h2 class="t">线索到任务的入口补 5 处断点</h2><span class="pill" id="a-ver" hidden></span></div>
+              <div class="box" style="margin-top:10px">
+                <div class="lbl">一句话 · 这是什么事</div>
+                <div class="lead" id="a-lead"></div>
+                <button class="link diagtoggle" data-diag>看任务图解 ›</button>
+                <div class="dscroll" data-diagram="a"></div>
+                <div class="legend"><span><i></i>已能用</span><span><i class="fix"></i>要补上</span><span>? 等你定</span></div>
+              </div>
+              <div class="box" id="a-model" data-d1>
+                <div class="lbl">任务清单 · 现在 → 做完 <span class="r">每条都能点 ✕ 标错</span></div>
+                <div class="tscroll wide-only"><table class="tbl" id="a-rows"></table></div>
+                <div class="mcards narrow-only" id="a-cards"></div>
+              </div>
+              <div class="box" id="a-scope">
+                <div class="lbl">不做 · 怎么算做到 · 4 条推断 <span class="r">不对点 ✕</span></div>
+                <div class="scopelist" data-scopelist="a" data-ctx="d"></div>
+                <details class="sec" style="margin-top:8px"><summary><b>另 2 条交智能体 ›</b></summary><div class="in">
+                  <div class="kvrow"><div class="k">做法</div><div class="v"><ul><li><span class="tx">线索拆成原话和结论两块；记之前查重；建任务时记下是谁建的</span></li></ul></div>
+                  <div class="k">智能体定的</div><div class="v"><ul><li><span class="tx">查重先按字面；同义说法用一张小同义词表补（表写在代码里），不上语义检索。<span class="muted">理由：线索只有几十条，够用；「和 L-28 同义的话先列出它」这条验收靠同义词表做到。</span></span><span class="srcs"><button class="btn g" style="padding:1px 8px">追问</button><button class="btn g" style="padding:1px 8px">推翻</button></span></li></ul></div></div>
+                </div></details>
+              </div>
+              <div class="box q" id="qa1">
+                <div class="lbl">第 1 题 · 方向取舍，请你拍板 <span class="r">不预选 · 随立项生效</span></div>
+                <div style="font-weight:650;font-size:13.5px">记线索时查重提示要多松：宁可多提示，还是宁可少打扰？</div>
+                <div class="small" style="margin-top:4px"><b>情境：</b>记前查重已经定了（L-32）。这题只定提示的松紧：提示多了，每次记线索都要多看一眼；提示少了，重复线索会漏到立项时才发现。技术上没有对错，看你更在意哪一头。</div>
+                <div class="ruler">
+                  <div class="h"></div><div class="opth">A 宁可多提示</div><div class="opth">B 宁可少打扰</div>
+                  <div class="h">做法</div><div>字面重合 3 处以上，或改同一块代码，就列出来</div><div>字面重合 6 处以上才列</div>
+                  <div class="h">会怎样</div><div>每记 10 条约有 4 条弹出候选，其中约 1 条真是重复</div><div>每记 10 条约 1 条弹出；真重复约 3 成会漏掉</div>
+                  <div class="h">好处</div><div>重复线索很少漏</div><div>记线索几乎不被打断</div>
+                  <div class="h last">代价</div><div class="last">多看一眼、多点一下「都不是」</div><div class="last">漏掉的重复要立项时再合并</div>
+                </div>
+                <div class="assume">按现有 46 条待立项线索里约 8 组重复估算</div>
+                <div class="small" style="margin-top:6px"><b>选错的代价和能否撤回：</b>代价小，能撤回。松紧是一个配置，改了下一条就生效；已经记下的线索不受影响。</div>
+                <div class="small" style="margin-top:4px;background:var(--fill);padding:6px 8px;border-radius:3px"><b>建议 A：</b>线索每天只有几条，多看一眼的代价比漏掉重复小。</div>
+                <div class="answer"><b class="small">你选</b><label><input type="radio" name="q1" value="A" id="q1a"> A 宁可多提示</label><label><input type="radio" name="q1" value="B" id="q1b"> B 宁可少打扰</label></div>
+              </div>
+            </div>
+
+            <div class="decide">
+              <div class="rail">
+                <div class="row2" data-pre><span class="k">值不值得做</span><b>中偏高</b> · 天天撞上假成功 · 无依赖</div>
+                <div class="row2" data-pre><span class="k">代价</span>约 1.5 天，预计 9 块、35 个文件左右<div class="small" style="margin-top:2px"><b>会动难撤回的：</b>数据库表结构（线索、任务各加 1 列）；技能说明重新分发（在跑的智能体要重连）</div></div>
+                <details class="row2" data-pre><summary style="cursor:pointer;list-style:none"><span class="k" style="display:inline">先放着 / 不做</span> 各会怎样 ›</summary><div class="small" style="margin-top:4px"><b>先放着：</b>卡留在等你；3 条线索继续堆，每天约撞上 2 次「并入报成功其实没并」。</div><div class="small" style="margin-top:2px"><b>不做：</b>3 条线索标「不做」（能改回）；假成功留着，靠手工改库。</div></details>
+                <div class="row2" id="a-qstate" data-pre></div>
+                <div class="row2" id="a-scopestate" data-pre></div>
+                <details class="row2" id="a-batch"><summary style="cursor:pointer;list-style:none"><span class="k" style="display:inline">顺带</span> 候选 2 条 ›</summary><label><input type="checkbox" id="kc35"> L-35 按结论搜不到</label><label><input type="checkbox" id="kc36"> L-36 并入没通知</label><span class="muted" style="font-size:11px">一批超 6 条会提醒「别大到难审」</span></details>
+                <div class="row2 muted wide-only" style="font-size:11px" id="a-batchn" hidden></div>
+                <div class="wide-only" id="a-decide" data-decide="a"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="mbar" data-mbar="a"></div>
+      <div class="msheet" data-msheet="a" hidden></div>
+    </div>
+  </div>
+  <aside class="note">
+    <h3>这屏回答</h3>
+    <ol><li>这是什么事？（一句话 + 任务图解）</li><li>智能体理解得对吗？（现在 → 做完，每行能下钻、能标错）</li><li>不做什么、怎么算做到？（4 条推断，逐条 ✓ ✕）</li><li>哪件事要我拿主意？（第 1 题，只到方向）</li><li>值不值得做、要花多大代价、会不会动难撤回的东西？（右栏）</li></ol>
+    <h3>按第 17 版</h3>
+    <ul>
+      <li><b>只认可看得见的条文。</b>「现在 → 做完」5 行和 4 条推断都能点 ✕，就地选「删掉 / 改成…」。确认清单把两部分一起列出；右栏「立项 = 认可这 N 条」随修订变化。</li>
+      <li><b>值不值得做写明代价：</b>大概多大、会动哪些难撤回的东西（数据库表结构、技能分发），以及「先放着」「不做」各会怎样。</li>
+      <li><b>拍板只到方向。</b>第 1 题换成真正的偏好取舍：查重提示的松紧。原来的「自建任务先挂着还是先开工」已经定了（自建不拦），不再问；它在图上第 ⑤ 个节点直接写「先开工、进等你」，出处 L-33。</li>
+      <li><b>一道题固定四段：</b>情境 → 每个选项的做法、会怎样、好处、代价 → 选错的代价和能否撤回 → 建议，不预选。</li>
+      <li><b>退回重写：</b>旧卡标「已作废，看新卡」；新卡只露出相对旧卡改了什么。</li>
+    </ul>
+    <h3>这张卡的定位</h3>
+    <ul><li>K-20 是 gix#10011 立项时的卡，11-18 09:55 已立项，所以<b>不进「等你」</b>。保留完整交互，可以重放；重放不会改变 gix#10011，它各处都按当时的 9 条 + 第 1 题 A 写。入口在 gix#10011 放行门首层「你确认过的」旁边和开工约定页。带方向题的待办演示由 h5player#312 承担。</li></ul>
+    <h3>第 1 题答前 / 答后</h3>
+    <div class="variant" id="a-var"><button class="on" data-q1var="">答题前</button><button data-q1var="A">选了 A</button><button data-q1var="B">选了 B</button></div>
+    <h3>退回重写</h3>
+    <div class="variant" id="a-redovar"><button class="on" data-redo="">原卡</button><button data-redo="old">退回后：旧卡</button><button data-redo="new">重写回来的新卡</button></div>
+    <h3>演示</h3>
+    <div class="demo">
+      <button data-demo="[data-screen=a] [data-sc='a|r3|no']"><span class="n">1</span>「现在 → 做完」第 ③ 行点 ✕ → 就地修订</button>
+      <button data-demo="[data-screen=a] [data-sc='a|a2|no']"><span class="n">2</span>第 2 条推断点 ✕ → 原文和修订方式就地出现</button>
+      <button data-demo="#q1a"><span class="n">3</span>题里选 A → 一句话、图上 ①、表格第 ① 行补齐</button>
+      <button data-demo="[data-screen=a] [data-src='L-32']"><span class="n">4</span>点出处 L-32 → 抽屉开，页面让开</button>
+    </div>
+  </aside>
+</section>
+
+<!-- ============================ A′ 小缺陷卡 K-17 ============================ -->
+<section class="screen" data-screen="a2" hidden>
+  <div class="stage">
+    <p class="cap"><b>小缺陷卡</b> · K-17（后来是 gix#10012）：没有题，没有图</p>
+    <div class="frame">
+      <div class="app">
+        <div class="body">
+          <div class="cols">
+            <div>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><span class="pill">缺陷</span><span class="pill d">小事一批 · 2 条</span><h2 class="t">中文路径误报、断线 ping 误报</h2></div>
+              <div class="box" style="margin-top:10px">
+                <div class="lead">改中文文档的任务被误报「改到范围外」；断线时 ping 反而报「连通成功」。</div>
+                <div class="small" style="margin-top:4px">断线时 ping、判门、取证、本机跑检查都改成直接报不通，由智能体等网恢复后重跑。</div>
+                <div class="muted small" style="margin-top:4px">不附图：两处都是单点改动，不涉及流程。</div>
+              </div>
+              <div class="box">
+                <div class="lbl">现在 → 做完 <span class="r">每条都能点 ✕ 标错</span></div>
+                <div class="tscroll"><table class="tbl" id="a2-rows"></table></div>
+              </div>
+              <div class="box" data-d1>
+                <div class="lbl">立项会认可的范围 · 2 条</div>
+                <div class="scopelist" data-scopelist="a2" data-ctx="d"></div>
+                <details class="sec" style="margin-top:8px"><summary><b>另 2 条交智能体核对 ›</b></summary><div class="in small">
+                  <div>待补到行：判门等调用在哪几行只标到了目录，开工时补到文件和行号。</div>
+                  <div style="margin-top:4px">智能体定的：判门、取证、本机跑检查也不进队列。理由：补发时提交可能已变，绿灯会判旧代码。<button class="btn g" style="padding:1px 8px">推翻</button></div>
+                </div></details>
+              </div>
+            </div>
+            <div class="decide">
+              <div class="rail">
+                <div class="row2" data-pre><span class="k">值不值得做</span><b>中</b> · 改中文文档都会撞上 · 无依赖</div>
+                <div class="row2" data-pre><span class="k">代价</span>约 2 小时，3 个文件；不动难撤回的东西<div class="small" style="margin-top:2px"><b>先放着：</b>每次改中文文档都要人工判一次误报。<b>不做：</b>线索标「不做」，误报留着。</div></div>
+                <div class="row2" data-pre><span class="k">要你选的题</span>没有</div>
+                <div class="row2" id="a2-scopestate" data-pre></div>
+                <div id="a2-decide" data-decide="a2"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <aside class="note">
+    <h3>和立项卡 K-20 对比着看</h3>
+    <ul><li>没有图，一行灰字说为什么不画；没有题。</li><li>断线策略的覆盖面写进摘要：四个调用、谁重试。</li><li>范围标错的处理和 K-20 相同：原文、删除或改成、提交前的清单。</li></ul>
+    <h3>按第 17 版</h3>
+    <ul><li>单点小缺陷不画；卡片不限字数，不在乎长短，在乎看不看得懂。</li><li>技术取舍由智能体定，写明理由，可推翻。</li><li>只到目录、点开找不到行的出处标「待补到行」，不算进立项认可。</li><li>值不值得做也写代价和「先放着 / 不做」的后果，哪怕很小。</li></ul>
+  </aside>
+</section>
+
+<!-- ============================ I 已有 issue 的开始门：h5player#312 ============================ -->
+<section class="screen" data-screen="i" hidden>
+  <div class="stage">
+    <p class="cap"><b>已有 issue 的开始门</b> · h5player#312：issue 没写怎么验，所以找你；有出处的几条不用你看</p>
+    <div class="frame">
+      <div class="app">
+        <div class="body">
+          <div class="cols">
+            <div>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><span class="pill">缺陷</span><span class="pill d">已有 issue</span><h2 class="t">h5player#312 iPhone 切后台 20 秒回来，画面卡住</h2></div>
+              <div class="meta" style="margin-top:4px">Claude Code · Opus 11-18 16:05 领取 · 开始门：issue 已经有人决定要做，只对齐理解，不问要不要做</div>
+              <div class="box" style="margin-top:10px">
+                <div class="lbl">issue 原文 <span class="r">GitLab · 产品 11-17</span></div>
+                <div class="small" style="border-left:3px solid var(--line2);padding-left:10px">直播时 iPhone 切到别的 App，大概 20 秒再切回来，画面停在切走那一刻不动，声音也没有，要手动刷新。Android 没这个问题。</div>
+                <div class="muted small" style="margin-top:6px">没写怎么算修好、回来以后应该播哪里。</div>
+              </div>
+              <div class="box">
+                <div class="lbl">一句话 · 智能体的理解</div>
+                <div class="lead" id="i-lead"></div><div class="small narrow-only" style="margin-top:6px"><button class="link" data-jump="#i-scope">核对 3 条推断 ↓</button> · <button class="link" data-jump="#qi">去选恢复方向 ↓</button></div>
+                <div class="dscroll" id="i-diagram" style="margin-top:10px"></div>
+                <div class="legend"><span><i></i>现在就这样</span><span><i class="fix"></i>要改的</span><span>? 等你定</span></div>
+              </div>
+              <div class="box">
+                <div class="lbl">任务清单 · 有出处的 4 条 <span class="r">都能点到原话或代码，不用细看；不对也能点 ✕</span></div>
+                <details class="sec"><summary><b>有出处的 4 条</b><span class="muted small">现在怎样 · 范围（含声音）· 不做 ›</span></summary><div class="in scopelist" data-scopelist="i" data-sec="有出处" data-ctx="d"></div><div class="muted small" style="margin-top:6px">同类问题点播已在 h5player#501 修过（看最后一帧是几秒前的）；这条是直播。</div></details>
+              </div>
+              <div class="box" id="i-scope" data-d1>
+                <div class="lbl">确认区 · 要你看的条文 <span class="r">推断 3 条 + 所选方向的验收 1 条；恢复时限只在这里定义，不对点 ✕</span></div>
+                <div class="scopelist" data-scopelist="i" data-sec="做完（推断）" data-ctx="d"></div><div class="scopelist" data-scopelist="i" data-sec="怎么算做到（推断）" data-ctx="d"></div>
+                <div class="scopelist" data-scopelist="i" data-sec="所选方向" data-ctx="d"></div><div class="small muted" id="i-dirhint">所选方向的验收：先在下面选方向，选了 A 或 B，对应那条就出现在这里。</div>
+                <div class="small muted" style="margin-top:6px">智能体自己定的（不在你确认的条文里，可推翻）：判断「卡住」用「画面或声音超过 1 秒没动」。</div>
+              </div>
+              <div class="box q" id="qi">
+                <div class="lbl">方向取舍 · 请你拍板 <span class="r">不预选 · 随确认生效</span></div>
+                <div style="font-weight:650;font-size:13.5px">直播切后台回来，跳到最新画面，还是接着从停住的地方播？</div>
+                <div class="small" style="margin-top:4px"><b>情境：</b>切走 20 秒，直播已经往前走了 20 秒。两种方向共用确认区第 1 条恢复验收（现在写的是：<span data-qi="shared"></span>），只差恢复后从哪播；每个方向再加一条自己的验收，选了哪个就进确认区。技术上没有对错，看产品更想要哪种体验。</div>
+                <div class="ruler">
+                  <div class="h"></div><div class="opth">A 跳到最新画面</div><div class="opth">B 接着从停住处播</div>
+                  <div class="h">做法</div><div>恢复时直接拉最新的直播画面</div><div>恢复时从停住的那一秒续上，之后 1.1 倍速慢慢追</div>
+                  <div class="h">会怎样</div><div>恢复后看到的是正在发生的画面；中间 20 秒没看到</div><div>不漏内容，但开头比直播晚约 20 秒；1.1 倍速每秒只追回 0.1 秒，约 3 分 20 秒追上</div>
+                  <div class="h">好处</div><div>和别人看的同步，弹幕、互动对得上</div><div>不错过内容</div>
+                  <div class="h">怎么验</div><div><span data-qi="A"></span><div class="muted small">另加共用的恢复验收（确认区第 1 条）</div></div><div><span data-qi="B"></span><div class="muted small">另加共用的恢复验收（确认区第 1 条）</div></div>
+                  <div class="h last">代价</div><div class="last">错过切走期间的 20 秒</div><div class="last">约 3 分 20 秒里和弹幕对不上；切走越久追得越久（切走 60 秒要追 10 分钟）</div>
+                </div>
+                <div class="small" style="margin-top:6px"><b>选错的代价和能否撤回：</b>代价小，能撤回。两种只差回来那一刻怎么拉流，改起来约半天；合入前改不用重做别的。</div>
+                <div class="small" style="margin-top:4px;background:var(--fill);padding:6px 8px;border-radius:3px"><b>建议 A：</b>直播的价值在「正在发生」，大多数直播 App 回来也是跳到最新。</div>
+                <div class="answer"><b class="small">你选</b><label><input type="radio" name="qi" value="A" id="qia"> A 跳到最新画面</label><label><input type="radio" name="qi" value="B" id="qib"> B 接着从停住处播</label><button class="btn p" id="qi-go" data-goconfirm="i" hidden>选好了，去确认 ↓</button><span class="small muted" id="qi-lock" hidden>已确认，方向锁住；要改先在右侧撤销确认</span></div>
+              </div>
+            </div>
+            <div class="decide">
+              <div class="rail">
+                <div class="row2" data-pre><span class="k">值不值得做</span><b>高</b> · iPhone 直播用户每次切后台都会撞上 · 无依赖 · issue 已决定要做</div>
+                <div class="row2" data-pre><span class="k">代价</span>约 1 天；只动回前台那一处，不动难撤回的东西</div>
+                <div class="row2" id="i-qstate" data-pre></div>
+                <div class="row2" id="i-scopestate" data-pre></div>
+                <div id="i-decide"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <aside class="note">
+    <h3>这屏回答</h3>
+    <ol><li>这条 issue 到底是什么事？（智能体用人话写的一句话 + 任务图解）</li><li>它推出来的「怎么算做到」对吗？（2 条，逐条 ✓ ✕）</li><li>有没有方向上要我拍板的？（1 道题，只到方向）</li></ol>
+    <h3>按第 17 版</h3>
+    <ul>
+      <li><b>已有 issue 的任务也过开始门。</b>开始门看任务本身清不清楚，不看输入是线索还是 issue。issue 已经有人决定要做，所以不问要不要做，只对齐理解。</li>
+      <li><b>有出处的不用人看</b>：issue 原文、代码里的现状收起成一行；只把推断出来的验收和一个方向取舍摆给人。</li>
+      <li><b>任务清楚就不打扰人，只记一笔</b>：比如 h5player#505，issue 写清了验收，智能体直接开工，开始门只留一条记录；到放行门时写明「开工时智能体的理解，你没确认过」，并把验收放在首层一并看。</li>
+      <li>确认后这份成为开工约定，来历标「你确认过的」。</li>
+    </ul>
+    <h3>演示</h3>
+    <div class="demo">
+      <button data-demo="#qia"><span class="n">1</span>方向选 A → 一句话、图上的 ? 补齐</button>
+      <button data-demo="[data-screen=i] [data-sc='i|i1|no']"><span class="n">2</span>第 1 条推断点 ✕ → 就地修订</button>
+    </div>
+  </aside>
+</section>
+
+<!-- ============================ B 开工约定 ============================ -->
+<section class="screen" data-screen="b" hidden>
+  <div class="stage">
+    <p class="cap"><b>开工约定</b> · 智能体领取 gix#10011 后、动手前，拿立项卡对一遍主干代码，定稿成唯一一份「开工约定」</p>
+    <div class="frame">
+      <div class="app">
+        <div class="body">
+          <h2 class="t">gix#10011 开工约定</h2>
+          <div class="meta">codex 11-18 10:02 领取 · 对的是主干 7f7c588 · 放行门只拿这一份对照 · <a class="link" href="#a">立项卡 K-20（11-18 09:55 已立项，可重放）›</a></div>
+          <div class="bar0" style="margin-top:10px" id="b-bar"></div>
+          <div id="b-ra" style="margin-top:10px"></div>
+          <div class="box" id="b-fact" style="margin-top:10px">
+            <div class="lbl">事实更正 1 条 <span class="r">核对代码后发现立项卡说得不准；不改范围，不用回开始门</span></div>
+            <div class="tscroll"><table class="tbl">
+              <tr><th style="width:30px"></th><th>立项卡说</th><th>实际</th><th style="width:130px">依据</th><th style="width:70px">影响</th></tr>
+              <tr><td class="no">③</td><td class="muted">报成功，其实没并</td><td>线索状态已改成「已并入」，只是任务范围没变</td><td><button class="src" data-src="code-merge">lead/merge.ts:41</button></td><td>范围不变</td></tr>
+            </table></div>
+          </div>
+          <div class="box" id="b-ans">
+            <div class="lbl" id="b-anslbl">落实你的答案</div>
+            <div class="tscroll"><table class="tbl" id="b-anst"></table></div>
+          </div>
+          <details class="sec" id="b-inf"><summary><b>推断已核实 3 条</b><span class="muted small">补上了能定位的出处</span></summary><div class="in">
+            <table class="tbl">
+              <tr><td>不做 1：不自动合并相似线索</td><td style="width:170px"><button class="src you" data-src="you">你说的</button></td></tr>
+              <tr><td>怎么算做到 2：两人同时立项只建一个任务</td><td><button class="src" data-src="code-intake">intake/service.ts:120</button></td></tr>
+              <tr><td>做法：建任务时记下是谁建的</td><td><button class="src" data-src="code-task">task/open.ts:33</button></td></tr>
+            </table></div></details>
+          <details class="sec" id="b-ok"><summary><b>对得上 6 条</b><span class="muted small">没变，不用看</span></summary><div class="in muted small">现在 → 做完 ② ④ ⑤ · 不做 2 · 怎么算做到 1 · 智能体定的 1 条（共 11 条 = 对得上 6 + 推断已核实 3 + 事实更正 1 + 落实你的答案 1）</div></details>
+          <div class="muted small" style="margin-top:10px">约定的来历：<span class="org you">你确认过的</span>（K-20 立项时认可的 9 条和第 1 题答案）· <span class="org ai">智能体自己定的</span>（查重按字面算，可推翻）。这份没有「开工时智能体的理解、没人看过」的条目。</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <aside class="note">
+    <h3>这屏回答</h3>
+    <ol><li>智能体开工时的理解和我批的一样吗？哪条是事实更正、哪条是落实我的答案？</li><li>开工核对时冒出的取舍，有没有回来问我？</li></ol>
+    <h3>按第 17 版</h3>
+    <ul>
+      <li>「事实更正」和「落实你的答案」分开两块；更正写依据和影响。只是说法不准、不改范围的，不用回开始门。</li>
+      <li>核对时发现要不要把范围扩到旧线索，属于五种情况里的 <b>③ 范围或内容变了</b>，必须回开始门重新授权：改前改后摆在一起，四段出题，不预选。没答之前按原约定做，不扩大范围；基础范围已开工，不等这道题。</li>
+      <li>答完写进「落实你的答案」，带来历（回开始门 · 你哪天定的）；放行门对照时一句话带过。</li>
+    </ul>
+    <h3>看另一种</h3>
+    <div class="variant" id="b-var"><button data-bvar="0">没有冒出取舍</button><button data-bvar="1">回开始门：范围要变</button><button class="on" data-bvar="A">你选了 A</button><button data-bvar="B">你选了 B</button></div>
+  </aside>
+</section>
+
+<!-- ============================ R 回开始门重新授权 ============================ -->
+<section class="screen" data-screen="r" hidden>
+  <div class="stage">
+    <p class="cap"><b>回开始门 · 重新授权</b> · 中途动到开始时定的条文，智能体停下来请你重新授权</p>
+    <div class="frame">
+      <div class="app">
+        <div class="body" id="r-body"></div>
+      </div>
+    </div>
+  </div>
+  <aside class="note">
+    <h3>这屏回答</h3>
+    <ol><li>中途要改开始时定的哪一条？属于哪一种情况？</li><li>改前改后各是什么？每个选项会怎样、代价是什么、选错能不能撤回？</li></ol>
+    <h3>按第 17 版第 05 节</h3>
+    <ul>
+      <li>五种情况必须回开始门：① 验收删了或改松了 ② 方向变了 ③ 范围或内容变了 ④ 前提被推翻 ⑤ 要做开始时没提到的难撤回动作。判断只有一条：会不会改写开始门里人看得见的条文。</li>
+      <li>页面固定：哪一种情况 → 改前改后摆在一起 → 四段出题（情境 → 每个选项的做法、会怎样、好处、代价 → 选错的代价和能否撤回 → 建议，不预选）。</li>
+      <li>答完写进开工约定并带来历；放行门对照时显示「改过 N 次，你已授权」，一句话带过。</li>
+      <li>没回来问就自己改了的，放行门把它摆在首层，写清改前改后（见 h5player#505、gix#10011）。</li>
+    </ul>
+    <h3>两个样例</h3>
+    <div class="variant"><a class="btnlike" href="#r@h5player-517">验收要改 · h5player#517</a><a class="btnlike" href="#r@gix-10011">范围要变 · gix#10011</a></div>
+  </aside>
+</section>
+
+<!-- ============================ C 放行门首层 ============================ -->
+<section class="screen" data-screen="c" hidden>
+  <div class="stage">
+    <p class="cap"><b>放行门首层</b> · 顶部条常驻；任务一句话 → 改完会怎样 → 方案图解 → 和开始时定的对照 → 证据</p>
+    <div class="frame">
+      <div class="app">
+        <div class="body">
+          <div class="meta" style="margin-bottom:6px" id="c-meta">gix#10011 · !10007 · <a class="link" href="#c2">动了哪里 ↓</a></div>
+          <div class="sticky0"><div class="bar0" data-bar></div></div>
+          <div class="qbox-slot" data-qslot="top"></div>
+          <div class="risk" data-risk hidden></div>
+          <div class="rel1">
+            <div class="box" id="c-task">
+              <div class="lbl">当初要做的 <span id="c-origin"></span></div>
+              <div class="goal" id="c-goal"></div>
+              <div id="c-startnote"></div>
+              <div class="lbl" style="margin-top:12px" id="c-leadlbl">改完会怎样</div>
+              <div class="lead" id="c-lead"></div>
+            </div>
+            <div class="box" id="c-plan">
+              <div class="lbl">方案图解 · 画在任务图解的同一副骨架上，每个节点写这次怎么解决的 <span class="r" id="c-explain"></span></div>
+              <div class="dscroll" id="c-diagram"></div>
+              <div class="legend"><span><i></i>原有</span><span><i class="done"></i>✓ 按约定做了</span><span><i class="extra"></i>! 和约定不一样</span><span>i 智能体自己定的</span><button class="link" id="c-showall" hidden>全部显示</button></div>
+            </div>
+            <div class="box" id="c-right"></div>
+            <div class="box" id="c-evid"></div>
+          </div>
+        </div>
+      </div>
+      <div class="mbar" data-mbar="c"></div>
+      <div class="msheet" data-msheet="c" hidden></div>
+    </div>
+  </div>
+  <aside class="note">
+    <h3>这屏回答（第 17 版第 06 节四问）</h3>
+    <ol><li>能不能合？→ 顶部条：检查过没过、和主干冲不冲突</li><li>改了什么？→ 先任务（当初要做的、改完会怎样），后方案（方案图解，每个节点一句话）</li><li>和约定一样吗？→ 只看不一样的：授权过的改动一句话带过；没回来问就改了的、和约定不一样的逐处摆出</li><li>能信吗？→ 证据是谁取的、换模型审核、能否撤回</li></ol>
+    <h3>按第 17 版</h3>
+    <ul>
+      <li><b>偏离只提示，不拦合入。</b>结论只由这几样决定：已合入 → 已整单打回 → 有打回的那处还没撤出 → 和主干冲突 / 这一版检查还在跑 / 必过的检查没过或没结果 → 可以合。有偏离时写「可以合 · 有 N 处和约定不一样」，合入按钮可用。没有认可按钮。</li>
+      <li><b>偏离卡</b>：约定、实际、为什么、影响（固定写会波及谁、最坏会怎样、有没有兜底）、打回代价，加核实行（写验的是改后的哪一句、这一版有没有验证记录；没有时结论那一行也点出来）。</li><li>有偏离时结论仍是「可以合」，但胶囊是琥珀色，和「和约定一致」的绿色分开；手机底栏那句能点，跳到偏离卡。</li>
+      <li><b>不同意：</b>追问、打回这处、整单打回，都就地确认并写清后果。新提交又改到某处偏离时，卡上只提示「这处在最新一版又改过 · 看差异」，不要求任何操作。</li>
+      <li><b>约定的来历如实写：</b>你确认过的 / 开工时智能体的理解（你没确认过）/ 智能体自己定的，分开标。</li>
+      <li><b>换模型审核</b>在「能信吗」里如实写：审过几条、是否都有结论；或「智能体判断任务很简单，免了」并带理由（看 h5player#511）。</li>
+      <li>各层（顶部条、方案图解、对照卡、动了哪里、证据抽屉、时间线、手机屏、等你那一行）都从同一份数据 REL 和 gate() 推出来。</li>
+    </ul>
+    <h3>演示</h3>
+    <div class="demo">
+      <button data-demo="[data-screen=c] [data-act='ask'][data-dev='x1']"><span class="n">1</span>偏离卡上点「追问」→ 就地写问题</button>
+      <button data-demo="[data-screen=c] [data-src='anchor-out2']"><span class="n">2</span>点「开工约定 · 不做第 2 条」→ 抽屉定位到那一行</button>
+      <button data-demo="[data-screen=c] [data-act='back'][data-dev='x1']"><span class="n">3</span>点「打回这处」→ 就地确认，写明后果</button>
+      <button data-demo="[data-screen=c] [data-act='rejall']"><span class="n">4</span>点「整单打回…」→ 就地确认</button>
+    </div>
+    <h3>状态（gix#10011）</h3>
+    <div class="variant" id="c-var"><button class="on" data-cvar="dev">有偏离</button><button data-cvar="nodev">没有偏离</button><button data-cvar="conflict">和主干冲突</button><button data-cvar="stale">新提交检查中</button><button data-cvar="passed">新提交检查通过</button><button data-cvar="failed">新提交检查失败</button><button data-cvar="missing">缺一项结果</button><button data-cvar="refail">失败后又推了新提交</button><button data-cvar="back">打回某处等撤出</button><button data-cvar="rejected">整单打回</button><button data-cvar="merged">已合入</button></div>
+    <div class="variant" style="margin-top:4px"><button data-act="runfinish">（演示）让这一版的检查跑完</button><button data-act="mergenow">（演示）模拟在 GitLab 点合入</button><button data-act="voiddemo">（演示）回开始门没答就合入</button></div>
+    <h3>别的任务</h3>
+    <div class="variant"><a class="btnlike" href="#c@h5player-505">#505 约定你没确认过</a><a class="btnlike" href="#c@h5player-511">#511 免审</a><a class="btnlike" href="#c@h5player-517">#517 有项要你</a><a class="btnlike" href="#c@h5player-496">#496 知会 2 处</a></div>
+  </aside>
+</section>
+
+<!-- ============================ C2 展开层 ============================ -->
+<section class="screen" data-screen="c2" hidden>
+  <div class="stage">
+    <p class="cap"><b>展开层</b> · 第 2 层，和首层在同一页：顶部条常驻；动了哪里 · 检查项 · 审核</p>
+    <div class="frame">
+      <div class="app">
+        <div class="body">
+          <div class="meta" style="margin-bottom:6px" id="c2-back"><a class="link" href="#c">← 回到首层</a></div>
+          <div class="sticky0"><div class="bar0" data-bar></div></div>
+
+          <details class="sec" open><summary><b>动了哪里</b><span class="muted small" id="c2-sum">9 块 · 35 个文件 · 1 块和约定不一样 · 2 块难撤回</span></summary><div class="in" id="c2-areas"><div class="tscroll">
+            <table class="tbl">
+              <tr><th>改了什么</th><th style="width:120px">规模</th><th style="width:90px">约定</th><th style="width:210px">难撤回：怎么回、影响谁</th><th style="width:56px"></th></tr>
+              <tr><td>记线索：查重、改结论、并进任务</td><td class="num">3 文件 +332 −27</td><td>在</td><td class="muted">—</td><td><button class="link" data-src="diff-lead">看改动</button></td></tr>
+              <tr><td>立项：列同主题候选</td><td class="num">1 文件 +97 −15</td><td>在</td><td class="muted">—</td><td><button class="link" data-src="diff-intake1">看改动</button></td></tr>
+              <tr id="c2-x1"></tr>
+              <tr><td>任务：认出智能体自建，留着 / 叫停</td><td class="num">8 文件 +123 −23</td><td>在</td><td class="muted">—</td><td><button class="link" data-src="diff-task">看改动</button></td></tr>
+              <tr><td>界面：自建标签和「等你」里的卡</td><td class="num">5 文件 +51 −5</td><td>在</td><td class="muted">—</td><td><button class="link" data-src="diff-ui">看改动</button></td></tr>
+              <tr><td>技能：三份说明写明新规矩</td><td class="num">3 文件 +44 −14</td><td>在</td><td>要重新分发；所有在跑的智能体要重连 <button class="link" data-src="irrev">›</button></td><td><button class="link" data-src="diff-skill">看改动</button></td></tr>
+              <tr><td>库：线索加结论、任务记谁建的</td><td class="num">1 文件 +23 −0</td><td>在</td><td>要写迁移删 2 列；合入后新写的结论会丢 <button class="link" data-src="irrev">›</button></td><td><button class="link" data-src="diff-db">看改动</button></td></tr>
+              <tr><td>文档：决策记录</td><td class="num">2 文件 +18 −1</td><td>在</td><td class="muted">—</td><td><button class="link" data-src="diff-doc">看改动</button></td></tr>
+              <tr><td>测试</td><td class="num">11 文件 +736 −2</td><td>—</td><td class="muted">—</td><td><button class="link" data-src="diff-test">看改动</button></td></tr>
+            </table></div></div></details>
+
+          <details class="sec" open><summary><b>检查项</b><span class="muted small" id="c2-chk"></span></summary><div class="in" id="c2-checks"><div class="tscroll">
+            <table class="tbl">
+              <tr><td>两人同时立项同一批线索，只建出一个任务<div class="muted small">立项时就约定的验收项（怎么算做到第 2 条）；第 3 轮才补上测试 · 证据：GitLab 自动测试报告</div></td><td style="width:50px">单测</td><td style="width:120px" id="c2-c7res">通过</td><td style="width:70px"><button class="link" data-src="report-c7">原始报告</button></td></tr>
+            </table></div>
+            <details class="more"><summary id="c2-rest">其余项 ›</summary>
+              <table class="tbl" style="margin-top:4px" id="c2-restbody"></table></details></div></details>
+
+          <details class="sec" open><summary><b>换模型审核</b><span class="muted small" id="c2-revsum">22 条都有结论：修 20 · 转任务或线索 2</span></summary><div class="in" id="c2-audit"><div class="tscroll">
+            <table class="tbl">
+              <tr><th style="width:44px">严重</th><th>意见</th><th style="width:230px">怎么处理的</th></tr>
+              <tr><td><span class="pill k">高</span></td><td>两人同时立项同一批线索，会建出两个任务</td><td id="c2-rev7">修了：按批次加锁 <button class="src" data-src="diff-intakelock">3c1d9e4</button><button class="src" data-src="report-c7">并发报告</button></td></tr>
+              <tr><td><span class="pill k">高</span></td><td>两边同时并入，会把同一条线索并两次</td><td>修了：加锁 + 并发测试 <button class="src" data-src="diff-lock">ba6d830</button></td></tr>
+              <tr><td><span class="pill k">高</span></td><td>几个地方加锁的先后不一样，可能卡死</td><td>修了：统一先后 <button class="src" data-src="diff-lockorder">9fa312a</button></td></tr>
+              <tr><td><span class="pill">中</span></td><td>线索页列表分页偶发重复（和本任务无关）</td><td>智能体自建了 gix#10014，在你的「等你」里</td></tr>
+              <tr><td><span class="pill">中</span></td><td>查重对英文缩写不敏感</td><td>记成线索 L-42</td></tr>
+            </table></div>
+            <details class="more"><summary>另 17 条轻微，都修了 ›</summary><ol><li>结论为空时页面报错 · 修了 <button class="src" data-src="diff-minor1">52e535c</button></li><li>并入提示文案用了内部词 · 修了 <button class="src" data-src="diff-minor2">58dbb08</button></li><li>…其余 15 条见 <button class="link" data-src="report-review">原始审核报告</button></li></ol></details></div></details>
+        </div>
+      </div>
+      <div class="mbar" data-mbar="c"></div>
+      <div class="msheet" data-msheet="c" hidden></div>
+    </div>
+  </div>
+  <aside class="note">
+    <h3>这屏回答</h3>
+    <ol><li>动了哪里，哪块和约定不一样，哪块难撤回、怎么回退、影响谁？</li><li>检查验的是哪一版，证据是谁取的？</li><li>换模型审核挑出的问题都怎么处理了，证据在哪？</li></ol>
+    <h3>按第 17 版</h3>
+    <ul>
+      <li>不放心就下钻：这里是第 2 层，只露例外；每一行都能点到原始报告和改动。</li>
+      <li>撤回分两种写清：单条能移出，还是要整批回退（库表结构、技能分发）。</li>
+      <li>和约定不一样的那一行带「看首层那张卡 ›」，回到同一张偏离卡；没有认可按钮。</li>
+    </ul>
+    <h3>演示</h3>
+    <div class="demo">
+      <button data-demo="[data-screen=c2] [data-src='diff-lockorder']"><span class="n">1</span>点审核「统一先后」的提交 → 抽屉里是加锁先后的改动</button>
+      <button data-demo="[data-screen=c2] [data-src='report-c7']"><span class="n">2</span>抽屉开着，点「原始报告」→ 直接切换</button>
+    </div>
+  </aside>
+</section>
+
+<!-- ============================ C3 证据 ============================ -->
+<section class="screen" data-screen="c3" hidden>
+  <div class="stage">
+    <p class="cap"><b>证据抽屉</b> · 第 3 层：只放原件；从哪里点开就落在哪个页签、哪一条</p>
+    <div class="frame">
+      <div class="c3wrap">
+        <div class="dim body"><div class="bar0" data-bar></div><div class="box hatch" style="margin-top:12px;height:460px"></div></div>
+        <div class="c3panel">
+          <div class="dtabs" role="tablist" id="c3-tabs">
+            <button data-tab="diff">改动</button>
+            <button data-tab="report">原始报告</button>
+            <button data-tab="model" class="on">开工约定新旧</button>
+            <button data-tab="time">时间线</button>
+          </div>
+          <div class="db" id="c3-body" style="padding:12px 14px;overflow:auto;flex:1"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <aside class="note">
+    <h3>这屏回答</h3>
+    <ol><li>我想核实某一句，原件在哪？</li><li>开工约定（唯一基准）和现在逐条差在哪？每条的来历是什么？</li><li>这个任务经历了什么？（约定、回开始门、追问、打回、检查、合入都在时间线上）</li></ol>
+    <h3>按第 17 版</h3>
+    <ul>
+      <li>开工约定新旧：左边每条标来历（你确认过的 / 开工时智能体的理解 / 智能体自己定的）；回开始门授权过的改动写明哪天谁授权的。</li>
+      <li>时间线没有认可事件：只记约定、回开始门、追问、打回、整单打回、检查运行、合入。</li>
+    </ul>
+  </aside>
+</section>
+
+<!-- ============================ A″ 立项卡 K-15 ============================ -->
+<section class="screen" data-screen="a3" hidden>
+  <div class="stage">
+    <p class="cap"><b>立项卡</b> · K-15，1 条线索，没有题；只改统计口径</p>
+    <div class="frame">
+      <div class="app">
+        <div class="body">
+          <div class="cols">
+            <div>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><span class="pill">需求</span><h2 class="t">首帧统计口径统一</h2></div>
+              <div class="box" style="margin-top:10px">
+                <div class="lead">埋点和看板统一从「点击播放」算首帧；看板上的首帧会比现在长约 0.3 秒，是口径变了，不是变慢。</div>
+                <div class="muted small" style="margin-top:4px">不附图：只改统计口径，不涉及流程。</div>
+              </div>
+              <div class="box">
+                <div class="lbl">现在 → 做完 <span class="r">每条都能点 ✕ 标错</span></div>
+                <div class="tscroll"><table class="tbl" id="a3-rows"></table></div>
+              </div>
+              <div class="box" data-d1>
+                <div class="lbl">立项会认可的范围 · 3 条</div>
+                <div class="scopelist" data-scopelist="a3" data-ctx="d"></div>
+                <details class="sec" style="margin-top:8px"><summary><b>另 1 条交智能体 ›</b></summary><div class="in small">做法：埋点改在点击事件里打时间戳，看板读新字段。</div></details>
+              </div>
+            </div>
+            <div class="decide">
+              <div class="rail">
+                <div class="row2" data-pre><span class="k">值不值得做</span><b>中</b> · 两边数字对不上已被问过 3 次 · 依赖 h5player#480（已合入）</div>
+                <div class="row2" data-pre><span class="k">代价</span>约半天；改的是统计口径，旧数据不回补<div class="small" style="margin-top:2px"><b>难撤回：</b>口径切换后的数据和旧数据不可比，回退也只能从回退那天起恢复。<b>先放着 / 不做：</b>两边继续对不上，每次被问都要解释一遍。</div></div>
+                <div class="row2" data-pre><span class="k">要你选的题</span>没有</div>
+                <div class="row2" id="a3-scopestate" data-pre></div>
+                <div id="a3-decide" data-decide="a3"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <aside class="note">
+    <h3>和立项卡 K-20、K-17 对比着看</h3>
+    <ul><li>一条线索的普通立项：没有题，没有图（只改口径），范围标错的处理和 K-20 相同。</li><li>「值不值得做」写清依赖已合入；代价里写出口径切换这个难撤回的点。</li></ul>
+  </aside>
+</section>
+
+<!-- ============================ D 绕过核对（放行门的例外） ============================ -->
+<section class="screen" data-screen="d" hidden>
+  <div class="stage">
+    <p class="cap"><b>绕过核对</b> · 放行门的例外：有人跳过门直接合入，一次核对合成一张</p>
+    <div class="frame"><div class="app"><div class="body" id="d-body"></div></div></div>
+  </div>
+  <aside class="note">
+    <h3>这屏回答</h3>
+    <ol><li>谁没过门就合入了，当时差在哪？</li><li>补救有几种，建议哪种？</li></ol>
+    <h3>按第 17 版</h3>
+    <ul><li>绕过属于放行门的例外：只查已声明强制过门的项目，一次核对扫出的合成一张汇总卡。</li><li>选完就地写结果，能撤销；「等你」里这一行随之消失。</li><li>发问卡、规则变更审批卡、发版豁免卡都已拿掉：中途问答留在智能体的对话里；发版和溯源归因冻结。</li></ul>
+  </aside>
+</section>
+
+<!-- ============================ M 手机竖排 ============================ -->
+<section class="screen" data-screen="m" hidden>
+  <div class="stage">
+    <p class="cap"><b>手机竖排</b> · 判断材料在前，图在后，底栏反映同一个状态（和立项卡、放行门联动）</p>
+    <div class="phones">
+      <div class="phone" aria-label="手机 · 立项卡">
+        <div class="pt">立项卡 K-20 · 已立项 · 重放</div>
+        <div class="ps">
+          <div><b style="font-size:14px">线索到任务的入口补 5 处断点</b><div style="font-weight:600;margin-top:4px" id="m-a-lead"></div></div>
+          <div class="mcard"><b>值不值得做</b> 中偏高 · 天天撞上 · 无依赖<div class="small" style="margin-top:2px">代价约 1.5 天；会动数据库表结构和技能分发（难撤回）</div></div>
+          <div class="mcards" data-cards="a"></div>
+          <div class="box" style="padding:8px"><b class="small">不做 · 怎么算做到 · 4 条推断</b><div class="scopelist" data-scopelist="a" data-ctx="m"></div><details class="small" style="margin-top:6px"><summary>顺带 2 条候选 · 超 6 条提醒 ›</summary><label><input type="checkbox" id="kc35m"> L-35 按结论搜不到</label><br><label><input type="checkbox" id="kc36m"> L-36 并入没通知</label></details></div>
+          <div class="box q" style="padding:8px" id="m-q"><b>第 1 题 · 查重提示要多松？</b>
+            <div class="evt" style="margin-top:4px"><span class="tm">A</span><span>宁可多提示：重合 3 处或改同一块代码就列；多看一眼，很少漏</span><span class="tm">B</span><span>宁可少打扰：重合 6 处才列；几乎不打断，约 3 成重复会漏</span></div>
+            <div class="small" style="margin-top:4px">能撤回（改个配置）· <b>建议 A</b> · 不预选，随立项生效</div>
+            <div class="small" style="margin-top:4px;display:flex;gap:12px;flex-wrap:wrap"><label><input type="radio" name="q1m" value="A" id="q1ma"> A</label><label><input type="radio" name="q1m" value="B" id="q1mb"> B</label></div></div>
+          <div class="box" style="padding:6px"><span class="muted small">任务图解（泳道竖排）</span><div class="dscroll" data-diagram="a" style="padding-top:12px"></div></div>
+        </div>
+        <div class="msheet" data-msheet="a" hidden></div>
+        <div class="pb" id="m-a-bar"></div>
+      </div>
+
+      <div class="phone" aria-label="手机 · 放行门">
+        <div class="pt" id="m-c-title">gix#10011 · 放行门</div>
+        <div class="ps" id="m-c-body"></div>
+        <div class="pb" id="m-c-bar"></div>
+      </div>
+    </div>
+  </div>
+  <aside class="note">
+    <h3>竖排顺序</h3>
+    <ol><li>立项卡：一句话 → 值不值得做和代价 → 现在 / 做完小卡（每张能 ✕）→ 推断（逐条 ✕）→ 第 1 题 → 图 → 底栏。底栏未答时「去答第 1 题」，答了是「立项…」，弹出的确认清单和桌面右栏是同一份；「其他…」里是退回重写 / 先放着 / 不做。</li><li>放行门：结论（顶部条）→ 当初要做的 → 改完会怎样 → 方案图解 → 和约定的对照（授权过的一句话、偏离卡、智能体定的）→ 证据 → 撤回 → 底栏。底栏可以合时就是「去 GitLab 合入」，有偏离也可用。</li></ol>
+    <h3>以本屏为准</h3>
+    <p class="small">底栏和立项卡、放行门共用状态：在这里选了第 1 题、打回了某处或整单打回，切回宽屏也是同样状态，反过来一样。375 宽下的立项卡、放行门页面也有同样的底栏。</p>
+  </aside>
+</section>
+
+</main>
+
+<aside class="drawer" id="drawer" aria-label="出处与证据">
+  <div class="dh"><b id="dt"></b><span id="ds" class="muted small"></span><button class="x" id="dclose" aria-label="关闭">✕</button></div>
+  <div class="nav"><button id="dprev">‹ 上一条</button><span class="pos" id="dpos"></span><button id="dnext">下一条 ›</button></div>
+  <div class="db" id="db"></div>
+</aside>
+
+<script src="gix-data.js"></script>
+<script src="gates.js"></script>
+
+</body></html>

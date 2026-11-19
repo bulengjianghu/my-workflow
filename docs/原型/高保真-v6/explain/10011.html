@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>gix#10011 方案图解</title>
+<style>
+:root{--bg:#f4f5f8;--surface:#fff;--surface-2:#f0f2f6;--line:#e1e5ec;--fg:#141821;--fg-2:#545c6b;--fg-3:#8a91a0;
+  --accent:#2f5bea;--accent-soft:#eaf0ff;--human:#7440e0;--human-soft:#f2ecff;--ok:#14804a;--ok-soft:#e6f5ec;--warn:#b25a00;--warn-soft:#fdf1e0;--danger:#c42b2b;--danger-soft:#fdeceb;color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0b0e16;--surface:#11151f;--surface-2:#171c29;--line:#222939;--fg:#e5e9f2;--fg-2:#a0a8ba;--fg-3:#737c90;
+  --accent:#6a92ff;--accent-soft:#18213d;--human:#ad8cff;--human-soft:#241a3d;--ok:#43cf86;--ok-soft:#10291d;--warn:#f2a64b;--warn-soft:#2e2110;--danger:#ff7070;--danger-soft:#331718;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0b0e16;--surface:#11151f;--surface-2:#171c29;--line:#222939;--fg:#e5e9f2;--fg-2:#a0a8ba;--fg-3:#737c90;
+  --accent:#6a92ff;--accent-soft:#18213d;--human:#ad8cff;--human-soft:#241a3d;--ok:#43cf86;--ok-soft:#10291d;--warn:#f2a64b;--warn-soft:#2e2110;--danger:#ff7070;--danger-soft:#331718;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1040px;margin:0 auto;padding:24px 16px 48px}
+h1{font-size:22px;margin:0 0 4px}
+h2{font-size:16px;margin:28px 0 10px}
+.meta{color:var(--fg-2);font-size:13px}
+.one{font-size:16px;font-weight:600;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px 18px;margin-top:14px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px 18px}
+.card+.card{margin-top:10px}
+.flow{display:flex;align-items:stretch;gap:8px;flex-wrap:wrap}
+.nd{border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--surface);font-size:13px;min-width:120px;flex:1}
+.nd b{display:block;font-size:13px}
+.nd.bad{border:1.5px dashed var(--danger);background:var(--danger-soft)}
+.nd.good{border:1.5px solid var(--ok);background:var(--ok-soft)}
+.nd.extra{border:2px dashed var(--warn);background:var(--warn-soft)}
+.nd.ai{border:1.5px solid var(--accent);background:var(--accent-soft)}
+.ar{align-self:center;color:var(--fg-3)}
+.row{display:grid;grid-template-columns:40px minmax(0,1fr) minmax(0,1fr);gap:10px;align-items:stretch;padding:10px 0;border-top:1px solid var(--line)}
+.row:first-of-type{border-top:0}
+.no{font-weight:700;color:var(--fg-2);font-size:15px}
+.lab{font-size:12px;color:var(--fg-3);font-weight:600;margin-bottom:2px}
+.tag{display:inline-block;font-size:11.5px;font-weight:600;padding:0 7px;border-radius:6px;line-height:20px;margin-left:4px}
+.tag.you{background:var(--human-soft);color:var(--human)}
+.tag.ai{background:var(--surface-2);color:var(--fg-2)}
+.tag.warn{background:var(--warn-soft);color:var(--warn)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+td,th{border-top:1px solid var(--line);padding:7px 6px;text-align:left;vertical-align:top}
+th{color:var(--fg-3);font-weight:600;font-size:12px;border-top:0}
+.small{font-size:12.5px;color:var(--fg-2)}
+.snap{margin:6px 0 4px;padding:8px 12px;border-radius:8px;background:var(--warn-soft);color:var(--fg);font-size:13px;border-left:3px solid var(--warn)}
+@media (max-width:640px){.row{grid-template-columns:28px minmax(0,1fr)}.row>.after{grid-column:2}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>gix#10011 线索到任务的入口 · 方案图解</h1>
+  <div class="snap" id="snap"></div>
+  <div class="meta" id="meta">执行端 codex · 合入请求 !10007 · 和放行门首层的方案图解同一副骨架，这里把每处展开讲</div>
+
+  <div class="one" id="one"></div>
+
+  <h2>当初要做的 <span class="tag you">你确认过的 · K-20 立项</span></h2>
+  <div class="card">
+    <div class="flow">
+      <div class="nd bad"><b>① 记线索不查重</b>同一件事记了好几条</div>
+      <div class="nd bad"><b>② 结论不更新</b>新说法只能另记一条，两条打架</div>
+      <div class="nd bad"><b>③ 并入报成功其实没并</b>任务范围没变，只能手工改库</div>
+      <div class="nd bad"><b>④ 一事一任务</b>同主题的小事拆成很多任务</div>
+      <div class="nd bad"><b>⑤ 自建任务你看不到</b>智能体建了就领走</div>
+    </div>
+    <div class="small" style="margin-top:8px">出处：① L-32 和你在 K-20 讨论里说的话 · ② L-32 · ③ L-28 · ④⑤ L-33。原话在放行门首层「当初要做的」和立项卡 K-20 里点编号旁的出处看。</div>
+  </div>
+
+  <h2>这次怎么解决的 · 逐处</h2>
+  <div class="card">
+    <div class="row"><div class="no">①</div><div><div class="lab">现在</div>记线索直接写库，前面没有任何查重（lead/index.ts:88）</div><div class="after"><div class="lab">改完</div>记之前按字面 + 同义词表找相似的线索和在做的任务，列给你选；字面重合 3 处以上或改同一块代码就列（你选的「宁可多提示」）<span class="tag ai">同义词表改成项目可配 · 智能体定的</span><span data-if="b" class="tag warn">按你回开始门授权的 B：旧 46 条也补扫，出疑似重复卡（C8）</span></div></div>
+    <div class="row"><div class="no">②</div><div><div class="lab">现在</div>线索只有一段话，改了就丢原话</div><div class="after"><div class="lab">改完</div>线索拆成原话和结论两栏；改写结论时旧结论进历史，原话不动</div></div>
+    <div class="row"><div class="no">③</div><div><div class="lab">现在</div>线索状态改成「已并入」，任务范围没变</div><div class="after"><div class="lab">改完</div>并入时接到「给已有任务追加范围」：任务页看得到追加的范围；两边同时并入加了锁</div></div>
+    <div class="row"><div class="no">④</div><div><div class="lab">现在</div>一条线索立一个任务</div><div class="after"><div class="lab">改完</div>立项卡列出同主题的待立项线索，勾上一起立；一批超 6 条提醒「别大到难审」。两人同时确认同一批时按批次加锁，只建一个（验收 C7：<span id="c7"></span>）</div></div>
+    <div class="row"><div class="no">⑤</div><div><div class="lab">现在</div>智能体自建的任务你看不到</div><div class="after"><div class="lab">改完</div>建任务时记下是谁建的；智能体建的标「智能体自建」进等你，先开工，你随时叫停（叫停后改动不合入）</div></div>
+  </div>
+
+  <h2>给已有任务追加范围 · 从哪里进来</h2>
+  <div class="card">
+    <div class="flow">
+      <div class="nd good"><b>③ 记线索时并入</b>约定内</div>
+      <div class="nd extra" data-if="dev"><b>立项卡选「指向已有任务」</b>和约定不一样</div>
+      <div class="ar">→</div>
+      <div class="nd"><b>给已有任务追加范围</b>会改：被并进去的那个在做任务的范围<br>对方什么时候知道：领着它的智能体下次同步时（没有即时通知，L-36 还没做）<br>怎么移出：线索页「移出任务」，范围随之退回</div>
+    </div>
+  </div>
+
+  <div data-if="dev">
+  <h2>和约定不一样的 1 处 <span class="tag warn">没回开始门问你</span></h2>
+  <div class="card">
+    <div class="flow">
+      <div class="nd"><b>约定</b>不做 · 第 2 条：不改立项流程</div>
+      <div class="ar">→</div>
+      <div class="nd extra"><b>实际</b>立项卡选「指向已有任务」时，线索直接并进那个任务</div>
+    </div>
+    <div class="small" style="margin-top:8px"><b>为什么：</b>不改的话，立项卡这样选仍报假成功（L-28 的另一半）。<b>影响：</b>被选中的在做任务不经授权变大，没有自动兜底。<b>撤回：</b>单条在线索页「移出任务」。合不合由你定，放行门首层可以追问或打回这处。</div>
+  </div>
+  </div>
+  <div data-if="nodev" class="card small" style="margin-top:12px">这一版没有和约定不一样的地方：立项卡只能新建任务，「指向已有任务」这条支路没做。</div>
+
+  <h2>怎么证明的 · 证据是 GIX 自己去取的</h2>
+  <div class="card">
+    <table id="ev"></table>
+    <div class="small" style="margin-top:8px" id="rvline"></div>
+  </div>
+
+  <h2>难撤回的两块</h2>
+  <div class="card">
+    <table>
+      <tr><th>改了什么</th><th>回退要做什么</th><th>影响谁</th></tr>
+      <tr><td>数据库：线索、任务各加 1 列</td><td>回退合入请求撤不掉表结构，要写迁移删列</td><td>合入后新写的结论会丢</td></tr>
+      <tr><td>技能：三份说明写明新规矩</td><td>重新分发技能</td><td>所有在跑的智能体要重连</td></tr>
+    </table>
+  </div>
+</div>
+<script>
+(function(){
+  /* 从放行门带过来的状态：提交、有没有偏离、C7 结果、偏离那处有没有这一版的验证、门结论。没带参数时是 11-18 15:30 的历史快照。 */
+  var q = new URLSearchParams(location.search), has = q.has('head');
+  var head = q.get('head') || '52ef697', dev = (q.get('dev') || '1')==='1', c7 = q.get('c7') || 'pass', v207 = (q.get('v207') || '1')==='1', b = q.get('b')==='1', g = q.get('g') || '可以合 · 有 1 处和约定不一样（没回开始门问你）';
+  var R = {pass:head+' ✓', fail:head+' ✗ 没过（并发立项会建出重复任务）', run:head+' 运行中', none:head+' 没有结果'};
+  document.getElementById('snap').innerHTML = (has ? '<b>快照</b> · 生成于 11-18 '+(q.get('at')||'')+' · 对应放行门这一版 '+head : '<b>历史快照</b> · 11-18 15:30 · 验的是 52ef697')+' · 门结论：'+g.replace(/</g,'&lt;')+' · <b>以放行门为准</b>，结论变了这页不会自己变 · <a href="../index.html#/tasks/gix-10011">回当前放行门 ›</a>';
+  document.getElementById('one').textContent = '记线索前先查重（宁可多提示），能改写结论、原话不动；并入后任务页看得到追加的范围；立项卡能把同主题的线索攒成一批，两人同时立项只建一个任务；智能体自建的任务先开工、进「等你」。'+(dev ? '另外多做了一处：立项卡指向已有任务时也会并入（和约定不一样）。' : '');
+  document.getElementById('c7').textContent = R[c7] || R.none;
+  [].forEach.call(document.querySelectorAll('[data-if]'), function(e){ var k = e.getAttribute('data-if'); e.style.display = (k==='dev' && dev) || (k==='nodev' && !dev) || (k==='b' && b) ? '' : 'none'; });
+  /* 逐项结果：r=C1:pass,C2:pass,…；没有带参数时按历史快照（52ef697 上 7/7） */
+  var RES = {}; (q.get('r') || 'C1:pass,C2:pass,C3:pass,C4:pass,C5:pass,C6:pass,C7:pass').split(',').forEach(function(x){ var p = x.split(':'); RES[p[0]] = p[1]; });
+  var NM = {C1:'记一句和 L-28 同义的话先列出它', C2:'改写结论后原话和历史都在', C3:'并入后任务页看得到追加范围', C4:'同主题超 6 条提醒', C5:'自建任务进「等你」', C6:'叫停要写理由，能改回', C7:'两人同时立项只建一个任务', C8:'补扫 46 条旧线索出疑似重复卡（回开始门授权的 B）'};
+  var RX = {pass:head+' ✓', fail:head+' ✗ 没过', run:head+' 运行中', none:head+' 没有结果'};
+  var rows = Object.keys(RES).map(function(id){ return [id+' '+(NM[id]||''), 'GitLab 自动测试报告', RX[RES[id]] || RX.none]; });
+  if(dev) rows.push(['和约定不一样的那处：选已有任务 → 线索并入 → 范围更新（只验到这里，不验通知）','本机冒烟封存报告 V-207', v207 ? head+' ✓' : head+' 还没验证（上一版 52ef697 ✓，不算这一版）']);
+  var rv = q.get('rv') || 'ok';
+  document.getElementById('rvline').textContent = rv==='regress' ? '换模型审核：5 轮 22 条，其中 1 条回归（并发立项），codex 在修。' : rv==='recheck' ? '换模型审核：5 轮 22 条，并发立项那条回归待复验。' : '换模型审核：codex 写完，Claude Code 只读审了 5 轮，22 条意见都有结论（修 20，转任务或线索 2）。';
+  document.getElementById('ev').innerHTML = '<tr><th>验收</th><th>证据</th><th>结果</th></tr>' + rows.map(function(r){ return '<tr><td>'+r[0]+'</td><td>'+r[1]+'</td><td>'+r[2]+'</td></tr>'; }).join('');
+})();
+</script>
+</body>
+</html>
