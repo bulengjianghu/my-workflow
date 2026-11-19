@@ -20,7 +20,7 @@ version: 4.4.0
 ## 1. 找卡
 
 - 点了卡号：`card_get { project, card: "K-n" }`。
-- 没点：`card_list { project }`（默认只列等你的；开始门、回开始门 → 立项 → 审批 / 绕过，旧发问卡在最前），列 `code · type_label · title · task · mode · waited_minutes`，让人挑。
+- 没点：先 `waiting_list { project }` 看全貌（第 17 版 X2，和客户端「等你」、侧栏角标同一份）：按两道门分组——放行门（审查偏离 / 去合入 / 去处理）→ 开始门（立项卡看立项 / issue 开始门看验收 / 回开始门去授权）→ 智能体自建（留着或叫停）→ 停在对话里等你（只读，回答在那个智能体自己的对话里，这里不代答）；`total` 是件数，照它说「等你 N 件」。要在对话里拍板的卡再 `card_list { project }` 列 `code · type_label · title · task · waited_minutes`，让人挑。放行门那几件（合入、打回）不在对话里拍：告诉人去放行门页面或 GitLab。
 
 ## 2. 原样摆出来（不删不改）
 

@@ -9,6 +9,7 @@ import { ensureTaskForIssue, selfMadeOf, syncIssueNote } from "./create.ts";
 import { computeNext } from "./next.ts";
 import { lockTask, projectById, resolveProject, resolveTask, taskRef, TaskRow } from "./repo.ts";
 import { taskRow, taskSummary, taskView } from "./view.ts";
+import { waitingOf } from "./waiting.ts";
 
 /** 任务（K1）：task_list / task_get（合入审阅页聚合视图）/ task_open（已有 issue 直接建任务）/ task_set_status（人：不做 / 先放着 / 改回进行中）。 */
 
@@ -171,4 +172,20 @@ export const taskSelfMadeAck = defineTool({
   },
 });
 
-export const module = defineModule({ name: "task", owner: "W1", tools: [taskList, taskGet, taskOpen, taskSetStatus, taskSelfMadeAck] });
+export const waitingList = defineTool({
+  name: "waiting_list",
+  description:
+    "「等你」（第 17 版 X2）：现在要人做的事，按两道门分组——放行门（审查偏离 / 去合入 / 去处理）、开始门（立项卡看立项 / issue 开始门看验收 / 回开始门去授权）、智能体自建（去处理：留着或叫停）、停在对话里等你（只读：看对话位置）。" +
+    "每件带 group / kind / pill / act（按钮动作词）/ title / sub / waited_minutes / target；total = 各组件数之和（单位「件」），侧栏角标同口径。任务上的条目取自任务看板记录（task_get 的 board.todo），任务列表也读同一份。不给 project 列全部项目。",
+  input: z.object({ project: z.string().optional().describe("项目 key；不给 = 全部项目") }),
+  readOnly: true,
+  http: { method: "GET", path: "/api/waiting" },
+  async handler(ctx, i) {
+    const q = ctx.deps.db;
+    const ps = i.project ? [await resolveProject(q, i.project)] : (await q.query<{ id: string; key: string }>("select id, key from project order by key")).rows;
+    const w = await waitingOf(q, ctx.deps, ps.map((p) => ({ id: p.id, key: p.key })));
+    return { data: w as unknown as Record<string, unknown>, next: { text: w.text, waiting_on: w.total ? "human" : "none" } };
+  },
+});
+
+export const module = defineModule({ name: "task", owner: "W1", tools: [taskList, taskGet, taskOpen, taskSetStatus, taskSelfMadeAck, waitingList] });

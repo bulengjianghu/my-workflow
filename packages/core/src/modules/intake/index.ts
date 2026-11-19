@@ -33,7 +33,7 @@ export const intakeDraftTool = defineTool({
         data: {
           card: out.card.code as string | null, task: null as string | null, skipped_reason: null as string | null, split_leads: out.split_leads, issue: null as { iid: number; url: string | null } | null,
           start_version: null as number | null, intent_hint: out.intent_hint, intent_lint, explain_url: (out.card.explain_url as string | null) ?? null,
-          batch_candidates: out.batch_candidates, batch_note: out.batch_note, merged_into: null as { task: string; added: string[] } | null,
+          batch_candidates: out.batch_candidates, batch_note: out.batch_note, merged_into: null as { task: string; added: string[] } | null, back: null as { task: string; card: string } | null,
         },
         next: { text: `已出立项卡 ${out.card.code}，等人确认；确认后 GIX 建 issue 并建任务${i.intent ? "，任务模型写成第一版开始档案" : ""}${out.intent_hint ? `。提示：${out.intent_hint}` : ""}${batchText(out)}`, waiting_on: "human", command: `gix3 card ${out.card.code}` },
       };
@@ -43,10 +43,15 @@ export const intakeDraftTool = defineTool({
       data: {
         card: null, task: ref, skipped_reason: out.skipped_reason, split_leads: out.split_leads, issue: out.issue, start_version: out.start_version, intent_hint: out.intent_hint, intent_lint, explain_url: null as string | null,
         batch_candidates: out.batch_candidates, batch_note: out.batch_note, merged_into: out.merged_into,
+        /** P4：指向的任务已开工 → 没并，在它上面发了回开始门提案（等人授权） */
+        back: out.back ?? null,
       },
       next: {
         ...(await computeNext(ctx.deps.db, out.task!)),
-        text: out.merged_into
+        ...(out.back ? { waiting_on: "human" as const, command: `gix3 card ${out.back.card}` } : {}),
+        text: out.back
+          ? `${out.skipped_reason}${batchText(out)}`
+          : out.merged_into
           ? `${out.skipped_reason}；正在做的智能体会在新动静里收到${batchText(out)}`
           : `已建任务 ${ref}（${out.skipped_reason}）${out.start_version ? `；任务模型已写成开始档案 v${out.start_version}` : ""}${out.intent_hint ? `。提示：${out.intent_hint}` : ""}${batchText(out)}`,
       },

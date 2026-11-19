@@ -22,6 +22,8 @@ import { headRunOf, regressionOf, runningOf, runsOf, type RunRec } from "./runs.
 import { selfMadeOf, taskPageUrl } from "./create.ts";
 import { backsOf, type BackView } from "../plan/back.ts";
 import { chatWaitOf } from "../trail/chat.ts";
+import { boardOf } from "./board.ts";
+import { eventTimeline, mergeTimeline, type TimelineItem, type TimelineRefs } from "./timeline.ts";
 import { defaultWho, isLegacyGate, LEGACY_GATE_NOTE, normalizeGateMissing } from "./gate-legacy.ts";
 
 /**
@@ -49,7 +51,6 @@ import { headNote, type HeadSource } from "../gate/head.ts";
 import { forgeOf, localBaseUrl } from "../../forge/index.ts";
 import type { MrMergeability } from "../../ports/index.ts";
 import { feedbackOf, type Feedback } from "../feedback/service.ts";
-const RUN_OUTCOME: Record<string, string> = { pass: "通过", fail: "未通过", env_error: "环境异常", incomplete: "证据不完整" };
 export async function issueOf(deps: ServiceDeps, project: Project, t: TaskRow) {
   if (!t.issue_iid) return { iid: null, url: null, title: t.title, description: null, labels: [], assignees: [], state: null, fetched: false };
   try {
@@ -454,15 +455,6 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   const gates = (await q.query("select result, head_sha, mr_iid, missing, created_at, head_source, rules_version from gate_decision where task_id = $1 order by created_at", [t.id])).rows;
   const release = (await q.query("select r.version, r.status from release_task rt join release r on r.id = rt.release_id where rt.task_id = $1 order by r.created_at desc limit 1", [t.id])).rows[0] ?? null;
   const statusEvents = (await q.query("select at, payload from event where subject_type = 'task' and subject_id = $1 and action = 'task.status' order by id", [t.id])).rows;
-  // gix#10011：线索并入（范围追加）与智能体自建「留着」进过程时间线
-  const entryEvents = (await q.query("select at, actor, action, payload from event where subject_type = 'task' and subject_id = $1 and action in ('task.scope_append', 'task.self_made_ack') order by id", [t.id])).rows;
-  // 本机 runner（R-D1 / R-D6）：检查项执行命令的改动、每次执行的结果都进过程时间线
-  const runnerEvents = (
-    await q.query(
-      "select at, action, payload, actor from event where action in ('check.run_set', 'runner.run', 'runner.consent_ask') and payload->>'task_id' = $1 order by id",
-      [t.id],
-    )
-  ).rows;
 
   // 改动文件（合入请求实际改动 vs 方案影响范围）
   let changes: { files: Array<{ path: string; in_scope: boolean | null }>; fetched: boolean } = { files: [], fetched: false };
@@ -521,35 +513,18 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
 
   // 过程时间线：节点、发问与回答原话、审核轮次与结论、门的变化、方案各版、合入
   const feedback = await feedbackOf(q, t.id);
-  const timeline: Array<{ at: string; kind: string; text: string; [k: string]: unknown }> = [];
-  for (const m of milestones) timeline.push({ at: m.created_at, kind: "milestone", text: m.name, note: m.note, actor: m.actor });
-  for (const d of history) timeline.push({ at: d.created_at, kind: "plan", text: `方案 v${d.version}`, version: d.version, explain_url: planDocView(deps.config, p.key, t, d, false).explain_url, by: d.created_by });
-  for (const d of start.intent_history) timeline.push({ at: d.at, kind: "intent", text: `开始档案 v${d.version}（${d.readiness === "ready" ? "信息齐备" : "需要对齐"}）`, version: d.version, readiness: d.readiness, by: d.by });
-  for (const h of start.contract?.history ?? [])
-    timeline.push({
-      at: h.at, kind: h.kind === "confirm" ? "start_confirm" : "start_revoke", by: h.by, card: h.card,
-      text: h.kind === "confirm" ? `开始门确认${h.card ? ` ${h.card}` : ""}${h.revised ? `（按修订，改了 ${h.revised} 条）` : ""}：成为开工约定 v${h.doc_version}` : `撤销开工约定的确认${h.reason ? `：${h.reason}` : ""}`,
-    });
+  // P4：干活记录（节点、方案各版、开始档案各版、旧发问卡问答、审核轮次、门判）按各自的只追加表；人和门上的事一律从 event 表生成（task/timeline.ts）
+  const work: TimelineItem[] = [];
+  for (const m of milestones) work.push({ at: m.created_at, kind: "milestone", text: m.name, note: m.note, actor: m.actor });
+  for (const d of history) work.push({ at: d.created_at, kind: "plan", text: `方案 v${d.version}`, version: d.version, explain_url: planDocView(deps.config, p.key, t, d, false).explain_url, by: d.created_by });
+  for (const d of start.intent_history) work.push({ at: d.at, kind: "intent", text: `开始档案 v${d.version}（${d.readiness === "ready" ? "信息齐备" : "需要对齐"}）`, version: d.version, readiness: d.readiness, by: d.by });
   for (const a of asks) {
-    timeline.push({ at: a.asked_at, kind: "ask", text: a.question, card: a.code, mode: a.mode, by: a.asked_by });
-    if (a.answer) timeline.push({ at: a.answer.at!, kind: "answer", text: a.answer.quote ?? a.answer.text ?? a.answer.option_label ?? "", card: a.code, option: a.answer.option_label, by: a.answer.by });
+    work.push({ at: a.asked_at, kind: "ask", text: a.question, card: a.code, mode: a.mode, by: a.asked_by });
+    if (a.answer) work.push({ at: a.answer.at!, kind: "answer", text: a.answer.quote ?? a.answer.text ?? a.answer.option_label ?? "", card: a.code, option: a.answer.option_label, by: a.answer.by });
   }
-  for (const a of await voidAsksOf(q, t.id)) {
-    timeline.push({ at: a.asked_at, kind: "ask", text: a.question, card: a.code, mode: a.mode, by: a.asked_by, void: true });
-    if (a.voided_at) timeline.push({ at: a.voided_at, kind: "ask_void", text: a.why ? `${a.code} 作废：${a.why}` : `${a.code} 作废`, card: a.code, replaced_by: a.replaced_by });
-  }
-  // P2：对话里等人（只记状态与问答原话 / 转述）、回开始门（发起 / 授权 / 作废）、免审
-  for (const h of chatWait.history) {
-    timeline.push({ at: h.from, kind: "chat_wait", text: `停在对话里等人回答${h.question ? `：${h.question.text}` : ""}`, quoted: h.question?.quoted ?? null, session_id: h.session_id, who: h.who, executor: h.executor, session: h.session });
-    if (h.to) timeline.push({ at: h.to, kind: "chat_resume", text: `已继续${h.answer ? `：${h.answer.text}` : ""}`, quoted: h.answer?.quoted ?? null, session_id: h.session_id });
-  }
-  for (const b of backs) {
-    timeline.push({ at: b.asked_at, kind: "back_open", text: `回开始门（${b.case_label}）：${b.title}`, card: b.code, by: b.asked_by });
-    if (b.answer) timeline.push({ at: b.answer.at ?? b.asked_at, kind: "back_authorize", text: `你授权了 ${b.code}：选 ${b.answer.option}「${b.answer.label ?? ""}」`, card: b.code, option: b.answer.option, by: b.answer.by });
-    if (b.void) timeline.push({ at: b.void.at ?? b.asked_at, kind: "back_void", text: `${b.code} 已作废${b.void.why ? `：${b.void.why}` : ""}`, card: b.code });
-  }
-  if (skip) timeline.push({ at: new Date(String(skip.at instanceof Date ? skip.at.toISOString() : skip.at)).toISOString(), kind: "review_skip", text: `智能体判断任务很简单，免了换模型审核：${skip.reason}`, by: skip.by });
-  for (const r of review.rounds) timeline.push({ at: r.at, kind: "review_round", text: `审核第 ${r.n} 轮（${r.by}）：${r.findings.length} 条意见${r.open ? `，${r.open} 条没结论` : ""}`, n: r.n, by: r.by, by_kind: r.by_kind, reviewer: r.reviewer, findings: r.findings });
+  const voidAsks = await voidAsksOf(q, t.id);
+  for (const a of voidAsks) work.push({ at: a.asked_at, kind: "ask", text: a.question, card: a.code, mode: a.mode, by: a.asked_by, void: true });
+  for (const r of review.rounds) work.push({ at: r.at, kind: "review_round", text: `审核第 ${r.n} 轮（${r.by}）：${r.findings.length} 条意见${r.open ? `，${r.open} 条没结论` : ""}`, n: r.n, by: r.by, by_kind: r.by_kind, reviewer: r.reviewer, findings: r.findings });
   let lastGate: string | null = null;
   for (const g of gates) {
     const legacyRules = isLegacyGate(g);
@@ -557,34 +532,20 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     if (key === lastGate) continue;
     lastGate = key;
     // D3：「头提交未经 GitLab 实时核对」不再拼进每条文字（门那里只说一次），这里只留标记
-    timeline.push({ at: g.created_at, kind: "gate", text: g.result === "pass" ? `门：通过（${String(g.head_sha).slice(0, 8)}）` : `门：还不能合（缺 ${(g.missing as unknown[]).length} 项）`, result: g.result, mr_iid: g.mr_iid, head_sha: g.head_sha, head_source: g.head_source ?? null, head_unverified: !!g.head_source, ...(legacyRules ? { legacy_rules: true } : {}) });
+    work.push({ at: g.created_at, kind: "gate", text: g.result === "pass" ? `门：通过（${String(g.head_sha).slice(0, 8)}）` : `门：还不能合（缺 ${(g.missing as unknown[]).length} 项）`, result: g.result, mr_iid: g.mr_iid, head_sha: g.head_sha, head_source: g.head_source ?? null, head_unverified: !!g.head_source, ...(legacyRules ? { legacy_rules: true } : {}) });
   }
-  for (const m of mrs.filter((x) => x.state === "merged" && x.merged_at)) timeline.push({ at: m.merged_at, kind: "merge", text: `合入 !${m.mr_iid}`, mr_iid: m.mr_iid });
-  for (const e of statusEvents.filter((x) => ["dropped", "shelved", "open"].includes(String(x.payload.to)))) timeline.push({ at: e.at, kind: "status", text: `${e.payload.to}：${e.payload.reason}`, to: e.payload.to });
-  for (const e of entryEvents) {
-    const pl = e.payload as Record<string, unknown>;
-    if (e.action === "task.scope_append")
-      timeline.push({ at: e.at, kind: "scope_append", text: `并入线索 ${(pl.leads as string[]).join("、")}，范围追加：${(pl.added as string[]).join("；")}`, leads: pl.leads, added: pl.added, by: e.actor });
-    else timeline.push({ at: e.at, kind: "self_made_ack", text: "智能体自建的任务：人看过，留着", by: e.actor });
-  }
-  for (const e of runnerEvents) {
-    const pl = e.payload as Record<string, unknown>;
-    if (e.action === "check.run_set") {
-      const run = pl.run as { commands?: string[] } | null;
-      timeline.push({ at: e.at, kind: "check_run_set", text: run ? `${pl.check} 执行命令${pl.from ? "改为" : "登记为"}：${(run.commands ?? []).join(" && ")}` : `${pl.check} 去掉了执行命令`, check: pl.check, run, by: e.actor });
-    } else if (e.action === "runner.consent_ask") timeline.push({ at: e.at, kind: "runner_consent", text: `${pl.check} 的命令有副作用（${(pl.side_effects as string[] | undefined)?.join("、") ?? ""}），发问 ${pl.card} 等人同意`, check: pl.check, card: pl.card });
-    else timeline.push({ at: e.at, kind: "runner_run", text: `本机 runner ${pl.run} 跑 ${pl.check} @ ${String(pl.commit).slice(0, 8)}：${RUN_OUTCOME[String(pl.outcome)] ?? pl.outcome}（${pl.reason}）`, check: pl.check, run: pl.run, outcome: pl.outcome, evidence_id: pl.evidence_id, head_unverified: !!pl.head_note });
-  }
-  for (const qn of feedback.questions) {
-    timeline.push({ at: qn.at, kind: "human_question", text: qn.text, question: qn.code, anchor: qn.anchor, by: qn.by });
-    if (qn.reply) timeline.push({ at: qn.reply.at, kind: "question_reply", text: qn.reply.text, question: qn.code, refs: qn.reply.refs, by: qn.reply.by });
-  }
-  for (const r of feedback.rejects) {
-    const what = r.anchor?.what ?? r.anchor?.ref ?? null;
-    timeline.push({ at: r.at, kind: "reject", text: r.scope === "part" ? `打回这一处「${what ?? ""}」：${r.text}` : `整单打回（${r.reason}）：${r.text}`, reason: r.reason, scope: r.scope, anchor: r.anchor, consequence: r.consequence, mr_iid: r.mr_iid, by: r.by, id: r.id });
-    if (r.withdrawn) timeline.push({ at: r.withdrawn.at, kind: "reject_withdraw", text: r.scope === "part" ? `撤销打回「${what ?? ""}」` : "撤销整单打回", scope: r.scope, by: r.withdrawn.by, id: r.id });
-  }
-  timeline.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  const evTimeline = await eventTimeline(q, t.id, {
+    contractHistory: (start.contract?.history ?? []) as TimelineRefs["contractHistory"],
+    backs: backs.map((b) => ({ code: b.code, title: b.title, case_label: b.case_label, asked_at: b.asked_at, asked_by: b.asked_by, answer: b.answer ? { option: b.answer.option, label: b.answer.label ?? null, by: b.answer.by, at: b.answer.at ?? null } : null, void: b.void ? { at: b.void.at ?? null, why: b.void.why ?? null } : null })),
+    chatHistory: chatWait.history,
+    voidAsks,
+    rejects: feedback.rejects.map((r) => ({ id: r.id, scope: r.scope, reason: r.reason, text: r.text, anchor: r.anchor, consequence: r.consequence, mr_iid: r.mr_iid ?? null, at: r.at, by: r.by, withdrawn: r.withdrawn ?? null })),
+    questions: feedback.questions.map((x) => ({ code: x.code, at: x.at, by: x.by, anchor: x.anchor })),
+  });
+  // 已合入但没留下合入事件的老数据（合入发生在事件流水接上之前）：按合入请求记录补一笔
+  const mergedSeen = new Set(evTimeline.filter((x) => x.kind === "merge").map((x) => Number(x.mr_iid)));
+  for (const m of mrs.filter((x) => x.state === "merged" && x.merged_at && !mergedSeen.has(Number(x.mr_iid)))) work.push({ at: m.merged_at, kind: "merge", text: `合入 !${m.mr_iid}`, mr_iid: m.mr_iid });
+  const timeline = mergeTimeline(work, evTimeline);
 
   // Codex r2 G8：起止与 stats cost_distribution 同一个计算（trail/slices.ts taskWindow）
   const win = await taskWindow(q, t.id, deps.now().toISOString());
@@ -649,6 +610,12 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     title: t.title,
     backs: backs.filter((b) => b.status === "pending").map((b) => ({ code: b.code, title: b.title })),
   });
+  // P4（X1 / X2）：任务阶段、门结论、当前待办分开存，任务列表 / 等你 / 角标只读这一份
+  const board = await boardFor(q, deps, t, {
+    ref, release: releaseState, contract: start.contract ? { status: start.contract.status, status_label: start.contract.status_label } : null, backs, chat: chatWait,
+    hasOpenMr: mrs.some((m) => m.state === "opened"), now: milestones.length ? milestones[milestones.length - 1]!.name : null,
+    releaseSince: [...gates].reverse().find((g) => g.result === "pass")?.created_at ?? null, statusReason: statusEvents.length ? String(statusEvents[statusEvents.length - 1]!.payload.reason ?? "") || null : null,
+  });
   // 每张对照卡：这一版有没有验证、打回状态（放行门直接渲染，不在界面另算）
   const liveRejects = feedback.rejects.filter((r) => !r.withdrawn && r.scope === "part");
   for (const c of brief.attention.cards as Array<Record<string, unknown> & (typeof brief.attention.cards)[number]>) {
@@ -690,6 +657,8 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     brief,
     /** 放行状态（第 17 版 R3 / X1；task/release-state.ts）：放行门、任务列表、「等你」那一行、角标都只读这一份 */
     release_state: releaseState,
+    /** P4 看板记录（task/board.ts）：stage 任务阶段 / gate 门结论 / todo 当前待办（按两道门分组）/ row 任务列表一行；「等你」、任务列表、角标都读它 */
+    board,
     review_summary: reviewSummary,
     /** P2（第 17 版 M1）：停在对话里等你回答 · 等了多久 · 去哪里答；history 是每次等人 */
     chat_wait: chatWait,
@@ -775,6 +744,8 @@ export function taskSummary(v: Awaited<ReturnType<typeof taskView>>) {
     chat_wait: v.chat_wait.waiting ? { text: v.chat_wait.text, where_text: v.chat_wait.where_text, since: v.chat_wait.since, waited_minutes: v.chat_wait.waited_minutes } : null,
     back_pending: v.back_to_start.filter((b) => b.status === "pending").map((b) => ({ code: b.code, case_label: b.case_label, title: b.title, waited_minutes: b.waited_minutes })),
     review_summary: { state: v.review_summary.state, text: v.review_summary.text, waive_reason: v.review_summary.waive_reason },
+    /** P4：任务阶段 / 门结论 / 当前待办（同 detail=full） */
+    board: v.board,
     attention: v.attention.map((a) => ({ kind: a.kind, text: cut(a.text, 200) })),
     review: { rounds: v.process.review_rounds.length, open: v.review_findings.filter((f) => f.conclusion === "open").length },
     time: { duration_ms: sum.duration_ms, headline: sum.headline, slices: sum.slices ? { agent_ms: sum.slices.agent_ms, human_ms: sum.slices.human_ms, external_ms: sum.slices.external_ms, unclassified_ms: sum.slices.unclassified_ms } : null },
@@ -782,4 +753,37 @@ export function taskSummary(v: Awaited<ReturnType<typeof taskView>>) {
     next: v.next,
     more: "方案全文、证据、过程时间线、审核意见原文、档案：task_get 带 detail: \"full\"",
   };
+}
+
+/** P4：给 boardOf 取开始门卡与自建的事实（view.ts 已有的数据直接传进来） */
+export async function boardFor(
+  q: Queryable,
+  deps: ServiceDeps,
+  t: TaskRow,
+  o: { ref: string; release: Parameters<typeof boardOf>[0]["release"]; contract: Parameters<typeof boardOf>[0]["contract"]; backs: BackView[]; chat: Awaited<ReturnType<typeof chatWaitOf>>; hasOpenMr: boolean; now: string | null; releaseSince: string | Date | null; statusReason: string | null },
+) {
+  const now = deps.now();
+  const sc = (
+    await q.query<{ code: string; title: string; status: string; created_at: string | Date; decided_at: string | Date | null; line: string | null; revoked: boolean; rewrite: boolean }>(
+      `select code, title, status, created_at, decided_at, payload->>'line' as line, (payload->'revoked_from') is not null and payload->'revoked_from' <> 'null'::jsonb as revoked,
+              (payload->'rewrite') is not null and payload->'rewrite' <> 'null'::jsonb as rewrite
+         from card where task_id = $1 and type = 'start' order by no desc limit 1`,
+      [t.id],
+    )
+  ).rows[0];
+  const iso = (x: string | Date | null) => (x == null ? null : x instanceof Date ? x.toISOString() : new Date(x).toISOString());
+  const pending = sc && sc.status === "pending" ? { code: sc.code, title: sc.title, line: sc.line, since: iso(sc.created_at)!, waited_minutes: Math.max(0, Math.round((now.getTime() - Date.parse(iso(sc.created_at)!)) / 60000)), revoked: sc.revoked, rewrite: sc.rewrite } : null;
+  const rewriting = sc && sc.status === "revise" ? { code: sc.code, at: iso(sc.decided_at) } : null;
+  const self = selfMadeOf(t);
+  return boardOf(
+    {
+      ref: o.ref, title: t.title, status: t.status, status_reason: o.statusReason, updated_at: iso(t.updated_at as unknown as string), release_since: iso(o.releaseSince), has_open_mr: o.hasOpenMr,
+      release: o.release, start: { pending, rewriting }, contract: o.contract,
+      backs: o.backs.map((b) => ({ code: b.code, title: b.title, case_label: b.case_label, status: b.status, asked_at: b.asked_at, waited_minutes: b.waited_minutes })),
+      chat: { waiting: o.chat.waiting, text: o.chat.text, where_text: o.chat.where_text, since: o.chat.since, waited_minutes: o.chat.waited_minutes },
+      self: self ? { by: self.by, at: (self as { at?: string | null }).at ?? null, ack: self.ack, via_label: (self as { via_label?: string | null }).via_label ?? null } : null,
+      now: o.now,
+    },
+    now,
+  );
 }

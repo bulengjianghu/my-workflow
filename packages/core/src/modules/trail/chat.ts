@@ -79,7 +79,7 @@ export async function recordChatWait(w: WriteScope, deps: ServiceDeps, taskId: s
     out.state = "resumed";
   }
   if (out.recorded.length)
-    w.emit({ action: "chat.wait", projectId: task.project_id, subjectType: "task", subjectId: task.id, payload: { task_id: task.id, task: task.code, session_id: i.session_id, state: out.state, recorded: out.recorded, source } });
+    w.emit({ action: "chat.wait", projectId: task.project_id, subjectType: "task", subjectId: task.id, payload: { task_id: task.id, task: task.code, session_id: i.session_id, state: out.state, recorded: out.recorded, source, at, ...(out.recorded.includes("question") ? { question: i.question!.trim() } : {}), ...(out.recorded.includes("answer") ? { answer: i.answer!.trim() } : {}), ...(i.quoted != null || source === "hook" ? { quoted: i.quoted ?? source === "hook" } : {}) } });
   return out;
 }
 

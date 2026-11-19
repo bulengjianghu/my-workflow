@@ -43,7 +43,7 @@ export const planSubmit = defineTool({
     body: z.string().optional().describe("方案正文（markdown）：问题 / 根因或目标 / 改哪里不改哪里；phase=plan 必填，phase=start 可省（由任务模型生成）"),
     impact_paths: z.array(z.string()).optional().describe("影响范围 glob，如 src/fhls/foreground*；合入审阅会把改到范围外的文件标出来；phase=plan 至少一条，phase=start 可省"),
     summary: z.string().optional().describe("一句话结论（旧字段，进过程与列表）：不给取图解第一句；审阅页首屏用 outcome"),
-    outcome: z.string().max(400).optional().describe("结果一句话（审阅页首屏）：合入后人能感受到的变化，≤ 80 字；不写做法、代码标识、内部编号、审核过程（审核由 GIX 从记录算）"),
+    outcome: z.string().max(400).optional().describe("结果一句话（审阅页首屏）：合入后人能感受到的变化（不限字数，事情复杂就写长）；不写做法、代码标识、内部编号、审核过程（审核由 GIX 从记录算）"),
     deviations: z.array(DeviationDecl).max(30).optional().describe("和开工时约定不一样的地方：[{ what, agreed 约定, actual 实际, why 为什么, impact 影响, anchor 图解 data-anchor, covers GIX 差异键, class substantive|wording }]；没有偏离就不给"),
     areas: z.array(AreaDecl).max(30).optional().describe("动了哪里：[{ name 一句人话, paths glob, anchor?, hard? }]；GIX 按合入请求实际改动归文件、算规模"),
     rejected: z.array(Rejected).optional().describe("放弃的方案与原因"),

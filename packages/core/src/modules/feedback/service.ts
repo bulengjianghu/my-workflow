@@ -179,7 +179,7 @@ export async function createReject(
     [id, f!.id],
   );
   const row = r.rows[0]!;
-  w.emit({ action: "review.reject", projectId: task.project_id, subjectType: "reject", subjectId: row.id, payload: { task_id: task.id, task: task.code, mr_iid: mr, reason: i.reason, text: i.text, finding_id: f!.id, scope, anchor: part?.anchor ?? null, consequence } });
+  w.emit({ action: "review.reject", projectId: task.project_id, subjectType: "reject", subjectId: row.id, payload: { task_id: task.id, task: task.code, mr_iid: mr, reason: i.reason, text: i.text, finding_id: f!.id, scope, anchor: part?.anchor ?? null, consequence, at: deps.now().toISOString() } });
   return row;
 }
 
@@ -208,7 +208,7 @@ export async function withdrawReject(w: WriteScope, now: Date, taskId: string, i
   ).rows[0]!.at;
   if (row.finding_id)
     await w.tx.query("update review_finding set conclusion = 'withdrawn', conclusion_detail = $2, concluded_at = $3 where id = $1 and conclusion = 'open'", [row.finding_id, `人撤销了打回${i.note ? `：${i.note}` : ""}`, at]);
-  w.emit({ action: "review.reject_withdraw", projectId: task.project_id, subjectType: "reject", subjectId: row.id, payload: { task_id: task.id, task: task.code, scope: row.scope, anchor: row.anchor, finding_id: row.finding_id, note: i.note ?? null } });
+  w.emit({ action: "review.reject_withdraw", projectId: task.project_id, subjectType: "reject", subjectId: row.id, payload: { task_id: task.id, task: task.code, scope: row.scope, anchor: row.anchor, finding_id: row.finding_id, note: i.note ?? null, at: now.toISOString() } });
   return { id: row.id, scope: row.scope as "whole" | "part", anchor: row.anchor, text: row.text, at, task };
 }
 

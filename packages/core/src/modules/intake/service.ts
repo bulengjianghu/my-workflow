@@ -16,6 +16,8 @@ import { insertStartDoc, Intent, intentCounts, intentHint, StoredIntent } from "
 import { lintText, normalizeIntent, type IntentLint } from "../plan/intent-lint.ts";
 import { saveExplain } from "../plan/explain.ts";
 import { lockLeads, mergeLeadsIntoTask, type MergeResult } from "../lead/merge.ts";
+import { mergeNeedsProposal, proposeLeadMerge } from "../lead/propose.ts";
+import { actorText } from "../../domain/actor.ts";
 import { applyRevisions, confirmContract, costBlock, itemsOfScope, itemsOfStatements, rewriteOf, type CardItem, type Revision } from "../plan/contract.ts";
 import type { DecideVia } from "../../domain/enums.ts";
 import { similarLeads, type SimilarLead } from "../lead/similar.ts";
@@ -85,6 +87,8 @@ export interface IntakeResult {
   batch_candidates: SimilarLead[];
   /** 一批线索太多时的提醒（只提示） */
   batch_note: string | null;
+  /** P4：issue 指向的任务已开工——没并，在它上面发了回开始门提案（③ 范围或内容变了），等人授权 */
+  back?: { task: string; card: string } | null;
   /** issue 指向已有任务时：线索并入了它（不再静默无效） */
   merged_into: { task: string; added: string[] } | null;
 }
@@ -175,18 +179,23 @@ async function buildTask(w: WriteScope, deps: ServiceDeps, project: Project, d: 
   // issue 已被别处建成任务：createTaskFromIssue 返回已有任务、不动线索 → 同一事务里收尾（Codex RV-efa4919b fbc14ae1 / RV-4902afc2 2d581a3d / RV-9357e3cc 4ea502f0、d258a712）
   if (!created) {
     // link：issue 本来就有、任务是别人的 → 和「初查就已有任务」走完全同一条并入（只并线索、追加「做什么」；没线索报错；不动依赖 / 优先级 / 开始档案，Codex RV-9a38c073 b686290b）
-    if (plan.mode === "link") return { task, created, leads, merged: await mergeLeadsIntoTask(w, project, task, leads, d.scope.do, ownCard) };
+    if (plan.mode === "link") {
+      // P4：指向的任务已开工 → 不直接并，在那个任务上发回开始门提案（③ 范围或内容变了），和 lead_merge 同一条
+      if (leads.length && (await mergeNeedsProposal(w.tx, task)))
+        return { task, created, leads, merged: null, back: await proposeLeadMerge(w, deps, project, task, leads, { scopeDo: d.scope.do, askedBy: actorText(w.actor), ownCard, via: `立项「${d.title}」指向的 issue #${task.issue_iid} 已有任务` }) };
+      return { task, created, leads, merged: await mergeLeadsIntoTask(w, project, task, leads, d.scope.do, ownCard) };
+    }
     // create：issue 是这次立项刚建的，只是被抢先建了任务 → 把已批准的任务结构落到这个任务上
     const merged = await finishRaced(w, project, task, d, leads, ownCard, via === "card" && ownCard ? `card:${ownCard}` : null);
     for (const dep of await depsOf(w, project, d.depends_on))
       if (dep.id !== task.id) await w.tx.query("insert into task_dependency(task_id, depends_on) values ($1, $2) on conflict do nothing", [task.id, dep.id]);
-    return { task: await lockTask(w.tx, task.id), created, leads, merged };
+    return { task: await lockTask(w.tx, task.id), created, leads, merged, back: null };
   }
   if (plan.mode === "link") {
     for (const iid of plan.related ?? []) await w.tx.query("insert into task_issue(task_id, role, issue_iid) values ($1, 'related', $2) on conflict do nothing", [task.id, iid]);
     if (plan.parent) await w.tx.query("insert into task_issue(task_id, role, issue_iid) values ($1, 'parent', $2) on conflict do nothing", [task.id, plan.parent]);
   }
-  return { task, created, leads, merged: null };
+  return { task, created, leads, merged: null, back: null };
 }
 
 /**
@@ -279,14 +288,25 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i0: IntakeIn
   const probe = [i.title, i.summary, ...i.scope.do, ...leads.map((l) => `${l.text}\n${l.conclusion ?? ""}`)].join("\n");
   const batch_candidates = await similarLeads(tx, project.id, probe, { exclude: leads.map((l) => l.code), paths: i.paths });
   const batch_note = leads.length > BATCH_WARN ? `这一批并了 ${leads.length} 条线索：注意别大到难审、难回退，必要时拆成两批` : null;
-  const extra = { batch_candidates, batch_note, merged_into: null };
+  const extra = { batch_candidates, batch_note, merged_into: null as { task: string; added: string[] } | null, back: null as { task: string; card: string } | null };
 
   // 线索其实有 issue：直接成任务（立项卡只用于没 issue 的线索）
   if (i.issue.mode === "link") {
     // issue 已有任务：按并入处理（L-28：原来这里静默返回成功、线索仍待立项、范围不变）
     const ex = await tx.query("select * from task where project_id = $1 and issue_iid = $2", [project.id, i.issue.main]);
     if (ex.rows[0]) {
-      const m = await mergeLeadsIntoTask(w, project, TaskRow.parse(ex.rows[0]), leads, i.scope.do, old?.code ?? null);
+      const t0 = TaskRow.parse(ex.rows[0]);
+      // P4（M3，P2-D9 的尾巴）：那个任务已开工——并入会扩大它的范围，改为在它上面发回开始门提案，人授权「并入」后才并
+      if (leads.length && (await mergeNeedsProposal(w.tx, t0))) {
+        const ref = taskRef(project.key, t0);
+        const back = await proposeLeadMerge(w, deps, project, t0, leads, { scopeDo: i.scope.do, askedBy: actorText(w.actor), ownCard: old?.code ?? null, via: `立项「${i.title}」指向的 issue #${i.issue.main} 已有任务` });
+        await voidOld(w, project, old, ref);
+        return {
+          task: t0, card: null, skipped_reason: `#${i.issue.main} 已有任务 ${ref} 且已开工：并入会扩大它的范围，已在它上面发回开始门 ${back.code} 等人授权；授权「并入」前线索不并、${ref} 照原约定做`, split_leads: split,
+          issue: { iid: i.issue.main, url: t0.issue_url ?? null }, start_version: null, intent_hint: null, ...extra, back: { task: ref, card: back.code },
+        };
+      }
+      const m = await mergeLeadsIntoTask(w, project, t0, leads, i.scope.do, old?.code ?? null);
       await voidOld(w, project, old, m.ref);
       return {
         task: m.task, card: null, skipped_reason: `#${i.issue.main} 已有任务 ${m.ref}：线索 ${m.leads.join("、")} 并入它，范围追加 ${m.added.length} 条`, split_leads: split,
@@ -299,6 +319,14 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i0: IntakeIn
     });
     if (!iss) throw new GixError("bad_input", `GitLab 上没有 issue #${i.issue.main}`, "核对 issue 号，或改成 issue.mode=create（出立项卡，确认后新建 issue）");
     const b = await buildTask(w, deps, project, draft, iss, i.issue, "intake", old?.code ?? null);
+    if (b.back) {
+      const ref = taskRef(project.key, b.task);
+      await voidOld(w, project, old, ref);
+      return {
+        task: b.task, card: null, skipped_reason: `#${iss.iid} 已有任务 ${ref} 且已开工：并入会扩大它的范围，已在它上面发回开始门 ${b.back.code} 等人授权；授权「并入」前线索不并、${ref} 照原约定做`, split_leads: split,
+        issue: { iid: iss.iid, url: iss.web_url || null }, start_version: null, intent_hint: null, ...extra, back: { task: ref, card: b.back.code },
+      };
+    }
     if (b.merged) {
       const m = b.merged;
       await voidOld(w, project, old, m.ref);

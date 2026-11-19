@@ -293,7 +293,7 @@ export async function confirmContract(
     projectId: task.project_id,
     subjectType: "task",
     subjectId: task.id,
-    payload: { task_id: task.id, task: task.code, card: o.card.code, seq, doc_version: doc.version, items: items.length, revised: revisedN, direction: direction.map((d) => `${d.q}=${d.option}`), checks, via: o.via },
+    payload: { task_id: task.id, task: task.code, card: o.card.code, seq, doc_version: doc.version, items: items.length, revised: revisedN, direction: direction.map((d) => `${d.q}=${d.option}`), checks, via: o.via, by, at },
   });
   return { doc_version: doc.version, seq, checks };
 }
@@ -344,7 +344,7 @@ export async function revokeContract(w: WriteScope, deps: ServiceDeps, task0: Ta
   const prefill: Record<string, unknown> = {};
   for (const d of (last.direction as StartContract["direction"]) ?? []) prefill[d.q] = d.option;
   const card = await openStartCard(w, deps, task, reopened, { direction: lastCard?.questions[0] ?? null, revokedFrom: { card: lastCard?.code ?? null, seq: last.seq }, prefill });
-  w.emit({ action: "start.revoke", projectId: task.project_id, subjectType: "task", subjectId: task.id, payload: { task_id: task.id, task: task.code, seq, of_seq: last.seq, card: lastCard?.code ?? null, new_card: card.code, reason: i.reason, via: i.via } });
+  w.emit({ action: "start.revoke", projectId: task.project_id, subjectType: "task", subjectId: task.id, payload: { task_id: task.id, task: task.code, seq, of_seq: last.seq, card: lastCard?.code ?? null, new_card: card.code, reason: i.reason, via: i.via, at } });
   return { seq, card: card.code };
 }
 

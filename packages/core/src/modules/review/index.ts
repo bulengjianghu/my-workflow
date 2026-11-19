@@ -215,7 +215,7 @@ export const reviewSkip = defineTool({
     const code = paths.filter((p) => !isDocPath(p));
     await runWrite(ctx.deps.db, actor, { action: "review.skip", projectId: t.project_id, requestId: ctx.requestId }, async (w) => {
       await w.tx.query("insert into review_skip(task_id, reason, by, at) values ($1,$2,$3,$4)", [t.id, i.reason.trim(), actorText(actor), ctx.deps.now().toISOString()]);
-      w.emit({ action: "review.skip", projectId: t.project_id, subjectType: "task", subjectId: t.id, payload: { task_id: t.id, task: t.code, reason: i.reason.trim(), code_paths: code.slice(0, 20) } });
+      w.emit({ action: "review.skip", projectId: t.project_id, subjectType: "task", subjectId: t.id, payload: { task_id: t.id, task: t.code, reason: i.reason.trim(), code_paths: code.slice(0, 20), at: ctx.deps.now().toISOString() } });
     });
     const p = await projectById(ctx.deps.db, t.project_id);
     const hint = code.length ? `方案影响范围里有不是文档的文件（${code.slice(0, 3).join("、")}${code.length > 3 ? " 等" : ""}）：有代码改动的常规任务都要审，确认真的很简单再免` : null;

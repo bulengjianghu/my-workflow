@@ -225,7 +225,7 @@ export async function authorizeBack(w: WriteScope, deps: ServiceDeps, card: Card
     projectId: task.project_id,
     subjectType: "task",
     subjectId: task.id,
-    payload: { task_id: task.id, task: task.code, card: card.code, option: i.option, label: opt?.label ?? null, case: card.payload.case, seq, doc_version: doc.version, checks: r, leads: merged, via: i.via },
+    payload: { task_id: task.id, task: task.code, card: card.code, option: i.option, label: opt?.label ?? null, case: card.payload.case, seq, doc_version: doc.version, checks: r, leads: merged, via: i.via, by, at },
   });
   return { doc_version: doc.version, seq, option: i.option, checks: { added: r.added, updated: r.updated, removed: r.removed }, leads: merged };
 }
