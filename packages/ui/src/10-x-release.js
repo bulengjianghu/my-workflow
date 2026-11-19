@@ -14,10 +14,21 @@ const rgNum=n=>n==null?"—":String(n);
 
 /* ── 第 0 层：顶部常驻条 ── */
 function rgVerdict(g){
+  // L-40：和目标分支冲突——执行端去同步，人不用做什么（原型 R6）；目标分支在门判后前进——旧门判过期，要重判
+  if(g.k==="red"&&g.conflict)return `<span class="rgv bad">不能合</span><span class="rgsub">和 ${esc(g.conflict.branch)} 有冲突 · 已通知执行端同步，你现在不用做什么</span>`;
+  if(g.k==="re"&&g.moved)return `<span class="rgv re">要重新判定</span><span class="rgsub">${esc(g.moved.branch)} 在门判后前进了（${esc(g.moved.from)} → ${esc(g.moved.to)}），执行端同步后重判</span>`;
   const m={green:["ok","可以合"],red:["bad","还不能合"],re:["re","有新提交，正在重新判定"],none:["idle","还没到合入"],merged:["done","已合入"],bypass:["done","已合入 · 绕过门"]}[g.k]||["idle","还没到合入"];
   return `<span class="rgv ${m[0]}">${m[1]}</span>`;
 }
-function rgFacts(t,b){
+/* L-40：能不能干净合进目标分支（冲突文件在证据抽屉里） */
+function rgMergeFact(t,g){
+  const c=g&&g.conflict, mg=g&&g.merge;
+  if(c)return `<button class="rgf bad" data-act="rg-conflict" data-key="${t.key}">和 ${esc(c.branch)} 冲突${c.files.length?` ${c.files.length} 个文件`:""} ›</button>`;
+  if(g&&g.moved)return `<span class="rgf warn">${esc(g.moved.branch)} 前进了，门判过期</span>`;
+  if(mg&&mg.state==="clean"&&(g.k==="green"||g.k==="red"))return `<span class="rgf ok">✓ 与 ${esc(mg.branch)} 无冲突</span>`;
+  return "";
+}
+function rgFacts(t,b,g){
   const out=[], tr=b&&b.trust;
   if(!tr)return out;
   const c=tr.checks;
@@ -29,11 +40,13 @@ function rgFacts(t,b){
   if(r.rounds)out.push(`<span class="rgf ${r.open?"bad":"ok"}">${r.open?"◐":"✓"} 审核 ${r.rounds} 轮 · ${r.open?`<b>${r.open} 条意见没结论</b>`:"意见都已收尾"}</span>`);
   else out.push(`<span class="rgf idle">没做交叉审核</span>`);
   const n=b.attention.cards.length;
+  const mf=rgMergeFact(t,g||{}); if(mf)out.push(mf);
   out.push(`<button class="rgf ${n?"look":"ok"}" data-act="rg-rail">${n?`要你看 ${n} 处`:"✓ 和开工时约定的一致"}${b.hard.length?` · 含难撤回：${esc(b.hard.join("、"))}`:""}</button>`);
   return out;
 }
 function rgActions(t,g){
-  if(g.k==="green"||g.k==="re")return `<button class="btn" data-act="chg-open" data-key="${t.key}">打回</button><button class="btn human" data-act="gitlab" data-key="${t.key}" ${g.k==="re"?'disabled title="等判定完"':""}>${mergeBtnLabel(t)}</button>`;
+  if(g.k==="green"||g.k==="re")return `<button class="btn" data-act="chg-open" data-key="${t.key}">打回</button><button class="btn human" data-act="gitlab" data-key="${t.key}" ${g.k==="re"?`disabled title="${g.moved?"目标分支前进了，等执行端同步后重判":"等判定完"}"`:""}>${mergeBtnLabel(t)}</button>`;
+  if(g.k==="red"&&g.conflict)return "";
   if(g.k==="red")return `<button class="btn" data-act="nudge" data-key="${t.key}">复制催办指令</button>`;
   if(g.k==="none"&&askOpen(t))return `<a class="btn human" href="#/waiting/ask-${askOpen(t).id}">它在等你回答 →</a>`;
   return "";
@@ -43,10 +56,10 @@ function rgTopHTML(t,from){
   const mr=t.mr?`合入请求 ${extA(t.mr,t.mrUrl)}`:"还没有合入请求";
   const nxt=from?nextAfter("rv-"+t.key):null;
   const risk=tr&&tr.review.risk?`<p class="rgrisk"><b>审核修过的风险</b>${esc(tr.review.risk)}</p>`:tr&&tr.review.fixed?`<p class="rgrisk faint">审核修了 ${tr.review.fixed} 条${tr.review.out_of_scope?`，${tr.review.out_of_scope} 条记成线索`:""}${tr.review.wont_fix?`，${tr.review.wont_fix} 条不改`:""}（智能体没写修过的风险一句话）</p>`:"";
-  const yb=g.k==="re"?`<div class="ybar" role="status">↻ 你打开后又有新提交 <b>${esc(t.commit||"")}</b>，正在重新判定</div>`:"";
+  const yb=g.k==="re"&&!g.moved?`<div class="ybar" role="status">↻ 你打开后又有新提交 <b>${esc(t.commit||"")}</b>，正在重新判定</div>`:"";
   const watch=(t.watch&&!t.merged?`<p class="watchl">${t.watch.ic} 需要留意 · ${esc(t.watch.t)}${t.watch.d?" · "+esc(t.watch.d):""}</p>`:"")+(t.glFail?`<p class="watchl">⚠ 门的结果没写到 GitLab：${esc(t.glFail)}（下次判定再写）</p>`:"");
   return `<header class="rghead" id="concl"><div class="trow">${tyTag(t.type)}<h1><span class="ref">${esc(t.ref)}</span> ${esc(t.title)}</h1><span class="meta">${esc(t.repo)} · ${mr} · issue ${t.issueUrl?`<a class="ext" href="${esc(t.issueUrl)}" target="_blank" rel="noopener">↗</a>`:"—"}${nxt?` · <a class="nextone" href="${nxt.href}">下一件 →</a>`:""}</span></div></header>
-    <div class="rgstrip card" id="rgstrip"><div class="rgs-l">${rgVerdict(g)}${rgFacts(t,b).join("")}</div><div class="rgs-r">${qBtn(t,"task:all","看不懂？追问")}${rgActions(t,g)}</div></div>
+    <div class="rgstrip card" id="rgstrip"><div class="rgs-l">${rgVerdict(g)}${rgFacts(t,b,g).join("")}</div><div class="rgs-r">${qBtn(t,"task:all","看不懂？追问")}${rgActions(t,g)}</div></div>
     ${UI.chg[t.key]?`<div class="card pad rgrej">${rejBox(t)}</div>`:""}${qThread(t,"task:all")}
     ${yb}${risk}${watch}${missHTML(t,g)}`;
 }
@@ -133,7 +146,8 @@ function rgEvidenceHTML(t,b){
   return `<section class="card rgev" id="rg-evidence"><div class="sec-h"><h2>证据</h2><small>原始记录：点开在右侧抽屉里看</small></div>
     <div class="rgevb">${b&&b.areas?`<button class="btn sm" data-act="rg-area" data-key="${t.key}" data-i="all">代码改动 · ${n} 个文件</button>`:""}
     <button class="btn sm" data-act="rg-raw" data-key="${t.key}">任务模型新旧对照与原始差异</button>
-    ${t.checks.length?`<button class="btn sm" data-act="rg-ck-all" data-key="${t.key}">检查项原始报告</button>`:""}</div></section>`;
+    ${t.checks.length?`<button class="btn sm" data-act="rg-ck-all" data-key="${t.key}">检查项原始报告</button>`:""}
+    ${gate(t).conflict?`<button class="btn sm" data-act="rg-conflict" data-key="${t.key}">和 ${esc(gate(t).conflict.branch)} 的冲突 · ${gate(t).conflict.files.length} 个文件</button>`:""}</div></section>`;
 }
 function releaseGateHTML(t,from){
   const b=rgB(t);
@@ -164,6 +178,15 @@ function rgOpenRaw(t){
     pairs.push(`<h4 class="rgdh">v${esc(A.version)} → v${esc(B.version)} <small class="faint">${rows.length} 行${A.readiness!==B.readiness?` · 判断 ${A.readiness==="ready"?"信息齐备":"需要对齐"} → ${B.readiness==="ready"?"信息齐备":"需要对齐"}`:""}</small></h4>${rows.length?rows.map(([k,m,x,from])=>`<div class="rgd ${k}"><i>${m}</i><span class="tg">${PART[x.part]||x.part}</span><span class="grow">${esc(x.text)} ${k==="src"?`<span class="xs faint">出处 </span>${srcTag(from)} → `:""}${srcTag(x.source)}</span></div>`).join(""):'<p class="sm muted">陈述没变（只是重交）</p>'}`)}
   const ck=(t.dev||[]).filter(d=>/^check_/.test(d.kind)).map(d=>`<div class="rgd"><i>·</i><span class="grow">${esc(d.text)}</span></div>`).join("")+((t.checksDiff&&t.checksDiff.added)||[]).map(c=>`<div class="rgd add"><i>+</i><span class="grow">新加检查项 ${esc(c)}</span></div>`).join("");
   openDrawer(rgDrawerHead("任务模型新旧对照与原始差异","第一层只列实质变化；这里是全文和逐条 −/+")+`<div class="dr-b">${cmp}${pairs.length?`<h3 class="rgdh" id="rg-rawdiff">任务模型逐条差异</h3>${pairs.join("")}`:""}${ck?`<h3 class="rgdh">检查项相对开工约定</h3>${ck}`:""}</div>`,"rg",{cls:"wide"});
+}
+
+function rgOpenConflict(t){
+  const c=gate(t).conflict; if(!c)return;
+  const list=c.files.length?c.files.map(f=>`<div class="rgfile"><span class="mono xs grow">${esc(f)}</span><span class="tg warn">冲突</span></div>`).join(""):`<p class="sm muted">托管端没给出冲突文件${t.mrUrl?`，在 ${extA("合入请求页",t.mrUrl)} 看`:""}</p>`;
+  openDrawer(rgDrawerHead(`和 ${esc(c.branch)} 的冲突`,`执行端在同步 · 判门时 ${esc(c.branch)} 在 ${esc(c.at||"—")}`)+`<div class="dr-b">
+    <p class="sm">合入请求 ${esc(t.mr||"—")}${t.commit?`（头提交 ${esc(t.commit)}）`:""}合不进 ${esc(c.branch)}：${c.files.length?`${c.files.length} 个文件冲突`:"有冲突"}。GIX 已经把「先同步 ${esc(c.branch)}」写进门的缺项，执行端把 ${esc(c.branch)} 合进自己的分支、解决冲突后重判；你现在不用做什么。</p>
+    <p class="sm muted">右栏「要你看」的几处不受冲突影响，可以先看。同步后改动可能变，门会对新提交重判。</p>
+    <h4 class="rgdh">冲突文件</h4>${list}</div>`,"rg");
 }
 
 /* ── 图解定位：同源直接读 iframe 文档（跨源时退回 postMessage gix-focus，头脚本 v5 处理） ── */
@@ -232,6 +255,7 @@ function rgAct(a,d,el,e,t){
     case "rg-cmt":RG.cmt[d.k]=!RG.cmt[d.k];render();return true;
     case "rg-area":if(t)rgOpenArea(t,d.i);return true;
     case "rg-raw":if(t)rgOpenRaw(t);return true;
+    case "rg-conflict":if(t)rgOpenConflict(t);return true;
     case "rg-rail":{const r=$("#rgrail");if(r){r.scrollIntoView({block:"nearest",behavior:"smooth"});r.classList.add("flash");setTimeout(()=>r.classList.remove("flash"),1200)}return true}
   }
   return false;
@@ -248,6 +272,7 @@ document.head.insertAdjacentHTML("beforeend",`<style id="rg-css">
 .rgs-l{display:flex;align-items:center;gap:6px 8px;flex-wrap:wrap;flex:1;min-width:0}
 .rgs-r{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .rgv{font-weight:700;font-size:15px;padding:2px 10px;border-radius:8px;white-space:nowrap}
+.rgsub{font-size:13px;color:var(--fg-2);font-weight:600}
 .rgv.ok{background:var(--ok-soft);color:var(--ok)} .rgv.bad{background:var(--danger-soft);color:var(--danger)} .rgv.re{background:var(--warn-soft);color:var(--warn)} .rgv.idle,.rgv.done{background:var(--surface-2);color:var(--fg-2)}
 .rgf{font-size:13px;padding:2px 8px;border-radius:999px;background:var(--surface-2);color:var(--fg-2);border:0;line-height:22px}
 .rgf.ok{color:var(--ok)} .rgf.warn{color:var(--warn);background:var(--warn-soft)} .rgf.bad{color:var(--danger);background:var(--danger-soft)} .rgf.look{color:var(--warn);background:var(--warn-soft);font-weight:600;cursor:pointer}

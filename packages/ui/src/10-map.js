@@ -108,8 +108,10 @@ function lvGate(v,checks,comments,me){
   // Codex r3 F11：旧规则下的门判（服务端标 stale:true，见 task/gate-legacy.ts）不是「可以合」也不是「新提交重判中」——
   // 要智能体重跑 gate_check，按红灯处理（不进合入审阅队列、不出合入按钮）；state==="stale" 但没有 stale:true 的才是门判后有新提交
   const legacy=g.stale===true;
-  if(g.state==="pass"&&!legacy)return {k:"green"};
-  if(g.state==="stale"&&!legacy)return {k:"re"};
+  // L-40：判门时核对的能不能干净合入（merge_check）与目标分支是否在门判后前进（target_moved）
+  const mc=g.merge_check||null, mx=mc?{merge:{state:mc.state,branch:mc.target_branch,files:mc.files||[],at:lvShort(mc.target_sha)}}:{};
+  if(g.state==="pass"&&!legacy)return {k:"green",...mx};
+  if(g.state==="stale"&&!legacy)return g.target_moved&&!g.new_commits?{k:"re",...mx,moved:{branch:g.target_moved.branch,from:lvShort(g.target_moved.from),to:lvShort(g.target_moved.to)}}:{k:"re",...mx};
   if(legacy&&g.state!=="fail"){
     const lm=[{k:"miss",lab:"旧规则门判",text:g.stale_note||"这是旧规则下的门判，重跑 gate_check",hint:"智能体重跑 gate_check",who:"agent"}];
     return {k:"red",why:"旧规则下判的，要重跑 gate_check",r:"agent",legacy:true,m:lm};
@@ -125,6 +127,7 @@ function lvGate(v,checks,comments,me){
   });
   function lvGateItem(x,m,name,comments,v){
     if(x.kind==="pipeline"){m.push({k:"fail",lab:"流水线",text:x.reason||"合入请求的流水线没通过 / 状态未知",hint:x.hint});return}
+    if(x.kind==="merge"){m.push({k:x.state==="conflict"?"merge":"miss",lab:x.state==="conflict"?"和目标分支冲突":"能否干净合入",text:x.reason||"",hint:x.hint});return}
     if(x.kind==="check"){const st=LV_VST[x.state]||"miss";m.push({k:st==="fail"?"fail":"miss",lab:LV_STLAB[st]||"缺证据",text:`${name(x.ref)} · ${x.reason||""}`,ev:x.ref,id:x.ref,hint:x.hint})}
     else if(x.kind==="rule")m.push({k:"rule",lab:"规则要求",text:x.reason||"规则要求的检查项没有",go:"rmiss",hint:x.hint});
     else if(x.kind==="review_finding"){const i=comments.findIndex(c=>c.id===x.ref);const c=comments[i];
@@ -138,8 +141,11 @@ function lvGate(v,checks,comments,me){
   if(xc&&!xc.passed&&!m.some(x=>x.k==="audit"))m.push({k:"audit",lab:"图解核对",text:`图解核对没过（只提示，不拦门）：${xc.why.join(" · ")||"—"}`,go:"explain"});
   if(!m.length)m.push({k:"miss",lab:"还不能合",text:g.label||"还不能合"});
   if(m.some(x=>x.k==="yours"))return {k:"red",why:"等智能体处理你的意见",r:"yours",m};
-  if(m.every(x=>x.k==="dep"))return {k:"red",why:"等依赖",r:"dep",m};
-  return {k:"red",why:"智能体在补",r:"agent",m,...(legacy?{legacy:true}:{})};
+  if(m.every(x=>x.k==="dep"))return {k:"red",why:"等依赖",r:"dep",m,...mx};
+  // L-40：和目标分支冲突——执行端去同步，人不用做什么；冲突文件进证据抽屉
+  const conflict=mc&&mc.state==="conflict"?{branch:mc.target_branch,files:mc.files||[],at:lvShort(mc.target_sha)}:null;
+  if(conflict)return {k:"red",why:`和 ${conflict.branch} 有冲突`,r:"conflict",conflict,m,...mx};
+  return {k:"red",why:"智能体在补",r:"agent",m,...mx,...(legacy?{legacy:true}:{})};
 }
 
 /* 过程时间线 → 原型 N 节点 */

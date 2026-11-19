@@ -145,8 +145,8 @@ export async function mergeLocalMr(ctx: ToolCtx, i: { project: string; mr_iid: n
     if (["done", "dropped", "shelved"].includes(tm.status)) throw new GixError("task_closed", `${tm.code} 已是「${tm.status}」`, "已完成 / 不做 / 先放着的任务不能合入");
     const head = await forge.liveHead(m);
     const g = (
-      await db.query<{ result: string; head_sha: string; created_at: string; missing: unknown; rules_version: number | null }>(
-        "select result, head_sha, created_at, missing, rules_version from gate_decision where project_id = $1 and mr_iid = $2 order by created_at desc limit 1",
+      await db.query<{ result: string; head_sha: string; created_at: string; missing: unknown; rules_version: number | null; merge_check: { target_branch: string; target_sha: string | null } | null }>(
+        "select result, head_sha, created_at, missing, rules_version, merge_check from gate_decision where project_id = $1 and mr_iid = $2 order by created_at desc limit 1",
         [project.id, m.iid],
       )
     ).rows[0];
@@ -157,6 +157,10 @@ export async function mergeLocalMr(ctx: ToolCtx, i: { project: string; mr_iid: n
     if (g.head_sha.toLowerCase() !== head)
       throw new GixError("gate_not_passed", `门判通过的是 ${g.head_sha.slice(0, 8)}，分支 ${m.source_branch} 现在是 ${head.slice(0, 8)}（门绿后又有新提交）`, "重跑 gate_check 判新提交，门绿后再合入");
 
+    // L-40：门判时记下的目标分支头不是现在的 → 目标分支前进了，那次「能干净合入」的结论过期
+    const tgt = g.merge_check?.target_sha ? await forge.getBranchHead("", g.merge_check.target_branch) : null;
+    if (g.merge_check?.target_sha && tgt && tgt !== g.merge_check.target_sha.toLowerCase())
+      throw new GixError("gate_not_passed", `门判时 ${g.merge_check.target_branch} 在 ${g.merge_check.target_sha.slice(0, 8)}，现在是 ${tgt.slice(0, 8)}（目标分支前进了，门判过期）`, `智能体先把 ${g.merge_check.target_branch} 同步进 ${m.source_branch}，再重跑 gate_check，门绿后再合入`);
     const message = `Merge local MR !${m.iid}: ${m.title}\n\nGIX 本地托管合入（${taskRef(project.key, { code: tm.code })}，门通过 @ ${head.slice(0, 8)}）\nsource: ${m.source_branch}\ntarget: ${m.target_branch}`;
     const r = await ctx.deps.ports.gitLocal.mergeInto(repo, { sourceSha: head, targetBranch: m.target_branch, message });
     if (!r.ok) {

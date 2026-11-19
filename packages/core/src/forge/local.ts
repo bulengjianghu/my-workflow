@@ -18,6 +18,7 @@ import type {
   GlPipeline,
   GlTestReport,
   MrFileStat,
+  MrMergeability,
 } from "../ports/gitlab.ts";
 
 /**
@@ -216,6 +217,23 @@ export class LocalForge implements GitLabPort {
       }
     }
     return out;
+  }
+
+  /** L-40：开着的合入请求用 `git merge-tree` 实算能不能干净合进目标分支（不动工作目录）；已合入 / 关闭的不算 */
+  async getMrMergeability(_p: string, iid: number): Promise<MrMergeability | null> {
+    const m = await this.getMrRow(iid);
+    if (!m) return null;
+    const target = await this.getBranchHead(_p, m.target_branch);
+    const base = { target_branch: m.target_branch, target_sha: target, files: [] as string[] };
+    if (m.state !== "opened") return { ...base, state: "unknown", detail: `合入请求已是 ${m.state}` };
+    if (!target) return { ...base, state: "unknown", detail: `本机仓库没有目标分支 ${m.target_branch}` };
+    const r = await this.deps.ports.gitLocal.mergeTree(this.repo, target, await this.liveHead(m));
+    return { ...base, state: r.clean ? "clean" : "conflict", files: r.files, detail: "git merge-tree" };
+  }
+
+  async getBranchHead(_p: string, branch: string): Promise<string | null> {
+    const sha = await this.deps.ports.gitLocal.revParse(this.repo, `refs/heads/${branch}`);
+    return sha ? sha.toLowerCase() : null;
   }
 
   async getMrDiffStat(_p: string, iid: number): Promise<{ files: number; lines: number | null } | null> {

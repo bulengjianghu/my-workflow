@@ -1,0 +1,95 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { describe, expect, it } from "vitest";
+import { SRC_DIR } from "../src/build.ts";
+
+/**
+ * 放行门 v3（11-19 走查 + 原型定稿验收项）：L-40 冲突 / 目标分支前进、第 16 条退化提示只出现一次、第 17 条已合入、
+ * 检查结果绑运行记录、回归贯穿各层。10-map.js 与 10-x-release.js 放进同一个 vm 沙箱，桩掉其他脚本的小工具。
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const X: any = (() => {
+  const drawers: string[] = [];
+  const stub = {
+    document: { head: { insertAdjacentHTML() {} }, addEventListener() {} },
+    window: { mountFrames() {} },
+    esc: (s: unknown) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"),
+    cutT: (s: string, n: number) => (String(s).length > n ? `${String(s).slice(0, n - 1)}…` : String(s)),
+    qBtn: () => "<button class=qbtn>追问</button>",
+    qThread: () => "",
+    UI: { rvOpen: {}, chg: {}, showFailed: {} },
+    mergeBtnLabel: () => "合入",
+    askOpen: () => null,
+    extA: (l: string) => l,
+    openDrawer: (h: string) => drawers.push(h),
+    ICON: { x: "×" },
+    gate: (t: { _g?: unknown }) => t._g || { k: "none" },
+    drawers,
+  };
+  const ctx = vm.createContext(stub);
+  vm.runInContext(
+    `${readFileSync(path.join(SRC_DIR, "10-map.js"), "utf8")}\n${readFileSync(path.join(SRC_DIR, "10-x-release.js"), "utf8")}\n;globalThis.__X={lvGate,rgVerdict,rgFacts,rgActions,rgMergeFact,rgOpenConflict,rgRailHTML,RG,drawers};`,
+    ctx,
+  );
+  return (ctx as { __X: unknown }).__X;
+})();
+
+const trust = (o: Record<string, unknown> = {}) => ({
+  checks: { passed: 3, total: 3, on_head: false, head: "20575b7a" },
+  review: { rounds: 1, findings: 0, open: 0, fixed: 0, wont_fix: 0, out_of_scope: 0, risk: null },
+  self_reported: [], test_changed: [], questions_open: 0, ...o,
+});
+const brief = (o: Record<string, unknown> = {}) => ({
+  outcome: { text: "x", source: "outcome", trimmed: false },
+  trust: trust(),
+  attention: { cards: [{ id: "d1", type: "agent", what: "自建不硬拦", agreed: "a", actual: "b", why: "c", impact: "d", anchor: "s", gix: [], explained: true }], wording: [], base: { intent_from: 1, intent_to: 2 } },
+  areas: [],
+  hard: [],
+  ...o,
+});
+
+describe("L-40：冲突与目标分支前进", () => {
+  const conflictGate = {
+    state: "fail",
+    missing: [{ kind: "merge", ref: "和 main 冲突", state: "conflict", reason: "和目标分支 main 有冲突：docs/决策.md", hint: "先同步目标分支", who: "agent" }],
+    merge_check: { state: "conflict", target_branch: "main", target_sha: "a".repeat(40), files: ["docs/决策.md"] },
+  };
+
+  it("lvGate：冲突 → red + conflict（分支、文件、判门时目标分支头）；缺项按「和目标分支冲突」列出", () => {
+    const g = X.lvGate({ gate: conflictGate, attention: [] }, [], [], "me");
+    expect(g).toMatchObject({ k: "red", r: "conflict", conflict: { branch: "main", files: ["docs/决策.md"], at: "aaaaaaa" } });
+    expect(g.m[0]).toMatchObject({ k: "merge", lab: "和目标分支冲突", who: "agent" });
+  });
+
+  it("顶部条：「不能合 · 和 main 有冲突 · 已通知执行端同步，你现在不用做什么」；冲突事实点开证据抽屉；不出催办按钮；待认可项照样在右栏", () => {
+    const g = X.lvGate({ gate: conflictGate, attention: [] }, [], [], "me");
+    const v = X.rgVerdict(g);
+    expect(v).toContain("不能合");
+    expect(v).toContain("和 main 有冲突 · 已通知执行端同步，你现在不用做什么");
+    const t = { key: "gix-10012", _g: g, _v: { brief: brief() }, mr: "!10008", commit: "20575b7" };
+    const f = X.rgFacts(t, brief(), g).join("");
+    expect(f).toContain('data-act="rg-conflict"');
+    expect(f).toContain("和 main 冲突 1 个文件");
+    expect(X.rgActions(t, g)).toBe("");
+    X.rgOpenConflict(t);
+    const d = X.drawers[X.drawers.length - 1];
+    expect(d).toContain("docs/决策.md");
+    expect(d).toContain("你现在不用做什么");
+    expect(X.rgRailHTML(t, brief())).toContain("要你看 1 处");
+  });
+
+  it("目标分支在门判后前进 → re + moved；顶部写清过期、合入按钮停用", () => {
+    const g = X.lvGate({ gate: { state: "stale", target_moved: { branch: "main", from: "a".repeat(40), to: "b".repeat(40) }, merge_check: { state: "clean", target_branch: "main", target_sha: "a".repeat(40), files: [] }, missing: [] }, attention: [] }, [], [], "me");
+    expect(g).toMatchObject({ k: "re", moved: { branch: "main", from: "aaaaaaa", to: "bbbbbbb" } });
+    expect(X.rgVerdict(g)).toContain("main 在门判后前进了（aaaaaaa → bbbbbbb）");
+    const t = { key: "k", _g: g };
+    expect(X.rgMergeFact(t, g)).toContain("门判过期");
+    expect(X.rgActions(t, g)).toMatch(/disabled title="目标分支前进了/);
+  });
+
+  it("能干净合入的绿灯：事实里写「与 main 无冲突」", () => {
+    const g = X.lvGate({ gate: { state: "pass", merge_check: { state: "clean", target_branch: "main", target_sha: "a".repeat(40), files: [] }, missing: [] }, attention: [] }, [], [], "me");
+    expect(X.rgMergeFact({ key: "k" }, g)).toContain("与 main 无冲突");
+  });
+});

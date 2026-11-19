@@ -19,6 +19,8 @@ interface RepoState {
   ancestors: Set<string>;
   /** 下一次 mergeInto 的结果（不给 = 成功：合入提交 = 源 sha 的哈希，目标分支 refs 改指它） */
   nextMerge: LocalMergeResult | null;
+  /** L-40：`${target}..${source}` → 冲突文件（没灌 = 能干净合入） */
+  conflicts: Map<string, string[]>;
   merges: Array<{ sourceSha: string; targetBranch: string; message: string }>;
 }
 
@@ -28,7 +30,7 @@ export class FakeGitLocal implements GitLocalPort {
 
   repo(path: string): RepoState {
     let r = this.repos.get(path);
-    if (!r) this.repos.set(path, (r = { branches: [], refs: new Map(), between: new Map(), changed: new Map(), blame: new Map(), log: new Map(), files: new Map(), modes: new Map(), ancestors: new Set(), nextMerge: null, merges: [] }));
+    if (!r) this.repos.set(path, (r = { branches: [], refs: new Map(), between: new Map(), changed: new Map(), blame: new Map(), log: new Map(), files: new Map(), modes: new Map(), ancestors: new Set(), nextMerge: null, merges: [], conflicts: new Map() }));
     return r;
   }
 
@@ -65,6 +67,10 @@ export class FakeGitLocal implements GitLocalPort {
   async diffStat(repoPath: string, base: string, ref: string) {
     const f = this.repo(repoPath).changed.get(`${base}..${ref}`) ?? [];
     return { files: f.length, lines: f.length * 10 };
+  }
+  async mergeTree(repoPath: string, target: string, source: string) {
+    const f = this.repo(repoPath).conflicts.get(`${target}..${source}`);
+    return f && f.length ? { clean: false, files: [...f] } : { clean: true, files: [] };
   }
   async isAncestor(repoPath: string, ancestor: string, ref: string) {
     return ancestor === ref || this.repo(repoPath).ancestors.has(`${ancestor}..${ref}`);

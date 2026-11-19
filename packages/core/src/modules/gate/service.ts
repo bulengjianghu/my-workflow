@@ -21,8 +21,8 @@ import { lintForTask, readExplainFile } from "../explain/service.ts";
 import { blocking, lintSummary, type LintResult } from "../explain/lint.ts";
 import { publishGate, reviewPageUrl, writePending, type GitlabSync } from "./gitlab.ts";
 import { headNote, resolveMrHead } from "./head.ts";
-import { forgeOf, isLocalForge, mergeWhere, resolveMrPipeline, type MrPipelinePick } from "../../forge/index.ts";
-import type { GlPipeline } from "../../ports/index.ts";
+import { forgeName, forgeOf, isLocalForge, mergeWhere, resolveMrPipeline, type MrPipelinePick } from "../../forge/index.ts";
+import type { GlPipeline, MrMergeability } from "../../ports/index.ts";
 
 /** 合入门（G8）与绕过核对。 */
 
@@ -34,7 +34,7 @@ export interface GateMissing {
    * K1：门只问证据——检查项、规则下限、审核意见、交叉审核、依赖、环境、MR 流水线。
    * 精简改造：图解（explain）、审核者原始输出（review_batch）不再是缺项；新增 pipeline（MR 头提交流水线失败 / 未知）。
    */
-  kind: "check" | "rule" | "review_finding" | "review_run" | "dependency" | "env" | "pipeline";
+  kind: "check" | "rule" | "review_finding" | "review_run" | "dependency" | "env" | "pipeline" | "merge";
   ref: string;
   state?: string;
   reason: string;
@@ -126,6 +126,8 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
   // K3（X8）：先给头提交写 pending（判定中），CI job 看到会等；写失败不挡
   const url = reviewPageUrl(deps, project.key, task);
   const pending = await writePending(deps, project, head, url);
+  // L-40：能不能干净合进目标分支（本地托管 git merge-tree；GitLab 读冲突状态字段）。判门时记下目标分支头，之后目标分支前进 → 这次门判过期
+  const merge = await mergeCheckOf(deps, project, i.mr_iid, !!headSource);
 
   // 精简改造 D1：GitLab 项目读 MR 头提交的整条流水线；本地托管没有流水线，不出这一项。
   // Codex 审核 r2 G3：头提交来自回退记录 → 不读流水线，明确缺 pipeline（env_error / gix）；G2：优先用 MR 详情里的 head_pipeline
@@ -246,6 +248,7 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
 
   // Codex 审核 r3 H1：审核状态与开放意见在落门判的事务里、锁住最新一次审核后一起读（见 reviewMissingInTx），这里先算其余缺项
   const before: GateMissing[] = [
+    ...(merge.missing ? [merge.missing] : []),
     ...structural,
     ...(pipeline?.missing ? [pipeline.missing] : []),
     ...verdicts.filter((v) => v.state !== "pass").map((v) => ({ kind: "check" as const, ref: v.code, state: v.state, reason: v.reason, hint: localCiHint(project, checks, v) ?? v.hint, who: checkWho(v.state, v.category, ciUnavailable && v.category === "unit" && !hasRunSpec(checks.find((c) => c.code === v.code)!)) })),
@@ -272,10 +275,10 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
     // Codex 审核 r5 I2：门判先后只看 created_at（发布时「是否最新」、读最近有效门判都按它比）——在任务锁内取
     // max(现在, 该任务 / 该 MR + 头提交上一条门判 created_at + 1ms)，同毫秒落库的两条也严格有先后，不会并列
     const r = await w.tx.query(
-      `insert into gate_decision(project_id, task_id, mr_iid, head_sha, package_fingerprint, result, missing, explain_check, created_by, created_at, head_source, rules_version, pipeline)
+      `insert into gate_decision(project_id, task_id, mr_iid, head_sha, package_fingerprint, result, missing, explain_check, created_by, created_at, head_source, rules_version, pipeline, merge_check)
        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,
          greatest($10::timestamptz, coalesce((select max(g.created_at) + interval '1 millisecond' from gate_decision g where g.task_id = $2 or (g.project_id = $1 and g.mr_iid = $3 and g.head_sha = $4)), $10::timestamptz)),
-         $11,$12,$13) returning *`,
+         $11,$12,$13,$14) returning *`,
       [
         project.id,
         task.id,
@@ -290,6 +293,7 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
         headSource ? JSON.stringify({ ...headSource, changes_from: changesFrom }) : null,
         GATE_RULES_VERSION,
         pipeline ? JSON.stringify(pipelineRecord(pipeline.view)) : null,
+        merge.view ? JSON.stringify(merge.view) : null,
       ],
     );
     const d = GateDecision.parse(r.rows[0]);
@@ -298,7 +302,7 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
       projectId: project.id,
       subjectType: "gate_decision",
       subjectId: d.id,
-      payload: { task: task.code, mr_iid: i.mr_iid, head_sha: head, package_fingerprint: d.package_fingerprint, result: d.result, missing_count: missing.length, missing_kinds: missing.map((m) => m.kind), missing_who: missing.map((m) => m.who), pipeline: pipeline?.view.state ?? null, pipeline_id: pipeline?.view.pipeline_id ?? null, pipeline_via: pipeline?.view.via ?? null, rules_version: GATE_RULES_VERSION, explain_ok: explain.check?.ok ?? null, changed_paths: changedPaths.length, head_note: headNote(headSource) || null },
+      payload: { task: task.code, mr_iid: i.mr_iid, head_sha: head, package_fingerprint: d.package_fingerprint, result: d.result, missing_count: missing.length, missing_kinds: missing.map((m) => m.kind), missing_who: missing.map((m) => m.who), pipeline: pipeline?.view.state ?? null, pipeline_id: pipeline?.view.pipeline_id ?? null, pipeline_via: pipeline?.view.via ?? null, merge: merge.view?.state ?? null, merge_target_sha: merge.view?.target_sha ?? null, rules_version: GATE_RULES_VERSION, explain_ok: explain.check?.ok ?? null, changed_paths: changedPaths.length, head_note: headNote(headSource) || null },
     });
     // F1-6：门判通过只记 gate_decision，不改任务事实；MR 真合入后由对账记 merged（F1-8）
     await syncIssueNote(w, deps, project, await lockTask(w.tx, task.id), `${pass ? `门：通过（!${i.mr_iid} @ ${head.slice(0, 8)}），等人看审阅页后${mergeWhere(project, i.mr_iid)}` : `门：还不能合（!${i.mr_iid} 缺 ${missing.length} 项），智能体在补`}${headSource ? `；${headNote(headSource)}` : ""}`);
@@ -325,6 +329,8 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
     attention,
     /** MR 头提交流水线（本地托管为 null） */
     pipeline: pipeline?.view ?? null,
+    /** L-40：能不能干净合进目标分支（托管端不支持 / 头提交走回退时为 null） */
+    merge_check: merge.view,
     gitlab,
     note: { id: gitlab.note.id, error: gitlab.note.error ?? null },
     review_url: url,
@@ -334,6 +340,45 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
     auto_fetch: auto,
     auto_fetch_errors: autoErrors,
   };
+}
+
+/**
+ * L-40：合入请求能不能干净合进目标分支。冲突 → 缺项归智能体（先同步目标分支：把目标分支合进来或 rebase，解决后重判）；
+ * 托管端还在算 / 取不到 → 归 gix（等环境），都不放行。头提交走回退（GitLab 不通）时不核：流水线那项已经 env_error 挡住。
+ * 托管端没实现 getMrMergeability → 不核（记 null）。
+ */
+export async function mergeCheckOf(deps: ServiceDeps, project: Project, mrIid: number, headFallback: boolean): Promise<{ view: MrMergeability | null; missing: GateMissing | null }> {
+  const forge = forgeOf(deps, project);
+  if (!forge.getMrMergeability || headFallback) return { view: null, missing: null };
+  const where = forgeName(project);
+  const fail = (detail: string): { view: MrMergeability; missing: GateMissing } => ({
+    view: { state: "unknown", target_branch: project.default_branch, target_sha: null, files: [], detail },
+    missing: { kind: "merge", ref: "能否干净合入", state: "env_error", reason: `取不到合入请求能不能干净合进目标分支：${detail}`, hint: "环境恢复后重跑 gate_check", who: "gix" },
+  });
+  let m: MrMergeability | null;
+  try {
+    m = await forge.getMrMergeability(project.gitlab_path, mrIid);
+  } catch (e) {
+    return fail((e as Error).message);
+  }
+  if (!m) return fail(`${where} 没返回合入请求 !${mrIid}`);
+  const t = m.target_branch;
+  if (m.state === "clean") return { view: m, missing: null };
+  if (m.state === "conflict")
+    return {
+      view: m,
+      missing: {
+        kind: "merge",
+        ref: `和 ${t} 冲突`,
+        state: "conflict",
+        reason: `和目标分支 ${t} 有冲突${m.files.length ? `：${m.files.join("、")}` : `（${where} 没给出冲突文件）`}`,
+        hint: `先同步目标分支：在自己的分支里把 ${t} 合进来（或 rebase）解决冲突，提交后重跑 gate_check`,
+        who: "agent",
+      },
+    };
+  if (m.state === "checking")
+    return { view: m, missing: { kind: "merge", ref: "能否干净合入", state: "checking", reason: `${where} 还在算能不能干净合进 ${t}（目标分支刚动过）`, hint: "稍后重跑 gate_check", who: "gix" } };
+  return { view: m, missing: { kind: "merge", ref: "能否干净合入", state: "unknown", reason: `${where} 没说清能不能干净合进 ${t}${m.detail ? `（${m.detail}）` : ""}`, hint: "稍后重跑 gate_check", who: "gix" } };
 }
 
 /**

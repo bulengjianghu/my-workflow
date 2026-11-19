@@ -33,6 +33,7 @@ export function defaultWho(m: Record<string, unknown>): GateWho {
   const kind = String(m.kind ?? "");
   const state = m.state === undefined || m.state === null ? null : String(m.state);
   if (kind === "env") return "gix";
+  if (kind === "merge") return state === "conflict" ? "agent" : "gix";
   if (kind === "check" || kind === "pipeline") return state === "env_error" ? "gix" : "agent";
   if (kind === "review_run") {
     if (state === "running" || String(m.reason ?? "").includes("还在进行")) return "agent";

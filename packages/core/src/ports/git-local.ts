@@ -52,6 +52,11 @@ export interface GitLocalForgePort {
   fileAt(repoPath: string, ref: string, file: string): Promise<Uint8Array | null>;
   /** base...ref（合并基到 ref）的改动规模 */
   diffStat(repoPath: string, base: string, ref: string): Promise<{ files: number; lines: number }>;
+  /**
+   * L-40：把 source 合进 target 会不会冲突（`git merge-tree --write-tree`，不动任何工作目录和分支）。
+   * clean = 能干净合入；否则 files = 冲突的文件（去重）
+   */
+  mergeTree(repoPath: string, target: string, source: string): Promise<{ clean: boolean; files: string[] }>;
   /** ancestor 是不是 ref 的祖先（含相等） */
   isAncestor(repoPath: string, ancestor: string, ref: string): Promise<boolean>;
   /**

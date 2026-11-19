@@ -15,6 +15,7 @@ export * from "./repo/task.ts";
 export { MODULES, allTools } from "./modules/registry.ts";
 export * as w2 from "./modules/evidence/api.ts";
 export { installHooks } from "./wiring.ts";
+export { mergeabilityFromGitlab, type GlMergeFields } from "./forge/mergeability.ts";
 export { forgeOf, LocalForge, localBaseUrl, LOCAL_IID_BASE, type LocalMrRow } from "./forge/index.ts";
 export { reconcileAll, reconcileProject, DEFAULT_RECONCILE, type ReconcileOptions } from "./modules/reconcile/service.ts";
 export { DEFAULT_PRICING, type PricingConfig, type ModelPrice } from "./modules/trail/pricing.ts";
