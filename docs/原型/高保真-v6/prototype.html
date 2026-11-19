@@ -835,6 +835,13 @@ body.gl-down .glban{display:flex}
   .tw{overflow-x:auto}
   .rules,.ldt{font-size:13px}
   .tbl:not(.tasks):not(.ldt){display:block;overflow-x:auto}
+  /* v6：路径规则、回归场景、常驻授权、花费与耗时、未纳管合入在手机上一条一张卡片 */
+  .page .tbl:not(.tasks):not(.ldt):not(.bytbl){display:block;overflow:visible}
+  .page .tbl:not(.tasks):not(.ldt):not(.bytbl) thead{display:none}
+  .page .tbl:not(.tasks):not(.ldt):not(.bytbl) tbody,.page .tbl:not(.tasks):not(.ldt):not(.bytbl) tr,.page .tbl:not(.tasks):not(.ldt):not(.bytbl) td{display:block;width:auto}
+  .page .tbl:not(.tasks):not(.ldt):not(.bytbl) tr{padding:10px 12px;border-bottom:1px solid var(--line)}
+  .page .tbl:not(.tasks):not(.ldt):not(.bytbl) td{border:0;padding:2px 0;white-space:normal;text-align:left}
+  .page .tbl td[data-l]::before{content:attr(data-l)"：";color:var(--fg-3);font-size:12px}
   /* 等你：队列整页；卡片整页、选项在底部抽屉 */
   .wt{grid-template-columns:minmax(0,1fr)}
   .wt .queue{display:none}
@@ -2362,15 +2369,15 @@ function renderRules(){
   if(view==="paths"){
     const rs=S.rules.filter(r=>r.repo===repo);
     body=`<div class="card"><table class="tbl rules"><thead class="sthead"><tr><th>改到哪里</th><th>必须有</th><th>什么时候验</th><th>高风险</th><th>来源</th><th class="r">近 30 天命中</th></tr></thead><tbody>
-      ${rs.map(r=>`<tr class="click" data-act="rule-edit" data-id="${r.id}" tabindex="0"><td class="mono">${esc(r.path)}</td><td>${esc(r.need)}</td><td>${esc(r.when)}${r.whenNote?`<br><small class="faint">${esc(r.whenNote)}</small>`:""}</td><td>${r.risk?`<span class="chg">高风险 · ${esc(r.risk)}</span>`:'<span class="faint">—</span>'}</td><td class="sm">${esc(r.src)}</td><td class="r num">${r.hits}</td></tr>`).join("")}</tbody></table></div>
+      ${rs.map(r=>`<tr class="click" data-act="rule-edit" data-id="${r.id}" tabindex="0"><td class="mono" data-l="改到哪里">${esc(r.path)}</td><td data-l="必须有">${esc(r.need)}</td><td data-l="什么时候验">${esc(r.when)}${r.whenNote?`<br><small class="faint">${esc(r.whenNote)}</small>`:""}</td><td data-l="高风险">${r.risk?`<span class="chg">高风险 · ${esc(r.risk)}</span>`:'<span class="faint">—</span>'}</td><td class="sm" data-l="来源">${esc(r.src)}</td><td class="r num" data-l="近 30 天命中">${r.hits}</td></tr>`).join("")}</tbody></table></div>
       <p class="xs faint" style="margin-top:12px">也按方案里写的影响范围匹配；命中多条取并集。「高风险」的路径，放行门首层会提醒多看一眼。规则只给人改：人手改直接生效、留历史；智能体不能改规则，也不提规则改动。</p>`;
   }else if(view==="scenarios"){
     body=`<div class="card"><table class="tbl"><thead class="sthead"><tr><th>场景</th><th>来源缺陷</th><th>平台</th><th>判据</th><th>最近一次</th><th>挂在哪</th></tr></thead><tbody>
-      ${SCENARIOS.map(s=>`<tr class="click" data-act="scen" data-id="${s.id}" tabindex="0"><td><span class="scn">${esc(s.name)}</span></td><td>${esc(s.bug)}</td><td>${esc(s.plat)}</td><td class="sm">${esc(s.crit)}</td><td class="sm">${esc(s.last)}</td><td class="sm">${esc(s.on)}</td></tr>`).join("")}</tbody></table></div>
+      ${SCENARIOS.map(s=>`<tr class="click" data-act="scen" data-id="${s.id}" tabindex="0"><td><span class="scn">${esc(s.name)}</span></td><td data-l="来源缺陷">${esc(s.bug)}</td><td data-l="平台">${esc(s.plat)}</td><td class="sm" data-l="判据">${esc(s.crit)}</td><td class="sm" data-l="最近一次">${esc(s.last)}</td><td class="sm" data-l="挂在哪">${esc(s.on)} · <a class="golink" href="#/rules?view=paths">看路径规则</a></td></tr>`).join("")}</tbody></table></div>
       <p class="xs faint" style="margin-top:12px">回归场景挂在路径规则上，改到那里的合入请求合入前都要跑。</p>`;
   }else if(view==="grants"){
     const hl=q.get("hl");
-    const rows=S.grants.map(g=>`<tr class="${g.revoked?"revoked":""} ${hl===g.repo?"hl":""}" data-gid="${g.id}"><td>${esc(g.repo)}</td><td>${esc(g.what)}</td><td>${esc(g.who)}</td><td class="nw">${esc(g.at)}</td><td>${g.href?`<a class="golink" href="${g.href}">${esc(g.from)} ↗</a>`:esc(g.from)}</td><td class="r">${g.revoked?'<span class="faint xs">已撤销</span>':`<button class="btn sm ghost" data-act="grant-revoke" data-gid="${g.id}">撤销</button>`}</td></tr>`).join("");
+    const rows=S.grants.map(g=>`<tr class="${g.revoked?"revoked":""} ${hl===g.repo?"hl":""}" data-gid="${g.id}"><td data-l="项目">${esc(g.repo)}</td><td data-l="允许什么">${esc(g.what)}</td><td data-l="谁给的">${esc(g.who)}</td><td class="nw" data-l="从什么时候">${esc(g.at)}</td><td data-l="来自哪里">${g.href?`<a class="golink" href="${g.href}">${esc(g.from)} ↗</a>`:esc(g.from)}</td><td class="r">${g.revoked?'<span class="faint xs">已撤销</span>':`<button class="btn sm ghost" data-act="grant-revoke" data-gid="${g.id}">撤销</button>`}</td></tr>`).join("");
     const repos=["h5player","media-platform"], WHAT="本机执行会出声的检查";
     const form=GF?`<tr class="gform"><td><select class="sel" data-act="gf-repo">${repos.map(r=>`<option value="${r}" ${GF.repo===r?"selected":""} ${hasGrant(r)?"disabled":""}>${r}${hasGrant(r)?"（已有）":""}</option>`).join("")}</select></td><td><select class="sel"><option>${WHAT}</option></select></td><td>你</td><td class="faint">现在</td><td class="faint">规则页「＋ 加一条」</td><td class="r"><button class="btn sm" data-act="gf-cancel">取消</button> <button class="btn sm primary" data-act="gf-add" ${!GF.repo||hasGrant(GF.repo)?"disabled":""}>加上</button></td></tr>`:"";
     body=`<div class="card"><div class="sec-h pad16"><h3>常驻授权 · ${ng} 条</h3><small>这些事智能体不用每次在对话里问你。撤销后下次又会问。</small><button class="btn sm sp" data-act="grant-new" ${repos.every(hasGrant)?"disabled":""}>＋ 加一条</button></div>
@@ -2947,18 +2954,25 @@ tabbarHTML=function(){ return asNav(_v4tab); };
 palItems=function(qs){ return _v4pal(qs).filter(x=>!/^#\/releases/.test(x.href||"")&&!/图解标准|演练/.test(x.t)).map(x=>x.href==="#/stats"?Object.assign({},x,{t:"花费与耗时"}):x); };
 crumbHTML=function(){ const s=gateScreen(); if(!s){ if(CUR.page==="stats"&&!CUR.parts[1])return "<b>花费与耗时</b>"; return _v4crumb(); } if(s==="w")return "<b>等你</b>";
   return (navOf(s)==="waiting"?'<a href="#/waiting">等你</a>':'<a href="#/tasks">任务</a>')+"<i>/</i><b>"+esc(nameOf(s))+"</b>"; };
-pageHTML=function(){ const s=gateScreen(); if(!s)return _v4pageHTML();
-  return '<div class="gatewrap"><iframe id="gatefr" data-s="'+s+'" src="gates.html#'+s+'" title="'+esc(nameOf(s))+'"></iframe></div>'; };
-render=function(keep){ const s=gateScreen(), fr=document.getElementById("gatefr");
+/* gates.html 常驻一个 iframe（放在 #view 旁边），切到任务列表、规则等外壳页时只隐藏不销毁，演示状态不丢 */
+let GHOST=null;
+function gateHost(){ if(GHOST)return GHOST; GHOST=document.createElement("div"); GHOST.id="gatehost"; GHOST.className="view"; GHOST.style.display="none";
+  GHOST.innerHTML='<div class="gatewrap"><iframe id="gatefr" title="GIX"></iframe></div>'; $("#view").after(GHOST); return GHOST; }
+pageHTML=function(){ const s=gateScreen(); if(!s)return _v4pageHTML(); return ""; };
+render=function(keep){ const s=gateScreen(), host=gateHost(), fr=document.getElementById("gatefr");
   document.body.classList.toggle("gate-m", !!s && /^(a|a2|a3|c|c2|i)$/.test(s.split("@")[0]));
-  if(s&&fr){ $("#side").innerHTML=sideHTML(); $("#tabbar").innerHTML=tabbarHTML(); $("#crumb").innerHTML=crumbHTML();
-    document.body.classList.remove("rv-m","ask-m");
-    if(fr.dataset.s!==s){ fr.dataset.s=s; try{fr.contentWindow.postMessage({gixGate:"go",s},"*")}catch(e){} }
+  if(s){ $("#view").style.display="none"; host.style.display="";
+    $("#side").innerHTML=sideHTML(); $("#tabbar").innerHTML=tabbarHTML(); $("#crumb").innerHTML=crumbHTML();
+    document.body.classList.remove("rv-m","ask-m"); fr.title=nameOf(s);
+    if(!fr.getAttribute("src")){ fr.dataset.s=s; fr.setAttribute("src","gates.html#"+s); }
+    else if(fr.dataset.s!==s){ fr.dataset.s=s; try{fr.contentWindow.postMessage({gixGate:"go",s},"*")}catch(e){} }
     document.title="GIX · "+$("#crumb").innerText.replace(/\s+/g," "); return; }
+  $("#view").style.display=""; host.style.display="none";
   _v4render(keep); };
 window.addEventListener("message",e=>{ const d=e.data||{}, fr=document.getElementById("gatefr"); if(!fr||e.source!==fr.contentWindow)return;
   if(d.gixGate==="count"){ GATE_N=d.n; const b=$("#badge"); if(b)b.textContent=d.n; const t=$("#tabbar .count"); if(t)t.textContent=d.n; }
-  if(d.gixGate==="nav"&&d.s){ fr.dataset.s=d.s; const h=canon(d.s); if(location.hash!==h)location.hash=h; else render(true); } });
+  if(d.gixGate==="status"&&d.st){ GD.ST=Object.assign({},GD.ST,d.st); GD.LIST.forEach(l=>{ if(l.st&&d.st[l.key])l.st=d.st[l.key]; }); if(!gateScreen())render(true); }
+  if(d.gixGate==="nav"&&d.s&&gateScreen()){ fr.dataset.s=d.s; const h=canon(d.s); if(location.hash!==h)location.hash=h; else render(true); } });
 /* 「更多」里去掉发版 */
 (function(){ const m=$("#morepop"); if(m){ const a=m.querySelector('a[href="#/releases"]'); if(a)a.remove(); const dr=m.querySelector('[data-act="drill"]'); if(dr)dr.remove(); const st=m.querySelector('a[href="#/stats"]'); if(st)st.textContent="花费与耗时"; } })();
 
@@ -2969,8 +2983,9 @@ function st5(key){ const s=stOf(key)||{}, T5=GD.T[key]||{};
   if(s.k==="blocked")return {c:"bad",t:/项等你/.test(s.sub)?"不能合 · 有项等你":/先合入/.test(s.sub)?"不能合 · 等依赖":/冲突/.test(s.sub)?"不能合 · 和主干冲突":/没有智能体领/.test(s.sub)?"不能合 · 没人领":"不能合 · 智能体在处理",g:/项等你/.test(s.sub)?"hum":"bad",line:s.sub};
   if(s.k==="back")return {c:"agent",t:"等撤出打回的那处",g:"doing",line:s.sub};
   if(s.k==="rejected")return {c:"agent",t:"已整单打回",g:"doing",line:s.sub};
+  if(s.k==="closed")return {c:"done",t:s.main,g:"merged",line:s.sub};
   if(s.k==="merged")return T5.merged&&T5.merged.bypass?{c:"bad",t:"已合入 · 没过门",g:"merged",line:T5.merged.bypass}:{c:"done",t:T5.post&&/排队/.test(T5.post)?"已合入 · 验收中":"已合入",g:"merged",line:T5.post||"合入 "+s.sub};
-  if(s.k==="none")return T5.wait?{c:"hum",t:"停在对话里等你回答",g:"hum",line:"等了 "+(T5.wait.min>=60?Math.round(T5.wait.min/60)+" 小时":T5.wait.min+" 分钟")+" · 回答在 "+T5.wait.who+" 的对话里"}:{c:"agent",t:"进行中",g:"doing",line:T5.nomr};
+  if(s.k==="none")return T5.wait?{c:"hum",t:"停在对话里等你回答",g:"hum",line:"等了 "+(T5.wait.min>=60?Math.round(T5.wait.min/60)+" 小时":T5.wait.min+" 分钟")+" · 回答在 "+T5.wait.who+" 的对话里"}:{c:"agent",t:"进行中",g:"doing",line:s.sub||T5.nomr};
   return {c:"agent",t:"进行中",g:"doing",line:""}; }
 status=function(t){ const s=stOf(t.key); if(!s)return _v4status(t); const x=st5(t.key); return x.t==="等你合入"?"merge":/对话/.test(x.t)?"answer":/依赖/.test(x.t)?"dep":/不能合/.test(x.t)?"red":/验收/.test(x.t)?"accept":/已合入/.test(x.t)?"done":"doing"; };
 gate=function(t){ const s=t&&stOf(t.key); if(!s)return _v4gate(t); const x=st5(t.key);
@@ -2985,8 +3000,8 @@ renderTasks=function(){ const q=CUR.qs, ty=q.get("type")||"", f=q.get("f")||"";
   const tab=(v,l,n)=>`<a class="${ty===v?"on":""}" href="#/tasks${v?"?type="+v:""}">${l} <span class="n">${n}</span></a>`;
   const ch=(v,l)=>`<a class="chip ${f===v?"on":""}" href="#/tasks${f===v?"":"?f="+v}">${l} ${cnt(v)}</a>`;
   const rows=list.map(r=>{ const l=r.l, x=r.x; return `<tr class="click ${x.g==="hum"?"humrow5":""}" tabindex="0" data-href="#/tasks/${l.key}"><td><span class="st5 ${l.type==="缺陷"?"bad":"agent"}" style="font-size:12px">${l.type}</span></td><td class="t"><div class="row wrap"><span class="tid">${esc(l.ref)}</span><span class="tt">${esc(l.title)}</span></div><small class="faint">${esc(l.repo)}${l.mr?" · "+esc(l.mr):""}</small></td><td><span class="st5 ${x.c}">${esc(x.t)}</span></td><td class="sm muted">${esc(x.line||"")}</td></tr>`; }).join("");
-  return `<div class="page lp"><div class="page-h"><div><h1>任务</h1><p class="concl-line"><b>${all}</b> 个任务 · 等你合入 <b>${list0.filter(r=>r.x.t==="等你合入").length}</b> · 停在对话里等你回答 <b>${list0.filter(r=>/对话/.test(r.x.t)).length}</b> · 开始门等你确认 <b>${list0.filter(r=>/开始门/.test(r.x.t)).length}</b> · 有项等你 <b>${list0.filter(r=>/有项等你/.test(r.x.t)).length}</b> · 不能合 <b>${cnt("bad")}</b> · 进行中 <b>${cnt("doing")}</b> · 已合入 <b>${cnt("merged")}</b></p></div></div>
-    <div class="stk">${segHTML("tasks")}<div class="seg">${tab("","全部",GD.LIST.length)}${tab("req","需求",GD.LIST.filter(l=>l.type==="需求").length)}${tab("bug","缺陷",GD.LIST.filter(l=>l.type==="缺陷").length)}</div>${ch("hum","要你出手")}${ch("bad","不能合")}${ch("doing","进行中")}${ch("merged","已合入")}</div>
+  return `<div class="page lp"><div class="page-h"><div><h1>任务</h1><p class="concl-line">按任务数：<b>${all}</b> 个任务 · 等你合入 <b>${list0.filter(r=>r.x.t==="等你合入").length}</b> · 停在对话里等你回答 <b>${list0.filter(r=>/对话/.test(r.x.t)).length}</b> · 开始门等你确认 <b>${list0.filter(r=>/开始门/.test(r.x.t)).length}</b> · 有项等你 <b>${list0.filter(r=>/有项等你/.test(r.x.t)).length}</b> · 不能合 <b>${cnt("bad")}</b> · 进行中 <b>${cnt("doing")}</b> · 已合入 <b>${cnt("merged")}</b></p></div></div>
+    <div class="stk">${segHTML("tasks")}<div class="seg">${tab("","全部",GD.LIST.length)}${tab("req","需求",GD.LIST.filter(l=>l.type==="需求").length)}${tab("bug","缺陷",GD.LIST.filter(l=>l.type==="缺陷").length)}</div>${ch("hum","要你出手的任务")}${ch("bad","不能合")}${ch("doing","进行中")}${ch("merged","已合入")}</div>
     <div class="card"><table class="tbl tasks"><thead><tr><th style="width:64px">类型</th><th>任务</th><th style="width:170px">状态</th><th>为什么</th></tr></thead><tbody>${rows||'<tr><td colspan="4" class="faint">没有符合的任务</td></tr>'}</tbody></table></div>
     <p class="xs faint" style="margin-top:12px">状态来自放行门：检查按这一版的运行记录判；和约定不一样只提示，不拦合入。「停在对话里等你回答」只是状态，回答在智能体自己的对话里。紫色左边线 = 要你出手。侧栏「等你」的数按等你页逐行算，还包括立项卡、回开始门、绕过核对、智能体自建，所以和这里按任务数的不一样。点行进任务页。</p></div>`; };
 /* 发版冻结（C1）：入口拿掉，旧链接只显示冻结说明 */
@@ -2998,7 +3013,7 @@ renderStats=function(){ if(CUR.parts[1]==="unmanaged")return renderUnmanaged();
   const bar=(v,max)=>`<span class="hbar"><i style="width:${Math.round(v*100/max)}%"></i></span>`;
   const cards=[["有执行记录的任务","49",""],["耗时中位 / 九成","1 小时 40 分","九成 ≤ 4 小时"],["花费合计","约 ¥271.7","中位 ¥5.6 · 最多 ¥18.6"],["智能体干活占比","62%","其余是等人、等外部"]].map(c=>`<div class="mcard"><small>${c[0]}</small><span class="big">${c[1]}</span><span class="n">${c[2]}</span></div>`).join("");
   const tbl=dim==="model"?`<table class="tbl"><thead><tr><th>模型</th><th class="r">会话</th><th class="r">花费</th></tr></thead><tbody><tr><td>Opus</td><td class="r num">58</td><td class="r num">¥164.2</td></tr><tr><td>codex</td><td class="r num">71</td><td class="r num">¥107.5</td></tr></tbody></table>`
-    :`<table class="tbl"><thead><tr><th>任务</th><th>耗时</th><th>花费</th></tr></thead><tbody>${ts.map(t=>`<tr class="click" data-href="#/tasks/${t.key}" tabindex="0"><td><span class="tid">${esc(t.ref)}</span> ${esc(t.title)}</td><td>${esc(t.dur)}</td><td>${bar(t.cost,18.6)} ${yuan(t.cost)}</td></tr>`).join("")}</tbody></table>`;
+    :`<table class="tbl"><thead><tr><th>任务</th><th>耗时</th><th>花费</th></tr></thead><tbody>${ts.map(t=>`<tr class="click" data-href="#/tasks/${t.key}" tabindex="0"><td><span class="tid">${esc(t.ref)}</span> ${esc(t.title)}</td><td data-l="耗时">${esc(t.dur)}（自动采）</td><td data-l="花费">${bar(t.cost,18.6)} ${yuan(t.cost)}（按价目表估）</td></tr>`).join("")}</tbody></table>`;
   return `<div class="page"><div class="page-h"><div><h1>花费与耗时</h1><p class="concl-line">近 90 天 · 只看不改 · 能自动采的自动采（Claude Code 的耗时、花费）</p></div></div>
     <div class="mcards">${cards}</div>
     <div class="card" style="margin-top:16px"><div class="tabs"><a class="${dim==="task"?"on":""}" href="#/stats?dim=task">按任务</a><a class="${dim==="model"?"on":""}" href="#/stats?dim=model">按模型</a></div><div class="pad16">${tbl}</div></div>
@@ -3014,6 +3029,7 @@ renderRules=function(){ const view=CUR.qs.get("view")||"paths";
       <div class="card"><div class="sec-h pad16"><h3>技术名词表 · ${TERMS.length} 行</h3><small>只作建议，不拦；项目可编辑</small></div>
         <table class="tbl"><thead><tr><th>名词</th><th>改用</th></tr></thead><tbody>${TERMS.map(r=>`<tr><td>${esc(r[0])}</td><td class="sm">${esc(r[1])}</td></tr>`).join("")}</tbody></table></div></div>`; }
   return _v4rules().replace(">图解标准<",">图解写法<"); };
+gateHost(); (function(){ const fr=document.getElementById("gatefr"); if(!fr.getAttribute("src")){ const s0=gateScreen()||"w"; fr.dataset.s=s0; fr.setAttribute("src","gates.html#"+s0); } })();
 route();
 </script>
 </body>
