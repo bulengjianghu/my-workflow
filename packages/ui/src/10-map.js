@@ -83,9 +83,17 @@ function lvCheck(c,evs,merged){
   let st=LV_VST[c.state]||"miss";
   if(post&&c.category==="manual"&&st==="miss"&&!merged)st="post";
   const tier=e0?(e0.source==="manual"?"hum":LV_LEVEL[e0.level]||null):(st==="post"?"hum":null);
+  /* 检查结果绑运行记录（服务端 runs.ts）：当前提交没结果写运行中 / 尚无验证记录，旧记录带它自己的提交号和真实结果；回归单说 */
+  const runs=(c.runs||[]).map(r=>({commit:lvShort(r.commit),run:r.run,res:r.outcome,at:lvMd(r.at),id:r.evidence_id})), hr=c.head_run||null, reg=c.regression||null;
+  const cur=hr?lvShort(hr.commit):"", prev=runs.find(r=>r.commit&&r.commit!==cur)||null;
+  const resTxt=x=>x==="pass"?"通过":x==="fail"?"未通过":x==="incomplete"?"不完整":x==="env_error"?"环境异常":"没有结果";
+  let why=st==="ok"?"":(c.reason||"");
+  if(!merged&&!post&&hr&&(hr.status==="none"||hr.status==="running"))why=`${hr.status==="running"?`当前提交 ${cur} 运行中`:`当前提交 ${cur} 尚无验证记录`}${prev?`；上次 ${prev.commit} ${resTxt(prev.res)}（不算当前提交）`:""}`;
+  if(!merged&&reg)why=`回归：${reg.passed_commit?`${lvShort(reg.passed_commit)} 通过过`:"审核时修过"}${reg.fixed&&reg.passed_commit?`（审核时修过 ${lvShort(reg.fixed.commit)||""}）`:""}，当前 ${lvShort(reg.head)} 未通过`;
   return {id:c.code,src:c.source==="rule"?"rule":"self",st,tier,from:e0?lvEvFrom(e0):(c.reason||"还没有证据"),
     name:c.name,kind:c.category_label||LV_CAT[c.category]||c.category,cat:c.category,when:post?"合入后":(c.when==="release"?"发版时":undefined),
-    why:st==="ok"?"":(c.reason||""),hint:c.hint||"",res:e0?lvEvSummary(e0):"",reuse:c.reused?"别的检查项":null,
+    runs,headRun:hr?{commit:cur,status:hr.status,run:hr.run}:null,reg,
+    why,hint:c.hint||"",res:e0?lvEvSummary(e0):"",reuse:c.reused?"别的检查项":null,
     changed:c.test_changed?1:0,tc:c.test_changed||null,criteria:c.criteria||null,needsRed:!!c.needs_red_first,scen:c.scenario_ref||null,
     ev:used,evAll:mine,fp:c.test_fingerprint||null};
 }

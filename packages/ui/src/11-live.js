@@ -333,8 +333,14 @@ function evHTML(t,c,focusChanged){
   const e=c.ev[0]||c.evAll[0]||null;
   const head=`<div class="dr-h"><div class="grow"><h3><span class="mono">${esc(c.id)}</span> ${esc(c.name)}</h3><div class="sub row wrap">${esc(c.kind)} · ${c.src==="rule"?"规则要求的":"智能体自己加的"} ${c.st==="post"?'<span class="st idle">合入后由人看</span>':stTag(c.st)}</div></div><button class="iconbtn dr-x" data-act="close-drawer" aria-label="关闭">${ICON.x}</button></div>`;
   const crit=c.criteria&&(c.criteria.text||c.criteria.tests)?`<div class="evrow"><span class="k">判断条件</span><span>${esc(c.criteria.text||"")}${(c.criteria.tests||[]).length?`<br><span class="mono xs">${c.criteria.tests.map(esc).join("<br>")}</span>`:""}</span></div>`:"";
+  /* 检查结果绑运行记录：当前提交没结果 → 先写「运行中 / 当前提交尚无验证记录」，下面的旧记录标明验的是哪个提交、不算当前提交 */
+  const hr=c.headRun, noCur=!t.merged&&hr&&(hr.status==="none"||hr.status==="running"), old=noCur&&e&&!c.ev.length;
+  const curB=noCur?`<div class="evcur bad">当前提交 <span class="mono">${esc(hr.commit||"—")}</span>：${hr.status==="running"?"运行中，这一项还没有结果":"尚无验证记录"}</div>`:"";
+  const regB=c.reg?`<div class="evcur bad"><b>回归</b>：${c.reg.passed_commit?`<span class="mono">${esc(lvShort(c.reg.passed_commit))}</span> 通过过`:"审核时修过"}${c.reg.fixed&&c.reg.fixed.commit?`（审核时修于 <span class="mono">${esc(lvShort(c.reg.fixed.commit))}</span>）`:""}，当前 <span class="mono">${esc(lvShort(c.reg.head))}</span>${c.reg.fail_run?`（${esc(c.reg.fail_run)}）`:""} 未通过 <button class="tlink" data-act="rg-regdiff" data-key="${t.key}" data-id="${esc(c.id)}">看相关改动 ›</button></div>`:"";
+  const RES={pass:"通过",fail:"未通过",incomplete:"不完整",env_error:"环境异常"};
+  const runsB=(c.runs||[]).length?`<div class="evruns"><div class="k xs faint">运行记录（提交 · 运行 · 结果）</div>${c.runs.map(r=>`<div class="evrun ${r.res==="pass"?"ok":"bad"}"><span class="mono">${esc(r.commit||"—")}</span><span>${esc(r.run)}</span><b>${RES[r.res]||r.res}</b>${r.commit&&r.commit!==(hr&&hr.commit)?'<span class="faint xs">不算当前提交</span>':""}<span class="faint xs">${esc(r.at)}</span></div>`).join("")}</div>`:"";
   if(!e){
-    return head+`<div class="dr-b"><div class="evrow"><span class="k">来源</span><span class="faint">还没有证据</span></div>${crit}
+    return head+`<div class="dr-b">${curB}<div class="evrow"><span class="k">来源</span><span class="faint">还没有证据</span></div>${crit}
       <div class="evrow"><span class="k">结论</span><span>${esc(c.why||"还没有证据")}</span></div>${c.hint?`<div class="evrow"><span class="k">怎么补</span><span class="sm">${esc(c.hint)}</span></div>`:""}
       ${c.st!=="ok"&&!t.merged&&t.mr?`<div class="evrow"><span class="k"></span><button class="btn" data-act="nudge" data-key="${t.key}">复制催办指令</button></div>`:""}</div>`;
   }
@@ -344,14 +350,14 @@ function evHTML(t,c,focusChanged){
   const raw=/^https?:/.test(e.raw_ref||"")?extA(`打开原始报告（${lvEvFrom(e)}）`,e.raw_ref):e.raw_ref?`<span class="mono xs" style="word-break:break-all">${esc(e.raw_ref)}</span> <span class="faint xs">（GIX 存的原始记录副本）</span>`:'<span class="faint">没有原始报告</span>';
   const cases=Array.isArray(f.cases)&&f.cases.length?`<div class="code out"><div class="code-h"><b>用例</b><span>${esc(e.job_ref||"")}</span></div><div class="code-b">${f.cases.map(k=>`<div class="ln ${k.status==="passed"?"good":"bad"}"><i>${k.status==="passed"?"✓":"✕"}</i>${esc(k.ref)}</div>`).join("")}</div></div>`:"";
   const tc=c.tc?`<div class="chgd ${focusChanged?"focus":""}" id="ev-changed"><h4>改了什么 <small>第一次失败后${c.tc.commit?" · 提交 "+esc(lvShort(c.tc.commit)):""}</small></h4><p class="sm">${esc((c.tc.files||[]).join("、")||"测试文件")}：测试指纹 <span class="mono">${esc(lvShort(c.tc.old,6))}</span> → <span class="mono">${esc(lvShort(c.tc.new,6))}</span></p>${t.mrUrl?`<p>${extA(t.forge==="local"?"看改动文件":"在 GitLab 看改动",t.mrUrl+"/diffs")}</p>`:""}</div>`:"";
-  return head+`<div class="dr-b">
+  return head+`<div class="dr-b">${regB}${curB}${old?`<p class="xs faint">下面是旧记录：验的是 <span class="mono">${esc(lvShort(e.commit_sha)||"—")}</span>，不算当前提交</p>`:""}
     <div class="evrow"><span class="k">来源</span><span>${esc(lvEvSrcKind(e))} · ${esc(lvEvFrom(e))}</span></div>
     <div class="evrow"><span class="k">证据级别</span>${tierTag(c.tier)}</div>
     <div class="evrow"><span class="k">验的是哪一版</span><span>${esc(ver)}${fp?` · <span class="mono faint">${esc(fp)}</span>`:""}</span></div>
     ${crit}
-    <div class="evrow"><span class="k">结论</span><span>${esc(c.res||c.why||(c.st==="ok"?"判断条件成立":"—"))}</span></div>
+    <div class="evrow"><span class="k">结论</span><span>${old?`${esc(lvShort(e.commit_sha)||"旧记录")} 上${esc(RES[e.outcome]||e.outcome)}${lvEvSummary(e)?" · "+esc(lvEvSummary(e)):""}`:esc(c.res||c.why||(c.st==="ok"?"判断条件成立":"—"))}</span></div>
     <div class="evrow"><span class="k">原始报告</span><span class="row wrap">${raw}</span></div>
-    ${tc}${cases}
+    ${tc}${cases}${runsB}
     <p class="xs faint">取到 ${esc(lvMd(e.fetched_at))} · ${esc(lvWho(e.created_by,ME))}${c.evAll.length>1?` · 这条检查项共取过 ${c.evAll.length} 次证据`:""}</p></div>`;
 }
 function openCode(t,ref){

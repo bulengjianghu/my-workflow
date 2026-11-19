@@ -14,6 +14,7 @@ import { claimCommand, computeNext } from "./next.ts";
 import { dependencies, issuesOf, projectById, taskRef, type TaskRow } from "./repo.ts";
 import { taskStateOf } from "./state.ts";
 import { releaseBrief, trustOf } from "./release.ts";
+import { headRunOf, regressionOf, runningOf, runsOf, type RunRec } from "./runs.ts";
 import { selfMadeOf, taskPageUrl } from "./create.ts";
 import { defaultWho, isLegacyGate, LEGACY_GATE_NOTE, normalizeGateMissing } from "./gate-legacy.ts";
 
@@ -78,6 +79,14 @@ export async function checkGroups(q: Queryable, deps: ServiceDeps, t: TaskRow) {
       ).rows
     : [];
   const evBy = new Map(evRows.map((e) => [e.check_id, e]));
+  // 检查结果绑运行记录 + 回归（runs.ts）
+  const runs = await runsOf(q, rows.map((r) => r.id));
+  const running = await runningOf(q, t.id, g.subject.head_sha);
+  const findings = (await q.query("select id, text, conclusion, conclusion_detail, fix_commit from review_finding where task_id = $1 order by created_at", [t.id])).rows;
+  const runView = (c: { id: string; code: string; name: string; category: string }, rs: RunRec[]) => {
+    const head_run = headRunOf(rs, g.subject.head_sha, running.runner.has(c.id) || (running.pipeline && c.category === "unit"));
+    return { runs: rs, head_run, regression: regressionOf(c, rs, head_run, findings) };
+  };
   const list = rows.map((c) => {
     const v = vs.get(c.id);
     const ch = changes.filter((x) => x.check === c.code);
@@ -95,10 +104,12 @@ export async function checkGroups(q: Queryable, deps: ServiceDeps, t: TaskRow) {
       test_changed: ch.length ? ch[ch.length - 1]! : null,
       case_source: (facts.case_source as string | undefined) ?? null,
       case_results: (facts.case_results as Array<Record<string, unknown>> | undefined) ?? null,
+      ...runView(c, runs.get(c.id) ?? []),
     };
   });
   return {
     subject: g.subject,
+    regressions: list.map((c) => c.regression).filter((x): x is NonNullable<typeof x> => !!x),
     pre_merge_summary: summarize(g.pre_merge),
     accept_summary: summarize(g.post_merge),
     rule: list.filter((c) => c.source === "rule"),
@@ -578,6 +589,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
       files: changes.fetched ? changes.files.map((f) => ({ path: f.path, in_scope: f.in_scope, added: fileStats.get(f.path)?.added ?? null, removed: fileStats.get(f.path)?.removed ?? null })) : null,
       outside: outside.map((f) => f.path),
       asks: asks.filter((a) => a.status === "pending" && a.mode === "proceeding").map((a) => ({ code: a.code, question: a.question })),
+      regressions: groups.regressions,
       trust: trustOf({
         gate: { state: gate.state, head_sha: gate.head_sha, judged_head_sha: gate.judged_head_sha, checks: { passed: groups.pre_merge_summary.passed, total: groups.pre_merge_summary.total } },
         rounds: review.rounds,

@@ -2,6 +2,7 @@ import { grams, similarity } from "../lead/similar.ts";
 import { fallbackOutcome, type AreaDecl, type DeviationDecl } from "../plan/brief.ts";
 import { PART_LABEL, type ChecksDiff, type IntentStatement, type IntentView } from "../plan/start.ts";
 import { pathHits } from "../rule/match.ts";
+import type { Regression } from "./runs.ts";
 
 /**
  * 放行门四层（docs/决策.md RG-D*）：把 task_get 的原始数据换成人决定合不合要的四个答案——
@@ -368,6 +369,8 @@ export function releaseBrief(o: {
   files: FileStat[] | null;
   outside: string[];
   asks: Array<{ code: string; question: string }>;
+  /** 当前头提交上回归的检查项（runs.ts） */
+  regressions?: Regression[];
   trust: ReturnType<typeof trustOf>;
 }) {
   const h = o.intentHistory;
@@ -380,6 +383,7 @@ export function releaseBrief(o: {
   return {
     outcome,
     format: formatOf(o.plan, att.cards),
+    regressions: o.regressions ?? [],
     plan_version: o.plan?.version ?? null,
     trust: o.trust,
     attention: {

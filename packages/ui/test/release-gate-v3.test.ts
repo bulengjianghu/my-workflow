@@ -21,7 +21,7 @@ const X: any = (() => {
     UI: { rvOpen: {}, chg: {}, showFailed: {} },
     mergeBtnLabel: () => "合入",
     askOpen: () => null,
-    extA: (l: string) => l,
+    extA: (l: string, u?: string) => `<a href="${u ?? ""}">${l}</a>`,
     openDrawer: (h: string) => drawers.push(h),
     ICON: { x: "×" },
     gate: (t: { _g?: unknown }) => t._g || { k: "none" },
@@ -29,7 +29,7 @@ const X: any = (() => {
   };
   const ctx = vm.createContext(stub);
   vm.runInContext(
-    `${readFileSync(path.join(SRC_DIR, "10-map.js"), "utf8")}\n${readFileSync(path.join(SRC_DIR, "10-x-release.js"), "utf8")}\n;globalThis.__X={lvGate,rgVerdict,rgFacts,rgActions,rgMergeFact,rgOpenConflict,rgRailHTML,rgOutcomeHTML,rgFormatHTML,rgOpenRevert,rgSkeletonHTML,RG,drawers};`,
+    `${readFileSync(path.join(SRC_DIR, "10-map.js"), "utf8")}\n${readFileSync(path.join(SRC_DIR, "10-x-release.js"), "utf8")}\n;globalThis.__X={lvGate,rgVerdict,rgFacts,rgActions,rgMergeFact,rgOpenConflict,rgRailHTML,rgOutcomeHTML,rgFormatHTML,rgOpenRevert,rgSkeletonHTML,rgRegressHTML,rgOpenRegDiff,rgReviewHTML,rgHeadGap,lvCheck,RG,drawers};`,
     ctx,
   );
   return (ctx as { __X: unknown }).__X;
@@ -174,5 +174,47 @@ describe("第 18 条：直接打开任务页时加载期间画骨架", () => {
     expect(page()).toBe("SKL:gix-10012");
     vm.runInContext("LV.loaded=true", ctx);
     expect(page()).toBe("等你");
+  });
+});
+
+describe("检查结果绑运行记录、回归贯穿各层", () => {
+  const H1 = "1".repeat(40), H2 = "2".repeat(40), H3 = "3".repeat(40), FX = "f".repeat(40);
+  const runs = (...xs: Array<[string, string]>) => xs.map(([c, o], i) => ({ evidence_id: `e${i}`, commit: c, run: "流水线 #88", outcome: o, at: "2026-11-18T08:00:00Z", source: "ci" }));
+  const ck = (o: Record<string, unknown>) => ({ code: "C3", name: "并入后任务页看得到追加范围", category: "unit", when: "pre_merge", source: "agent", state: "missing", reason: "没有证据", evidence_ids: [], ...o });
+
+  it("当前提交没结果：写「当前提交 X 尚无验证记录 / 运行中」，旧记录带自己的提交号和真实结果（失败的不说成通过）", () => {
+    const a = X.lvCheck(ck({ head_run: { commit: H3, status: "none", run: null, evidence_id: null }, runs: runs([H2, "fail"], [H1, "pass"]) }), [], false);
+    expect(a.why).toBe("当前提交 3333333 尚无验证记录；上次 2222222 未通过（不算当前提交）");
+    expect(a.why).not.toContain("2222222 通过");
+    const b = X.lvCheck(ck({ head_run: { commit: H3, status: "running", run: null, evidence_id: null }, runs: runs([H1, "pass"]) }), [], false);
+    expect(b.why).toBe("当前提交 3333333 运行中；上次 1111111 通过（不算当前提交）");
+  });
+
+  it("回归：检查行写「回归：X 通过过，当前 Y 未通过」；首屏单列一行带失败报告与相关改动；审核行写「修过（提交），Y 回归」", () => {
+    const reg = { check: "C3", name: "并入后任务页看得到追加范围", passed_commit: H1, passed_at: "x", head: H2, fail_evidence: "e0", fail_run: "流水线 #88", fixed: { finding: "f1", commit: FX, text: "C3 并入后看不到范围" } };
+    const c = X.lvCheck(ck({ state: "fail", head_run: { commit: H2, status: "fail", run: "流水线 #88", evidence_id: "e0" }, runs: runs([H2, "fail"], [H1, "pass"]), regression: reg }), [], false);
+    expect(c.why).toBe("回归：1111111 通过过（审核时修过 fffffff），当前 2222222 未通过");
+    const b = brief({ regressions: [reg] });
+    const t = { key: "gix-10011", _v: { brief: b }, _g: { k: "red" }, forge: "gitlab", base: "https://gitlab.x/g/gix", mr: "!7", comments: [{ id: "f1", t: "C3 并入后看不到范围", c: "改了", commit: "fffffff", round: 2, who: "复审" }, { id: "f2", t: "别的", c: "改了", round: 1, who: "复审" }] };
+    const top = X.rgRegressHTML(t, b);
+    expect(top).toContain("回归：并入后任务页看得到追加范围");
+    expect(top).toContain('data-act="ev" data-key="gix-10011" data-id="C3"');
+    expect(top).toContain('data-act="rg-regdiff"');
+    expect(X.rgFacts(t, b, t._g).join("")).toContain("回归 1 条");
+    const rv = X.rgReviewHTML(t);
+    expect(rv).toContain("修过（fffffff），2222222 回归");
+    expect(rv.indexOf("2222222 回归")).toBeLessThan(rv.indexOf("别的"));
+    X.rgOpenRegDiff(t, "C3");
+    const d = X.drawers[X.drawers.length - 1];
+    expect(d).toContain(`https://gitlab.x/g/gix/-/compare/${H1}...${H2}`);
+    expect(d).toContain("看失败报告（C3）");
+  });
+
+  it("顶部检查事实：当前提交有检查项没结果 → 「检查：当前 X 运行中（上一版 Y n/m 通过，不算当前提交）」", () => {
+    const k = (id: string, st: string) => ({ id, when: undefined, headRun: { commit: "3333333", status: st }, runs: [{ commit: "2222222", res: "pass" }] });
+    const h = X.rgHeadGap({ key: "k", checks: [k("C1", "running"), k("C2", "none")] });
+    expect(h).toContain("检查：当前 <span class=\"mono\">3333333</span> 运行中");
+    expect(h).toContain("上一版 <span class=\"mono\">2222222</span> 2/2 通过，不算当前提交");
+    expect(X.rgHeadGap({ key: "k", checks: [{ id: "C1", headRun: { commit: "3", status: "pass" }, runs: [] }] })).toBe("");
   });
 });

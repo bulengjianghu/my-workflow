@@ -20,6 +20,15 @@ function rgVerdict(g){
   const m={green:["ok","可以合"],red:["bad","还不能合"],re:["re","有新提交，正在重新判定"],none:["idle","还没到合入"],merged:["done","已合入"],bypass:["done","已合入 · 绕过门"]}[g.k]||["idle","还没到合入"];
   return `<span class="rgv ${m[0]}">${m[1]}</span>`;
 }
+/* 检查结果绑运行记录：当前头提交上有检查项还没结果 → 「检查：当前 X 运行中 / 尚无验证记录（上一版 Y n/m）」，旧结果带它自己的提交号 */
+function rgHeadGap(t){
+  const ks=(t.checks||[]).filter(k=>k.when!=="合入后"&&k.headRun);
+  const gap=ks.filter(k=>k.headRun.status==="none"||k.headRun.status==="running"); if(!gap.length)return "";
+  const head=gap[0].headRun.commit, run=gap.some(k=>k.headRun.status==="running");
+  const prev=gap.map(k=>(k.runs||[]).find(r=>r.commit&&r.commit!==head)).filter(Boolean), pc=prev.length?prev[0].commit:null;
+  const on=pc?ks.map(k=>(k.runs||[]).find(r=>r.commit===pc)).filter(Boolean):[];
+  return `<button class="rgf warn" data-act="rg-ck-all" data-key="${t.key}">◐ 检查：当前 <span class="mono">${esc(head)}</span> ${run?"运行中":"尚无验证记录"}${pc?`（上一版 <span class="mono">${esc(pc)}</span> ${on.filter(r=>r.res==="pass").length}/${ks.length} 通过，不算当前提交）`:""}</button>`;
+}
 /* L-40：能不能干净合进目标分支（冲突文件在证据抽屉里） */
 function rgMergeFact(t,g){
   const c=g&&g.conflict, mg=g&&g.merge;
@@ -36,8 +45,11 @@ function rgFacts(t,b,g){
     const all=c.passed===c.total;
     // 第 17 条：已合入 → 「合入前检查 n/n，验的是 <提交>」，不再拿合入后的头提交比
     if(c.merged)out.push(`<span class="rgf ${all?"ok":"warn"}" title="合入前最后一次门绿">${all?"✓":"◐"} 合入前检查 ${c.passed}/${c.total}${c.verified?`，验的是 <span class="mono">${esc(c.verified)}</span>`:""}</span>`);
-    else out.push(`<span class="rgf ${all&&c.on_head?"ok":"warn"}" title="合入前检查项">${all?"✓":"◐"} 检查 ${c.passed}/${c.total}${c.on_head?` · 验的最新提交 <span class="mono">${esc(c.head)}</span>`:c.head?` · <b>不是对最新提交 ${esc(c.head)} 判的</b>`:""}${tr.self_reported.length?` · ${tr.self_reported.length} 项只是自述`:""}${tr.test_changed.length?` · ${esc(tr.test_changed.join("、"))} 的测试失败后改过`:""}</span>`);
+    else if(!c.on_head&&rgHeadGap(t))out.push(rgHeadGap(t));
+        else out.push(`<span class="rgf ${all&&c.on_head?"ok":"warn"}" title="合入前检查项">${all?"✓":"◐"} 检查 ${c.passed}/${c.total}${c.on_head?` · 验的最新提交 <span class="mono">${esc(c.head)}</span>`:c.head?` · <b>不是对最新提交 ${esc(c.head)} 判的</b>`:""}${tr.self_reported.length?` · ${tr.self_reported.length} 项只是自述`:""}${tr.test_changed.length?` · ${esc(tr.test_changed.join("、"))} 的测试失败后改过`:""}</span>`);
   }else out.push(`<span class="rgf idle">没有合入前检查项</span>`);
+  const rg=(b.regressions||[]);
+  if(rg.length&&!c.merged)out.push(`<button class="rgf bad" data-act="ev" data-key="${t.key}" data-id="${esc(rg[0].check)}">✕ 回归 ${rg.length} 条 ›</button>`);
   const r=tr.review;
   if(r.rounds)out.push(`<span class="rgf ${r.open?"bad":"ok"}">${r.open?"◐":"✓"} 审核 ${r.rounds} 轮 · ${r.open?`<b>${r.open} 条意见没结论</b>`:"意见都已收尾"}</span>`);
   else out.push(`<span class="rgf idle">没做交叉审核</span>`);
@@ -65,7 +77,25 @@ function rgTopHTML(t,from){
   return `<header class="rghead" id="concl"><div class="trow">${tyTag(t.type)}<h1><span class="ref">${esc(t.ref)}</span> ${esc(t.title)}</h1><span class="meta">${esc(t.repo)} · ${mr} · issue ${t.issueUrl?`<a class="ext" href="${esc(t.issueUrl)}" target="_blank" rel="noopener">↗</a>`:"—"}${nxt?` · <a class="nextone" href="${nxt.href}">下一件 →</a>`:""}</span></div></header>
     <div class="rgstrip card" id="rgstrip"><div class="rgs-l">${rgVerdict(g)}${rgFacts(t,b,g).join("")}</div><div class="rgs-r">${qBtn(t,"task:all","看不懂？追问")}${rgActions(t,g)}</div></div>
     ${UI.chg[t.key]?`<div class="card pad rgrej">${rejBox(t)}</div>`:""}${qThread(t,"task:all")}
-    ${yb}${risk}${watch}${missHTML(t,g)}`;
+    ${yb}${rgRegressHTML(t,b)}${risk}${watch}${missHTML(t,g)}`;
+}
+
+/* 回归贯穿各层（原型定稿验收项）：首屏单列一行，人话说是哪条验收，失败报告与相关改动直达 */
+const rgS=x=>x?String(x).slice(0,7):"";
+function rgRegressHTML(t,b){
+  const rs=(b&&b.regressions)||[]; if(!rs.length||t.merged)return "";
+  return rs.map(r=>`<p class="rgrisk bad rgreg"><b>回归：${esc(r.name)}</b>${r.passed_commit?`<span class="mono">${esc(rgS(r.passed_commit))}</span> 上通过过`:"审核时修过"}${r.fixed&&r.fixed.commit&&r.passed_commit?`（审核时修于 <span class="mono">${esc(rgS(r.fixed.commit))}</span>）`:""}，当前提交 <span class="mono">${esc(rgS(r.head))}</span> 未通过
+    <button class="tlink" data-act="ev" data-key="${t.key}" data-id="${esc(r.check)}">失败报告 ›</button><button class="tlink" data-act="rg-regdiff" data-key="${t.key}" data-id="${esc(r.check)}">相关改动 ›</button></p>`).join("");
+}
+function rgOpenRegDiff(t,id){
+  const r=((rgB(t)||{}).regressions||[]).find(x=>x.check===id); if(!r)return;
+  const from=r.passed_commit||(r.fixed&&r.fixed.commit)||null, to=r.head;
+  const how=!from?`<p class="sm muted">没有通过过的提交可比，看这个合入请求的全部改动。</p>`:t.forge==="local"
+    ?`<p class="sm">在本机仓库看两次提交之间改了什么：</p><pre class="code">git diff ${esc(rgS(from))}..${esc(rgS(to))}</pre>`
+    :t.base?`<p>${extA(`在 GitLab 比较 ${rgS(from)}…${rgS(to)}`,`${t.base}/-/compare/${from}...${to}`)}</p>`:`<pre class="code">git diff ${esc(rgS(from))}..${esc(rgS(to))}</pre>`;
+  openDrawer(rgDrawerHead(`回归相关改动 · ${esc(r.name)}`,`${from?`${esc(rgS(from))} 通过 → `:""}${esc(rgS(to))} 未通过`)+`<div class="dr-b">${how}
+    ${r.fixed?`<p class="sm">审核时修过：「${esc(cutT(r.fixed.text,120))}」${r.fixed.commit?`（提交 <span class="mono">${esc(rgS(r.fixed.commit))}</span>）`:""}</p>`:""}
+    <p><button class="btn sm" data-act="ev" data-key="${t.key}" data-id="${esc(r.check)}">看失败报告（${esc(r.check)}）</button>${(rgB(t)||{}).areas?` <button class="btn sm" data-act="rg-area" data-key="${t.key}" data-i="all">这次合入请求的全部改动</button>`:""}</p></div>`,"rg");
 }
 
 /* ── 第 1 层：结果一句话 + 图解 + 要你看 ── */
@@ -141,8 +171,11 @@ function rgReviewHTML(t){
   const cm=(t.comments||[]).map((c,i)=>Object.assign({i},c)), b=rgB(t), r=b&&b.trust.review;
   if(!cm.length)return t.mr?rgFold(t,"review","审核","没有审核意见",`<p class="sm muted">${r&&r.rounds?"审过，没有意见":"没做交叉审核"}</p>`,false):"";
   const open=cm.filter(c=>c.c==="没结论").length;
-  const sorted=cm.slice().sort((a,b)=>(RG_ORDER[a.c]??9)-(RG_ORDER[b.c]??9)||a.i-b.i);
-  const how=c=>c.c==="改了"?`<span class="cc ok">修了${c.commit?" · 提交 "+esc(c.commit):""}</span>`:c.c==="不改"?`<span class="cc warn">不改 · ${esc(cutT(c.why||"没写理由",80))}</span>`:c.c==="范围外"?`<span class="cc">记成线索${c.lead?` <a href="#/tasks/leads/${esc(c.lead)}">${esc(c.lead)}</a>`:""}</span>`:`<span class="cc bad">还没结论</span>`;
+  const regOf=c=>((b&&b.regressions)||[]).find(r=>r.fixed&&r.fixed.finding===c.id);
+  const rk=c=>regOf(c)?-1:(RG_ORDER[c.c]??9);
+  const sorted=cm.slice().sort((a,b)=>rk(a)-rk(b)||a.i-b.i);
+  const how=c=>c.c==="改了"&&regOf(c)?(r=>`<span class="cc bad">修过（${esc(r.fixed.commit?rgS(r.fixed.commit):"提交没记")}），${esc(rgS(r.head))} 回归</span> <button class="tlink" data-act="ev" data-key="${t.key}" data-id="${esc(r.check)}">失败报告</button> <button class="tlink" data-act="rg-regdiff" data-key="${t.key}" data-id="${esc(r.check)}">相关改动</button>`)(regOf(c))
+    :c.c==="改了"?`<span class="cc ok">修了${c.commit?" · 提交 "+esc(c.commit):""}</span>`:c.c==="不改"?`<span class="cc warn">不改 · ${esc(cutT(c.why||"没写理由",80))}</span>`:c.c==="范围外"?`<span class="cc">记成线索${c.lead?` <a href="#/tasks/leads/${esc(c.lead)}">${esc(c.lead)}</a>`:""}</span>`:`<span class="cc bad">还没结论</span>`;
   const sum=`${r?r.rounds:"—"} 轮 · ${cm.length} 条 · ${open?`<b class="badt">${open} 条没结论</b>`:"都已收尾"}（修了 ${cm.filter(c=>c.c==="改了").length}${cm.some(c=>c.c==="范围外")?` · 记成线索 ${cm.filter(c=>c.c==="范围外").length}`:""}${cm.some(c=>c.c==="不改")?` · 不改 ${cm.filter(c=>c.c==="不改").length}`:""}）`;
   const line=c=>{const k="rgcm-"+t.key+c.i,op=RG.cmt[k],long=String(c.t).length>140;
     return `<div class="cmt ${c.c==="没结论"?"open":""}" id="cmt-${c.i}"><span class="grow">${how(c)}<span class="rgct">${esc(op||!long?c.t:cutT(lvPlain(c.t),140))}${long?` <button class="tlink" data-act="rg-cmt" data-k="${k}">${op?"收起":"全文"}</button>`:""}</span><small class="faint">第 ${esc(c.round||"—")} 轮 · ${esc(c.who)}</small></span></div>`};
@@ -290,6 +323,7 @@ function rgAct(a,d,el,e,t){
     case "rg-raw":if(t)rgOpenRaw(t);return true;
     case "rg-conflict":if(t)rgOpenConflict(t);return true;
     case "rg-revert":if(t)rgOpenRevert(t);return true;
+    case "rg-regdiff":if(t)rgOpenRegDiff(t,d.id);return true;
     case "rg-rail":{const r=$("#rgrail");if(r){r.scrollIntoView({block:"nearest",behavior:"smooth"});r.classList.add("flash");setTimeout(()=>r.classList.remove("flash"),1200)}return true}
   }
   return false;
@@ -349,6 +383,9 @@ button.rgf{cursor:pointer}
 .rgd i{font-style:normal;font-weight:700;width:12px;flex:none;color:var(--fg-3)} .rgd.del{background:var(--danger-soft)} .rgd.del i{color:var(--danger)} .rgd.add{background:var(--ok-soft)} .rgd.add i{color:var(--ok)} .rgd .grow{min-width:0}
 .rgcol h4{margin:0 0 6px} .rgpart{margin:6px 0} .rgpart b{font-size:12px;color:var(--fg-3)} .rgpart p{margin:2px 0}
 .rgrej{padding:12px 14px}
+.rgrisk.bad{border-left-color:var(--danger)} .rgrisk.bad b{color:var(--danger)} .rgreg .tlink{margin-left:8px}
+.evcur{margin:0 0 10px;padding:8px 10px;border-radius:6px;background:var(--surface-2);font-size:13px} .evcur.bad{background:var(--danger-soft)}
+.evruns{margin-top:12px;border-top:1px solid var(--line);padding-top:8px} .evrun{display:flex;gap:10px;align-items:baseline;font-size:12.5px;padding:3px 0} .evrun.bad b{color:var(--danger)} .evrun.ok b{color:var(--ok)}
 .skl{background:linear-gradient(90deg,var(--surface-2) 25%,var(--surface-3) 50%,var(--surface-2) 75%);background-size:200% 100%;animation:sklm 1.2s linear infinite;border-radius:6px}
 @keyframes sklm{to{background-position:-200% 0}}
 @media (prefers-reduced-motion:reduce){.skl{animation:none}}
