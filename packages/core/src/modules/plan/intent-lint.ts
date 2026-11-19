@@ -268,7 +268,12 @@ export async function lintIntent(i: Intent, o: { glossary: readonly GlossaryEntr
     const s = ss[k]!;
     if (s.source.kind !== "code") continue;
     for (const seg of parseCodeRef(s.source.ref)) {
-      const p = seg.problem ?? (o.repo && seg.path ? await repoProblem(seg, o.repo) : null);
+      let p = seg.problem ?? (o.repo && seg.path ? await repoProblem(seg, o.repo) : null);
+      // 没行号的缩写路径：有仓库时顺带给出主干上的完整路径
+      if (p?.code === "noline" && o.repo && seg.path && !o.repo.files.has(seg.path)) {
+        const hits = [...o.repo.files].filter((f) => f.endsWith(`/${seg.path}`));
+        if (hits.length === 1) p = { ...p, detail: `「${seg.raw}」没有行号、路径也不完整：写成 ${hits[0]}:起-止（看主干上的实际行）` };
+      }
       if (p) problems.push({ i: k, at: at(ss, k), kind: "source", ref: seg.raw, code: p.code, detail: p.detail });
     }
   }

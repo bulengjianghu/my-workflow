@@ -70,6 +70,7 @@ describe("出处定位", () => {
     expect(await one("index.ts:4")).toEqual([["ambiguous", expect.stringContaining("能对上 2 个文件")]]);
     expect(await one("packages/cli/src/queue.ts:90")).toEqual([["range", expect.stringContaining("只有 80 行")]]);
     expect(await one("packages/cli/src/queue.ts:40-58；docs/决策.md:3")).toEqual([]);
+    expect(await one("cli/src/queue.ts")).toEqual([["noline", expect.stringContaining("写成 packages/cli/src/queue.ts:起-止")]]);
     // 没有仓库：只核写法
     const l = await lintIntent(st("cli/src/queue.ts:40"), { glossary: [] });
     expect(l).toMatchObject({ ok: true, repo_checked: false });
