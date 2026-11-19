@@ -1,7 +1,7 @@
 ---
 name: gix-claim
 description: '做 / 继续做一个 GIX 任务（任务 = GitLab issue，编号写 项目#iid）：task_claim 领任务包 → 开始：用人的语言写任务模型、判断信息齐不齐（不齐才找人对齐）→ 自己定做法 → 期间按需报节点、发问、交方案档案与图解、增改检查项、回答人的追问、记审核意见、取证 → 建合入请求并登记 → 让合入门变绿（不合入，人在 GitLab 点）。用户说「做 media-platform#104」「做 #104」「继续做 #104」「继续做 media-platform#104」「接手 / 开始做 GIX 任务」「有哪些 GIX 任务 / 领一个」时使用。'
-version: 4.9.0
+version: 4.10.0
 ---
 
 # gix-claim：领任务包 → 开始 → 自己做 → 必须上报的都报 → 让门变绿
@@ -55,6 +55,7 @@ GIX 只记账和判定，不派活、不规定做法。你领任务包，自己�
 | `issue` | issue 原文（标题、描述、标签、指派人）；`fetched=false` 表示 GitLab 没取到，用库里的标题 |
 | `task` | `ref`、类型、事实态 `state_label`、整合结论 / 范围（立项来的才有） |
 | `leads` | 来源线索原文 |
+| `start_contract` | **开工约定（唯一一份）**：`{ status: confirmed 你确认过的 / unreviewed 开工时智能体的理解、没人看过 / pending 开始门卡在等人 / revoked 人撤销了确认, goal_line 一句话, items: [{ id, part, text, origin: you / ai / agent, source }] , card, direction }`；没有开始档案时为 null（见「开始」一节） |
 | `intent` / `checks_baseline` / `checks_diff` | 最新开始档案（`{ version, readiness, reason, statements, at, by }`）、它的检查项基线（`{ version, checks }`）、当前检查项相对基线的差异（`added` / `removed` / `changed`）；没有开始档案时都为 null（见「开始」一节）。立项来的任务（带了任务模型的）会自带一版，`by` 是 `system:intake` |
 | `plan` / `plan_history` | 最新方案档案（正文、影响范围、图解地址、核对结果）与历次版本；没交过为 null |
 | `checks` / `missing` | 全部检查项（六状态：通过 / 未通过 / 缺证据 / 证据不完整 / 环境异常 / 冲突）/ 合入前还没过的（带 `reason`、`hint`） |
@@ -68,13 +69,21 @@ GIX 只记账和判定，不派活、不规定做法。你领任务包，自己�
 
 ## 开始：领取之后、动手之前
 
-开始门要回答一件事：**这个任务是否明确、准确、可验证**。能就直接开工，只记一笔判断；不能就把说不准的部分摆给人对齐。标准只看任务本身，和它来自线索还是 issue 无关。本节的任务模型标准也是 `gix-intake` 写立项草稿的标准（那边引用这里）。
+开始门要回答一件事：**这个任务是否明确、准确、可验证，且没有待拍板的取舍**（第 17 版 S1 的四个条件）。四条都满足就直接开工，只记一笔；有一条不满足，就把推断和取舍摆给人，由 GIX 出**开始门卡**让人逐条确认。标准只看任务本身，和它来自线索、issue 还是对话无关（线索在立项卡上多一问「要不要做」）。本节的任务模型标准也是 `gix-intake` 写立项草稿的标准（那边引用这里）。
+
+**先看任务包里的开工约定 `start_contract`**（`status` 四种，GIX 只认这一份）：
+
+| `status` | 意思 | 你怎么做 |
+|---|---|---|
+| `confirmed` | 你确认过的（立项卡或开始门卡上人确认的） | 照它做，**不再重复对齐**；先对照 issue、线索和代码核对它还成立，不成立按「重新进入开始门」办 |
+| `unreviewed` | 开工时智能体的理解，人没看过（上一段判了 `ready`） | 核对仍成立就接着做；放行门会把它连同验收一起摆给人 |
+| `pending` | 开始门卡（`card`）在等人 | 停下等人确认；人在对话里就按 `gix-decide` 摆卡 |
+| `revoked` | 人撤销了确认，新开始门卡在等人 | 同上；等的时候按撤销前的约定做不受影响的事，不扩大范围 |
+| `null` | 还没有开始档案 | 改代码、写方案之前做完下面五步 |
 
 **什么时候做**
-- 任务包里 `intent` 为 null（还没有开始档案）：改代码、写方案之前做完下面五步。
-- `intent` 已有（立项时生成的，或上一段交过的）：先对照 issue、线索和代码核对它还成不成立。成立就**不再重复对齐**；不成立按下面「重新进入开始门」办。
-  - 立项卡人确认过的：卡上的范围题回答、人认可的推断项，重交时按回答改文字，来源改成 `{ "kind": "human", "ref": "<立项卡 K-n>" }`，`readiness` 按第 4 步重判，带 `asks: ["K-n"]`（会显示为「任务模型变了」，人看得到对齐改了什么）。没出卡直接建的任务，推断项没经人看过，按第 4、5 步判断要不要发问。
-  - 立项时生成的那版没有检查项基线（`checks_baseline.checks` 为空，立项时还没有检查项）：先 `checks_upsert` 建检查项初版，再交一版 `phase: "start"`，基线就换成这一版。任务模型不用改时**原样重交**（`statements` 的文字和来源、`readiness`、`reason` 都照抄，`done` 上也别补编号）：陈述没变的重交不算「任务模型变了」，审阅页不会提示。要按上一条改的，合在同一次重交里。
+- `start_contract` 为 null：做下面五步。
+- 立项时生成的那版没有检查项基线（`checks_baseline.checks` 为空，立项时还没有检查项）：先 `checks_upsert` 建检查项初版，再**原样重交**一版 `phase: "start"`（`statements` 的文字和来源、`readiness`、`reason`、`line` 都照抄），基线就换成这一版；陈述没变的重交不算「任务模型改过」。已确认的约定（`confirmed`）不要改写陈述，要改先请人撤销确认（见下）。
 
 **1. 查**：读 issue 原文、线索原文、相关代码、命中的规则（`package.rules`）、已有发问和回答（`package.asks`）。缺陷尽量找到现象对应的代码。
 
@@ -110,36 +119,60 @@ GIX 只记账和判定，不派活、不规定做法。你领任务包，自己�
 
 **「智能体定的」**（`source: { "kind": "agent", "why": "…" }`）：缺 `why` 的提交会被拒（`bad_input`，指明哪一条）。人看到的是单独一组「智能体定的 · 你可推翻」，理由在下面一行。旧写法（`kind: "inferred"`、`ref: "智能体定"`）读的时候照样认，新写的一律用 `agent`。
 
-**4. 判断信息是否齐备**（`readiness`）：
-- `ready`：每条陈述都有 `inferred` 以外的来源（`agent` 不算推断，可以 `ready`；定位不了的代码出处算推断），也没有输入没回答的取舍 → 直接开工。`reason` 一句话写为什么判它齐备。
-- `needs_alignment`：有 `inferred` 的陈述，或有输入没回答的取舍（两种理解都说得通、范围可大可小、「做到」有不同口径）→ 找人对齐（第 5 步）。`reason` 写哪几条需要人看。
-- 线索立项来的任务「要不要做」已在立项卡上由人定了，这里不再问。
+**4. 判断要不要找人**（`readiness`，四个条件）：
+- **明确**：做什么、不做什么说得清，两种理解都说得通的不算；
+- **准确**：每条陈述都有 `inferred` 以外的来源（`agent` 不算推断；定位不了的代码出处算推断）；
+- **可验证**：每条「做完」都有对应的「怎么算做到」，且能取到证据；
+- **没有待拍板的取舍**：范围可大可小、方向有两种都说得通、偏好或价值上的选择。
+四条都满足 → `ready`，直接开工；有一条不满足 → `needs_alignment`。`reason` 一句话写为什么。线索立项来的任务「要不要做」已在立项卡上由人定了，这里不再问。
 
-**先建检查项初版，再提交**：`done` 对应的检查项先用 `checks_upsert` 建好（第 5 节）。GIX 在提交开始档案时给**当时的**检查项（编号、名字、类别、判据、`when`、来源、证据级别）拍一份基线，放行门按它标出之后的增删改。
+**你建议的实现判据单独标**：比如「画面超过 1 秒没动就算卡住、重连」这种你定的口径，写成 `agent`（带 `why`），不要混进人确认的「怎么算做到」。人确认的是验收（结果），你定的是实现判据（做法），放行门会分开写。
+
+**写上代价和一句话**（第 17 版 S3，人看开始门的顺序：一句话 → 任务图解 → 任务清单 → 值不值得做 → 要你拍板的）：
+- `intent.line`：一句话，这是什么事（不给取第一条 `goal`）；
+- `intent.worth`：值不值得做（issue 已有人决定要做时写影响面即可）；
+- `intent.cost`：`{ size: "大概多大", hard: ["会动的难撤回的东西，不动就空数组"] }`。GIX 另按影响范围补一份 `hard_auto`（数据库表 / 对外接口 / 技能），两份都显示。
+
+**先建检查项初版，再提交**：`done` 对应的检查项先用 `checks_upsert` 建好（第 5 节）。GIX 在提交开始档案时给**当时的**检查项（编号、名字、类别、判据、`when`、来源、证据级别）拍一份基线；人确认后以确认那一版为准，放行门按它标出之后的增删改。
 
 **5. 提交开始档案：`plan_submit`（`phase: "start"`）**
 ```jsonc
-{ "project": "media-platform", "task": "media-platform#104", "sessionId": "${CLAUDE_SESSION_ID}",
+{ "project": "h5player", "task": "h5player#312", "sessionId": "${CLAUDE_SESSION_ID}",
   "phase": "start",                                    // 开始档案；不写 = plan（方案档案）
   "intent": {
+    "line": "iPhone 切后台约 20 秒回来画面停住、没声音；改成回来后自己恢复，恢复后播哪里等你定",
+    "worth": "高 · iPhone 直播用户每次切后台都会撞上 · issue 已决定要做",
+    "cost": { "size": "约 1 天；只动回前台那一处", "hard": [] },
     "statements": [
-      { "part": "now",  "text": "在 iPhone 上往回拖进度条，常要转圈好几秒才出画面", "source": { "kind": "issue", "ref": "往回拖经常卡 3~5 秒" } },
-      { "part": "goal", "text": "往回拖 10 秒以内，1 秒内出画面", "source": { "kind": "inferred" } },
-      { "part": "out",  "text": "不改 Android 和电脑网页", "source": { "kind": "lead", "ref": "L-2" } },
-      { "part": "done", "text": "C1：iPhone Safari 往回拖 10 秒，5 次都在 1 秒内出画面", "source": { "kind": "inferred" } } ],
+      { "part": "now",  "text": "切后台约 20 秒再回来，画面停在切走那一刻、没声音，要手动刷新", "source": { "kind": "issue", "ref": "大概 20 秒再切回来，画面停在切走那一刻不动" } },
+      { "part": "out",  "text": "Android 不动", "source": { "kind": "issue", "ref": "Android 没这个问题" } },
+      { "part": "goal", "text": "回来后画面和声音自己恢复，不用手动刷新", "source": { "kind": "inferred" } },
+      { "part": "done", "text": "C1：iPhone 真机切后台 20 秒再回来，2 秒内画面继续动、声音恢复 ×5", "source": { "kind": "inferred" } },
+      { "part": "how",  "text": "判断「卡住」用画面或声音超过 1 秒没动", "source": { "kind": "agent", "why": "常见做法，1 秒以内人感觉不到；以后改一个常数" } } ],
     "readiness": "needs_alignment",
-    "reason": "issue 没说「多快算好」，1 秒是我推断的" },
-  "asks": ["K-3"],                                     // 可选：这一版关联的发问卡（对齐后重交时必带那张卡）
-  "explain_path": "/tmp/media-platform-104-start.html" }   // 可选：任务复杂时配一页图解（第 4 节，同样会核对）；body / impact_paths / summary 开始档案可省（body 由任务模型生成，summary 取第一条 goal）
+    "reason": "issue 没写怎么算修好，也没说回来以后播哪里" },
+  "direction": {                                       // 可选：方向题（只到方向；偏好或价值上的取舍才问）
+    "id": "dir", "text": "切后台回来，跳到最新画面，还是接着从停住的地方播？",
+    "situation": "切走 20 秒，直播已经往前走了 20 秒；两种都先恢复画面和声音，只差恢复后从哪播",
+    "options": [
+      { "id": "A", "label": "跳到最新画面", "effect": "看到正在发生的；中间 20 秒没看到", "pros": "和别人同步", "cons": "错过 20 秒",
+        "verify": "恢复后的画面和直播最新进度相差不超过 3 秒 ×5", "verify_category": "iphone" },
+      { "id": "B", "label": "接着从停住处播", "effect": "不漏内容，开头比直播晚约 20 秒", "pros": "不错过内容", "cons": "约 3 分钟和弹幕对不上",
+        "verify": "恢复后接着播的位置离停住的那一秒不超过 2 秒 ×5", "verify_category": "iphone" } ],
+    "wrong_cost": "代价小，能撤回：两种只差回来那一刻怎么拉流，改起来约半天",
+    "suggestion": { "option": "A", "reason": "直播的价值在正在发生" } },
+  "explain_path": "/tmp/h5player-312-start.html" }    // 可选：任务图解（第 4 节，同样会核对）；body / impact_paths / summary 开始档案可省
 ```
-- 和方案档案共用一套版本号，只追加。返回 `version`、`phase`、`readiness`、`checks_baseline`、`hint`、`intent_lint`（`{ ok, problems: [{ i, at, kind: source|term, ref?, word?, code?, detail }], repo_checked }`），带图解时还有 `explain_url`、`explain_lint`。
-- `hint` 不空时按它改再交一版：判了 `ready` 却有推断（`inferred` 来源或定位不了的代码出处——不分 `part`，`how` 标了推断也算）→ 要么补出处，要么改判 `needs_alignment`；`intent_lint` 里的出处 / 术语问题按 `detail` 补到行、补人话。GIX 不拒，但审阅页看得到你的判断、推断条数和「待补到行」。
-- `ready`：交完就开工，不打扰人。
-- `needs_alignment`：马上发 **blocking** `ask_human`（第 6 节）把推断项和取舍项摆给人：
-  - `context` 放任务模型正文（或开始档案图解的 `explain_url`），推断项、取舍项就地标出来；
-  - 一个独立的取舍一张卡，选项写清每种理解下人会看到什么；**先判断该不该问人**：有明显答案、可撤回的技术取舍你自己定，写成「智能体定的」陈述（`source: { kind: "agent", why: "<理由>" }`，`text` 写定了什么），不发卡；只有偏好、价值、外部约束才问人，发问也按情境 / 每个选项的后果与代价 / 选错的代价写全（判断标准与写法同 `gix-intake` 2.3.1、2.3.2）；只有推断项、没有成对的取舍时，可以合成一张「按这份理解做 / 要改（请写改哪里）」；
-  - 人在对话里就按 `gix-decide` 当场摆卡；人不在就 `round_report` 结束这一段等回答。等的时候可以做不受影响的事（读代码、搭测试骨架），不要按推断改方向性的东西。
-  - 人回答后：按回答改任务模型，推断项改成 `{ "kind": "human", "ref": "K-n" }`，交新一版开始档案（这时一般是 `ready`），**带 `asks: ["K-n"]` 关联那张卡**，再开工。这一版会在审阅页显示为「任务模型变了」，这是有意的：人能看到对齐改了什么、依据哪张卡。
+- 和方案档案共用一套版本号，只追加。返回 `version`、`phase`、`readiness`、`checks_baseline`、`start_card`、`hint`、`intent_lint`（`{ ok, problems: [{ i, at, kind: source|term, ref?, word?, code?, detail }], repo_checked }`），带图解时还有 `explain_url`、`explain_lint`。
+- `hint` 不空时按它改再交一版：判了 `ready` 却有推断 → 要么补出处，要么改判 `needs_alignment`；`intent_lint` 里的出处 / 术语问题按 `detail` 补到行、补人话。
+- **`ready`**：交完就开工，不打扰人，也不出卡。开工约定标「开工时智能体的理解，你没确认过」，放行门会把它和验收一并摆给人。
+- **`needs_alignment`**：GIX 自动出**开始门卡**（`start_card`），不要再发普通发问卡（`ask_human`）。卡上有：一句话、任务图解、全部条文（有出处的紧凑一组带出处，推断单列）、值不值得做和代价、方向题、确认清单。人逐条标对错（删掉 / 改成）、选方向，然后确认、按修订确认或退回重写。
+  - **方向题**（`direction`）固定四段：情境 → 每个选项的做法（`label`）、会怎样（`effect`）、好处（`pros`）、代价（`cons`）、**怎么验**（`verify`，必填）→ 选错的代价和能否撤回（`wrong_cost`）→ 建议（`suggestion`，不预选）。有方向题就不能判 `ready`。先判断该不该问人：有明显答案、可撤回的技术取舍你自己定，写成「智能体定的」陈述，不出题（标准见 `gix-intake` 2.3.1）。
+  - 人在对话里就按 `gix-decide` 当场摆卡；人不在就 `round_report` 结束这一段等。等的时候可以做不受影响的事（读代码、搭测试骨架），不要按推断改方向性的东西。
+  - **人确认后不用你再交开始档案**：GIX 已追加一版人确认的开始档案和一条确认记录，人确认过的推断来源改成「人确认」，人改写的按人的原话，选定方向的「怎么验」以 `dir:<题号>` 进约定，并按 `verify_category`（不填按 manual）建了检查项、进了基线。重新 `task_get` 读 `start_contract` 照着做；要细化那条检查项的判据可以 `checks_upsert`，放行门会标出相对约定改了什么。
+  - **人退回重写**（卡状态 `revise`，`updates` 里看得到；人的理由在 `answers._reason`，逐条修订在 `answers._revisions`）：按人的原话改任务模型，再交一版 `phase: "start"`，GIX 出新卡并只露出相对旧卡改了什么，旧卡作废。
+  - **人要改已确认的约定**：先撤销确认。人在界面上点「撤销确认」，或在对话里明说要撤销时你调 `start_revoke { task, via: "chat", humanQuote: "<人的原话>", reason? }`；GIX 按撤销前的条文出一张新开始门卡（预填原方向），人改完再确认。不要自己改写已确认的约定。
+
 
 ### 重新进入开始门
 
@@ -157,9 +190,9 @@ GIX 只记账和判定，不派活、不规定做法。你领任务包，自己�
 | 什么时候 | 调什么 | 交成什么样 |
 |---|---|---|
 | 一开始 | `task_claim` | 带 `sessionId`、`session_id`（第 0 节） |
-| 领取之后、动手之前 | `checks_upsert` 建检查项初版 → `plan_submit { phase: "start", intent }`（「开始」一节） | 用人的语言写任务模型，每条标来源，判 `readiness`；`needs_alignment` 时 blocking `ask_human`。任务包已有开始档案且仍成立就不再交 |
+| 领取之后、动手之前 | `checks_upsert` 建检查项初版 → `plan_submit { phase: "start", intent, direction? }`（「开始」一节） | 用人的语言写任务模型，每条标来源，写一句话和代价，按四个条件判 `readiness`；`needs_alignment` 时 GIX 出开始门卡，停下等人确认。`start_contract` 已有且仍成立就不再交 |
 | 任务不再明确、准确或可验证 | 再交一版 `plan_submit { phase: "start" }`（「重新进入开始门」） | 前提被推翻、范围要变、某条「做到」验不了、人改了要求；按同一判据决定要不要发问 |
-| 做到一个关键节点 | `milestone { project, task, sessionId, name, note? }` | `name` ≤40 字、自己起：如「复现完成」「根因找到」「方案 v2」「换模型复审」「合入请求已建」「门绿」；`note` 一两句（关键数字、去哪看）。**关键节点都报**，审阅页过程时间线和任务列表的「现在」靠它 |
+| 做到一个关键节点 | `milestone { project, task, sessionId, name, note? }` | `name` 自己起，一句话：如「复现完成」「根因找到」「方案 v2」「换模型复审」「合入请求已建」「门绿」；`note` 一两句（关键数字、去哪看）。**关键节点都报**，审阅页过程时间线和任务列表的「现在」靠它 |
 | 方案有了 / 变了 | `plan_submit`（第 4 节） | 正文 + 影响范围；图解按需。可多次，只追加一版 |
 | 要验什么定了 / 变了 | `checks_upsert`（第 5 节） | 新增随便加；**删除检查项或放宽判据，要在方案档案正文里写原因**；规则要求项 GIX 自动补、删不掉 |
 | 人在审阅页追问 | `question_reply`（「回答人的追问」一节） | 附证据链接；解释不够时再交一版图解 |
