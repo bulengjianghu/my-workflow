@@ -316,12 +316,17 @@ async function seed() {
   await claim(509, "sess-509", "media-platform");
   await ms(509, "sess-509", "修窄屏换行", undefined, "media-platform");
 
-  // S14 #520 进行中 · 还没建合入请求 · 发问停着等
+  // S14 #520 进行中 · 还没建合入请求 · P2：中途在对话里问人，GIX 只记「停在对话里等你回答 · 等了多久 · 去哪里答」
   ago(40);
   await claim(520, "sess-520");
+  await ok("plan_submit", { task: "#520", sessionId: "sess-520", phase: "start", intent: { readiness: "ready", reason: "issue 写清了现象", line: "Safari 17 下调过的音量刷新后还在", statements: [
+    { part: "now", text: "Safari 17 下调了音量，刷新后变回默认", source: { kind: "issue", ref: "#520" } },
+    { part: "goal", text: "Safari 17 下调过的音量刷新后还在", source: { kind: "issue", ref: "#520" } },
+    { part: "done", text: "Safari 17 调音量后刷新 ×5 都还是调过的音量", source: { kind: "issue", ref: "#520" } },
+  ] } }, "agent:sess-520");
   await ms(520, "sess-520", "复现中", "Safari 17.4 普通窗口与隐私窗口各试 6 次都记住了");
   ago(25);
-  await ok("ask_human", { task: "#520", sessionId: "sess-520", question: "复现不了，要不要加日志观察？", context: "issue 说 Safari 17 下调了音量刷新后变回默认。我在 Safari 17.4 普通窗口和隐私窗口各试了 6 次，音量都记住了。", options: [{ id: "a", label: "加日志观察" }, { id: "b", label: "先不做，等更多反馈" }, { id: "c", label: "我来提供复现环境" }], suggestion: { option: "a", reason: "没复现就修风险大；加日志 1–3 天能等到" }, why_human: "继续盲试很费时间，加日志要改线上代码", mode: "blocking" }, "agent:sess-520");
+  await ok("chat_wait", { task: "#520", session_id: "sess-520", state: "waiting", question: "复现不了：要不要先加日志观察，还是你提供复现环境？", where: { who: "dev-a 的 MacBook", executor: "claude_code", session_name: "h5player#520 复现" } }, "agent:sess-520");
 
   // S9 #521 依赖 #505 没合入 · 发问先按建议做
   ago(75);
@@ -405,6 +410,54 @@ async function seed() {
   await ok("evidence_fetch", { task: "#530", source: "manual", check: "C2", outcome: "pass", quote: "回来 1 秒就继续播了", commit: sha("e") }, HUMAN);
   await judge(330, "sess-530");
   await trail(530, "sess-530", "claude-opus", 200, 52000, 16.4);
+
+  /* ── 中间第 17 版（落地 P2）：#511 免审；#517 中途回开始门（验收要改，待你授权）+ 另一笔范围提案（没答就合入会作废） ── */
+  ago(35);
+  await ok("review_skip", { task: "#511", sessionId: "sess-511", reason: "只改接入文档的一节，没有代码改动；示例已在示例工程里跑过" }, "agent:sess-511");
+  issue(517, "起播音量渐入");
+  ago(180);
+  await claim(517, "sess-517");
+  await ok("plan_submit", { task: "#517", sessionId: "sess-517", phase: "start", intent: { readiness: "ready", reason: "issue 写清了要做什么和怎么验", line: "起播时声音用 0.5 秒从无到设定音量，不再一出声就很响；暂停再播不渐入", statements: [
+    { part: "now", text: "起播一出声就是设定音量，弱网下 Android 偶发爆音", source: { kind: "issue", ref: "#517" } },
+    { part: "goal", text: "起播时声音用 0.5 秒从无到设定音量", source: { kind: "issue", ref: "#517" } },
+    { part: "out", text: "暂停再播不渐入", source: { kind: "issue", ref: "#517" } },
+    { part: "done", text: "起播音量 0.5 秒内渐入（自动测试）", source: { kind: "issue", ref: "#517" } },
+    { part: "done", text: "Android 弱网下起播不爆音 ×5：录外放声音，人听有没有爆音", source: { kind: "issue", ref: "#517" } },
+  ] } }, "agent:sess-517");
+  await checks(517, "sess-517", [unit("起播音量 0.5 秒内渐入", "起播后 0.5 秒内音量从 0 升到设定值"), { name: "Android 弱网下起播不爆音 ×5（录外放声音，人听）", category: "manual", criteria: { text: "人听外放没有爆音" } }]);
+  await plan(517, "sess-517", "起播时用 0.5 秒把音量从 0 拉到设定值；暂停再播不渐入。", ["src/player/audio/fade.ts"], oneScreen({ issue: 517, type: "需求", title: "起播音量渐入", summary: "起播时声音用 0.5 秒从无到设定音量；暂停再播不渐入。", before: "起播一出声就是设定音量", after: "起播 0.5 秒渐入", proof: "自动测试 + Android 真机起播听感。", scope: ["src/player/audio/fade.ts"] }));
+  ago(120);
+  seedCi({ deps } as never, { mrIid: 317, head: sha("1"), pipelineId: 8817, jobId: 98817, junit: junit("pass"), testFileSha: hex64("1") });
+  ports.gitlab.seedMrChanges(GL_PATH, 317, ["src/player/audio/fade.ts", "test/player/fade.test.ts"]);
+  await report(517, "sess-517", 317, sha("1"));
+  await ok("evidence_fetch", { task: "#517", source: "manual", check: "C2", outcome: "pass", quote: "外放听了 5 次，没爆音", commit: sha("1") }, HUMAN);
+  await judge(317, "sess-517");
+  ago(40);
+  await ok("start_back", {
+    task: "#517", sessionId: "sess-517", case: "loosen", title: "C2 Android 起播爆音：GIX 取不到证据，验收要改", targets: ["s5"],
+    situation: "开工约定里 C2 是「Android 弱网下起播不爆音 ×5」，取证方式是录外放声音。真机平台只能录音频输出的电平，录不了外放声音，GIX 取不到这项证据；能在真机旁听的 dev-a 这周出差，测试组的人工听验排到下周三以后。不换方式，这项一直没有独立证据。",
+    options: [
+      { id: "A", label: "改成读电平曲线", effect: "Claude Code 改作业脚本约 20 分钟，跑 5 次约 15 分钟；改完要有这一版的结果才能合", pros: "还是有独立证据，Android 也验到了", cons: "电平平滑不等于人耳听不到爆音（极少数机型外放会失真）",
+        after: "C2 · Android 弱网下起播不爆音 ×5：真机平台录音频输出的电平曲线，起播后 0.5 秒内从 0 单调升到设定值、中间没有超过 3 dB 的突跳（这是代理指标，不等于有人听过）",
+        edits: [{ id: "s5", mode: "rep", text: "Android 弱网下起播不爆音 ×5：真机平台录电平曲线，0.5 秒内单调升到设定值、没有超过 3 dB 的突跳" }],
+        checks: { upsert: [{ code: "C2", name: "Android 起播电平曲线无突跳 ×5", category: "manual", criteria: { text: "电平曲线 0.5 秒内单调升到设定值，没有超过 3 dB 的突跳" } }] } },
+      { id: "B", label: "这项去掉", effect: "C2 不再等", pros: "最快", cons: "Android 上起播爆音没人验；验收变松了", after: "（删去 C2）Android 起播爆音这次不验；开工约定记一条「Android 起播爆音不验」", edits: [{ id: "s5", mode: "del" }], checks: { remove: ["C2"] } },
+    ],
+    wrong_cost: "选 A 而曲线判不准，最坏是漏掉少数机型的外放失真，合入后能补人工听；选 B 等于验收变松，以后想补要再回开始门。两种都能撤回：没合入前随时可以改回。",
+    suggestion: { option: "A", reason: "爆音几乎都出在音量突跳，电平曲线能看出来；而且证据由真机平台独立产生，不靠智能体自述" },
+  }, "agent:sess-517");
+  ago(15);
+  await ok("start_back", {
+    task: "#517", sessionId: "sess-517", case: "scope", title: "要不要顺手把「暂停再播」也做成渐入", targets: ["s3"],
+    situation: "做渐入时发现暂停再播也会一下子出声，有用户反馈过。约定里写的是暂停再播不渐入；要做就改了范围。",
+    options: [
+      { id: "A", label: "也做", effect: "多半天；暂停再播也渐入", pros: "一次做完", cons: "范围变大，合入晚半天", after: "暂停再播也用 0.5 秒渐入", edits: [{ id: "s3", mode: "rep", part: "goal", text: "暂停再播也用 0.5 秒渐入" }] },
+      { id: "B", label: "不做，记成线索另排", effect: "照原约定；暂停再播仍直接出声", pros: "这次不变大", cons: "要另排一次", after: "（不变）暂停再播不渐入", edits: [] },
+    ],
+    wrong_cost: "都能撤回：选 A 做多了可以回退那一处；选 B 以后另立任务",
+    suggestion: { option: "B", reason: "范围外的新问题默认记成线索另做" },
+  }, "agent:sess-517");
+  await trail(517, "sess-517", "claude-opus", 120, 30000, 8.2);
 
   /* ── 需要留意（演示直接写，真实由定时对账生成） ── */
   await q(`insert into reminder(project_id, kind, task_id, detail, dedupe_key, first_seen, last_seen) select t.project_id, 'stuck', t.id, $2::jsonb, 'stuck:' || t.code, now(), now() from task t join project p on p.id = t.project_id where p.key = 'media-platform' and t.code = $1`, ["#509", JSON.stringify({ task: "#509", text: "7 小时没报阶段" })]);

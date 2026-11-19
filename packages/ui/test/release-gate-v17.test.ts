@@ -167,7 +167,9 @@ describe("对照卡：写到能决定；打回这处 / 撤销", () => {
   it("授权过的一句话带过；智能体自己定的单列「知会，可推翻」；没验过的核实如实写", () => {
     const b = brief([card({ id: "d1", group: "authorized", asked: "K-3", what: "验收 20 秒改 15 秒" }), card({ id: "d2", group: "decided", what: "同义词表改成项目可配" }), card({ id: "d3", verified: { state: "unverified", text: "验「x」：这一版 7a1c2e0 还没有验证记录（C1）" } })]);
     const r = X.rgRailHTML(task(rs(), b), b);
-    expect(r).toContain("回开始门授权过 1 处，你已授权：验收 20 秒改 15 秒（K-3）");
+    // P2：改过 N 次，你已授权（一句话带过，卡号点回那次授权）
+    expect(r).toContain("改过 1 次，你已授权：验收 20 秒改 15 秒");
+    expect(r).toContain('href="#/back/gix-10011/K-3"');
     expect(r).toContain("智能体自己定的 · 1 处");
     expect(r).toContain("推翻…");
     expect(r).toContain("这一版 7a1c2e0 还没有验证记录");

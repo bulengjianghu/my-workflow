@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 import { BOOT_MARK, buildUiHtml, injectBoot, uiSources } from "../src/build.ts";
 
 describe("界面拼接", () => {
-  it("按文件名顺序拼进全部原生 JS，11-live 在原型层之后、12-* 叠加模块之前；不带原型示例数据", () => {
+  it("按文件名顺序拼进全部原生 JS，11-live 在原型层之后、12-* / 13-* 叠加模块之前；不带原型示例数据", () => {
     const files = uiSources();
     expect(files[0]).toBe("02-core.js");
     // 12-* 是在 11-live 之上包一层的模块（P1 开始门 12-start-gate.js），必须排在 11-live 之后才能包住它的函数
-    expect(files.filter((f) => !f.startsWith("12-")).at(-1)).toBe("11-live.js");
+    expect(files.filter((f) => !/^1[23]-/.test(f)).at(-1)).toBe("11-live.js");
     expect(files.filter((f) => f.startsWith("12-"))).toContain("12-start-gate.js");
+    // 13-back-to-start.js（P2 回开始门）包 12-start-gate 的开工约定页，排在它后面
+    expect(files.at(-1)).toBe("13-back-to-start.js");
     const html = buildUiHtml();
     expect(html.startsWith("<!DOCTYPE html>") || html.startsWith("<!doctype html>")).toBe(true);
     for (const f of files) expect(html).toContain(`/* ── ${f} ── */`);

@@ -149,8 +149,9 @@ function rgRailHTML(t,b){
   let k=0;const nums=new Map(cards.map(c=>[c.id,c.anchor?++k:0]));
   const dev=cards.filter(c=>c.group==="dev"||c.group==="ask"), auth=cards.filter(c=>c.group==="authorized"), dec=cards.filter(c=>c.group==="decided");
   const merged=rs&&rs.k==="merged";
-  const authHTML=auth.length?`<div class="rgauth">回开始门授权过 ${auth.length} 处，你已授权：${auth.map(c=>`${esc(c.what)}（${esc(c.asked||"")}）`).join("；")}</div>`:"";
-  const devHTML=dev.length?`<h3 class="rgh3">和约定不一样 · ${dev.length} 处 <small class="faint">没回开始门就改了，写清改前改后</small></h3>${dev.map(c=>rgCardHTML(t,c,0,nums.get(c.id))).join("")}`:`<p class="sm okt">${merged?"合入时和开工约定一致":"✓ 和开始时定的一致"}：范围、怎么算做到都没变</p>`;
+  // P2：回开始门授权过的改动一句话带过（「改过 N 次，你已授权」），点卡号回到那次授权
+  const authHTML=auth.length?`<div class="rgauth">改过 ${auth.length} 次，你已授权：${auth.map(c=>`${esc(c.what)}${c.actual?` → ${esc(cutT(c.actual,80))}`:""}（${c.asked?`<a href="#/back/${esc(t.key)}/${esc(c.asked)}">${esc(c.asked)}</a>`:""}）`).join("；")}</div>`:"";
+  const devHTML=dev.length?`<h3 class="rgh3">和约定不一样 · ${dev.length} 处 <small class="faint">没回开始门就改了，写清改前改后</small></h3>${dev.map(c=>rgCardHTML(t,c,0,nums.get(c.id))).join("")}`:`<p class="sm okt">${merged?"合入时和开工约定一致":"✓ 和开始时定的一致"}：${auth.length?"除了上面你授权过的改动，":""}范围、怎么算做到都没变</p>`;
   const decHTML=dec.length?`<h3 class="rgh3">智能体自己定的 · ${dec.length} 处 <small class="faint">知会，可推翻</small></h3>${dec.map(c=>rgCardHTML(t,c,0,nums.get(c.id))).join("")}`:"";
   const sc=rgContract(t);
   const base=sc?`对照的是：${esc(RG_CSTAT[sc.status]||"")}${a.base.intent_from!=null&&a.base.intent_to!==a.base.intent_from?`（开始档案 v${a.base.intent_from} → v${a.base.intent_to}）`:""}`:"这个任务没有开始档案，只对照方案的影响范围";
@@ -219,7 +220,7 @@ function rgEvidenceHTML(t,b){
       <p class="sm"><b>检查</b>　${esc(merged&&rs.merged?rs.merged.checks_text:rs.facts.checks.text)}${runs.length?` · <button class="tlink" data-act="rg-runs" data-key="${t.key}">按运行看（${runs.length} 次）›</button>`:""}</p>
       ${gaps.map(k=>`<p class="sm warnt">${esc(k.id)}「${esc(k.kind||k.name||"")}」：${esc(k.headRun.reason_text)}</p>`).join("")}
       ${devs.map(c=>`<p class="sm"><b>偏离那处</b>　${esc(c.what)}：<span class="${c.verified.state==="verified"?"okt":"warnt"}">${esc(c.verified.text)}</span></p>`).join("")}
-      <p class="sm"><b>审核</b>　${esc(rs.facts.review.text)}</p>
+      <p class="sm" id="rg-review-why"><b>审核</b>　${esc(rs.facts.review.text)}${t._v&&t._v.review_summary&&t._v.review_summary.state==="waived"&&t._v.review_summary.waive_reason?`<br><span class="xs">理由：${esc(t._v.review_summary.waive_reason)}</span>`:""}</p>
       <p class="sm"><b>撤回</b>　${hard.length?`含难撤回的部分（${esc(hard.join("、"))}），回退前要另做的见「回退怎么做」`:"回退这次合入即可，没动数据库、对外接口或技能"} · <button class="tlink" data-act="rg-revert" data-key="${t.key}">回退怎么做 ›</button></p>
     </div>
     <div class="rgevb">${b&&b.areas?`<button class="btn sm" data-act="rg-area" data-key="${t.key}" data-i="all">代码改动 · ${n} 个文件</button>`:""}
