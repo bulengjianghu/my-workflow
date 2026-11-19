@@ -1,0 +1,461 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>#507 图解</title>
+<!-- ===== GIX 图解 · 模板第 4 版（<style>、头脚本、<svg> 箭头定义由模板提供，智能体不改；智能体只写 .wrap 里的各节和 #gix-explain 数据块）===== -->
+<style>
+/* ===== GIX 图解 · 模板样式 v4（智能体不改）===== */
+:root{
+  --bg:#f4f5f8;--surface:#fff;--surface-2:#f0f2f6;--line:#e1e5ec;--fg:#141821;--fg-2:#545c6b;--fg-3:#8a91a0;
+  --accent:#2f5bea;--accent-soft:#eaf0ff;--human:#7440e0;--human-soft:#f2ecff;
+  --ok:#14804a;--ok-soft:#e6f5ec;--warn:#b25a00;--warn-soft:#fdf1e0;--danger:#c42b2b;--danger-soft:#fdeceb;
+  --hl:#fff4d6;
+  color-scheme:light;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme=light]){
+    --bg:#0b0e16;--surface:#11151f;--surface-2:#171c29;--line:#222939;--fg:#e5e9f2;--fg-2:#a0a8ba;--fg-3:#737c90;
+    --accent:#6a92ff;--accent-soft:#18213d;--human:#ad8cff;--human-soft:#241a3d;
+    --ok:#43cf86;--ok-soft:#10291d;--warn:#f2a64b;--warn-soft:#2e2110;--danger:#ff7070;--danger-soft:#331718;
+    --hl:#3a2f10;
+    color-scheme:dark;
+  }
+}
+:root[data-theme=dark]{
+  --bg:#0b0e16;--surface:#11151f;--surface-2:#171c29;--line:#222939;--fg:#e5e9f2;--fg-2:#a0a8ba;--fg-3:#737c90;
+  --accent:#6a92ff;--accent-soft:#18213d;--human:#ad8cff;--human-soft:#241a3d;
+  --ok:#43cf86;--ok-soft:#10291d;--warn:#f2a64b;--warn-soft:#2e2110;--danger:#ff7070;--danger-soft:#331718;
+  --hl:#3a2f10;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+.wrap{max-width:1040px;margin:0 auto;padding:24px 24px 40px;display:flow-root}
+/* 嵌在审阅页里：背景透明、不留外边距、不出内部滚动条（高度由 gix-height 回报给外层） */
+html.embed,html.embed body{background:transparent;overflow:hidden}
+html.embed .wrap{max-width:none;padding:0}
+a{color:var(--accent);text-decoration:none}
+.tag{display:inline-block;font-size:12px;line-height:20px;padding:0 8px;border-radius:999px;font-weight:600;white-space:nowrap}
+.tag.red{background:var(--danger-soft);color:var(--danger)}
+.tag.blue{background:var(--accent-soft);color:var(--accent)}
+.tag.green{background:var(--ok-soft);color:var(--ok)}
+.tag.purple{background:var(--human-soft);color:var(--human)}
+.tag.gray{background:var(--surface-2);color:var(--fg-2)}
+
+/* 头部 */
+.hero{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:18px 24px}
+.hero .meta{color:var(--fg-2);font-size:13px;display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center}
+.hero .meta .stamp{margin-left:auto;font-size:12px;color:var(--fg-3)}
+.hero h1{font-size:19px;line-height:1.4;margin:8px 0 12px}
+.verdict{margin:0;border-left:4px solid var(--accent);background:var(--accent-soft);border-radius:8px;padding:12px 16px;font-size:16px;line-height:1.65}
+.old{display:flex;gap:8px;align-items:center;margin:0 0 12px;padding:8px 12px;border-radius:8px;background:var(--surface-2);border:1px dashed var(--fg-3);color:var(--fg-2);font-size:13px}
+.old b{color:var(--fg)}
+
+/* 分节 */
+section.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:18px 24px;margin:12px 0 0}
+section.card h2{font-size:15px;margin:0 0 6px;display:flex;align-items:center;gap:8px}
+section.card h2 .n{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:7px;background:var(--surface-2);color:var(--fg-2);font-size:12px;font-weight:700;flex:none}
+.lead{font-size:14px;color:var(--fg-2);margin:0 0 12px}
+.lead:last-child{margin-bottom:0}
+.fig{border:1px solid var(--line);border-radius:8px;padding:12px;background:var(--surface)}
+.fig svg{width:100%;height:auto;display:block;max-width:900px;margin:0 auto}
+.cap{font-size:13px;color:var(--fg-2);margin-top:8px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:12px;color:var(--fg-2);margin-top:10px}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-1px;margin-right:6px}
+
+/* 合入前请留意（0–2 条；中性色：紫色在客户端只表示「要你出手」，图解里不用） */
+section.attn{border-color:var(--fg-3);border-left-width:4px}
+section.attn h2 .n{background:var(--surface-2);color:var(--fg)}
+section.attn ul{margin:0;padding-left:20px}
+section.attn li{margin:4px 0;font-size:14px}
+section.attn li::marker{color:var(--fg-2)}
+/* 嵌在审阅页里（外层发 {type:'gix-view', embed:true}）：页头（标题、一句话）和「合入前请留意」审阅页第 1 层已经显示，这里隐藏；全屏打开时照常显示 */
+html.embed-review .hero,html.embed-review section[data-part=attention]{display:none}
+html.embed-review .wrap>section.card:first-of-type{margin-top:0}
+
+/* 放弃的方案 */
+.drops{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin-top:12px}
+.note{border-radius:8px;padding:12px 14px;font-size:14px;border:1px solid var(--line);background:var(--surface-2)}
+.note .k{font-size:12px;font-weight:700;display:block;margin-bottom:2px;color:var(--fg-3)}
+.note .title{text-decoration:line-through;color:var(--fg-3)}
+.gc{display:grid;grid-template-columns:auto 1fr;gap:4px 8px;margin-top:8px;font-size:13px;align-items:start}
+.gc .gain,.gc .cost{font-size:12px;font-weight:700;border-radius:6px;padding:0 6px;line-height:20px;white-space:nowrap}
+.gc .gain{background:var(--ok-soft);color:var(--ok)}
+.gc .cost{background:var(--danger-soft);color:var(--danger)}
+.note .why{margin-top:8px;font-size:13px;color:var(--fg-2)}
+
+/* 目标卡 */
+.goals{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
+.goal{border:1px solid var(--line);border-radius:8px;padding:12px 14px}
+.goal .gk{font-size:13px;color:var(--fg-2)}
+.goal .gv{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin-top:4px}
+.goal .from{font-size:15px;color:var(--danger);text-decoration:line-through;text-decoration-thickness:1px}
+.goal .arr{color:var(--fg-3)}
+.goal .to{font-size:19px;font-weight:700;color:var(--ok)}
+
+/* 影响范围矩阵 */
+.impact{display:grid;grid-template-columns:minmax(96px,1.1fr) repeat(var(--cols,3),minmax(0,1fr));gap:6px;font-size:13px}
+.impact .h{font-weight:600;color:var(--fg-2);padding:4px 8px}
+.impact .rowh{font-weight:600;padding:8px;display:flex;align-items:center}
+.impact .c{border-radius:8px;padding:8px 10px;display:flex;align-items:center;min-height:38px}
+.c.on{background:var(--accent-soft);color:var(--accent);border:1.5px solid var(--accent);font-weight:600}
+.c.off{background:var(--surface-2);color:var(--fg-3)}
+
+/* 怎么证明的：检查项一览（和覆盖图上的编号一一对应） */
+.checks{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:6px}
+.checks li{display:grid;grid-template-columns:44px 104px 1fr;gap:8px;align-items:baseline;font-size:14px}
+.checks li .kind{font-size:12px;color:var(--fg-2)}
+.checks li.gap{color:var(--fg-3)}
+.checks li.gap .no{font-size:12px;border:1px dashed var(--fg-3);border-radius:999px;text-align:center;line-height:20px}
+.proofline{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;margin:12px 0 0;padding:10px 14px;border:1px dashed var(--accent);border-radius:10px;background:var(--surface);font-size:14px}
+.proofline .k{font-weight:700;color:var(--accent)}
+
+/* 可点引用：点了由外层页面打开代码 / 证据抽屉；单独打开时只提示会打开什么 */
+a[data-ref]{cursor:pointer}
+a[data-ref^="code:"]{color:var(--fg);border-bottom:1.5px dotted var(--accent);padding-bottom:1px}
+a[data-ref^="code:"]::after{content:"‹›";font-size:11px;font-weight:700;color:var(--accent);margin-left:3px;letter-spacing:-1px}
+a[data-ref^="code:"]:hover{color:var(--accent)}
+a[data-ref^="check:"]{display:inline-block;font-size:12px;font-weight:700;line-height:20px;padding:0 7px;border-radius:999px;background:var(--accent);color:var(--surface);text-align:center}
+a[data-ref^="check:"]:hover{filter:brightness(1.12)}
+a[data-ref]:focus-visible,g[data-ref]:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+.gix-tip{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);max-width:calc(100% - 32px);background:var(--fg);color:var(--bg);font-size:13px;padding:8px 14px;border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.2);z-index:9;pointer-events:none;opacity:0;transition:opacity .15s}
+.gix-tip.on{opacity:1}
+
+/* 大版在审阅页里默认只显示到「影响范围」（?view=preview 或外层发 gix-view） */
+.more{display:none;margin:12px 0 0;font-size:13px;color:var(--fg-3);text-align:center}
+html[data-view=preview] section[data-part=proof],html[data-view=preview] section[data-part=flow]{display:none}
+html[data-view=preview] .more{display:block}
+
+/* SVG 图元（图内文字不小于 13px） */
+svg text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
+.t{fill:var(--fg);font-size:14px}
+.ts{font-size:13px}.tl{font-size:16px}
+.tm{fill:var(--fg-2)}.tf{fill:var(--fg-3)}.tb{fill:var(--accent)}.tr{fill:var(--danger)}.tg{fill:var(--ok)}.to{fill:var(--warn)}.tp{fill:var(--human)}
+.bold{font-weight:600}
+.bx{fill:var(--surface);stroke:var(--line);stroke-width:1.2}
+.bx-soft{fill:var(--surface-2);stroke:none}
+.bx-gray{fill:var(--surface-2);stroke:var(--line);stroke-width:1.2}
+.bx-blue{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.2}
+.bx-red{fill:var(--danger-soft);stroke:var(--danger);stroke-width:1.2}
+.bx-green{fill:var(--ok-soft);stroke:var(--ok);stroke-width:1.2}
+.bx-orange{fill:var(--warn-soft);stroke:var(--warn);stroke-width:1.2}
+.bx-purple{fill:var(--human-soft);stroke:var(--human);stroke-width:1.2}
+.bx-dash{fill:none;stroke:var(--fg-3);stroke-width:1.2;stroke-dasharray:5 4}
+.band{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1;stroke-dasharray:4 3}
+.ln{stroke:var(--fg-3);stroke-width:1.5;fill:none}
+.ln-r{stroke:var(--danger)}.ln-g{stroke:var(--ok)}.ln-b{stroke:var(--accent)}.ln-ink{stroke:var(--fg-2)}
+.dash{stroke-dasharray:4 4}
+.ah{fill:var(--fg-3)}.ahr{fill:var(--danger)}.ahg{fill:var(--ok)}.ahb{fill:var(--accent)}
+.dot-g{fill:var(--ok-soft);stroke:var(--ok);stroke-width:2}.dot-r{fill:var(--danger);stroke:var(--danger);stroke-width:2}
+.faded{opacity:.6}
+/* 覆盖图上的检查项编号（可点）与「没覆盖」标签 */
+g.pill{cursor:pointer}
+g.pill rect{fill:var(--accent)}
+g.pill text{fill:var(--surface);font-size:13px;font-weight:700}
+g.pill:hover rect{filter:brightness(1.12)}
+g.gappill rect{fill:var(--surface);stroke:var(--fg-3);stroke-width:1.2;stroke-dasharray:4 3}
+g.gappill text{fill:var(--fg-3);font-size:13px}
+
+@media (max-width:819px){
+  .wrap{padding:16px 16px 32px}
+  section.card,.hero{padding:14px 16px}
+  .fig{padding:8px}
+}
+/* 手机窄屏：图不再缩小到看不清（图内字 ≥ 11px），改为图框内横向滑动 */
+@media (max-width:640px){
+  .fig{overflow-x:auto;-webkit-overflow-scrolling:touch}
+  .fig svg{min-width:620px}
+  .fig.scrollx:not(.end){-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 40px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 40px),transparent)}
+  .fig.scrollx::before{content:"左右滑动看全图 →";display:block;position:sticky;left:0;width:max-content;font-size:12px;color:var(--fg-3);margin-bottom:4px}
+  .checks li{grid-template-columns:40px 1fr}
+  .checks li .kind{grid-column:2}
+  .checks li .what{grid-column:2}
+}
+</style>
+<script>/* GIX 图解 · 模板头脚本 v4（智能体不改）
+   主题：?theme=light|dark 强制；外层也可发 {type:'gix-theme', theme:'light'|'dark'|null}（null = 跟随系统）。
+   篇幅视图：?view=preview|full；外层也可发 {type:'gix-view', view}。preview 只显示到「影响范围」。
+   审阅页内嵌：外层发 {type:'gix-view', embed:true} → 隐藏页头和「合入前请留意」（第 1 层已显示）；embed:false 恢复。
+   可点引用：点 [data-ref] → parent.postMessage({type:'gix-ref', issue, ref}, '*')；单独打开时底部提示会打开什么。
+   高度：加载、尺寸变化、展开收起时 → parent.postMessage({type:'gix-height', issue, h}, '*')，外层据此设 iframe 高度。 */
+(function(){
+  var de=document.documentElement,inFrame=window.parent!==window,q=location.search,D={},last=-1,tipT;
+  var m=/[?&]theme=(light|dark)/.exec(q);if(m)de.setAttribute('data-theme',m[1]);
+  var v=/[?&]view=(preview|full)/.exec(q);if(v)de.setAttribute('data-view',v[1]);
+  if(inFrame)de.classList.add('embed');
+  function post(o){if(inFrame){try{window.parent.postMessage(o,'*')}catch(e){}}}
+  function height(){var w=document.querySelector('.wrap');if(!w)return;var h=Math.ceil(w.getBoundingClientRect().height);if(h!==last){last=h;post({type:'gix-height',issue:D.issue,h:h})}}
+  function tip(el,ref){var t=document.querySelector('.gix-tip');if(!t){t=document.createElement('div');t.className='gix-tip';t.setAttribute('role','status');document.body.appendChild(t)}
+    var p=ref.split(':'),s=p[0]==='code'?'代码 '+p[1]+(p[2]?' 第 '+p[2]+' 行':''):p[0]==='check'?'检查项 '+p[1]+' 的证据':ref;
+    t.textContent='在 GIX 审阅页里点这里会打开：'+s;t.classList.add('on');clearTimeout(tipT);tipT=setTimeout(function(){t.classList.remove('on')},2600)}
+  function open(el){var ref=el.getAttribute('data-ref');post({type:'gix-ref',issue:D.issue,ref:ref});if(!inFrame)tip(el,ref)}
+  document.addEventListener('click',function(e){var el=e.target.closest&&e.target.closest('[data-ref]');if(!el)return;e.preventDefault();open(el)});
+  document.addEventListener('keydown',function(e){if(e.key!=='Enter'&&e.key!==' ')return;var el=e.target.closest&&e.target.closest('[data-ref]');if(!el||el.tagName==='A')return;e.preventDefault();open(el)});
+  window.addEventListener('message',function(e){if(e.source!==window.parent)return;var d=e.data||{};
+    if(d.type==='gix-theme'){if(d.theme==='light'||d.theme==='dark')de.setAttribute('data-theme',d.theme);else de.removeAttribute('data-theme')}
+    if(d.type==='gix-view'){if(d.view==='preview'||d.view==='full')de.setAttribute('data-view',d.view);if(typeof d.embed==='boolean')de.classList.toggle('embed-review',d.embed)}
+    requestAnimationFrame(height)});
+  document.addEventListener('DOMContentLoaded',function(){
+    try{D=JSON.parse(document.getElementById('gix-explain').textContent)}catch(e){D={}}
+    var st=document.querySelector('[data-gen=stamp]');
+    if(st&&D.words&&D.audit)st.textContent=D.size+' · '+D.words.count+' / '+D.words.limit+' 字 · 核对'+(D.audit.passed?'通过':'没通过');
+    var figs=[].slice.call(document.querySelectorAll('.fig'));
+    function sx(){figs.forEach(function(f){var o=f.scrollWidth>f.clientWidth+1;f.classList.toggle('scrollx',o);f.classList.toggle('end',o&&f.scrollLeft+f.clientWidth>=f.scrollWidth-2)})}
+    figs.forEach(function(f){f.addEventListener('scroll',sx,{passive:true})});window.addEventListener('resize',sx);sx();
+    if(window.ResizeObserver)new ResizeObserver(height).observe(document.querySelector('.wrap'));
+    document.addEventListener('toggle',function(){requestAnimationFrame(height)},true);
+    height()});
+  window.addEventListener('load',height);window.addEventListener('resize',height);
+})();</script>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="ahr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ahr" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="ahg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ahg" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="ahb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ahb" d="M0,0 L10,5 L0,10 z"/></marker>
+  </defs>
+</svg>
+<!-- ===== 模板到此为止；下面由智能体写 ===== -->
+<div class="wrap">
+
+<header class="hero">
+  <div class="meta" data-nocount><span class="tag red">缺陷</span><span>#507</span><span class="tag gray">大版</span><span>方案 v1</span><span class="stamp" data-gen="stamp"></span></div>
+  <h1 data-nocount>Android 切清晰度偶发黑屏</h1>
+  <p class="verdict" data-part="summary">切清晰度时先留住上一帧，新清晰度准备好再换，不再黑屏。</p>
+</header>
+
+<section class="card" data-part="problem">
+  <h2><span class="n">1</span>问题</h2>
+  <p class="lead">在部分 Android 手机上看直播，从 720p 手动切到 1080p 或者反过来切的时候，屏幕偶尔会整块变黑，持续大约 1 到 2 秒，然后新清晰度的画面才出来。用户反馈说像是播放器坏了，有人会直接退出重进。我在 Android 真机上先连续切了 20 次，一次都没有出现；后来在保存清晰度和换画面的两个地方加了日志观察，又切了几十次，终于抓到 1 次黑屏，日志显示黑屏那一次，旧清晰度的画面在新清晰度准备好之前就被清掉了。这个问题出现得很少，但每次出现都很显眼，所以值得修。这类反馈主要来自几款中低端安卓手机。</p>
+  <div class="fig">
+    <svg viewBox="0 0 720 96" role="img" aria-label="复现：先切 20 次没出现，加日志后抓到 1 次黑屏">
+      <text class="t bold" x="4" y="40">复现</text>
+      <rect class="bx" x="80" y="18" width="250" height="40" rx="8"/><text class="t" x="205" y="43" text-anchor="middle">直接切 20 次：0 次黑屏</text>
+      <line class="ln" x1="332" y1="38" x2="356" y2="38" marker-end="url(#ah)"/>
+      <rect class="bx-red" x="360" y="18" width="300" height="40" rx="8"/><text class="t tr bold" x="510" y="43" text-anchor="middle">加日志再切：抓到 1 次黑屏</text>
+      <text class="t ts tm" x="80" y="84">Android 真机 · 看直播 · 720p 和 1080p 来回切</text>
+    </svg>
+  </div>
+</section>
+
+<section class="card" data-part="cause">
+  <h2><span class="n">2</span>根因</h2>
+  <p class="lead">切清晰度时，<a href="#" data-ref="code:src/core/fhls/switch.ts:64">切换清晰度的地方</a>会先把旧的解码器停掉、清空屏幕，再去准备新清晰度。大多数时候新清晰度准备得很快，人看不出来；但网络稍慢或者手机较忙的时候，新画面要等 1 到 2 秒才到，中间屏幕上什么都没有，就是用户看到的黑屏。也就是说，问题不在新清晰度本身，而在于旧画面被提前清掉了，中间留了一段空白。</p>
+  <div class="fig">
+    <svg viewBox="0 0 720 100" role="img" aria-label="根因：先清掉旧画面再准备新清晰度，中间是空白">
+      <rect class="bx" x="20" y="28" width="190" height="44" rx="8"/><text class="t" x="115" y="55" text-anchor="middle">停掉旧画面、清屏</text>
+      <line class="ln ln-r" x1="212" y1="50" x2="248" y2="50" marker-end="url(#ahr)"/>
+      <rect class="bx-red" x="252" y="28" width="210" height="44" rx="8"/><text class="t tr bold" x="357" y="55" text-anchor="middle">空白 1–2 秒（黑屏）</text>
+      <line class="ln ln-r" x1="464" y1="50" x2="500" y2="50" marker-end="url(#ahr)"/>
+      <rect class="bx" x="504" y="28" width="190" height="44" rx="8"/><text class="t" x="599" y="55" text-anchor="middle">新清晰度出画</text>
+    </svg>
+  </div>
+</section>
+
+<section class="card" data-part="plan">
+  <h2><span class="n">3</span>方案</h2>
+  <p class="lead">切清晰度时不再先清屏，而是先留住上一帧画面，让它一直显示在屏幕上；同时在后台准备新清晰度，等新清晰度的第一帧真正准备好了，再一次性换上去。这样用户最多看到画面停顿一下，不会再看到整块黑屏。声音照常继续，不受影响。</p>
+  <div class="fig">
+    <svg viewBox="0 0 720 132" role="img" aria-label="改前先清屏有黑屏，改后留住上一帧直到新清晰度准备好">
+      <text class="t tl tr bold" x="4" y="46">改前</text>
+      <rect class="bx" x="80" y="22" width="180" height="40" rx="6"/><text class="t" x="170" y="47" text-anchor="middle">清屏</text>
+      <rect class="bx-red" x="264" y="22" width="220" height="40" rx="6"/><text class="t tr bold" x="374" y="47" text-anchor="middle">黑屏</text>
+      <rect class="bx" x="488" y="22" width="220" height="40" rx="6"/><text class="t" x="598" y="47" text-anchor="middle">新清晰度</text>
+      <text class="t tl tg bold" x="4" y="106">改后</text>
+      <rect class="bx-blue" x="80" y="82" width="404" height="40" rx="6"/><text class="t tb bold" x="282" y="107" text-anchor="middle">一直显示上一帧，后台准备新清晰度</text>
+      <rect class="bx-green" x="488" y="82" width="220" height="40" rx="6"/><text class="t tg bold" x="598" y="107" text-anchor="middle">准备好了再换</text>
+    </svg>
+  </div>
+  <div class="drops" data-part="dropped">
+    <div class="note"><span class="k">放弃</span><span class="title">切换时显示加载圈</span>
+      <div class="gc"><span class="gain">收益</span><span>改动小，用户知道在切换</span><span class="cost">代价</span><span>还是会挡住画面 1 到 2 秒，体验和黑屏差不多</span></div>
+      <div class="why">没有解决用户真正在意的「画面没了」这件事。</div></div>
+    <div class="note"><span class="k">放弃</span><span class="title">只在 Android 上禁止手动切清晰度</span>
+      <div class="gc"><span class="gain">收益</span><span>彻底不会黑屏</span><span class="cost">代价</span><span>用户没法自己选清晰度，功能倒退</span></div>
+      <div class="why">代价太大，产品上不能接受。</div></div>
+  </div>
+</section>
+
+<section class="card" data-part="impact">
+  <h2><span class="n">4</span>影响范围</h2>
+  <p class="lead">只改了切换清晰度的地方这一个文件。所有平台切清晰度都走新做法，不切清晰度的时候和现在完全一样；自动降清晰度也走同一个地方，所以也一起受益。</p>
+  <div class="impact" style="--cols:2" role="table" aria-label="影响范围">
+    <div class="h"></div><div class="h">切清晰度时</div><div class="h">不切清晰度</div>
+    <div class="rowh">Android</div><div class="c on">新做法</div><div class="c off">不变</div>
+    <div class="rowh">iPhone</div><div class="c on">新做法</div><div class="c off">不变</div>
+    <div class="rowh">桌面浏览器</div><div class="c on">新做法</div><div class="c off">不变</div>
+  </div>
+</section>
+
+<p class="more" data-nocount>下面还有：怎么证明的、关键流程（点「看完整图解」）</p>
+
+<section class="card" data-part="proof">
+  <h2><span class="n">5</span>怎么证明的</h2>
+  <p class="lead">4 个检查项，编号标在各自验的那一段上；虚线是这次没验的。Android 上来回切 50 次是最关键的一条，因为问题本来就很少出现，次数少了看不出来。</p>
+  <div class="fig">
+    <svg viewBox="0 0 720 150" role="img" aria-label="覆盖图：C1 Android，C2 iPhone，C3 桌面，C4 留住上一帧；自动降清晰度没覆盖">
+      <rect class="bx-blue" x="20" y="40" width="160" height="52" rx="8"/><text class="t tb" x="100" y="71" text-anchor="middle">Android 切 50 次</text>
+      <g class="pill" data-ref="check:C1" tabindex="0" role="link" aria-label="检查项 C1"><rect x="83" y="26" width="34" height="22" rx="11"/><text x="100" y="42" text-anchor="middle">C1</text></g>
+      <rect class="bx-blue" x="194" y="40" width="160" height="52" rx="8"/><text class="t tb" x="274" y="71" text-anchor="middle">iPhone 切清晰度</text>
+      <g class="pill" data-ref="check:C2" tabindex="0" role="link" aria-label="检查项 C2"><rect x="257" y="26" width="34" height="22" rx="11"/><text x="274" y="42" text-anchor="middle">C2</text></g>
+      <rect class="bx-blue" x="368" y="40" width="160" height="52" rx="8"/><text class="t tb" x="448" y="71" text-anchor="middle">桌面切清晰度</text>
+      <g class="pill" data-ref="check:C3" tabindex="0" role="link" aria-label="检查项 C3"><rect x="431" y="26" width="34" height="22" rx="11"/><text x="448" y="42" text-anchor="middle">C3</text></g>
+      <rect class="bx-blue" x="542" y="40" width="160" height="52" rx="8"/><text class="t tb" x="622" y="71" text-anchor="middle">留住上一帧</text>
+      <g class="pill" data-ref="check:C4" tabindex="0" role="link" aria-label="检查项 C4"><rect x="605" y="26" width="34" height="22" rx="11"/><text x="622" y="42" text-anchor="middle">C4</text></g>
+      <g data-gap="auto"><rect class="bx-dash" x="20" y="106" width="300" height="38" rx="8"/><text class="t ts tm" x="32" y="130">自动降清晰度时的切换</text>
+        <g class="gappill"><rect x="236" y="114" width="72" height="22" rx="11"/><text x="272" y="130" text-anchor="middle">没覆盖</text></g></g>
+    </svg>
+  </div>
+  <ul class="checks">
+    <li><a href="#" data-ref="check:C1">C1</a><span class="kind">Android 真机</span><span class="what">切清晰度 50 次不黑屏</span></li>
+    <li><a href="#" data-ref="check:C2">C2</a><span class="kind">iPhone 真机</span><span class="what">切清晰度照旧</span></li>
+    <li><a href="#" data-ref="check:C3">C3</a><span class="kind">本机冒烟</span><span class="what">桌面切清晰度</span></li>
+    <li><a href="#" data-ref="check:C4">C4</a><span class="kind">自动测试</span><span class="what">切换时先留住上一帧</span></li>
+  </ul>
+</section>
+
+<section class="card" data-part="flow">
+  <h2><span class="n">6</span>关键流程</h2>
+  <p class="lead">你点了新清晰度以后，播放器先留住上一帧，再去直播服务器要新清晰度的画面，等第一帧到了才换上屏幕。</p>
+  <div class="fig">
+    <svg viewBox="0 0 720 220" role="img" aria-label="关键流程：点清晰度，留住上一帧，要新画面，第一帧到了再换">
+      <rect class="bx" x="75" y="6" width="130" height="34" rx="8"/><text class="t bold" x="140" y="28" text-anchor="middle">你</text>
+      <rect class="bx" x="300" y="6" width="120" height="34" rx="8"/><text class="t bold" x="360" y="28" text-anchor="middle">播放器</text>
+      <rect class="bx" x="560" y="6" width="130" height="34" rx="8"/><text class="t bold" x="625" y="28" text-anchor="middle">直播服务器</text>
+      <line class="ln dash" x1="140" y1="40" x2="140" y2="214"/><line class="ln dash" x1="360" y1="40" x2="360" y2="214"/><line class="ln dash" x1="625" y1="40" x2="625" y2="214"/>
+      <line class="ln" style="stroke-width:1.8" x1="144" y1="70" x2="354" y2="70" marker-end="url(#ah)"/><text class="t ts" x="250" y="63" text-anchor="middle">点 1080p</text>
+      <rect class="bx-blue" x="290" y="84" width="140" height="28" rx="6"/><text class="t ts tb bold" x="360" y="103" text-anchor="middle">留住上一帧</text>
+      <line class="ln ln-b" style="stroke-width:1.8" x1="364" y1="134" x2="619" y2="134" marker-end="url(#ahb)"/><text class="t ts tb" x="490" y="127" text-anchor="middle">要新清晰度</text>
+      <line class="ln ln-b" style="stroke-width:1.8" x1="621" y1="168" x2="366" y2="168" marker-end="url(#ahb)"/><text class="t ts tb" x="490" y="161" text-anchor="middle">第一帧到了</text>
+      <line class="ln ln-g" style="stroke-width:1.8" x1="356" y1="202" x2="146" y2="202" marker-end="url(#ahg)"/><text class="t ts tg bold" x="250" y="195" text-anchor="middle">换上新画面</text>
+    </svg>
+  </div>
+</section>
+
+</div>
+
+<script type="application/json" id="gix-explain">
+{
+  "schema": "gix-explain/1",
+  "issue": 507,
+  "repo": "h5player",
+  "type": "缺陷",
+  "title": "Android 切清晰度偶发黑屏",
+  "size": "大版",
+  "version": "v1",
+  "status": "最新",
+  "summary": "切清晰度时先留住上一帧，新清晰度准备好再换，不再黑屏。",
+  "attention": [],
+  "checks": [
+    {
+      "id": "C1",
+      "kind": "Android 真机",
+      "name": "切清晰度 50 次不黑屏"
+    },
+    {
+      "id": "C2",
+      "kind": "iPhone 真机",
+      "name": "切清晰度照旧"
+    },
+    {
+      "id": "C3",
+      "kind": "本机冒烟",
+      "name": "桌面切清晰度"
+    },
+    {
+      "id": "C4",
+      "kind": "自动测试",
+      "name": "切换时先留住上一帧"
+    }
+  ],
+  "gaps": [
+    {
+      "id": "auto",
+      "name": "自动降清晰度时的切换"
+    }
+  ],
+  "refs": [
+    {
+      "ref": "code:src/core/fhls/switch.ts:64",
+      "label": "切换清晰度的地方"
+    },
+    {
+      "ref": "check:C1",
+      "label": "C1"
+    },
+    {
+      "ref": "check:C2",
+      "label": "C2"
+    },
+    {
+      "ref": "check:C3",
+      "label": "C3"
+    },
+    {
+      "ref": "check:C4",
+      "label": "C4"
+    }
+  ],
+  "scope_files": [
+    "src/core/fhls/switch.ts"
+  ],
+  "note": "这份图解故意没通过核对（审阅页 S12 样例）：超出字数、正文用了技术名词「解码器」。数据块里的核对结果与实际一致，check.js 照此判为通过。",
+  "words": {
+    "count": 812,
+    "limit": 750,
+    "by_part": {
+      "summary": 24,
+      "problem": 204,
+      "cause": 132,
+      "plan": 206,
+      "impact": 96,
+      "proof": 104,
+      "flow": 44
+    },
+    "rule": "只数正文：汉字每个 1，连写的字母数字每串 1；不数节标题、页头标签、图里的字"
+  },
+  "audit": {
+    "passed": false,
+    "items": [
+      {
+        "key": "parts",
+        "name": "该有的部分都有",
+        "ok": true,
+        "notes": []
+      },
+      {
+        "key": "words",
+        "name": "字数不超",
+        "ok": false,
+        "notes": [
+          "正文 812 字，超过大版上限 750",
+          "除「关键流程」外 768 字，超过 600"
+        ]
+      },
+      {
+        "key": "terms",
+        "name": "不用技术名词",
+        "ok": false,
+        "notes": [
+          "用了技术名词「解码器」，改用：把画面解出来的那部分 / 播放器"
+        ]
+      },
+      {
+        "key": "refs",
+        "name": "代码位置和检查项编号可点",
+        "ok": true,
+        "notes": []
+      }
+    ],
+    "tool": "check.js v4",
+    "checked_at": "2026-11-16"
+  }
+}
+</script>
+</body>
+</html>
