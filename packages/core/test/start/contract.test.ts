@@ -44,7 +44,7 @@ beforeAll(async () => {
 afterAll(() => env.cleanup());
 
 describe("ready：直接开工、只记一笔，约定标「开工时智能体的理解，你没确认过」", () => {
-  it("没有开始门卡；start_contract.status = unreviewed，条文来历 ai / agent", async () => {
+  it("没有开始门卡；start_contract.status = unreviewed，条文来历 agent（没人看过）/ ai（智能体定的）", async () => {
     seedIssue(env, 505, { title: "安卓弱网起播慢" });
     await call(env, "task_open", { task: "#505" });
     const s = await call(env, "plan_submit", {
@@ -55,7 +55,7 @@ describe("ready：直接开工、只记一笔，约定标「开工时智能体�
     expect(s.next.text).toContain("开工时智能体的理解，你没确认过");
     const c = await contract("h5player#505");
     expect(c).toMatchObject({ status: "unreviewed", status_label: "开工时智能体的理解，你没确认过", goal_line: intent312.line, card: null });
-    expect(c.items.map((x: { origin: string }) => x.origin)).toEqual(["ai", "ai", "ai", "ai", "agent"]);
+    expect(c.items.map((x: { origin: string }) => x.origin)).toEqual(["agent", "agent", "agent", "agent", "ai"]);
     expect(c.items[0]).toMatchObject({ id: "s1", part: "now", source: { kind: "issue" } });
     expect(c.confirmed_by).toBeUndefined();
     // 没确认过不能撤销
@@ -100,7 +100,7 @@ describe("needs_alignment：开始门卡 → 逐条标对错 → 选方向 → �
     expect(await raw(env, "card_decide", { card, decision: "confirm", answers: { dir: "A" }, via: "cli" }, A)).toMatchObject({ ok: false, code: "forbidden" });
   });
 
-  it("按修订确认：改一条验收、选 A → 约定只有一份；来历 you / agent；方向的验收进约定和检查项基线；放行门对照从这一版起", async () => {
+  it("按修订确认：改一条验收、选 A → 约定只有一份；来历 you / ai；方向的验收进约定和检查项基线；放行门对照从这一版起", async () => {
     tick(5);
     const r = await call(env, "card_decide", {
       card, decision: "confirm", answers: { dir: "A" }, via: "ui",
@@ -109,7 +109,7 @@ describe("needs_alignment：开始门卡 → 逐条标对错 → 选方向 → �
     expect(r.data.effects).toMatchObject({ doc_version: 2, seq: 1, checks: [expect.stringMatching(/^C\d+$/)] });
     const c = await contract("h5player#312");
     expect(c).toMatchObject({ status: "confirmed", status_label: "你确认过的", confirmed_by: "human:qingkong", card, goal_line: dir312.options[0]!.line, doc_version: 2, revised: 1 });
-    expect(c.items.map((x: { id: string; origin: string }) => `${x.id}:${x.origin}`)).toEqual(["s1:you", "s2:you", "s3:you", "s4:you", "s5:agent", "dir:dir:you"]);
+    expect(c.items.map((x: { id: string; origin: string }) => `${x.id}:${x.origin}`)).toEqual(["s1:you", "s2:you", "s3:you", "s4:you", "s5:ai", "dir:dir:you"]);
     expect(c.items[3]).toMatchObject({ text: "iPhone 真机切后台 20 秒再回来，3 秒内画面继续动、声音恢复 ×5", was: intent312.statements[3]!.text, source: { kind: "human", ref: `${card} 改写` } });
     expect(c.items[5]).toMatchObject({ part: "done", text: dir312.options[0]!.verify, check: r.data.effects.checks[0] });
     expect(c.direction).toEqual([expect.objectContaining({ q: "dir", option: "A", label: "跳到最新画面", check: r.data.effects.checks[0] })]);

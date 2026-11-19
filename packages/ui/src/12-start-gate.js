@@ -8,7 +8,7 @@
 const SG={};
 const SG_PART={now:"现在",goal:"做完",out:"不做",done:"怎么算做到",how:"大致怎么做"};
 const SG_ORDER=["now","goal","out","done","how"];
-const SG_ORIGIN={you:"你确认过的",ai:"开工时智能体的理解，你没确认过",agent:"智能体自己定的 · 可推翻"};
+const SG_ORIGIN={you:"你确认过的",agent:"开工时智能体的理解，你没确认过",ai:"智能体自己定的 · 可推翻"}; // 来历（origin）：和原型 ORG、服务端一致；不是出处 source.kind
 const SG_SRC={issue:"issue 原文",lead:"线索",code:"代码",rule:"规则",human:"人说的",inferred:"推断",agent:"智能体定的"};
 
 function sgSt(c){
@@ -37,7 +37,7 @@ const sgUnanswered=(c,st)=>(c.questions||[]).filter(q=>(q.options||[]).length&&!
 /* ── 任务图：按条文画「现在 → 做完 → 怎么算做到」，不做的放底下；方向没定的画「? 等你定」 ── */
 function sgDiagram(items,pendingQ){
   const live=items.filter(x=>!x.del);
-  const col=(part,cls)=>{const xs=live.filter(x=>x.part===part);return xs.length?xs.map(x=>`<div class="sg-node ${cls} ${x.origin==="ai"||sgKind(x)==="inf"&&!x.origin?"inf":""} ${x.mine?"mine":""}">${esc(x.text)}${x.dir?`<small>方向：${esc(x.dir)}</small>`:""}</div>`).join(""):`<div class="sg-node empty">—</div>`};
+  const col=(part,cls)=>{const xs=live.filter(x=>x.part===part);return xs.length?xs.map(x=>`<div class="sg-node ${cls} ${x.origin==="agent"||sgKind(x)==="inf"&&!x.origin?"inf":""} ${x.mine?"mine":""}">${esc(x.text)}${x.dir?`<small>方向：${esc(x.dir)}</small>`:""}</div>`).join(""):`<div class="sg-node empty">—</div>`};
   const q=pendingQ&&pendingQ.length?pendingQ.map(q=>`<div class="sg-node q"><b>?</b> ${esc(q.text)}<small>等你定 · 选了以后对应的验收进这一列</small></div>`).join(""):"";
   const out=live.filter(x=>x.part==="out");
   return `<div class="sg-dia" aria-label="任务图"><div class="sg-col"><div class="sg-ch">现在</div>${col("now","now")}</div><div class="sg-arr">→</div>
@@ -164,9 +164,9 @@ function sgContractHTML(t){
   if(!k)return `<div class="page"><div class="empty"><h2>${esc(t.ref)} 还没有开工约定</h2><p>智能体领取后写任务理解；任务清楚就直接开工，否则出开始门卡。</p><p><a href="#/tasks/${esc(t.key)}">回任务</a></p></div></div>`;
   const pill={confirmed:"ok",unreviewed:"warn",pending:"hum",revoked:"bad"}[k.status]||"";
   const who=k.status==="confirmed"?` · ${esc(String(k.confirmed_by||"").replace(/^human:/,""))} ${esc(lvMd?lvMd(k.confirmed_at):k.confirmed_at)}`:k.status==="revoked"?` · ${esc(String(k.revoked_by||"").replace(/^(human|agent):/,""))} ${esc(lvMd?lvMd(k.revoked_at):k.revoked_at)}`:"";
-  const groups=SG_ORDER.map(p=>{const xs=k.items.filter(x=>x.part===p&&x.origin!=="agent");if(!xs.length)return "";
+  const groups=SG_ORDER.map(p=>{const xs=k.items.filter(x=>x.part===p&&x.origin!=="ai");if(!xs.length)return "";
     return `<div class="xs faint sg-gh">${SG_PART[p]}</div><ul class="sg-list">${xs.map(x=>`<li class="sg-row"><div class="grow">${x.id.startsWith("dir:")?"<b>":""}${esc(x.text)}${x.id.startsWith("dir:")?"</b>":""}${x.was?`<div class="xs faint">原来：${esc(x.was)}</div>`:""}</div><span class="sg-org ${x.origin}">${esc(SG_ORIGIN[x.origin])}</span><span class="sg-src ${sgKind(x)}">${esc(x.check?"检查项 "+x.check:sgSrcTxt(x.source))}</span></li>`).join("")}</ul>`}).join("");
-  const ag=k.items.filter(x=>x.origin==="agent");
+  const ag=k.items.filter(x=>x.origin==="ai");
   const hist=(k.history||[]).map(h=>`<li>${esc(lvMd?lvMd(h.at):h.at)} · ${h.kind==="confirm"?`确认${h.card?" "+esc(h.card):""}${h.revised?`（按修订，改了 ${h.revised} 条）`:""} → 开工约定 v${h.doc_version}`:`撤销确认${h.reason?"："+esc(h.reason):""}`} · ${esc(String(h.by).replace(/^(human|agent):/,""))}</li>`).join("");
   const S0=sgSt({code:"ct-"+t.key,start:{}});
   return `<div class="page sg-ct"><div class="acard sg">
@@ -175,7 +175,7 @@ function sgContractHTML(t){
       ${k.status==="confirmed"?'<p class="xs faint">已确认：方向和条文都锁住了；要改先撤销确认，GIX 会按这份出一张新开始门卡。</p>':k.status==="unreviewed"?'<p class="xs faint">任务清楚，智能体直接开工了，开始门只留了这一笔；放行门会写明「你没确认过」并把验收一并摆给你。</p>':""}</section>
     <section class="card sg-blk"><div class="sg-bh"><b>一句话</b></div><p class="sg-line">${esc(k.goal_line)}</p>${sgDiagram(k.items,[])}</section>
     <section class="card sg-blk"><div class="sg-bh"><b>条文</b><small>${k.items.length} 条 · 来历分开标</small></div>${groups}
-      ${ag.length?`<div class="sg-agent"><div class="xs faint">智能体自己定的（可推翻）</div><ul class="sg-list">${ag.map(x=>`<li class="sg-row"><div class="grow">${esc(x.text)}${x.source&&x.source.why?`<div class="xs faint">理由：${esc(x.source.why)}</div>`:""}</div><span class="sg-org agent">${SG_ORIGIN.agent}</span></li>`).join("")}</ul></div>`:""}
+      ${ag.length?`<div class="sg-agent"><div class="xs faint">智能体自己定的（可推翻）</div><ul class="sg-list">${ag.map(x=>`<li class="sg-row"><div class="grow">${esc(x.text)}${x.source&&x.source.why?`<div class="xs faint">理由：${esc(x.source.why)}</div>`:""}</div><span class="sg-org ai">${SG_ORIGIN.ai}</span></li>`).join("")}</ul></div>`:""}
       ${(k.direction||[]).length?`<div class="sm">方向：${k.direction.map(d=>`${esc(d.text)} → <b>${esc(d.option)} ${esc(d.label)}</b>`).join("；")}</div>`:""}</section>
     ${hist?`<details class="card sg-blk"><summary><b>回看</b> <span class="faint sm">每次确认 / 撤销（只追加）</span></summary><ul class="sm">${hist}</ul></details>`:""}
     ${k.status==="confirmed"?`<section class="card sg-blk"><div class="sg-bh"><b>要改约定？</b><small>先撤销确认</small></div>
@@ -303,7 +303,7 @@ document.addEventListener("toggle",e=>{const d=e.target;if(d&&d.dataset&&d.datas
 .sg .sg-acts{display:flex;gap:8px;flex-wrap:wrap}
 .sg .sg-banner{padding:12px 16px;border-color:var(--human)}
 .sg .sg-st{display:inline-block;border-radius:6px;padding:2px 8px;font-weight:600}.sg .sg-st.ok{background:var(--ok-soft);color:var(--ok)}.sg .sg-st.warn{background:var(--warn-soft);color:var(--warn)}.sg .sg-st.hum{background:var(--human-soft);color:var(--human)}.sg .sg-st.bad{background:var(--danger-soft);color:var(--danger)}
-.sg .sg-org{flex:none;font-size:11px;border-radius:4px;padding:0 6px}.sg .sg-org.you{background:var(--ok-soft);color:var(--ok)}.sg .sg-org.ai{background:var(--warn-soft);color:var(--warn)}.sg .sg-org.agent{border:1px dashed var(--line-2);color:var(--fg-3)}
+.sg .sg-org{flex:none;font-size:11px;border-radius:4px;padding:0 6px}.sg .sg-org.you{background:var(--ok-soft);color:var(--ok)}.sg .sg-org.agent{background:var(--warn-soft);color:var(--warn)}.sg .sg-org.ai{border:1px dashed var(--line-2);color:var(--fg-3)}
 .sg .sg-mbar{display:none}
 .sg .sg-pulse{outline:2px solid var(--human);outline-offset:2px}
 .sg-ct{max-width:960px}

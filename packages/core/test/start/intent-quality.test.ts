@@ -170,8 +170,8 @@ describe("提交时核对", () => {
     const t = (await call(env, "task_get", { task: tasks[0]!.ref, detail: "full" }, HUMAN)).data;
     expect(t.intent).toMatchObject({ inferred: 3, unlocated: 3, agent: 1, lint: { ok: false } });
     expect(t.start_contract).toMatchObject({ status: "confirmed", card: d.card });
-    expect(t.start_contract.items.filter((x: { origin: string }) => x.origin === "agent")).toHaveLength(1);
-    expect(t.start_contract.items.filter((x: { origin: string }) => x.origin === "ai")).toHaveLength(0);
+    expect(t.start_contract.items.filter((x: { origin: string }) => x.origin === "ai")).toHaveLength(1);
+    expect(t.start_contract.items.filter((x: { origin: string }) => x.origin === "agent")).toHaveLength(0);
     expect(t.intent.statements.find((s: { source: { kind: string } }) => s.source.kind === "agent").source.why).toMatch(/^这三个调用/);
   });
 

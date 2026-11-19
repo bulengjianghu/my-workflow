@@ -18,12 +18,13 @@ import { INTENT_PARTS, insertStartDoc, PlanDocRow, startDocs, type IntentStateme
  * 确认 = 同一事务里追加一版开始档案（最终条文）+ 一行 start_confirm(kind=confirm)；撤销 = 追加一行 start_confirm(kind=revoke) 并出一张新的开始门卡。
  * 当前有效的约定只有一份，由 startContractOf 从这两张表推出；任务视图的 start_contract、放行门「当初要做的」都只读它。
  *
- * 来历三种（S7）：you 你确认过的 / ai 开工时智能体的理解（没人看过）/ agent 智能体自己定的（可推翻，不进人确认的条文）。
+ * 来历三种（S7，和原型 gates.js 的 ORG、P3 一致）：you 你确认过的 / agent 开工时智能体的理解（没人看过）/ ai 智能体自己定的（可推翻，不进人确认的条文）。
+ * 注意 origin 和条文出处 source.kind 是两回事：source.kind = agent（智能体定的）对应 origin = ai。
  */
 
-export const ORIGINS = ["you", "ai", "agent"] as const;
+export const ORIGINS = ["you", "agent", "ai"] as const;
 export type Origin = (typeof ORIGINS)[number];
-export const ORIGIN_LABEL: Record<Origin, string> = { you: "你确认过的", ai: "开工时智能体的理解，你没确认过", agent: "智能体自己定的" };
+export const ORIGIN_LABEL: Record<Origin, string> = { you: "你确认过的", agent: "开工时智能体的理解，你没确认过", ai: "智能体自己定的" };
 
 /** 人对一条条文的修订：删掉 / 改成（可顺带改类别，如把「不做」里的一条转为「怎么算做到」） */
 export const Revision = z.object({
@@ -165,7 +166,7 @@ export async function openStartCard(
   return card;
 }
 
-/** 校验并套用修订：返回最终条文（删掉的不在里面）；人看过的非智能体条文来历 = you */
+/** 校验并套用修订：返回最终条文（删掉的不在里面）；人看过的非智能体条文来历 = you，智能体定的 = ai */
 export function applyRevisions(items: CardItem[], revisions: Revision[], cardCode: string): { final: ContractItem[]; revised: number } {
   const byId = new Map(items.map((x) => [x.id, x]));
   const seen = new Set<string>();
@@ -184,7 +185,7 @@ export function applyRevisions(items: CardItem[], revisions: Revision[], cardCod
       final.push({ id: it.id, part: r.part ?? it.part, text: r.text!.trim(), origin: "you", source: { kind: "human", ref: `${cardCode} 改写` }, was: it.text });
       continue;
     }
-    final.push({ id: it.id, part: it.part, text: it.text, origin: it.source.kind === "agent" ? "agent" : "you", source: it.source });
+    final.push({ id: it.id, part: it.part, text: it.text, origin: it.source.kind === "agent" ? "ai" : "you", source: it.source });
   }
   return { final, revised: revisions.length };
 }
@@ -350,12 +351,12 @@ type ConfirmRow = {
 
 const iso = (x: string | Date) => (x instanceof Date ? x.toISOString() : new Date(x).toISOString());
 
-/** 没确认过的开始档案 → 条文（来历：智能体定的 = agent；其余 = 开工时智能体的理解 ai；和上一次确认文本相同的仍算 you） */
+/** 没确认过的开始档案 → 条文（来历：智能体定的 = ai；其余 = 开工时智能体的理解 agent；和上一次确认文本相同的仍算 you） */
 function itemsOfDoc(d: PlanDocRow, confirmed: ContractItem[]): ContractItem[] {
   const youKey = new Set(confirmed.filter((x) => x.origin === "you").map((x) => `${x.part}\u0000${x.text}`));
   return itemsOfStatements(d.intent!.statements).map((x) => ({
     ...x,
-    origin: x.source.kind === "agent" ? "agent" : youKey.has(`${x.part}\u0000${x.text}`) ? "you" : "ai",
+    origin: x.source.kind === "agent" ? "ai" : youKey.has(`${x.part}\u0000${x.text}`) ? "you" : "agent",
   }));
 }
 

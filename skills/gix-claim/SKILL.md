@@ -55,7 +55,7 @@ GIX 只记账和判定，不派活、不规定做法。你领任务包，自己�
 | `issue` | issue 原文（标题、描述、标签、指派人）；`fetched=false` 表示 GitLab 没取到，用库里的标题 |
 | `task` | `ref`、类型、事实态 `state_label`、整合结论 / 范围（立项来的才有） |
 | `leads` | 来源线索原文 |
-| `start_contract` | **开工约定（唯一一份）**：`{ status: confirmed 你确认过的 / unreviewed 开工时智能体的理解、没人看过 / pending 开始门卡在等人 / revoked 人撤销了确认, goal_line 一句话, items: [{ id, part, text, origin: you / ai / agent, source }] , card, direction }`；没有开始档案时为 null（见「开始」一节） |
+| `start_contract` | **开工约定（唯一一份）**：`{ status: confirmed 你确认过的 / unreviewed 开工时智能体的理解、没人看过 / pending 开始门卡在等人 / revoked 人撤销了确认, goal_line 一句话, items: [{ id, part, text, origin: you 你确认过的 / agent 开工时智能体的理解、没人看过 / ai 智能体自己定的, source }] , card, direction }`；没有开始档案时为 null（见「开始」一节） |
 | `intent` / `checks_baseline` / `checks_diff` | 最新开始档案（`{ version, readiness, reason, statements, at, by }`）、它的检查项基线（`{ version, checks }`）、当前检查项相对基线的差异（`added` / `removed` / `changed`）；没有开始档案时都为 null（见「开始」一节）。立项来的任务（带了任务模型的）会自带一版，`by` 是 `system:intake` |
 | `plan` / `plan_history` | 最新方案档案（正文、影响范围、图解地址、核对结果）与历次版本；没交过为 null |
 | `checks` / `missing` | 全部检查项（六状态：通过 / 未通过 / 缺证据 / 证据不完整 / 环境异常 / 冲突）/ 合入前还没过的（带 `reason`、`hint`） |
