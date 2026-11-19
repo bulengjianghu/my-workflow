@@ -91,7 +91,8 @@ function rgTaskHTML(t,b){
   const goal=sc?esc(sc.goal_line):`<span class="faint">没有开始档案：${esc(t.title)}</span>`;
   // 没人确认过：把验收一并摆出（落地文档 P3）
   const done=sc&&sc.status!=="confirmed"?(sc.items||[]).filter(i=>i.part==="done"):[];
-  const doneHTML=done.length?`<div class="rgdone"><span class="xs faint">怎么算做到（开工时智能体写的，你没确认过）</span><ul>${done.map(i=>`<li>${esc(i.text)}</li>`).join("")}</ul></div>`:"";
+  // 每条按自己的来历标：回开始门授权过的那条是「你确认过的」，不能一概写成「你没确认过」
+  const doneHTML=done.length?`<div class="rgdone"><span class="xs faint">怎么算做到</span><ul>${done.map(i=>{const o=RG_ORIGIN[i.origin]||RG_ORIGIN.agent;return `<li>${esc(i.text)} <span class="tg ${o[0]}">${o[1]}</span></li>`}).join("")}</ul></div>`:"";
   const link=sc?`<button class="tlink xs" data-act="rg-contract" data-key="${t.key}">看开工时的完整任务理解 ›</button>`:"";
   const outcome=rs&&rs.k==="none"?`<h3 class="rgh3">现在进行到哪</h3><p class="rgout2">${esc(rs.sub)}</p>`:`<h3 class="rgh3">改完会怎样</h3>${rgOutcomeHTML(t,b)}`;
   return `<section class="rgtask card" id="rg-task"><div class="rgt-h"><h3 class="rgh3">当初要做的</h3>${st}${link}</div><p class="rggoal">${goal}</p>${doneHTML}${outcome}</section>`;
