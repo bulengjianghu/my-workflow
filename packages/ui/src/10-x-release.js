@@ -68,8 +68,14 @@ function rgTopHTML(t,from){
 function rgOutcomeHTML(t,b){
   const o=b&&b.outcome;
   if(!t.x)return `<p class="rgout"><span class="faint">智能体还没交方案</span></p>`;
-  if(!o)return `<p class="rgout"><span class="faint">方案没写结果一句话</span></p>`;
-  return `<p class="rgout">${esc(o.text)}</p>${o.source==="summary"?`<p class="xs faint rgnote">这一版方案没写「结果一句话」，取自旧的一句话结论${o.trimmed?"（去掉了审核、版本这类过程信息）":""}</p>`:""}`;
+  // 第 16 条：方案没按新规范写的提示整页只出现一次（rgFormatHTML），这里不再单独说
+  return `${o?`<p class="rgout">${esc(o.text)}</p>`:`<p class="rgout"><span class="faint">—</span></p>`}${rgFormatHTML(b)}`;
+}
+/* 第 16 条：智能体没按新规范写方案（没有结果一句话、偏离缺四要素 / 锚点）——整页只提示这一次，卡片上不再逐张重复 */
+function rgFormatHTML(b){
+  const f=b&&b.format; if(!f||f.ok)return "";
+  const o=b.outcome, src=o&&o.source==="summary"?`上面这句取自旧的一句话结论${o.trimmed?"（去掉了审核、版本这类过程信息）":""}。`:"";
+  return `<p class="rgfmt" role="note"><b>这一版方案没按新格式写</b>${esc(f.missing.join("、"))}。${src}${f.auto?`「要你看」里标「GIX 自动判断」的 ${f.auto} 处，是 GIX 对照开工约定和实际改动自动看出来的，想知道为什么可以追问。`:""}</p>`;
 }
 function rgExplainHTML(t){
   const x=t.x;
@@ -84,17 +90,16 @@ function rgCardHTML(t,c,i,nAnchor){
   if(c.type==="ask")return `<div class="rgc ask" id="rgc-${c.id}"><div class="rgc-h"><span class="rgn q">?</span><b>${esc(c.what)}</b></div><p class="sm">「${esc(c.actual)}」</p><a class="golink" href="#/waiting/ask-${esc(c.ref)}">去回答 →</a></div>`;
   const anc=`deviation:${c.id}`;
   return `<div class="rgc ${hl?"on":""} ${c.explained?"":"gix"}" id="rgc-${c.id}" data-act="rg-card" data-key="${t.key}" data-id="${c.id}" data-anchor="${esc(c.anchor||"")}" role="button" tabindex="0" aria-label="在图解上定位：${esc(c.what)}">
-    <div class="rgc-h">${c.anchor?`<span class="rgn">${nAnchor}</span>`:`<span class="rgn none">·</span>`}<b>${esc(c.what)}</b>${c.explained?"":'<span class="tg warn">智能体没说明</span>'}</div>
+    <div class="rgc-h">${c.anchor?`<span class="rgn">${nAnchor}</span>`:`<span class="rgn none">·</span>`}<b>${esc(c.what)}</b>${c.explained?"":'<span class="tg auto">GIX 自动判断</span>'}</div>
     <dl class="rgdl">${row("约定",c.agreed||(c.explained?"":"（没有这条）"),"")}${row("实际",c.actual||(c.explained?"":"（去掉了）"),"")}${row("为什么",c.why,"")}${row("影响",c.impact,"")}</dl>
-    ${!c.explained?'<p class="xs warnt">GIX 从数据里看出来的，智能体没说为什么、影响什么——可以追问</p>':""}
-    <div class="rgc-f"><span class="xs faint">${c.anchor?"点这张卡，图上对应的地方会高亮":"图上没标位置"}${c.gix.length&&c.explained?` · 覆盖 GIX 看到的 ${c.gix.length} 处差异`:""}</span>${qBtn(t,anc)}</div></div>${qThread(t,anc)}`;
+    <div class="rgc-f"><span class="xs faint">${c.anchor?"点这张卡，图上对应的地方会高亮":""}${c.gix.length&&c.explained?` · 覆盖 GIX 看到的 ${c.gix.length} 处差异`:""}</span>${qBtn(t,anc)}</div></div>${qThread(t,anc)}`;
 }
 function rgRailHTML(t,b){
   if(!b)return "";
   const a=b.attention, cards=a.cards, wd=a.wording, open=RG.wording[t.key];
   let k=0;const nums=cards.map(c=>c.anchor?++k:0);
   const base=a.base.intent_from!=null?`开工时约定的 = 开始档案 v${a.base.intent_from}${a.base.intent_to!==a.base.intent_from?`，现在 v${a.base.intent_to}`:""}`:"这个任务没有开始档案，只对照方案的影响范围";
-  const words=wd.length?`<button class="tlink rgw" data-act="rg-wording" data-key="${t.key}" aria-expanded="${!!open}">${open?"收起":"另有"} ${wd.length} 处措辞调整 ${open?"▴":"›"}</button>${open?`<ul class="rgwl">${wd.map(w=>`<li><span class="tg">${esc(w.label)}</span>${w.unexplained?'<span class="tg warn">GIX 判不了，智能体没说明</span>':""} ${esc(w.what)}${w.agreed||w.actual?`<div class="xs faint">${w.agreed?`约定「${esc(cutT(w.agreed,90))}」`:""}${w.agreed&&w.actual?" → ":""}${w.actual?`现在「${esc(cutT(w.actual,90))}」`:""}</div>`:""}</li>`).join("")}</ul>`:""}`:"";
+  const words=wd.length?`<button class="tlink rgw" data-act="rg-wording" data-key="${t.key}" aria-expanded="${!!open}">${open?"收起":"另有"} ${wd.length} 处措辞调整 ${open?"▴":"›"}</button>${open?`<ul class="rgwl">${wd.map(w=>`<li><span class="tg">${esc(w.label)}</span>${w.unexplained?'<span class="tg auto">GIX 判不了</span>':""} ${esc(w.what)}${w.agreed||w.actual?`<div class="xs faint">${w.agreed?`约定「${esc(cutT(w.agreed,90))}」`:""}${w.agreed&&w.actual?" → ":""}${w.actual?`现在「${esc(cutT(w.actual,90))}」`:""}</div>`:""}</li>`).join("")}</ul>`:""}`:"";
   return `<aside class="rgrail card" id="rgrail"><div class="rgr-h"><h2>${cards.length?`要你看 ${cards.length} 处`:"和开工时约定的一致"}</h2><span class="xs faint">${esc(base)}</span></div>
     ${cards.length?cards.map((c,i)=>rgCardHTML(t,c,i,nums[i])).join(""):`<p class="sm muted">没有实质变化：范围、怎么算做到、对外接口和数据库都和约定的一样</p>`}
     ${words}<button class="tlink xs rgraw" data-act="rg-raw" data-key="${t.key}">原始差异（任务模型逐条 −/+）›</button></aside>`;
@@ -298,7 +303,8 @@ button.rgf{cursor:pointer}
 .rgw{align-self:flex-start} .rgraw{align-self:flex-start;color:var(--fg-3)}
 .rgwl{margin:0;padding-left:18px;font-size:13px;display:flex;flex-direction:column;gap:6px}
 .tg{display:inline-block;font-size:11px;line-height:18px;padding:0 6px;border-radius:999px;background:var(--surface-2);color:var(--fg-2);margin-right:4px;white-space:nowrap}
-.tg.warn{background:var(--warn-soft);color:var(--warn)}
+.tg.warn{background:var(--warn-soft);color:var(--warn)} .tg.auto{background:var(--surface-3);color:var(--fg-2)}
+.rgfmt{margin:6px 0 4px;font-size:12.5px;line-height:1.6;color:var(--fg-2);padding:6px 10px;border-radius:6px;background:var(--surface-2)} .rgfmt b{margin-right:6px;color:var(--fg)}
 .rgsec .rgsec-b{padding:4px 16px 14px}
 .rgtbl td{vertical-align:top} .rgan{min-width:160px;line-height:1.5}
 .rgct{margin:0 6px}

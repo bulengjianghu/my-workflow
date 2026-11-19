@@ -27,6 +27,29 @@ const PART_SUBSTANTIVE = new Set(["goal", "out", "done"]);
 /** 补出来的话里有这些字，说明可能加了限制 / 改了做法，不敢自动判措辞 */
 const LIMIT_RE = /不|只|必须|禁止|改成|改为|除了|仅|至少|最多|不再/;
 
+/** 新说法比旧说法多出来的限制词（旧说法里已有的不算）：多了就说明范围可能变了 */
+const newLimits = (a: string, b: string) => {
+  const had = new Set([...a.matchAll(new RegExp(LIMIT_RE.source, "g"))].map((m) => m[0]));
+  return [...b.matchAll(new RegExp(LIMIT_RE.source, "g"))].map((m) => m[0]).filter((x) => !had.has(x));
+};
+/**
+ * 第 16 条：「怎么算做到」里同一条验收标准只是写细了——新说法更长、旧说法的字二元组至少七成还在、没多出限制词（范围没变）→ 措辞（写细了）。
+ * 判不准的（保留不到七成、或多了限制词）照旧按实质进「要你看」，界面标「GIX 自动判断」。
+ */
+export const REFINE_KEEP = 0.7;
+function isRefined(part: string, a: string, b: string): boolean {
+  if (part !== "done") return false;
+  const x = stripCode(a);
+  const y = stripCode(b);
+  if (y.length <= x.length) return false;
+  const ga = grams(x);
+  if (!ga.size) return false;
+  const gb = grams(y);
+  let n = 0;
+  for (const g of ga) if (gb.has(g)) n++;
+  return n / ga.size >= REFINE_KEEP && newLimits(x, y).length === 0;
+}
+
 /** 去掉陈述前面的检查项编号（「C1：」「C4 / C6：」）——只加编号算措辞 */
 const stripCode = (s: string) => s.replace(/^\s*C\d+(\s*[/、,，]\s*C\d+)*\s*[：:]\s*/, "").trim();
 
@@ -75,7 +98,7 @@ export function classifyIntent(a: IntentView, b: IntentView): DiffItem[] {
       const d = added[p.d]!;
       const onlyCode = stripCode(r.text) === stripCode(d.text);
       const risky = PART_SUBSTANTIVE.has(part) && !onlyCode && LIMIT_RE.test(p.rel.extra);
-      out.push({ key: `intent:${part}`, cls: risky ? "unknown" : "wording", label: onlyCode ? "加编号" : risky ? "补的话里有限制" : "补充说法", what: `${PART_LABEL[part]}：${d.text}`, agreed: r.text, actual: d.text });
+      out.push({ key: `intent:${part}`, cls: risky ? "unknown" : "wording", label: onlyCode ? "加编号" : risky ? "补的话里有限制" : part === "done" ? "写细了" : "补充说法", what: `${PART_LABEL[part]}：${d.text}`, agreed: r.text, actual: d.text });
     }
     // 剩下的：同部分里最像的一对当「改了」，其余是新增 / 去掉
     const restR = removed.filter((_, i) => !usedR.has(i));
@@ -95,6 +118,10 @@ export function classifyIntent(a: IntentView, b: IntentView): DiffItem[] {
       });
       if (best >= 0) taken.add(best);
       const d = best >= 0 ? restA[best]! : null;
+      if (d && isRefined(part, r.text, d.text)) {
+        out.push({ key: `intent:${part}`, cls: "wording", label: "写细了", what: `${PART_LABEL[part]}：${d.text}`, agreed: r.text, actual: d.text });
+        continue;
+      }
       out.push({ key: `intent:${part}`, cls, label: d ? "改了" : "去掉", what: `${PART_LABEL[part]}${d ? "改了" : "去掉一条"}`, agreed: r.text, actual: d ? d.text : null });
     }
     restA.forEach((d, j) => {
@@ -157,6 +184,8 @@ export interface AttnCard {
   gix: Array<{ key: string; label: string; what: string }>;
   /** 智能体有没有说明（GIX 卡 = 没说明） */
   explained: boolean;
+  /** GIX 从数据里自动判出来的（第 16 条：界面标「GIX 自动判断」） */
+  auto?: boolean;
   ref?: string;
 }
 export interface WordingItem {
@@ -196,7 +225,7 @@ export function attentionOf(items: DiffItem[], decls: DeviationDecl[], asks: Arr
   for (const x of items) {
     if (used.has(x)) continue;
     if (x.cls === "substantive")
-      cards.push({ id: `g${++g}`, type: "gix", what: x.what, agreed: x.agreed, actual: x.actual, why: null, impact: null, anchor: null, gix: [{ key: x.key, label: x.label, what: x.what }], explained: false });
+      cards.push({ id: `g${++g}`, type: "gix", what: x.what, agreed: x.agreed, actual: x.actual, why: null, impact: null, anchor: null, gix: [{ key: x.key, label: x.label, what: x.what }], explained: false, auto: true });
     else wording.push({ key: x.key, label: x.label, what: x.what, agreed: x.agreed, actual: x.actual, by: "gix", ...(x.cls === "unknown" ? { unexplained: true } : {}) });
   }
   asks.forEach((a, i) =>
@@ -306,6 +335,23 @@ export function trustOf(o: {
   };
 }
 
+/* ───────── 方案有没有按新规范写（第 16 条：退化提示整页只说一次） ───────── */
+
+/**
+ * 智能体没按新规范写方案时缺了什么（给人看的短语）：没写结果一句话；偏离说明缺「为什么 / 影响」；
+ * 要你看的卡在图上没标位置（智能体说明没给锚点，或 GIX 自动判出的偏离——它们本来就没有锚点）。
+ * 没交方案时为 null（另有「智能体还没交方案」）。界面在第一层只显示一次，卡片上不再逐张重复。
+ */
+export function formatOf(plan: { outcome: string | null; deviations: DeviationDecl[] } | null, cards: AttnCard[]): { ok: boolean; missing: string[]; auto: number } | null {
+  if (!plan) return null;
+  const missing: string[] = [];
+  if (!plan.outcome) missing.push("没写结果一句话");
+  const gix = cards.filter((c) => c.type === "gix");
+  if (plan.deviations.some((d) => !d.why || !d.impact) || gix.length) missing.push(gix.length && !plan.deviations.length ? "偏离没写约定 / 实际 / 为什么 / 影响" : "有的偏离没写为什么 / 影响");
+  if (cards.some((c) => c.type !== "ask" && !c.anchor)) missing.push("图上没标位置");
+  return { ok: missing.length === 0, missing, auto: gix.length };
+}
+
 /* ───────── 汇总 ───────── */
 
 export function releaseBrief(o: {
@@ -327,6 +373,7 @@ export function releaseBrief(o: {
   const hard = areas ? [...new Set(areas.flatMap((a) => a.hard))] : [];
   return {
     outcome,
+    format: formatOf(o.plan, att.cards),
     plan_version: o.plan?.version ?? null,
     trust: o.trust,
     attention: {

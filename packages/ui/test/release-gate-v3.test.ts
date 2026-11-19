@@ -29,7 +29,7 @@ const X: any = (() => {
   };
   const ctx = vm.createContext(stub);
   vm.runInContext(
-    `${readFileSync(path.join(SRC_DIR, "10-map.js"), "utf8")}\n${readFileSync(path.join(SRC_DIR, "10-x-release.js"), "utf8")}\n;globalThis.__X={lvGate,rgVerdict,rgFacts,rgActions,rgMergeFact,rgOpenConflict,rgRailHTML,RG,drawers};`,
+    `${readFileSync(path.join(SRC_DIR, "10-map.js"), "utf8")}\n${readFileSync(path.join(SRC_DIR, "10-x-release.js"), "utf8")}\n;globalThis.__X={lvGate,rgVerdict,rgFacts,rgActions,rgMergeFact,rgOpenConflict,rgRailHTML,rgOutcomeHTML,rgFormatHTML,RG,drawers};`,
     ctx,
   );
   return (ctx as { __X: unknown }).__X;
@@ -91,5 +91,34 @@ describe("L-40：冲突与目标分支前进", () => {
   it("能干净合入的绿灯：事实里写「与 main 无冲突」", () => {
     const g = X.lvGate({ gate: { state: "pass", merge_check: { state: "clean", target_branch: "main", target_sha: "a".repeat(40), files: [] }, missing: [] }, attention: [] }, [], [], "me");
     expect(X.rgMergeFact({ key: "k" }, g)).toContain("与 main 无冲突");
+  });
+});
+
+describe("第 16 条：退化提示整页只说一次", () => {
+  const gix = (id: string) => ({ id, type: "gix", what: `GIX 看到 ${id}`, agreed: "a", actual: "b", why: null, impact: null, anchor: null, gix: [], explained: false, auto: true });
+  const old = brief({
+    outcome: { text: "记线索前先查重", source: "summary", trimmed: false },
+    format: { ok: false, missing: ["没写结果一句话", "偏离没写约定 / 实际 / 为什么 / 影响", "图上没标位置"], auto: 3 },
+    attention: { cards: [gix("g1"), gix("g2"), gix("g3")], wording: [{ key: "k", label: "写细了", what: "怎么算做到：…", agreed: "a", actual: "b", by: "gix" }], base: { intent_from: 1, intent_to: 2 } },
+  });
+  const t = { key: "gix-10011", x: { version: "v2", file: "f" }, _v: { brief: old } };
+
+  it("卡片上不再逐张写「智能体没说明 / 图上没标位置」，只标「GIX 自动判断」", () => {
+    const h = X.rgRailHTML(t, old);
+    expect(h).not.toContain("智能体没说明");
+    expect(h).not.toContain("图上没标位置");
+    expect(h).not.toContain("GIX 从数据里看出来的");
+    expect(h.match(/GIX 自动判断/g)).toHaveLength(3);
+    expect(h).toContain("另有 1 处措辞调整");
+  });
+  it("第一层只出现一句：缺什么、结果句取自旧结论、几处是自动判断", () => {
+    const top = X.rgOutcomeHTML(t, old);
+    expect(top.match(/这一版方案没按新格式写/g)).toHaveLength(1);
+    expect(top).toContain("没写结果一句话、偏离没写约定 / 实际 / 为什么 / 影响、图上没标位置");
+    expect(top).toContain("取自旧的一句话结论");
+    expect(top).toContain("「GIX 自动判断」的 3 处");
+  });
+  it("按新规范写全了（format.ok）→ 不出提示", () => {
+    expect(X.rgFormatHTML(brief({ format: { ok: true, missing: [], auto: 0 } }))).toBe("");
   });
 });
