@@ -664,8 +664,18 @@ body:has(.frame>.msheet:not([hidden])) .htools{display:none}
 </style>
 <style id="v6">
 /* ══ v6（第 17 版）：放行门首层单列（任务 → 方案 → 对照 → 证据）、约定来历、回开始门、追问 ══ */
-.rel1{display:flex;flex-direction:column;gap:12px;margin-top:12px;max-width:980px}
+.rel1{display:flex;flex-direction:column;gap:12px;margin-top:12px}
 .rel1>.box+.box{margin-top:0}
+/* 宽屏两栏：左「要做什么 + 怎么做的」，右常驻「和约定对照」（偏离卡，随滚动固定，点卡定位到图）；证据通栏在下 */
+@media (min-width:1101px){
+  .rel1{display:grid;grid-template-columns:minmax(0,1fr) 400px;grid-template-areas:"task right" "plan right" "evid evid";align-items:start}
+  #c-task{grid-area:task} #c-plan{grid-area:plan} #c-evid{grid-area:evid}
+  #c-right{grid-area:right;position:sticky;top:112px;max-height:calc(100vh - 124px);overflow:auto;align-self:start}
+  body.dopen .rel1{grid-template-columns:minmax(0,1fr);grid-template-areas:"task" "right" "plan" "evid"}
+  body.dopen #c-right{position:static;max-height:none}
+}
+/* 窄屏一列：先任务、再偏离（要判断的）、再图、再证据 */
+@media (max-width:1100px){#c-task{order:1}#c-right{order:2}#c-plan{order:3}#c-evid{order:4}}
 .goal{font-size:15px;font-weight:600;line-height:1.55}
 .startnote{margin-top:8px;font-size:13px;padding:8px 10px;border-radius:8px;background:var(--warn-soft);border-left:3px solid var(--warn)}
 .org{display:inline-block;font-size:11.5px;font-weight:600;line-height:20px;padding:0 7px;border-radius:6px;margin-left:4px;vertical-align:1px;white-space:nowrap}
