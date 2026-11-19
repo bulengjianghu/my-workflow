@@ -859,10 +859,19 @@ document.addEventListener("change",e=>{const el=e.target,a=el.dataset&&el.datase
   else if(a==="stats-repo")go(`#/stats?repo=${encodeURIComponent(el.value)}&dim=${CUR.qs.get("dim")||"task"}`);
 });
 
+/* 第 18 条：数据还没读到时不画任何页面（否则直接打开 #/tasks/… 会先闪出「等你」），只画骨架 */
+{const orig=window.pageHTML;window.pageHTML=function(){return !LV.loaded&&!S.offline?loadingHTML(CUR):orig()}}
+function loadingHTML(cur){
+  const task=cur&&cur.page==="tasks"&&cur.parts[1]&&cur.parts[1]!=="leads";
+  return task?rgSkeletonHTML(cur.parts[1]):`<div class="page" aria-busy="true"><div class="skl-page"><div class="skl skl-h"></div>${'<div class="skl skl-row"></div>'.repeat(5)}</div><p class="sr">正在读取…</p></div>`;
+}
+
 /* ════════ 启动 ════════ */
 (async()=>{
   if(!BOOT.token){$("#view").innerHTML=`<div class="page"><div class="empty"><h2>没有拿到令牌</h2><p>请从 GIX 服务的 /ui/ 打开（服务端会注入本机令牌）。</p></div></div>`;return}
-  $("#view").innerHTML=`<div class="page"><div class="empty"><p class="muted"><span class="spin"></span> 正在读取…</p></div></div>`;
+  // 第 18 条：先按地址栏解析要去的页（CUR 默认是「等你」），读数据期间任何 render 都只画加载骨架，读完直接 route 到目标页
+  CUR=parseHash();
+  render(false);
   await loadAll();
   if(!LV.loaded){S.offline=true;document.body.classList.add("is-offline");$("#view").innerHTML=`<div class="page"><div class="empty"><h2>GIX 服务连不上</h2><p>每 10 秒重连。</p></div></div>`;
     const w=setInterval(async()=>{await loadAll();if(LV.loaded){clearInterval(w);route()}},10000);return}

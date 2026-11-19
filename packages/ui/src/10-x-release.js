@@ -166,6 +166,17 @@ function releaseGateHTML(t,from){
     ${rgEvidenceHTML(t,b)}${processHTML(t)}${mbarHTML(t)}</div>`;
 }
 
+/* 第 18 条：直接打开任务页时，读数据期间画放行门的骨架（顶部条 → 结果句 + 图解 | 要你看 → 折叠区），读完直接换成任务页 */
+function rgSkeletonHTML(key){
+  return `<div class="page rvwrap" aria-busy="true" aria-label="正在读取任务 ${esc(key||"")}"><div class="rvp rg skl-rg">
+    <header class="rghead"><div class="skl skl-t"></div></header>
+    <div class="rgstrip card"><div class="skl skl-v"></div><div class="skl skl-f"></div><div class="skl skl-f"></div><div class="skl skl-f"></div></div>
+    <section class="rgl1"><div class="rgmain card"><div class="skl skl-o"></div><div class="skl skl-o2"></div><div class="skl skl-x"></div></div>
+      <aside class="rgrail card"><div class="skl skl-f"></div><div class="skl skl-c"></div><div class="skl skl-c"></div></aside></section>
+    ${'<section class="card rgsec"><div class="skl skl-s"></div></section>'.repeat(3)}
+    <p class="sr">正在读取…</p></div></div>`;
+}
+
 /* ── 抽屉 ── */
 function rgDrawerHead(title,sub){return `<div class="dr-h"><div class="grow"><h3>${title}</h3>${sub?`<div class="sub">${sub}</div>`:""}</div><button class="iconbtn dr-x" data-act="close-drawer" aria-label="关闭">${ICON.x}</button></div>`}
 function rgOpenArea(t,i){
@@ -338,6 +349,14 @@ button.rgf{cursor:pointer}
 .rgd i{font-style:normal;font-weight:700;width:12px;flex:none;color:var(--fg-3)} .rgd.del{background:var(--danger-soft)} .rgd.del i{color:var(--danger)} .rgd.add{background:var(--ok-soft)} .rgd.add i{color:var(--ok)} .rgd .grow{min-width:0}
 .rgcol h4{margin:0 0 6px} .rgpart{margin:6px 0} .rgpart b{font-size:12px;color:var(--fg-3)} .rgpart p{margin:2px 0}
 .rgrej{padding:12px 14px}
+.skl{background:linear-gradient(90deg,var(--surface-2) 25%,var(--surface-3) 50%,var(--surface-2) 75%);background-size:200% 100%;animation:sklm 1.2s linear infinite;border-radius:6px}
+@keyframes sklm{to{background-position:-200% 0}}
+@media (prefers-reduced-motion:reduce){.skl{animation:none}}
+.skl-t{height:22px;width:55%} .skl-v{height:26px;width:84px} .skl-f{height:22px;width:140px;border-radius:999px}
+.skl-rg .rgstrip{gap:10px} .skl-o{height:22px;width:80%;margin-bottom:8px} .skl-o2{height:22px;width:55%;margin-bottom:16px} .skl-x{height:320px}
+.skl-c{height:96px;margin-top:10px} .skl-s{height:22px;width:40%;margin:14px 16px}
+.skl-page{display:flex;flex-direction:column;gap:12px;padding:16px} .skl-h{height:28px;width:30%} .skl-row{height:56px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 @media (max-width:1100px){.rgl1{grid-template-columns:1fr}.rgrail{order:-1;position:static;max-height:none}}
 @media (max-width:760px){.rgstrip{position:static}.rgs-r{width:100%}.rgs-r .btn{flex:1}.rgcmp{grid-template-columns:1fr}.rgout{font-size:16px}.rgtbl th:nth-child(4),.rgtbl td:nth-child(4){display:none}}
 </style>`);

@@ -29,7 +29,7 @@ const X: any = (() => {
   };
   const ctx = vm.createContext(stub);
   vm.runInContext(
-    `${readFileSync(path.join(SRC_DIR, "10-map.js"), "utf8")}\n${readFileSync(path.join(SRC_DIR, "10-x-release.js"), "utf8")}\n;globalThis.__X={lvGate,rgVerdict,rgFacts,rgActions,rgMergeFact,rgOpenConflict,rgRailHTML,rgOutcomeHTML,rgFormatHTML,rgOpenRevert,RG,drawers};`,
+    `${readFileSync(path.join(SRC_DIR, "10-map.js"), "utf8")}\n${readFileSync(path.join(SRC_DIR, "10-x-release.js"), "utf8")}\n;globalThis.__X={lvGate,rgVerdict,rgFacts,rgActions,rgMergeFact,rgOpenConflict,rgRailHTML,rgOutcomeHTML,rgFormatHTML,rgOpenRevert,rgSkeletonHTML,RG,drawers};`,
     ctx,
   );
   return (ctx as { __X: unknown }).__X;
@@ -147,5 +147,32 @@ describe("第 17 条：已合入", () => {
     expect(d).toContain("git revert -m 1 7f7c5881");
     expect(d).toContain("数据库表：回退代码不会撤掉已经执行的迁移");
     expect(d).toContain("合入时你认可了 1 处");
+  });
+});
+
+describe("第 18 条：直接打开任务页时加载期间画骨架", () => {
+  it("任务页骨架：顶部条、结果句 + 图解、要你看、折叠区的占位；不含「等你」", () => {
+    const h = X.rgSkeletonHTML("gix-10012");
+    expect(h).toContain('aria-busy="true"');
+    expect(h).toContain("rgstrip");
+    expect(h).toContain("rgrail");
+    expect(h).not.toContain("等你");
+  });
+  it("启动：读数据前先按地址栏解析目标页再 render；数据没到时 pageHTML 只出骨架，读完 route 到目标页", () => {
+    const live = readFileSync(path.join(SRC_DIR, "11-live.js"), "utf8");
+    const boot = live.slice(live.indexOf("/* ════════ 启动 ════════ */"));
+    expect(boot.indexOf("CUR=parseHash();")).toBeGreaterThan(0);
+    expect(boot.indexOf("CUR=parseHash();")).toBeLessThan(boot.indexOf("await loadAll();"));
+    expect(boot).not.toContain("正在读取…</p></div></div>`;\n  await loadAll");
+    // pageHTML 包一层：没读完、也没断线 → loadingHTML（任务页用放行门骨架）
+    const ctx = vm.createContext({ window: {} as Record<string, unknown>, LV: { loaded: false }, S: { offline: false }, CUR: { page: "tasks", parts: ["tasks", "gix-10012"] }, rgSkeletonHTML: (k: string) => `SKL:${k}` });
+    (ctx.window as Record<string, unknown>).pageHTML = () => "等你";
+    const m = live.match(/\{const orig=window\.pageHTML;[^\n]*\n/)![0];
+    const fn = live.slice(live.indexOf("function loadingHTML"), live.indexOf("/* ════════ 启动 ════════ */"));
+    vm.runInContext(`${fn}\n${m}`, ctx);
+    const page = () => vm.runInContext("window.pageHTML()", ctx);
+    expect(page()).toBe("SKL:gix-10012");
+    vm.runInContext("LV.loaded=true", ctx);
+    expect(page()).toBe("等你");
   });
 });
