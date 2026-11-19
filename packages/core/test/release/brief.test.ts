@@ -109,9 +109,9 @@ describe("结果一句话核对", () => {
   it("好句子没有问题", () => {
     expect(lintOutcome("记线索前先查重，智能体自己建的任务会出现在你的「等你」里")).toEqual([]);
   });
-  it("代码标识、过程、过长、塞太多事都给提示；没给也提示", () => {
+  it("代码标识、过程、塞太多事都给提示；没给也提示；第 17 版不限字数，不再按长度提示", () => {
     const t = lintOutcome("线索入口五件事：录线索先查重、线索 = 原话 + 当前结论、立项列攒批候选、智能体自建的任务标出来进「等你」、lead_merge 正式并入在做的任务；交叉审核 5 轮修了 20 条并发 / 一致性问题").map((p) => p.text).join("\n");
-    expect(t).toMatch(/超过 80/);
+    expect(t).not.toMatch(/超过|字/);
     expect(t).toMatch(/代码标识（下划线标识）/);
     expect(t).toMatch(/写了过程/);
     expect(t).toMatch(/塞了 \d+ 件事/);
@@ -121,7 +121,8 @@ describe("结果一句话核对", () => {
   });
   it("锚点要在同一版图解里找得到", () => {
     const html = `<div class="wrap"><g data-anchor="self-made"></g></div>`;
-    const r = lintBrief({ outcome: "记线索前先查重", deviations: [{ what: "a", agreed: "b", actual: "c", why: "d", impact: "e", anchor: "self-made", class: "substantive" }, { what: "x", agreed: "b", actual: "c", why: "d", impact: "e", anchor: "nope", class: "substantive" }], areas: [{ name: "lead_merge 并入", paths: ["a/**"] }], explainHtml: html });
+    const full = { back_cost: "约 30 分钟", verify: { claim: "c", refs: ["check:C1"] } };
+    const r = lintBrief({ outcome: "记线索前先查重", deviations: [{ what: "a", agreed: "b", actual: "c", why: "d", impact: "e", ...full, anchor: "self-made", class: "substantive" }, { what: "x", agreed: "b", actual: "c", why: "d", impact: "e", ...full, anchor: "nope", class: "substantive" }], areas: [{ name: "lead_merge 并入", paths: ["a/**"] }], explainHtml: html });
     expect(r.ok).toBe(false);
     expect(r.problems.map((p) => p.kind)).toEqual(["anchor", "area"]);
     expect(r.problems[0]!.text).toMatch(/nope/);

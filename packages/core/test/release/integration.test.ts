@@ -39,7 +39,7 @@ describe("放行门四层", () => {
       impact_paths: ["src/lead/**", "migrations/**"],
       summary: "线索入口；交叉审核 5 轮",
       outcome: "记线索前先查重，智能体自己建的任务会出现在你的「等你」里",
-      deviations: [{ what: "不硬拦自建，改成标出来", agreed: "智能体不能自建", actual: "能建，但标出来进等你", why: "你在 K-20 选的", impact: "你多一张卡", anchor: "self-made", covers: ["intent:goal"] }],
+      deviations: [{ what: "不硬拦自建，改成标出来", agreed: "智能体不能自建", actual: "能建，但标出来进等你", why: "你在 K-20 选的", impact: "你多一张卡", back_cost: "约 30 分钟", verify: { claim: "能建，但标出来", refs: ["check:C1"] }, anchor: "self-made", covers: ["intent:goal"] }],
       areas: [{ name: "记线索时先查重", paths: ["src/lead/**"], anchor: "self-made" }],
       explain_html: html,
     }, A);
@@ -74,7 +74,8 @@ describe("放行门四层", () => {
     await call(env, "task_open", { task: "#42" });
     const p = await call(env, "plan_submit", { task: "#42", body: "b", impact_paths: ["src/**"], outcome: "改了 lead_merge；交叉审核 3 轮", deviations: [{ what: "a", agreed: "b", actual: "c", why: "d", impact: "e", anchor: "nope" }] });
     expect(p.data.brief_lint.ok).toBe(false);
-    expect(p.data.brief_lint.problems.map((x: { kind: string }) => x.kind)).toEqual(["outcome", "outcome", "anchor"]);
+    // 第 17 版：偏离缺打回代价 / 核实也只提示（deviation）
+    expect(p.data.brief_lint.problems.map((x: { kind: string }) => x.kind)).toEqual(["outcome", "outcome", "anchor", "deviation"]);
     expect(p.next.text).toMatch(/放行门核对（只提示）/);
     const r = await raw(env, "plan_submit", { task: "#42", phase: "start", intent: intent("g", "d"), outcome: "x" });
     expect(r).toMatchObject({ ok: false, code: "bad_input" });

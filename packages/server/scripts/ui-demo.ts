@@ -10,7 +10,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { allTools, createPool, defaultCoreConfig, dropSchema, invokeTool, migrate, reconcileAll, runWrite, upsertProject, w2, type Actor, type ServiceDeps } from "@gix3/core";
-import { createFakePorts, TEST_DATABASE_URL } from "@gix3/core/testing";
+import { createFakePorts, minimalExplainHtml, TEST_DATABASE_URL } from "@gix3/core/testing";
 import { GL_PATH, REMOTE_DIR, REMOTE_REG, TEST_REF, hex64, junit, seedCi, sha } from "../../core/test/w2/seed.ts";
 import { createApp } from "../src/app.ts";
 import { loadConfig } from "../src/config.ts";
@@ -372,6 +372,40 @@ async function seed() {
   ago(3 * 60);
   await ok("release_create", { version: "5.2.8", candidate_fingerprint: CANDIDATE, candidate_label: "rc2", candidate_built_at: clock.now.toISOString(), tasks: ["#488", "#501", "#496", "#470"] }, HUMAN);
 
+  /* ── 放行门第 17 版（落地 P3）：#530 有一处没回开始门问的偏离，结论「可以合」并标出；另有一处智能体自己定的 ── */
+  issue(530, "iPhone 切后台 20 秒再回来，画面卡住（放行门演示）", ["bug"]);
+  ago(200);
+  await claim(530, "sess-530");
+  await ok("plan_submit", { task: "#530", sessionId: "sess-530", phase: "start", intent: { readiness: "ready", reason: "issue 写清了现象和怎么算做到", statements: [
+    { part: "now", text: "切后台 20 秒再回来，画面停住，声音还在", source: { kind: "issue", ref: "#530" } },
+    { part: "goal", text: "切后台 20 秒再回来，画面 2 秒内继续播", source: { kind: "issue", ref: "#530" } },
+    { part: "out", text: "不改回前台时的提示和界面", source: { kind: "issue", ref: "#530" } },
+    { part: "done", text: "iPhone 真机切后台 20 秒 ×5 都在 2 秒内恢复", source: { kind: "issue", ref: "#530" } },
+  ] } }, "agent:sess-530");
+  await checks(530, "sess-530", [{ name: "回前台先看画面动没动", category: "unit", criteria: { text: "画面不动就重连", tests: [TEST_REF] } }, { name: "人工 · 切后台 20 秒 1 次", category: "manual", criteria: { text: "人看回来 2 秒内继续播" } }]);
+  const node = (a: string, title: string, body: string, dev = "") => `<div class="node${dev ? " dev" : ""}" data-anchor="${a}" style="border:1px solid #ccd;border-radius:8px;padding:8px 10px;margin:6px 0"><b>${title}</b><div>${body}</div>${dev ? `<div style="color:#b45309">${dev}</div>` : ""}</div>`;
+  const h530 = minimalExplainHtml({ summary: "回前台时先看画面在不在动，不动就重连，跳到最新画面。", checks: ["C1", "C2"] }).replace("parent.postMessage({type:'gix-height',h:1},'*');", "(function(){var p=function(){parent.postMessage({type:'gix-height',h:document.documentElement.scrollHeight+8},'*')};addEventListener('load',p);setTimeout(p,300);setTimeout(p,1500);addEventListener('message',p)})();").replace('<p class="verdict" data-part="summary">', `<section class="card">${node("bg", "① 切后台 20 秒", "系统暂停播放（原有）")}${node("check", "② 回来：先看画面动没动", "这次：回前台后看 1 秒内画面帧有没有变化（智能体自己定：停 1 秒算卡住）")}${node("hint", "③ 不动就重连", "这次：重连并跳到最新画面", "和约定不一样：回来时多了「正在恢复」的提示（约定是不改提示和界面）")}</section><p class="verdict" data-part="summary">`);
+  await ok("plan_submit", {
+    task: "#530", sessionId: "sess-530", body: "回前台先看画面帧有没有变化，不动就重连并跳到最新画面。", impact_paths: ["src/player/resume/**"],
+    outcome: "切后台再回来，画面不动就自动重连、跳到最新画面；回来时会先看到一行「正在恢复」",
+    deviations: [
+      { what: "回来时多了「正在恢复」的提示", agreed: "不改回前台时的提示和界面（开工约定 · 不做）", actual: "重连期间画面上方显示一行「正在恢复」，恢复后消失", why: "重连要 1 秒多，没提示时用户以为又卡了",
+        reach: "所有 iPhone 用户回前台时都会看到；接入方如果自己也有恢复提示，会出现两层", worst: "接入方的提示和这行叠在一起，挡住画面上方 1 秒左右", fallback: "有：接入参数 hideResumeHint 可以关掉这行提示",
+        back_cost: "打回这处约 20 分钟：去掉提示，其余改动不受影响，重跑检查；不打回就上线这行提示", verify: { claim: "重连期间显示「正在恢复」、恢复后消失", commit: sha("e").slice(0, 7), refs: ["check:C1"] },
+        anchor: "hint", covers: ["intent:out"] },
+      { what: "画面停 1 秒算卡住", agreed: "约定没说多久算卡住", actual: "回前台后 1 秒内画面帧没变就判卡住、去重连", why: "正常恢复都在 0.5 秒内，1 秒留了余量", reach: "只影响判卡住的时机", worst: "网络很慢时多重连一次", fallback: "重连本身无副作用",
+        verify: { claim: "停 1 秒判卡住", refs: ["check:C1"] }, anchor: "check", class: "decided" },
+    ],
+    explain_html: h530,
+  }, "agent:sess-530");
+  ago(150);
+  seedCi({ deps } as never, { mrIid: 330, head: sha("e"), pipelineId: 8830, jobId: 98830, junit: junit("pass"), testFileSha: hex64("9") });
+  ports.gitlab.seedMrChanges(GL_PATH, 330, ["src/player/resume/foreground.ts", "src/player/resume/hint.ts", "test/player/resume.test.ts"]);
+  await report(530, "sess-530", 330, sha("e"), { review_findings: [{ text: "重连时没清掉旧的解码缓冲", by_kind: "human", by: "演示审阅人", conclusion: "fixed", fix_commit: sha("e") }] });
+  await ok("evidence_fetch", { task: "#530", source: "manual", check: "C2", outcome: "pass", quote: "回来 1 秒就继续播了", commit: sha("e") }, HUMAN);
+  await judge(330, "sess-530");
+  await trail(530, "sess-530", "claude-opus", 200, 52000, 16.4);
+
   /* ── 需要留意（演示直接写，真实由定时对账生成） ── */
   await q(`insert into reminder(project_id, kind, task_id, detail, dedupe_key, first_seen, last_seen) select t.project_id, 'stuck', t.id, $2::jsonb, 'stuck:' || t.code, now(), now() from task t join project p on p.id = t.project_id where p.key = 'media-platform' and t.code = $1`, ["#509", JSON.stringify({ task: "#509", text: "7 小时没报阶段" })]);
   clock.fixed = false;
@@ -388,6 +422,15 @@ if (process.argv.includes("--seed-only")) {
   process.exit(0);
 }
 const app = await createApp({ deps, token: cfg.token, logLevel: "warn", uiActor: HUMAN });
+// 演示用：模拟「人在 GitLab 点了合入」——假 GitLab 上把合入请求标成已合入，再对账让 GIX 回读合入事实（真实环境由 GitLab 合入 + 定时对账完成）
+app.post<{ Params: { iid: string } }>("/demo/merge/:iid", async (req) => {
+  const iid = Number(req.params.iid);
+  const mr = await ports.gitlab.getMr(GL_PATH, iid);
+  if (!mr) return { ok: false, error: `没有 !${iid}` };
+  ports.gitlab.seedMr(GL_PATH, { ...mr, iid, state: "merged", merged_at: new Date().toISOString(), merge_commit_sha: "f".repeat(40) } as never);
+  const r = await reconcileAll(deps, {}, { project: "h5player" });
+  return { ok: true, reconcile: r.map((x) => ({ project: x.project, mr_merged: x.mr_merged })) };
+});
 await app.listen({ host: "127.0.0.1", port });
 console.log(`界面：http://127.0.0.1:${port}/ui/ （身份 ${HUMAN}，令牌在 ${cfg.home}/token）`);
 const close = async () => {

@@ -14,8 +14,34 @@ const M: any = (() => {
 
 const NOW = Date.parse("2026-11-16T14:20:00Z");
 const ck = (o: Record<string, unknown>) => ({ code: "C1", name: "连续两段慢就降一档", category: "unit", category_label: "单测", when: "pre_merge", source: "rule", state: "pass", reason: "1 条单测全部通过", hint: "", evidence_ids: ["e1"], reused: false, test_fingerprint: "a".repeat(64), test_changed: null, criteria: { text: "两段都慢就降", tests: ["t › x"] }, ...o });
+/**
+ * 第 17 版：门的结论只读服务端 release_state（core task/release-state.ts）。夹具按门的状态给一份最小的放行状态，
+ * 测的是界面把它原样映射成任务列表 / 队列用的门，不在客户端另算。
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function rsFor(v: any): any {
+  const g = v.gate || {};
+  const blocked = (kind: string, text: string, who = "agent") => ({ k: "blocked", main: "不能合", sub: text, blocker: { kind, text, who }, notes: [], dev: false });
+  if (v.status === "merged" || v.status === "done" || g.state === "merged") return { k: "merged", main: "已合入", notes: [] };
+  if (!v.mr) return { k: "none", main: "还没到合入", notes: [] };
+  if (g.stale) return blocked("legacy", "门是按旧规则判的，要重判");
+  if (g.state === "pass") return { k: "ok", main: "可以合", sub: "和约定一致", notes: [], dev: false, line: "可以合 · 和约定一致" };
+  if (g.state === "stale") return blocked("running", "这一版的检查还在跑", "gix");
+  if (g.state === "fail") {
+    const m = (g.missing || [])[0];
+    if (!m) return blocked("unknown", "还不能合");
+    if (m.kind === "dependency") return blocked("dependency", `依赖 ${m.ref} 还没合入`);
+    return blocked(m.kind, m.reason || m.kind);
+  }
+  return { k: "none", main: "还没到合入", notes: [] };
+}
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function view(o: Record<string, unknown> = {}): any {
+  const v = viewRaw(o);
+  return "release_state" in o ? v : { ...v, release_state: rsFor(v) };
+}
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function viewRaw(o: Record<string, unknown> = {}): any {
   return {
     ref: "h5player#505", project: "h5player", code: "#505", issue_iid: 505, title: "弱网时自动降清晰度", kind: "requirement", status: "open", state: "in_review",
     page_url: "http://127.0.0.1:7331/ui/#/tasks/h5player-505",
@@ -56,7 +82,7 @@ describe("任务换算（task_get → 审阅页）", () => {
     const t = M.lvTask(view(), { me: "me", mainProject: "h5player", evidence: EV, now: NOW });
     expect(t.key).toBe("h5player-505");
     expect(t.ref).toBe("#505");
-    expect(t._g).toEqual({ k: "green" });
+    expect(t._g).toMatchObject({ k: "green", dev: false });
     expect(t.mr).toBe("!306");
     expect(t.mrUrl).toBe("https://gitlab.x/g/h5player/-/merge_requests/306");
     expect(t.x).toMatchObject({ size: "标准版", version: "v3", audit: true, file: "h5player/505/v3", summary: "网变慢时自动降一档清晰度。" });
@@ -115,21 +141,19 @@ describe("门的缺项换算", () => {
     expect(t._g.m[0].text).toBe("C1 单测 · 1 条失败");
     expect(t.ruleMiss).toEqual([{ cat: "规则要求 iPhone 真机", after: "C1" }]);
     const d = M.lvTask(base([{ kind: "dependency", ref: "#505", reason: "依赖没合入" }]), { me: "me" });
-    expect(d._g).toMatchObject({ r: "dep", why: "等依赖" });
+    expect(d._g).toMatchObject({ r: "dep", why: "依赖 #505 还没合入" });
     expect(d._g.m[0]).toMatchObject({ text: "依赖 #505 还没合入", dep: "h5player-505" });
   });
-  it("你自己的审核意见没结论 → 等智能体处理你的意见", () => {
-    const v = base([{ kind: "review_finding", ref: "f9", reason: "未下结论" }]);
-    v.process.review_rounds = [{ n: 1, by_kind: "human", by: "你", findings: [{ id: "f9", text: "降档时给个提示", conclusion: "open" }] }];
+  it("你打回的那处还没撤出（服务端 release_state.k=back）→ 红、等智能体处理你的意见；门本身是绿的也一样", () => {
+    const v = view({ release_state: { k: "back", main: "不能合", sub: "等 codex 撤出你打回的「降档提示」", notes: [] } });
     const t = M.lvTask(v, { me: "me" });
-    expect(t._g).toMatchObject({ k: "red", r: "yours", why: "等智能体处理你的意见" });
-    expect(t._g.m[0]).toMatchObject({ k: "yours", text: "「降档时给个提示」", go: "cmt-0" });
+    expect(t._g).toMatchObject({ k: "red", r: "yours", why: "等 codex 撤出你打回的「降档提示」" });
+    expect(t._g.m[0]).toMatchObject({ k: "yours" });
   });
   it("图解没过核对（精简改造 B1：门不再有 explain 缺项）→ 只提示，原因去重", () => {
     const t = M.lvTask(base([], { explain_check: { ok: false, size: "large", words: 802, limit: 750, problems: [{ kind: "words" }, { kind: "ref", detail: "引用的检查项 C9 不存在" }, { kind: "ref", detail: "引用的检查项 C9 不存在" }, { kind: "term", word: "解码器", use: "把画面解出来的那部分", advice: true }] } }), { me: "me" });
-    expect(t._g.m[0].k).toBe("audit");
-    // S5：字数不再算没过原因；用词建议（advice）单独放，不进原因
-    expect(t._g.m[0].text).toBe("图解核对没过（只提示，不拦门）：引用的检查项 C9 不存在");
+    // 第 17 版：图解核对只提示，不再由客户端塞进门的缺项；用词建议（advice）单独放
+    expect(t._g.m.some((m: { k: string }) => m.k === "audit")).toBe(false);
     expect(t.x.advice).toEqual(["用了「解码器」，可以改说「把画面解出来的那部分」"]);
     expect(t.x).toMatchObject({ audit: false, size: "大版" });
   });
@@ -148,7 +172,7 @@ describe("旧规则门判（Codex r3 F11）", () => {
     expect(t._g).toMatchObject({ k: "red", legacy: true });
     expect(t._g.m.map((m: { lab: string }) => m.lab)).toEqual(["旧规则门判", "缺证据"]);
     const re = M.lvTask(gv({ state: "stale", new_commits: true }), { me: "me" });
-    expect(re._g).toEqual({ k: "re" });
+    expect(re._g).toMatchObject({ k: "re" });
   });
   it("合入审阅队列：新绿灯、新提交重判进队列，旧规则门判不进", () => {
     const live = readFileSync(path.join(SRC_DIR, "11-live.js"), "utf8");

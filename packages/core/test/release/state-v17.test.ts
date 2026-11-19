@@ -1,0 +1,204 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { lintBrief } from "../../src/modules/plan/brief.ts";
+import { releaseStateOf, reviewSummaryOf, type GateLite } from "../../src/modules/task/release-state.ts";
+import type { AttnCard } from "../../src/modules/task/release.ts";
+import { createTestEnv, minimalExplainHtml, type TestEnv } from "../../src/testing/index.ts";
+import { agent, call, HUMAN, raw, seedIssue, seedProject } from "../w1/helpers.ts";
+
+/**
+ * 放行门第 17 版（落地文档 P3）：
+ * - 放行状态只在服务端算，顺序 已合入 → 已整单打回 → 打回的那处没撤出 → 冲突 / 在跑 / 必过检查没过 → 可以合；偏离只提示；
+ * - 偏离字段写到能决定，brief_lint 缺项只提示；
+ * - 打回某一处 / 整单打回、后果、撤销；打回的那处撤出前挡门；
+ * - 运行固化：每次运行开始时的验收集合不被后来的改动改写，缺项按原因写。
+ */
+
+const card = (o: Partial<AttnCard>): AttnCard => ({
+  id: "d1", type: "agent", group: "dev", what: "立项卡指向已有任务时也并入", agreed: "不改立项流程", actual: "指向已有任务时并入", why: "不改会假成功", impact: null,
+  reach: "被并入的任务", worst: "并错任务", fallback: "没有", back_cost: "约 30 分钟", verify: { claim: "选已有任务 → 并入", refs: ["check:C1"] }, asked: null,
+  anchor: "m", gix: [], explained: true, ...o,
+});
+const gate = (o: Partial<GateLite> = {}): GateLite => ({ state: "pass", mr_iid: 1, head_sha: "abc1234ff", judged_head_sha: "abc1234ff", missing: [], ...o });
+const review = reviewSummaryOf({ rounds: 2, findings: [{ conclusion: "fixed" }, { conclusion: "out_of_scope" }], regressions: [], lastRun: { status: "done", waive_reason: null } });
+const base = {
+  status: "open", mr: { iid: 1, state: "opened" }, gate: gate(), cards: [card({})],
+  checks: [{ code: "C1", name: "并入", when: "pre_merge", state: "pass", head_run: { status: "pass", commit: "abc1234ff" } }],
+  checksSummary: { passed: 1, total: 1 }, regressions: [], review, rejects: [], agent: "codex", now: "做完", title: "t",
+};
+
+describe("放行状态 releaseStateOf（纯函数）", () => {
+  it("有一处没回来问的偏离：结论仍是可以合，带补充说明；这一版验过就不算没验证", () => {
+    const s = releaseStateOf(base);
+    expect(s).toMatchObject({ k: "ok", main: "可以合", can_merge: true, dev: true, sub: "有 1 处和约定不一样（没回开始门问你）", deviations: { n: 1, unverified: 0 } });
+    expect(s.notes).toEqual(["有 1 处和约定不一样（没回开始门问你）"]);
+    expect(s.line).toBe("可以合 · 有 1 处和约定不一样（没回开始门问你）");
+    const u = releaseStateOf({ ...base, checks: [{ ...base.checks[0]!, head_run: { status: "none", commit: "abc1234ff" } }] });
+    expect(u.notes).toEqual(["有 1 处和约定不一样（没回开始门问你）", "其中 1 处这一版还没验证"]);
+    // 授权过的、智能体自己定的不算「和约定不一样」
+    const a = releaseStateOf({ ...base, cards: [card({ group: "authorized", asked: "K-3" }), card({ id: "d2", group: "decided" })] });
+    expect(a).toMatchObject({ k: "ok", dev: false, sub: "和约定一致", deviations: { n: 0, authorized: 1, decided: 1 } });
+  });
+
+  it("顺序：没有合入请求 → 已合入 → 已整单打回 → 打回的那处没撤出 → 冲突 → 检查在跑 → 必过检查没过", () => {
+    expect(releaseStateOf({ ...base, mr: null })).toMatchObject({ k: "none", main: "还没到合入", notes: [] });
+    const merged = releaseStateOf({ ...base, status: "merged", mr: { iid: 1, state: "merged", merge_commit_sha: "m1" }, rejects: [rej("whole")] });
+    expect(merged).toMatchObject({ k: "merged", main: "已合入", merged: { checks_text: "合入前检查 1/1，验的是 abc1234", deviations_text: "合入时有 1 处和约定不一样", revert: { mr_iid: 1, commit: "m1" } } });
+    expect(releaseStateOf({ ...base, rejects: [rej("whole"), rej("part")] })).toMatchObject({ k: "rejected", main: "已整单打回", can_merge: false });
+    const back = releaseStateOf({ ...base, rejects: [rej("part")], gate: gate({ state: "fail", missing: [{ kind: "review_finding", who: "agent" }] }) });
+    expect(back).toMatchObject({ k: "back", main: "不能合" });
+    expect(back.sub).toContain("撤出你打回的「立项卡指向已有任务时也并入」（约 30 分钟）");
+    // 撤销了的打回不算
+    expect(releaseStateOf({ ...base, rejects: [{ ...rej("part"), withdrawn_at: "x" }] }).k).toBe("ok");
+    const conflict = releaseStateOf({ ...base, gate: gate({ state: "fail", merge_check: { state: "conflict", target_branch: "main", files: ["a"] }, missing: [{ kind: "merge", state: "conflict" }, { kind: "check", ref: "C1" }] }) });
+    expect(conflict).toMatchObject({ k: "blocked", blocker: { kind: "conflict" }, human: { needed: false } });
+    expect(conflict.sub).toBe("和 main 冲突 1 个文件，codex 在同步，你现在不用做什么；另外有 1 处和约定不一样（没回开始门问你）");
+    expect(releaseStateOf({ ...base, gate: gate({ state: "stale", head_sha: "def5678aa", new_commits: true }) }).blocker).toMatchObject({ kind: "running" });
+    const fail = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "check", ref: "C1" }] }), checks: [{ ...base.checks[0]!, state: "missing", head_run: { status: "none", commit: "x", reason: "not_in_run" } }] });
+    expect(fail.blocker).toMatchObject({ kind: "check", text: "C1「并入」那次运行时还没有这一项，codex 在补跑" });
+    // 门要人处理的缺项：告诉人现在要做什么
+    const human = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "review_run", state: "failed", reason: "审核者挂了", who: "human" }] }) });
+    expect(human.human).toMatchObject({ needed: true });
+    expect(human.waiting).toBe(true);
+  });
+
+  it("审核摘要：都有结论 / 没结论 / 回归后不再写都有结论 / 免了", () => {
+    expect(review.text).toBe("换模型审过 · 2 条都有结论");
+    const reg = reviewSummaryOf({ rounds: 2, findings: [{ conclusion: "fixed" }], regressions: [{ check: "C7", name: "并发立项", passed_commit: "a", passed_at: null, head: "b", fail_evidence: null, fail_run: null, fixed: null }], lastRun: null });
+    expect(reg.state).toBe("regressed");
+    expect(reg.text).not.toContain("都有结论");
+    expect(reg.text).toContain("C7「并发立项」在这一版回归");
+    expect(reviewSummaryOf({ rounds: 0, findings: [], regressions: [], lastRun: { status: "waived", waive_reason: "只改文档" } }).text).toBe("换模型审核免了（只改文档）");
+  });
+});
+
+function rej(scope: "whole" | "part") {
+  return { id: scope, scope, anchor: scope === "part" ? { kind: "deviation", ref: "d1", what: "立项卡指向已有任务时也并入" } : null, text: "先别做", reason: "other", consequence: scope === "part" ? "约 30 分钟" : null, at: "t", by: "human:x", finding: "open", withdrawn_at: null };
+}
+
+describe("偏离字段 brief_lint：缺项只提示", () => {
+  it("缺会波及谁 / 最坏 / 兜底 / 打回代价 / 核实 → deviation 提示；写全了不提示；结果句不再按字数提示", () => {
+    const thin = lintBrief({ outcome: "记线索前先查重".repeat(30), deviations: [{ what: "a", agreed: "b", actual: "c", why: "d", class: "substantive" }] });
+    expect(thin.problems.map((p) => p.kind)).toEqual(["deviation"]);
+    expect(thin.problems[0]!.text).toContain("会波及谁");
+    expect(thin.problems[0]!.text).toContain("打回代价");
+    expect(thin.problems[0]!.text).toContain("核实");
+    const full = lintBrief({ outcome: "记线索前先查重", deviations: [{ what: "a", agreed: "b", actual: "c", why: "d", reach: "r", worst: "w", fallback: "f", back_cost: "bc", verify: { claim: "x", refs: ["check:C1"] }, class: "substantive" }] });
+    expect(full.problems).toEqual([]);
+  });
+});
+
+describe("放行门端到端：偏离只提示、打回某一处 / 整单打回、撤销、运行固化", () => {
+  let env: TestEnv;
+  const GL = "web/h5player";
+  const head = "c".repeat(40);
+  const S = "s91";
+  const A = agent(S);
+  const gl = () => env.deps.ports.gitlab;
+  const tick = () => (env.clock.now = new Date(env.clock.now.getTime() + 60000));
+  const judge = async () => {
+    tick();
+    return call(env, "gate_check", { project: "h5player", mr_iid: 910, auto_fetch: false });
+  };
+  const view = async () => (await call(env, "task_get", { task: "#91", detail: "full" }, HUMAN)).data;
+
+  beforeAll(async () => {
+    env = await createTestEnv("release_v17");
+    await seedProject(env);
+    seedIssue(env, 91, { title: "线索并入" });
+    await call(env, "task_open", { task: "#91" });
+    await call(env, "task_claim", { task: "#91", sessionId: S }, A);
+    await call(env, "plan_submit", { task: "#91", phase: "start", intent: { statements: [{ part: "now", text: "立项会假成功", source: { kind: "issue", ref: "#91" } }, { part: "goal", text: "把线索到任务这条路上的断点补上", source: { kind: "issue", ref: "#91" } }, { part: "out", text: "不改立项流程", source: { kind: "issue", ref: "#91" } }], readiness: "ready", reason: "x" } }, A);
+    await call(env, "checks_upsert", { task: "#91", checks: [{ name: "并入后范围更新", category: "manual", criteria: { text: "选已有任务后范围更新" } }] }, A);
+    const html = minimalExplainHtml({ summary: "x" }).replace('<div class="wrap">', '<div class="wrap"><div data-anchor="merge-into">并入</div>');
+    const p = await call(env, "plan_submit", {
+      task: "#91", body: "正文", impact_paths: ["src/**"], outcome: "立项卡指向已有任务时线索会并进去",
+      deviations: [{ what: "立项卡指向已有任务时也会并入", agreed: "不改立项流程", actual: "指向已有任务时线索并进那个任务", why: "不改仍报假成功",
+        reach: "被选中的在做任务", worst: "并错任务", fallback: "没有自动兜底，只能移出", back_cost: "打回这处约 30 分钟，其余改动不受影响",
+        verify: { claim: "选已有任务 → 线索并入 → 范围更新", commit: head.slice(0, 7), refs: ["check:C1"] }, anchor: "merge-into", covers: ["intent:out"] }],
+      explain_html: html,
+    }, A);
+    expect(p.data.brief_lint).toEqual({ ok: true, problems: [] });
+    gl().seedMr(GL, { iid: 910, sha: head, source_branch: "feat/91" });
+    gl().seedMrChanges(GL, 910, ["src/a.ts"]);
+    gl().seedPipeline(GL, { id: 9101, sha: head, ref: "feat/91", status: "success", web_url: "https://gitlab.fake/p/9101", created_at: "2026-11-18T00:00:00Z", source: "push" }, [
+      { id: 910100, name: "unit", stage: "test", status: "success", pipeline_id: 9101, sha: head, web_url: "", finished_at: null },
+    ]);
+    await call(env, "round_report", { task: "#91", sessionId: S, done: "实现", mr_iid: 910, head_sha: head }, A);
+  });
+  afterAll(() => env.cleanup());
+
+  it("门判时固化这次运行的验收集合；C1 这一版没结果 → 那次运行时就有这一项 → 「这次没跑到」", async () => {
+    expect((await judge()).data.result).toBe("fail");
+    const v = await view();
+    expect(v.run_scopes).toEqual([expect.objectContaining({ commit: head, run: "流水线 #9101", via: "gate", checks: [expect.objectContaining({ code: "C1", how: "人工勾选" })] })]);
+    const c1 = v.checks.agent.find((c: { code: string }) => c.code === "C1");
+    expect(c1.head_run).toMatchObject({ status: "none", reason: "not_run", reason_text: "这次没跑到" });
+    expect(v.release_state).toMatchObject({ k: "blocked", main: "不能合", blocker: { kind: "check" } });
+    expect(v.release_state.sub).toContain("C1「并入后范围更新」这次没跑到");
+    expect(v.release_state.notes).toEqual(["有 1 处和约定不一样（没回开始门问你）", "其中 1 处这一版还没验证"]);
+    // 已经发生的运行不能改写
+    const up = await env.db.query("update check_run_scope set checks = '[]'::jsonb").catch((e: Error) => e);
+    expect(String(up)).toContain("只插不改");
+  });
+
+  it("人工取证后门绿：可以合 · 有 1 处和约定不一样；偏离那处这一版验过", async () => {
+    await call(env, "evidence_fetch", { project: "h5player", task: "#91", source: "manual", check: "C1", outcome: "pass", quote: "看过了", commit: head }, HUMAN);
+    expect((await judge()).data.result).toBe("pass");
+    const v = await view();
+    expect(v.release_state).toMatchObject({ k: "ok", main: "可以合", can_merge: true, dev: true, sub: "有 1 处和约定不一样（没回开始门问你）", deviations: { n: 1, unverified: 0 } });
+    const d1 = v.brief.attention.cards.find((c: { id: string }) => c.id === "d1");
+    expect(d1).toMatchObject({ group: "dev", reach: "被选中的在做任务", back_cost: "打回这处约 30 分钟，其余改动不受影响", verified: { state: "verified" }, back: null });
+    expect(v.start_contract).toMatchObject({ status: "unreviewed", from: "contract", goal_line: "把线索到任务这条路上的断点补上" });
+    expect(v.start_contract.items.every((x: { origin: string }) => x.origin === "agent")).toBe(true);
+    // 列表一行与放行门读同一份
+    expect(v.release_state.line).toBe("可以合 · 有 1 处和约定不一样（没回开始门问你）");
+  });
+
+  it("打回那一处：写清后果，门变红；视图「不能合 · 等撤出」；撤销后门恢复、可以合", async () => {
+    const r = await call(env, "review_reject", { task: "#91", text: "这处先别做", anchor: { kind: "deviation", ref: "d1" } }, HUMAN);
+    expect(r.data).toMatchObject({ scope: "part", anchor: { ref: "d1", what: "立项卡指向已有任务时也会并入" }, consequence: "打回这处约 30 分钟，其余改动不受影响", regate: { result: "fail" } });
+    let v = await view();
+    expect(v.release_state).toMatchObject({ k: "back", main: "不能合", can_merge: false });
+    expect(v.release_state.sub).toContain("撤出你打回的「立项卡指向已有任务时也会并入」");
+    expect(v.brief.attention.cards[0].back).toMatchObject({ id: r.data.id, state: "open" });
+    expect(v.state).toBe("in_review");
+    const u = await call(env, "review_reject_undo", { task: "#91" }, HUMAN);
+    expect(u.data).toMatchObject({ scope: "part", regate: { result: "pass" } });
+    v = await view();
+    expect(v.release_state.k).toBe("ok");
+    expect(v.feedback.rejects[0]).toMatchObject({ scope: "part", withdrawn: { by: "human:qingkong" }, finding: { conclusion: "withdrawn" } });
+    expect(v.process.timeline.filter((x: { kind: string }) => x.kind === "reject" || x.kind === "reject_withdraw").map((x: { kind: string }) => x.kind)).toEqual(["reject", "reject_withdraw"]);
+    // 撤销过的不能再撤销；智能体不能撤销
+    expect((await raw(env, "review_reject_undo", { task: "#91" }, HUMAN))).toMatchObject({ ok: false, code: "not_found" });
+    expect((await raw(env, "review_reject_undo", { task: "#91" }, A)).ok).toBe(false);
+  });
+
+  it("锚点要对得上：没有的偏离卡号报 bad_input", async () => {
+    expect(await raw(env, "review_reject", { task: "#91", text: "x", anchor: { kind: "deviation", ref: "d9" } }, HUMAN)).toMatchObject({ ok: false, code: "bad_input" });
+  });
+
+  it("整单打回：本轮结束、任务回到执行中（不再算审阅中）；撤销后回到可以合", async () => {
+    const r = await call(env, "review_reject", { task: "#91", reason: "direction", text: "立项卡这块单独立项" }, HUMAN);
+    expect(r.data).toMatchObject({ scope: "whole", consequence: expect.stringContaining("本轮结束，任务回到执行中") });
+    let v = await view();
+    expect(v.release_state).toMatchObject({ k: "rejected", main: "已整单打回", human: { act: "reject_undo" } });
+    expect(v.release_state.sub).toContain("「立项卡这块单独立项」");
+    expect(v.state).toBe("open");
+    await call(env, "review_reject_undo", { task: "#91", reject: r.data.id.slice(0, 8) }, HUMAN);
+    v = await view();
+    expect(v.release_state.k).toBe("ok");
+    expect(v.state).toBe("in_review");
+  });
+
+  it("运行固化不被改写：之后新增的检查项在新运行里，旧运行仍是当时的范围；这一版缺新项写「那次运行时还没有这一项」", async () => {
+    await call(env, "checks_upsert", { task: "#91", checks: [{ name: "旧线索补扫", category: "manual", criteria: { text: "补扫旧线索" } }] }, A);
+    expect((await judge()).data.result).toBe("fail");
+    const v = await view();
+    expect(v.run_scopes).toHaveLength(2); // 流水线 #9101（门判）+ 人工取证那次
+    expect(v.run_scopes[0].checks.map((c: { code: string }) => c.code)).toEqual(["C1"]);
+    expect(v.run_scopes[0].later).toEqual([{ code: "C2", text: "那次运行时还没有这一项" }]);
+    const c2 = v.checks.agent.find((c: { code: string }) => c.code === "C2");
+    expect(c2.head_run).toMatchObject({ status: "none", reason: "not_in_run", reason_text: "那次运行时还没有这一项" });
+    expect(v.release_state.blocker.text).toContain("C2「旧线索补扫」那次运行时还没有这一项");
+  });
+});

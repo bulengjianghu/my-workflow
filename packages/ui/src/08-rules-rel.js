@@ -17,13 +17,16 @@ function renderRules(){
       ${SCENARIOS.map(s=>`<tr class="click" data-act="scen" data-id="${s.id}" tabindex="0"><td><span class="scn">${esc(s.name)}</span></td><td>${esc(s.bug)}</td><td>${esc(s.plat)}</td><td class="sm">${esc(s.crit)}</td><td class="sm">${esc(s.last)}</td><td class="sm">${esc(s.on)}</td></tr>`).join("")}</tbody></table></div>
       <p class="xs faint" style="margin-top:12px">回归场景可以挂在规则上合入前跑，也可以只在发版候选包上跑（如 ↺#431）。</p>`;
   }else{
-    body=`<div class="sizes">${[["一屏版","≤ 150 字","小改动","一句话 → 一张改前改后图 → 怎么证明的（一行）","#498、#511"],["标准版","≤ 600 字","多数改动","一句话 → 合入前请留意 → 问题 → 根因 / 目标 → 方案（含放弃的方案）→ 影响范围 → 怎么证明的（覆盖图）","#505、#496"],["大版","≤ 750 字（关键流程 ≤ 150）","风险高的改动","标准版 + 改前改后的关键流程时序图","#501"]].map(s=>`<div class="card pad"><h3>${s[0]} <small class="faint">${s[1]}</small></h3><p class="muted sm">${s[2]}</p><p class="sm">${s[3]}</p><p class="xs faint">例：${s[4]}</p></div>`).join("")}</div>
-      <div class="card pad"><h3>怎么选大小（智能体自选，以 explain/TEMPLATE.md 第 1 节为准）</h3><p class="sm">一屏版：一句话说得清、只碰一处、没有要人权衡的取舍 · 标准版：默认 · 大版：命中规则表里标「高风险」的路径（后台恢复、起播、清晰度切换），或问题跟先后顺序有关 · 拿不准往大选，不许为省字往小选</p><p class="xs faint">GIX 只核「该有的部分都有、字数不超」，不替人判断选得对不对。</p></div>
-      <div class="rgrid2"><div class="card pad"><h3>自动核对四项</h3><ul class="bul2"><li>该有的部分都有</li><li>字数不超</li><li>不用技术名词</li><li>能点到证据和代码</li></ul><p class="xs faint">不合格退回智能体改；「讲没讲清楚」留给人审阅时判断。</p>
-        <p class="sm" style="margin-top:12px">近 30 天核对退回 <a class="dl" href="#/tasks?ids=507&from=stats&label=${encodeURIComponent("图解核对退回")}"><b>9</b> 次</a>：超字数 3 · 技术名词 4 · 缺部分 1 · 引用点不到 1</p></div>
-      <div class="card"><div class="sec-h pad16"><h3>技术名词表 · ${TERMS.length} 行</h3><small>同 explain/TEMPLATE.md 第 5 节；项目可编辑，改了立即生效、留历史</small><button class="btn sm sp" data-act="term-add">＋ 加词</button></div>
-        <table class="tbl"><thead><tr><th>名词</th><th>改用</th><th class="r">近 30 天被拦</th></tr></thead><tbody>${TERMS.map((r,i)=>`<tr><td>${esc(r[0])}${r[3]?' <small class="faint">（具体词由核对工具查，客户端不列）</small>':""}</td><td class="sm">${esc(r[1])}</td><td class="r num">${r[2]||'<span class="faint">0</span>'}</td></tr>`).join("")}</tbody></table>
-        <p class="xs faint pad16">允许：MP4、Safari、Chrome、iPhone、iPad、Android、Wi-Fi、4G、版本号、检查项编号。</p></div></div>`;
+    // 第 17 版 X4：卡片和图解不限字数、不限格式；这里只讲原则，看不看得懂由人反馈
+    body=`<div class="card pad"><h3>图解只给原则，不限字数</h3>
+      <ul class="bul2"><li><b>开始门的任务图解</b>讲任务：现在怎样 → 做完怎样、不做什么、怎么算做到；推断出来要人确认的就地标出来。</li>
+      <li><b>放行门的方案图解</b>画在任务图解的同一副骨架上，每个节点写这次怎么解决的；并发、加锁这类机制画出来；和约定不一样的地方标在图上。</li>
+      <li><b>多图少文</b>：能画的不写段落；对得上的一句话带过，不一样的才展开。</li>
+      <li><b>通俗易懂</b>：对着没看过代码的人讲；代码位置放进可点的引用，正文写大白话。</li>
+      <li><b>篇幅跟着事情走</b>：事情复杂就写长，不凑字、也不为显短硬删内容。没有字数上限。</li></ul>
+      <p class="xs faint">GIX 只核对两类事实：引用点得到（代码位置格式、检查项真实存在）、页面能用（有内容、不引外部资源）。讲没讲清楚由人看了反馈：看不懂就追问，问了还不懂就打回。</p></div>
+      <div class="card"><div class="sec-h pad16"><h3>技术名词表 · ${TERMS.length} 行</h3><small>只是改写建议，不拦；项目可编辑，改了立即生效、留历史</small><button class="btn sm sp" data-act="term-add">＋ 加词</button></div>
+        <table class="tbl"><thead><tr><th>名词</th><th>改用</th></tr></thead><tbody>${TERMS.map(r=>`<tr><td>${esc(r[0])}</td><td class="sm">${esc(r[1])}</td></tr>`).join("")}</tbody></table></div>`;
   }
   const fold=store.get("gix-rules-purpose")==="closed";
   return `<div class="page"><div class="purpose"><h2>改到哪里，至少要怎么证明。每个合入请求都对照这里。</h2>${fold?"":`<div class="icons"><span><i>▣</i>守下限：规则要求的检查项自动带上、智能体删不掉</span><span><i>◇</i>没有任务的合入也知道该验什么</span><span><i>↺</i>漏网教训落在这里</span><span><i>✎</i>图解按这里的标准核对</span></div>`}<button class="tlink" data-act="purpose-fold">${fold?"展开说明":"收起说明"}</button></div>

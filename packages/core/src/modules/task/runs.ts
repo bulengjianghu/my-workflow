@@ -38,7 +38,7 @@ export interface Regression {
   fixed: { finding: string; commit: string | null; text: string } | null;
 }
 
-const runLabel = (e: { source: string; job_ref: string | null; facts: Record<string, unknown> | null }): string => {
+export const runLabel = (e: { source: string; job_ref: string | null; facts: Record<string, unknown> | null }): string => {
   const pid = e.facts?.pipeline_id;
   if (e.source === "ci" || pid) return pid ? `流水线 #${pid}` : (e.job_ref ?? "CI");
   if (e.source === "runner") return `本机 runner ${String(e.job_ref ?? "").replace(/^runner:/, "")}`.trim();
