@@ -24,7 +24,8 @@ T['h5player-505'] = {ref:'h5player#505', repo:'h5player', type:'需求', title:'
   runs:[{commit:'a7e2c19', pipeline:'#48211', at:'11-17 15:20', at2:'11-17 15:48', res:'all'}],
   devs:[{id:'d1', kind:'dev', cat:'③ 内容变了 · 验收那条也跟着改了', noBack:true, title:'手动选的清晰度刷新后也记得', verify:'C3',
     before:'手动选过的不自动切（只管这次播放）', after:'手动选过的记在本机，刷新页面后仍算手动选过，不自动切',
-    rows:[['约定','手动选过的不自动切（只管这次播放） <button class="src" data-src="cmp">开工约定 · 怎么算做到第 3 条</button>'],['实际','手动选过的清晰度记在本机，刷新页面后仍算手动选过'],['为什么','换模型审核第 1 轮：刷新后又被自动降档，用户以为没生效'],['影响','以前刷新后回到自动，现在一直保持手动，直到用户改回「自动」']],
+    rows:[['约定','手动选过的不自动切（只管这次播放） <button class="src" data-src="cmp">开工约定 · 怎么算做到第 3 条</button>'],['实际','手动选过的清晰度记在本机，刷新页面后仍算手动选过'],['为什么','换模型审核第 1 轮：刷新后又被自动降档，用户以为没生效'],['影响','<b>会波及：</b>所有手动选过清晰度的用户（选择存在各自的浏览器里）<br><b>最坏：</b>用户手动选了高清后网变差，刷新后也不会自动降，一直转圈，直到自己改回「自动」<br><b>兜底：</b>清晰度菜单里点「自动」就恢复；清浏览器数据也会恢复；没有自动兜底'],['打回代价','打回这处约 20 分钟：改回「只管这次播放」，降档、升档两块不受影响，重跑检查；不打回就照现在的行为上线']],
+    verifyName:'改后的行为「刷新页面后仍是手动」：C3 第 2 条用例（手动选 720p → 刷新 → 连续 5 段慢，仍是 720p）',
     diff:{file:'src/abr/controller.ts', lines:[['ctx','loadPref() {'],['add','  const manual = localStorage.getItem("abr.manual");'],['add','  if (manual) this.lock(manual);'],['ctx','}']]}}],
   flow:[['降档',[['网速变慢',''],['连续两段慢 → 降一档','done',null,'看最近两段下载速度，连续两段都慢于当前清晰度要的网速才降，只慢一段不动']]],
         ['升档',[['网速回来',''],['稳住 10 秒 → 升回','done',null,'网速回来后先计时，稳住满 10 秒才升回一档，避免来回跳']]],
@@ -117,12 +118,12 @@ T['h5player-517'] = {ref:'h5player#517', repo:'h5player', type:'缺陷', title:'
   goal:'起播不再一出声就很响。',
   lead:'起播时声音用 0.5 秒从无到设定音量，不再一出声就很响；中途暂停再播放不渐入。',
   head:'8a41c03',
-  wait:{who:'Claude Code', min:40},
+  wait:{who:'Claude Code', min:46, where:'dev-a 的 MacBook · Claude Code · 会话「h5player#517 音量渐入」'},
   checks:[{id:'C1',name:'起播 0.5 秒内音量从 0 升到设定值',how:'单测',log:['✓ 0.5 秒内线性升到设定值 (18ms)','  改前第一帧就是满音量（红在判断条件上）']},
           {id:'C2',name:'暂停后再播放不渐入',how:'单测'},
           {id:'C3',name:'Chrome、Safari 起播听不到爆音',how:'人工听'},
           {id:'C4',name:'Android 弱网下起播不爆音 ×5',how:'真机录音', ra:'h5player-517'}],
-  runs:[{commit:'8a41c03', pipeline:'#48262', at:'11-17 14:50', at2:'11-17 15:12', res:{C1:'pass'}}],
+  runs:[{commit:'8a41c03', pipeline:'#48262', at:'11-18 13:50', at2:'11-18 14:12', res:{C1:'pass'}}],
   noneWhy:{C2:{t:'测试还没推上来，Claude Code 在补'},
            C3:{t:'要在你这台电脑上出声约 2 分钟，Claude Code 停在对话里等你许可', you:'chat'},
            C4:{t:'Remote 录不了外放声音，GIX 取不到这项证据；验收要改，回开始门等你重新授权', you:'reauth', href:'#r@h5player-517'}},
@@ -132,7 +133,7 @@ T['h5player-517'] = {ref:'h5player#517', repo:'h5player', type:'缺陷', title:'
   areas:[['音量渐入（新）','src/audio/fade.ts',34,0,'在'],['起播接入渐入','src/player/start.ts',6,2,'在'],['测试','test/audio/fade.test.ts',29,0,'—']],
   audit:[['低','渐入时长写成常量，别散在两处','改了','8a41c03']],
   review:{by:'换模型（codex）', n:1, open:0},
-  tl:[['11-17 13:20','Claude Code 领取，开工约定定稿'],['11-17 14:30','换模型审核 1 轮 · 1 条 · 修于 8a41c03'],['11-17 15:20','C3 要出声：停在 Claude Code 对话里等你许可（GIX 只记一笔）'],['11-17 15:30','C4 取不到证据，验收要改 → 回开始门请你重新授权']],
+  tl:[['11-18 12:20','Claude Code 领取，开工约定定稿'],['11-18 13:30','换模型审核 1 轮 · 1 条 · 修于 8a41c03'],['11-18 14:50','C3 要出声：停在 Claude Code 对话里等你许可（GIX 只记一笔）'],['11-18 14:56','C4 取不到证据，验收要改 → 回开始门请你重新授权']],
   undo:'回退合入请求即可', waited:40};
 
 /* ───────── h5player#521 弱网首帧：等 #505 先合入 ───────── */
@@ -266,7 +267,7 @@ T['h5player-486'] = {ref:'h5player#486', repo:'h5player', type:'缺陷', title:'
 /* ───────── h5player#484 字幕拖动：通过后又推了提交，没再判就合入 ───────── */
 T['h5player-484'] = {ref:'h5player#484', repo:'h5player', type:'需求', title:'字幕位置可拖动', mr:'!300', agent:'codex', origin:'you',
   goal:'字幕能拖到不挡画面的位置。',
-  lead:'字幕可以用手指或鼠标拖到画面上下任意位置，松手后记住，全屏和退出全屏都保持。', head:'e07a9b3', merged:{at:'11-15 22:10', bypass:'c41d 上通过后又推了 e07a，没再判就合入（dev-a）'},
+  lead:'字幕可以用手指或鼠标拖到画面上下任意位置，松手后记住，全屏和退出全屏都保持。', head:'e07a9b3', merged:{at:'11-15 22:10', bypass:'在 c41d2f0 上检查通过后又推了 e07a9b3，最后这一版没再检查就合入（dev-a）'},
   checks:[{id:'C1',name:'拖动后字幕停在松手的位置',how:'单测',log:['✓ 拖到画面上方 20% 处松手，停在那里 (14ms)']},
           {id:'C3',name:'全屏切换后位置不变',how:'单测',log:['✓ 全屏、退出全屏后位置不变 (12ms)']}],
   runs:[{commit:'c41d2f0', pipeline:'#48180', at:'11-15 21:30', at2:'11-15 21:48', res:'all'}],
@@ -276,7 +277,7 @@ T['h5player-484'] = {ref:'h5player#484', repo:'h5player', type:'需求', title:'
   areas:[['字幕拖动（新）','src/ui/subtitle/drag.ts',72,0,'在'],['字幕层','src/ui/subtitle/layer.ts',14,5,'在'],['测试','test/ui/subtitle-drag.test.ts',48,0,'—']],
   audit:[['低','拖动时别遮住进度条','改了','c41d2f0'],['低','松手位置存成比例，别存像素','改了','c41d2f0']],
   review:{by:'换模型（Claude Code）', n:2, open:0},
-  tl:[['11-15 19:00','codex 领取，开工约定定稿'],['11-16 06:00','绕过核对：!300 最终提交 e07a 没判过 → 合进一张绕过汇总卡']], undo:'回退合入请求即可'};
+  tl:[['11-15 19:00','codex 领取，开工约定定稿'],['11-16 06:00','绕过核对：!300 最终提交 e07a9b3 没检查过 → 合进一张绕过汇总卡']], undo:'回退合入请求即可'};
 
 /* ───────── h5player#480 播放统计口径：已合入，验收通过 ───────── */
 T['h5player-480'] = {ref:'h5player#480', repo:'h5player', type:'需求', title:'播放统计改用媒体起点', mr:'!290', agent:'codex', origin:'you',
@@ -299,7 +300,7 @@ T['h5player-480'] = {ref:'h5player#480', repo:'h5player', type:'需求', title:'
 /* ───────── h5player#520 Safari 音量记忆：复现中，停在对话里等你回答 ───────── */
 T['h5player-520'] = {ref:'h5player#520', repo:'h5player', type:'缺陷', title:'Safari 17 下音量记忆失效', mr:null, agent:'Claude Code · Sonnet', origin:'you',
   goal:'Safari 17 下调过的音量刷新后还在。',
-  lead:'Safari 17 下调了音量，刷新后变回默认。', head:null, nomr:'复现中，还没有合入请求', wait:{who:'Claude Code', min:25},
+  lead:'Safari 17 下调了音量，刷新后变回默认。', head:null, nomr:'复现中，还没有合入请求', wait:{who:'Claude Code', min:25, where:'dev-a 的 MacBook · Claude Code · 会话「h5player#520 复现」'},
   checks:[], runs:[], devs:[], flow:[['复现',[['Safari 17.4 调音量',''],['刷新后音量还在（复现不了）','',null,'还在复现']]]],
   contract:[], areas:[], audit:[], tl:[['11-17 15:20','Claude Code 领取'],['11-17 15:55','停在对话里等你回答（GIX 只记一笔，问答在 Claude Code 的对话里）']], undo:'—'};
 
@@ -317,7 +318,7 @@ T['gix-10012'] = {ref:'gix#10012', repo:'gix', type:'缺陷', title:'中文路�
   tl:[['11-18 10:30','立项 K-17 → codex 领取，开工约定定稿'],['11-18 12:40','你合入 !10008']], undo:'回退合入请求即可'};
 T['gix-10013'] = {ref:'gix#10013', repo:'gix', type:'缺陷', title:'断线重连后补发通知', mr:null, agent:'codex', origin:'you',
   goal:'GIX 断线时发给智能体的通知不丢。',
-  lead:'GIX 服务断线时发给智能体的通知会丢。', head:null, nomr:'还没有合入请求', wait:{who:'codex', min:20},
+  lead:'GIX 服务断线时发给智能体的通知会丢。', head:null, nomr:'还没有合入请求', wait:{who:'codex', min:20, where:'你这台电脑 · codex · 会话「gix#10013 补发通知」'},
   checks:[], runs:[], devs:[], flow:[['断线',[['服务断线',''],['通知丢了',''],['重连后怎么补','',null,'还在做']]]], contract:[], areas:[], audit:[],
   tl:[['11-18 14:50','codex 领取'],['11-18 15:20','停在对话里等你回答（GIX 只记一笔，问答在 codex 的对话里）']], undo:'—'};
 T['gix-10014'] = {ref:'gix#10014', repo:'gix', type:'缺陷', title:'线索页列表分页偶发重复', mr:null, agent:'codex', origin:'ai',
@@ -330,7 +331,7 @@ T['gix-10014'] = {ref:'gix#10014', repo:'gix', type:'缺陷', title:'线索页�
    case：哪一种情况；before / after：改前改后；ruler：四段出题的第二段（每个选项：做法、会怎样、好处、代价）；
    wrong：选错的代价和能否撤回；rec：建议（不替人预选）；done：答完写进开工约定的那一行 */
 var RA = {};
-RA['h5player-517'] = {task:'h5player-517', cases:['①'], caseText:'① 验收删了或改松了：验收里的取证方式要换', title:'C4 Android 起播爆音：GIX 取不到证据，验收要改', who:'Claude Code · 停下等你重新授权，其余检查照常在跑', waited:40,
+RA['h5player-517'] = {task:'h5player-517', taskLine:'起播时声音用 0.5 秒从无到设定音量，不再一出声就很响；暂停再播不渐入。', taskHref:'#c@h5player-517', cases:['①'], caseText:'① 验收删了或改松了：验收里的取证方式要换', title:'C4 Android 起播爆音：GIX 取不到证据，验收要改', who:'Claude Code · 停下等你重新授权，其余检查照常在跑', waited:40,
   situ:'开工约定里 C4 是「Android 弱网下起播不爆音 ×5」，取证方式是录外放声音。真机平台（Remote）只能录音频输出的电平，录不了外放声音，GIX 取不到这项证据。不换方式，这项永远没有结果，任务合不了。',
   before:'C4 · Android 弱网下起播不爆音 ×5：录外放声音，人听有没有爆音',
   opts:{A:{name:'改成读电平曲线', after:'C4 · Android 弱网下起播不爆音 ×5：真机平台录音频输出的电平曲线，0.5 秒内平滑升起、没有突跳'},
@@ -342,13 +343,13 @@ RA['h5player-517'] = {task:'h5player-517', cases:['①'], caseText:'① 验收�
   wrong:'选错的代价：选 A 而曲线判不准，最坏是漏掉少数机型的外放失真，合入后能补人工听；选 B 等于验收变松，以后想补要再回开始门。两种都能撤回：没合入前随时可以改回。',
   rec:'建议 A：爆音几乎都出在音量突跳，电平曲线能看出来；而且证据由真机平台独立产生，不靠智能体自述。',
   done:{A:'C4 改成读电平曲线 ×5', B:'删去 C4（Android 起播爆音不验）'}};
-RA['gix-10011'] = {task:'gix-10011', cases:['③'], caseText:'③ 范围或内容变了：开工核对时才发现的取舍，要不要把范围扩到旧线索', title:'旧线索要不要也查一遍重', who:'codex · 基础范围照常在做，不等这道题', waited:30,
-  situ:'开工核对主干代码时发现：已有 46 条待立项线索，约 8 组像同一件事。开工约定只管新记的线索查重。要不要把范围扩到旧线索？没答之前按原约定做，不扩大范围。',
+RA['gix-10011'] = {task:'gix-10011', taskLine:'线索到任务的入口补 5 处断点（K-20 立项）：记线索先查重、结论能改、并入真生效、能攒批立项、自建任务你看得到。', taskHref:'#b', cases:['③'], caseText:'③ 范围或内容变了：开工核对时才发现的取舍，要不要把范围扩到旧线索', title:'旧线索要不要也查一遍重', who:'codex · 基础范围照常在做，不等这道题', waited:30,
+  situ:'立项时就知道有 46 条待立项线索、约 8 组像重复（第 1 题就是按这个估的），当时定的是查重只管新记的。开工核对代码时才发现：其中 12 条已经被并进 3 个在做的任务（L-28 那种假并入留下的：线索状态是「已并入」，任务范围没变）。补扫旧线索就会动到这 3 个在做任务的范围，所以回来问你。没答之前按原约定做，不扩大范围。',
   before:'① 记前查重：只管新记的线索，不回头处理已有的 46 条',
   opts:{A:{name:'维持原范围', after:'不变：查重只管新记的线索'},
         B:{name:'范围加上旧线索', after:'① 记前查重：新记的 + 已有的 46 条都查；怎么算做到加一条 C8：扫完 46 条旧线索，出「疑似重复 8 组」卡给你点'}},
-  ruler:[['做法','开工约定不变','上线时把 46 条两两比一遍，出疑似重复卡'],
-         ['会怎样','基础范围照常上线；8 组重复留着','多花约半天；合入前多一项检查 C8'],
+  ruler:[['做法','开工约定不变','上线时把 46 条两两比一遍，出疑似重复卡；那 12 条按真并入补上任务范围'],
+         ['会怎样','基础范围照常上线；8 组重复和 12 条假并入留着','多花约半天；合入前多一项检查 C8；那 3 个在做任务的范围会变（各自要回开始门）'],
          ['好处','不多花时间','旧账一次清掉'],
          ['代价','旧重复还在，立项时再碰到再合并','你要花约 10 分钟点完 8 组；合入晚半天']],
   wrong:'选错的代价小，都能撤回：选 A 以后随时另立任务补扫；选 B 扫出的卡可以全部点「不是同一件事」。',
@@ -359,12 +360,12 @@ RA['gix-10011'] = {task:'gix-10011', cases:['③'], caseText:'③ 范围或内�
 var D = {};
 D['by-1116'] = {kind:'绕过核对 · 放行门的例外', task:null, title:'11-16 06:00 核对：2 个合入请求没过门就合入了', who:'GIX 每日核对（只查已声明「门已强制」的项目，一次扫出的合成一张）', waited:500,
   bg:'这两个合入请求在 GitLab 上被直接合入，合入时 GIX 的放行门不是「可以合」。代码已经在主干上，GIX 只能补救。',
-  facts:[['!302 · h5player#486 记住倍速','dev-b 11-16 01:30 合入；当时 C1 没过（Safari 下刷新后倍速丢了）'],['!300 · h5player#484 字幕拖动','dev-a 11-15 22:10 合入；c41d 上通过后又推了 e07a，没再判']],
-  opts:[['两个都补跑并修','#486 在合入的提交上补跑并修 Safari；#484 在 e07a 上补跑',1],['只补跑 #484','#486 另立缺陷'],['都不处理','记录在案']], rec:'都补跑：#486 的问题用户能直接碰到。', ph:'可选'};
+  facts:[['!302 · h5player#486 记住倍速','dev-b 11-16 01:30 合入；当时 C1 没过（Safari 下刷新后倍速丢了）'],['!300 · h5player#484 字幕拖动','dev-a 11-15 22:10 合入；在提交 c41d2f0 上检查通过后又推了 e07a9b3，最后合入的这一版没再检查']],
+  opts:[['两个都补跑并修','谁做：codex · 多久：约 2 小时（#486 修 Safari 约 1.5 小时，#484 补跑约 20 分钟）· 不做的后果：无 · 能撤回',1],['只补跑 #484，#486 另立缺陷','谁做：codex 补跑 #484，#486 的缺陷排进待办 · 多久：约 20 分钟 · 不做的后果：Safari 用户刷新后倍速会回到 1.0，直到缺陷修好'],['都不处理，记录在案','谁做：没人 · 多久：0 · 不做的后果：Safari 倍速问题留在主干；#484 最后一版没人验过，有问题要等用户报']], rec:'都补跑：#486 的问题用户能直接碰到。', ph:'可选'};
 
 /* ───────── 立项卡（开始门） ───────── */
 var K = {
-  'K-20':{screen:'a', title:'线索到任务的入口补 5 处断点', one:'合并 3 条线索 · 1 道方向题', waited:120, q:true},
+  'K-20':{screen:'a', title:'线索到任务的入口补 5 处断点', one:'合并 3 条线索 · 1 道方向题', waited:120, q:true, replay:true},   /* gix#10011 立项时的卡，11-18 09:55 已立项；不进「等你」，可重放 */
   'K-17':{screen:'a2', title:'中文路径误报、断线 ping 误报', one:'小缺陷 2 条 · 没有题', waited:40, q:false},
   'K-15':{screen:'a3', title:'首帧统计口径统一', one:'1 条线索 · 没有题', waited:300, q:false}
 };
@@ -383,4 +384,4 @@ LIST.push({key:'h5player-312', ref:'h5player#312', repo:'h5player', type:'缺陷
 window.GIXDATA = {T:T, D:D, K:K, I:I, RA:RA, LIST:LIST};
 })();
 /* 初始状态表（由 gates.js 的 gate() 算出，供外壳的任务页用；改数据后用 window.__statusTable() 重新生成） */
-window.GIXDATA.ST = {"gix-10011":{"k":"ok","main":"可以合","sub":"有 1 处和约定不一样"},"h5player-505":{"k":"ok","main":"可以合","sub":"有 1 处和约定不一样；约定是开工时智能体的理解，你没确认过"},"h5player-496":{"k":"ok","main":"可以合","sub":"和约定一致"},"h5player-501":{"k":"ok","main":"可以合","sub":"和约定一致"},"h5player-498":{"k":"ok","main":"可以合","sub":"和约定一致"},"h5player-511":{"k":"ok","main":"可以合","sub":"和约定一致"},"h5player-517":{"k":"blocked","main":"不能合","sub":"3 项检查还没结果，其中 2 项等你：C3 在 Claude Code 对话里许可出声；C4 回开始门重新授权验收"},"h5player-521":{"k":"blocked","main":"不能合","sub":"等 h5player#505 先合入，你现在不用做什么"},"h5player-488":{"k":"blocked","main":"不能合","sub":"拖动停 0.2 秒内出缩略图 尚无验证结果，codex 在补跑，你现在不用做什么"},"media-platform-509":{"k":"blocked","main":"不能合","sub":"窄屏下状态栏会换行，codex 在修，你现在不用做什么"},"media-platform-515":{"k":"blocked","main":"不能合","sub":"发布事件的集成测试没过，还没有智能体领，你现在不用做什么"},"h5player-507":{"k":"blocked","main":"不能合","sub":"和主干冲突 1 处，Claude Code 在同步，你现在不用做什么"},"h5player-512":{"k":"none","main":"还没提交合入","sub":"Claude Code 改代码中，还没提交合入请求"},"h5player-470":{"k":"merged","main":"已合入","sub":"11-16 11:20"},"h5player-486":{"k":"merged","main":"已合入（没过门）","sub":"11-16 01:30 · dev-b 在 GitLab 直接合入，当时 C1 没过"},"h5player-484":{"k":"merged","main":"已合入（没过门）","sub":"11-15 22:10 · c41d 上通过后又推了 e07a，没再判就合入（dev-a）"},"h5player-480":{"k":"merged","main":"已合入","sub":"11-14 17:30"},"h5player-520":{"k":"none","main":"停在对话里等你回答","sub":"等了 25 分钟 · 回答在 Claude Code 的对话里"},"gix-10012":{"k":"merged","main":"已合入","sub":"11-18 12:40"},"gix-10013":{"k":"none","main":"停在对话里等你回答","sub":"等了 20 分钟 · 回答在 codex 的对话里"},"gix-10014":{"k":"none","main":"还没提交合入","sub":"智能体自建，已开工；在「等你」里可以留着或叫停"}};
+window.GIXDATA.ST = {"gix-10011": {"k": "ok", "main": "可以合", "sub": "有 1 处和约定不一样（没回开始门问你）"}, "h5player-505": {"k": "ok", "main": "可以合", "sub": "有 1 处和约定不一样（没回开始门问你）；约定是开工时智能体的理解，你没确认过"}, "h5player-496": {"k": "ok", "main": "可以合", "sub": "和约定一致"}, "h5player-501": {"k": "ok", "main": "可以合", "sub": "和约定一致"}, "h5player-498": {"k": "ok", "main": "可以合", "sub": "和约定一致"}, "h5player-511": {"k": "ok", "main": "可以合", "sub": "和约定一致"}, "h5player-517": {"k": "blocked", "main": "不能合", "sub": "3 项检查还没结果，其中 2 项等你：C3 在 Claude Code 对话里许可出声；C4 回开始门重新授权验收"}, "h5player-521": {"k": "blocked", "main": "不能合", "sub": "等 h5player#505 先合入，你现在不用做什么"}, "h5player-488": {"k": "blocked", "main": "不能合", "sub": "拖动停 0.2 秒内出缩略图 尚无验证结果，codex 在补跑，你现在不用做什么"}, "media-platform-509": {"k": "blocked", "main": "不能合", "sub": "窄屏下状态栏会换行，codex 在修，你现在不用做什么"}, "media-platform-515": {"k": "blocked", "main": "不能合", "sub": "发布事件的集成测试没过，还没有智能体领，你现在不用做什么"}, "h5player-507": {"k": "blocked", "main": "不能合", "sub": "和主干冲突 1 处，Claude Code 在同步，你现在不用做什么"}, "h5player-512": {"k": "none", "main": "还没提交合入", "sub": "Claude Code 改代码中，还没提交合入请求"}, "h5player-470": {"k": "merged", "main": "已合入", "sub": "11-16 11:20"}, "h5player-486": {"k": "merged", "main": "已合入（没过门）", "sub": "11-16 01:30 · dev-b 在 GitLab 直接合入，当时 C1 没过"}, "h5player-484": {"k": "merged", "main": "已合入（没过门）", "sub": "11-15 22:10 · 在 c41d2f0 上检查通过后又推了 e07a9b3，最后这一版没再检查就合入（dev-a）"}, "h5player-480": {"k": "merged", "main": "已合入", "sub": "11-14 17:30"}, "h5player-520": {"k": "none", "main": "停在对话里等你回答", "sub": "等了 25 分钟"}, "gix-10012": {"k": "merged", "main": "已合入", "sub": "11-18 12:40"}, "gix-10013": {"k": "none", "main": "停在对话里等你回答", "sub": "等了 20 分钟"}, "gix-10014": {"k": "none", "main": "还没提交合入", "sub": "智能体自建，已开工；在「等你」里可以留着或叫停"}};
