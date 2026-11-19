@@ -132,7 +132,9 @@ function rgCardHTML(t,c,i,nAnchor){
   const tag=decided?`<span class="tg ai">智能体自己定的 · 知会，可推翻</span>`:`<span class="tg warn">没回开始门问你</span>${c.explained?"":'<span class="tg auto">GIX 自动判断</span>'}`;
   const back=c.back, label=decided?"推翻":"打回这处";
   const consequence=c.back_cost||"智能体撤出这处改动、重跑检查，大概多久看这处改动大小；其余改动不动";
-  const act=back&&back.state==="open"?`<div class="state">已${label}：${esc(back.consequence||consequence)} · 撤出之前不能合 · <button class="link" data-act="rg-undo" data-key="${t.key}" data-id="${esc(back.id)}">撤销</button></div>`
+  const done=(rgRS(t)||{}).k==="merged";
+  const act=done?`<div class="rgc-a">${c.anchor?`<button class="tlink xs" data-act="rg-card" data-key="${t.key}" data-id="${c.id}" data-anchor="${esc(c.anchor)}">⌖ 在图上看</button>`:""}<span class="xs faint">已合入，要撤回走「回退怎么做」</span></div>`
+    :back&&back.state==="open"?`<div class="state">已${label}：${esc(back.consequence||consequence)} · 撤出之前不能合 · <button class="link" data-act="rg-undo" data-key="${t.key}" data-id="${esc(back.id)}">撤销</button></div>`
     :RG.back[t.key]===c.id?`<div class="rgconfirm" role="group" aria-label="${label}"><b>${label}</b><p class="sm">${esc(consequence)}。其余改动不动；撤出之前不能合；之后能撤销。</p><textarea class="ta" id="rg-back-in-${c.id}" placeholder="为什么打回（可不写）"></textarea><div class="row"><button class="btn primary sm" data-act="rg-backyes" data-key="${t.key}" data-id="${c.id}" ${RG.busy[t.key]?"disabled":""}>确认${label}</button><button class="btn sm" data-act="rg-backno" data-key="${t.key}">取消</button></div></div>`
     :`<div class="rgc-a">${c.anchor?`<button class="tlink xs" data-act="rg-card" data-key="${t.key}" data-id="${c.id}" data-anchor="${esc(c.anchor)}">⌖ 在图上看</button>`:""}${qBtn(t,anc)}<button class="btn sm" data-act="rg-back" data-key="${t.key}" data-id="${c.id}">${label}…</button></div>`;
   return `<div class="rgc ${hl?"on":""} ${c.explained?"":"gix"} ${decided?"dec":""}" id="rgc-${c.id}" data-anchor="${esc(c.anchor||"")}">
@@ -239,7 +241,7 @@ function releaseGateHTML(t,from){
   // 第 17 版 R6：还没有合入请求的任务只显示当初要做的、现在进行到哪
   if(!rs||rs.k==="none")return `<div class="rvp rg" data-key="${t.key}">${rgTopHTML(t,from)}<section class="rgl1 one">${rgTaskHTML(t,b)}</section>${processHTML(t)}</div>`;
   return `<div class="rvp rg" data-key="${t.key}">${rgTopHTML(t,from)}
-    <section class="rgl1">${rgTaskHTML(t,b)}${rgRailHTML(t,b)}${rgDiagramHTML(t)}</section>
+    <section class="rgl1"><div class="rgleft">${rgTaskHTML(t,b)}${rgDiagramHTML(t)}</div>${rgRailHTML(t,b)}</section>
     ${rgEvidenceHTML(t,b)}${rgAreasHTML(t,b)}${rgChecksHTML(t)}${rgReviewHTML(t)}${processHTML(t)}${mbarHTML(t)}</div>`;
 }
 
@@ -393,7 +395,7 @@ function rgSend(t,tool,body,done){
 /* 手机底栏：结论一句（能点，跳到对照）+ 动作；同一份放行状态 */
 function mbarHTML(t){
   const rs=rgRS(t); if(!rs)return "";
-  const line=`<button class="mline ${rs.k==="ok"&&rs.dev?"dev":RG_TONE[rs.k]||""}" data-act="rg-rail">${esc(rs.main)}${rs.notes.length?` · ${esc(rs.notes.join("，"))}`:""}</button>`;
+  const line=`<button class="mline ${rs.k==="ok"&&rs.dev?"dev":RG_TONE[rs.k]||""}" data-act="rg-rail">${esc(rs.main)}${rs.k==="ok"?(rs.notes.length?` · ${esc(rs.notes.join("，"))}`:""):rs.sub?` · ${esc(rs.sub)}`:""}</button>`;
   if(rs.k==="ok")return `<div class="mbar">${line}<div class="row"><button class="btn" data-act="rg-rejall" data-key="${t.key}">整单打回…</button><button class="btn human grow" data-act="gitlab" data-key="${t.key}">${mergeBtnLabel(t)}</button></div></div>`;
   if(rs.k==="rejected"&&rs.rejects.whole)return `<div class="mbar">${line}<button class="btn grow" data-act="rg-undo" data-key="${t.key}" data-id="${esc(rs.rejects.whole.id)}">撤销整单打回</button></div>`;
   if(rs.k==="blocked"||rs.k==="back")return `<div class="mbar">${line}</div>`;
@@ -418,9 +420,11 @@ document.head.insertAdjacentHTML("beforeend",`<style id="rg-css">
 button.rgf{cursor:pointer}
 .rgrisk{margin:0;font-size:13px;padding:8px 12px;border-left:3px solid var(--warn);background:var(--surface);border-radius:6px}
 .rgrisk b{margin-right:8px;color:var(--warn)}
-.rgl1{display:grid;grid-template-columns:minmax(0,1fr) 360px;grid-template-areas:"task rail" "x rail";gap:12px;align-items:start}
-.rgl1.one{grid-template-columns:minmax(0,1fr);grid-template-areas:"task"}
-.rgtask{grid-area:task;padding:16px 18px;min-width:0} .rgl1>.rgrail{grid-area:rail} .rgl1>.rgmain{grid-area:x}
+/* 宽屏两栏：左边任务和方案图解（.rgleft），右边常驻对照；窄屏和抽屉打开时 .rgleft 拆开（display:contents），按 任务、对照、图 排 */
+.rgl1{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:12px;align-items:start}
+.rgl1.one{grid-template-columns:minmax(0,1fr)}
+.rgleft{display:flex;flex-direction:column;gap:12px;min-width:0}
+.rgtask{padding:16px 18px;min-width:0}
 .rgt-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap} .rgt-h .sp{margin-left:auto}
 .rgh3{font-size:13px;color:var(--fg-3);font-weight:600;margin:10px 0 4px} .rgt-h .rgh3{margin:0}
 .rggoal{font-size:17px;line-height:1.6;font-weight:600;margin:6px 0} .rgout2{margin:0;font-size:14px}
@@ -432,15 +436,16 @@ button.rgf{cursor:pointer}
 .rgc-t{display:flex;gap:4px;flex-wrap:wrap} .rgc-a{display:flex;gap:8px;align-items:center;flex-wrap:wrap} .rgc.dec{border-style:dotted}
 .rgauth{font-size:13px;padding:8px 10px;border-radius:6px;background:var(--surface-2)}
 .rgevl{padding:0 16px 8px} .rgevl p{margin:4px 0;overflow-wrap:anywhere}
+.mbar{flex-wrap:wrap} .mbar .mline{flex:1 1 100%;font-size:13px;line-height:1.5;white-space:normal} .mbar .row{display:flex;gap:8px;flex:1 1 100%}
 .mline{border:0;background:none;font-weight:700;text-align:left;padding:2px 0;color:var(--fg)} .mline.dev{color:var(--warn)} .mline.bad{color:var(--danger)}
-.dr-open .rgl1{grid-template-columns:minmax(0,1fr);grid-template-areas:"task" "rail" "x"} .dr-open .rgl1>.rgrail{position:static;max-height:none}
+.dr-open .rgl1{display:flex;flex-direction:column} .dr-open .rgleft{display:contents} .dr-open .rgtask{order:1} .dr-open .rgrail{order:2;position:static;max-height:none} .dr-open .rgmain{order:3}
 .rgmain{padding:16px 18px;min-width:0}
 .rgout{font-size:18px;line-height:1.6;font-weight:600;margin:0 0 4px}
 .rgnote{margin:0 0 8px}
 .rgx-h{display:flex;align-items:center;gap:8px;margin:12px 0 6px;border-top:1px solid var(--line);padding-top:10px}
 .rgrail{position:sticky;top:var(--rgtop,64px);padding:14px;max-height:calc(100vh - 140px);overflow:auto;display:flex;flex-direction:column;gap:10px}
 .rgrail.flash{box-shadow:0 0 0 2px var(--warn)}
-.rgr-h h2{font-size:15px;margin:0}
+.rgr-h h2{font-size:15px;margin:0} .rgr-h span{display:block}
 .rgc{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--surface);cursor:pointer;display:flex;flex-direction:column;gap:6px}
 .rgc:hover{border-color:var(--line-2)} .rgc.on{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)} .rgc.gix{border-style:dashed}
 .rgc-h{display:flex;align-items:flex-start;gap:8px} .rgc-h b{flex:1;font-size:14px;line-height:1.45}
@@ -480,6 +485,7 @@ button.rgf{cursor:pointer}
 .skl-c{height:96px;margin-top:10px} .skl-s{height:22px;width:40%;margin:14px 16px}
 .skl-page{display:flex;flex-direction:column;gap:12px;padding:16px} .skl-h{height:28px;width:30%} .skl-row{height:56px}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
-@media (max-width:1100px){.rgl1{grid-template-columns:minmax(0,1fr);grid-template-areas:"task" "rail" "x"}.rgl1>.rgrail{position:static;max-height:none}}
-@media (max-width:760px){.rgstrip{position:static}.rgsub{white-space:normal}.rggoal{font-size:15px}.rgdl{grid-template-columns:52px minmax(0,1fr)}.rghead h1{font-size:16px;overflow-wrap:anywhere}.rgs-r{width:100%}.rgs-r .btn{flex:1}.rgcmp{grid-template-columns:1fr}.rgout{font-size:16px}.rgtbl th:nth-child(4),.rgtbl td:nth-child(4){display:none}}
+@media (max-width:1100px){.rgl1{display:flex;flex-direction:column}.rgleft{display:contents}.rgtask{order:1}.rgl1>.rgrail{order:2;position:static;max-height:none}.rgmain{order:3}}
+@media (max-width:760px){.mbar{height:auto;padding-top:8px}.rg{padding-bottom:120px}.rgstrip{position:static}.rgsub{white-space:normal}.rggoal{font-size:15px}.rgdl{grid-template-columns:52px minmax(0,1fr)}.rghead h1{font-size:16px;overflow-wrap:anywhere}.rgs-r{width:100%}.rgs-r .btn{flex:1}.rgcmp{grid-template-columns:1fr}.rgout{font-size:16px}.rgtbl th:nth-child(4),.rgtbl td:nth-child(4){display:none}
+  .rgtbl thead{display:none}.rgtbl,.rgtbl tbody,.rgtbl tr,.rgtbl td{display:block;width:auto}.rgtbl tr{padding:8px 0;border-bottom:1px solid var(--line)}.rgtbl td{border:0;padding:2px 0;white-space:normal}.rgtbl td.r{text-align:left}}
 </style>`);

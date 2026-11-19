@@ -120,9 +120,10 @@ describe("首层顺序与两栏", () => {
     const at = (s: string) => h.indexOf(s);
     expect(at("当初要做的")).toBeGreaterThan(0);
     expect(at("当初要做的")).toBeLessThan(at("改完会怎样"));
-    expect(at("改完会怎样")).toBeLessThan(at("和开始时定的对照"));
-    expect(at("和开始时定的对照")).toBeLessThan(at("方案图解"));
-    expect(at("方案图解")).toBeLessThan(at("能信吗 · 证据是 GIX 自己去取的"));
+    // 源码里左栏（任务、方案图解）在前、右栏对照在后；窄屏按 CSS order 排成 任务、对照、图（见下一条）
+    expect(at("改完会怎样")).toBeLessThan(at("方案图解"));
+    expect(at("方案图解")).toBeLessThan(at("和开始时定的对照"));
+    expect(at("和开始时定的对照")).toBeLessThan(at("能信吗 · 证据是 GIX 自己去取的"));
     expect(h).toContain("开工时智能体的理解，你没确认过");
     expect(h).toContain("看开工时的完整任务理解 ›");
     expect(h).toContain("两人同时立项只建一个任务");
@@ -140,9 +141,11 @@ describe("首层顺序与两栏", () => {
   });
   it("样式：宽屏两栏（任务、图在左，对照在右）；窄屏和抽屉打开时一列，顺序任务、对照、图", () => {
     const css = readFileSync(path.join(SRC_DIR, "10-x-release.js"), "utf8");
-    expect(css).toContain('grid-template-areas:"task rail" "x rail"');
-    expect(css).toContain('.dr-open .rgl1{grid-template-columns:minmax(0,1fr);grid-template-areas:"task" "rail" "x"}');
-    expect(css).toMatch(/@media \(max-width:1100px\)\{\.rgl1\{grid-template-columns:minmax\(0,1fr\);grid-template-areas:"task" "rail" "x"\}/);
+    expect(css).toContain(".rgl1{display:grid;grid-template-columns:minmax(0,1fr) 360px");
+    expect(css).toContain(".dr-open .rgleft{display:contents} .dr-open .rgtask{order:1} .dr-open .rgrail{order:2");
+    expect(css).toContain("@media (max-width:1100px){.rgl1{display:flex;flex-direction:column}.rgleft{display:contents}.rgtask{order:1}.rgl1>.rgrail{order:2");
+    const h = X.releaseGateHTML(task());
+    expect(h.indexOf('class="rgleft"')).toBeLessThan(h.indexOf('id="rgrail"'));
   });
 });
 
