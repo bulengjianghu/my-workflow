@@ -40,15 +40,17 @@ table{width:100%;border-collapse:collapse;font-size:13px}
 td,th{border-top:1px solid var(--line);padding:7px 6px;text-align:left;vertical-align:top}
 th{color:var(--fg-3);font-weight:600;font-size:12px;border-top:0}
 .small{font-size:12.5px;color:var(--fg-2)}
+.snap{margin:6px 0 4px;padding:8px 12px;border-radius:8px;background:var(--warn-soft);color:var(--fg);font-size:13px;border-left:3px solid var(--warn)}
 @media (max-width:640px){.row{grid-template-columns:28px minmax(0,1fr)}.row>.after{grid-column:2}}
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>gix#10011 线索到任务的入口 · 方案图解</h1>
-  <div class="meta">执行端 codex · 合入请求 !10007 · 这一版 52ef697 · 和放行门首层的方案图解同一副骨架，这里把每处展开讲</div>
+  <div class="snap" id="snap"></div>
+  <div class="meta" id="meta">执行端 codex · 合入请求 !10007 · 和放行门首层的方案图解同一副骨架，这里把每处展开讲</div>
 
-  <div class="one">记线索前先查重（宁可多提示），能改写结论、原话不动；并入后任务页看得到追加的范围；立项卡能把同主题的线索攒成一批；智能体自建的任务先开工、进「等你」。另外多做了一处：立项卡指向已有任务时也会并入（和约定不一样）。</div>
+  <div class="one" id="one"></div>
 
   <h2>当初要做的 <span class="tag you">你确认过的 · K-20 立项</span></h2>
   <div class="card">
@@ -59,18 +61,29 @@ th{color:var(--fg-3);font-weight:600;font-size:12px;border-top:0}
       <div class="nd bad"><b>④ 一事一任务</b>同主题的小事拆成很多任务</div>
       <div class="nd bad"><b>⑤ 自建任务你看不到</b>智能体建了就领走</div>
     </div>
-    <div class="small" style="margin-top:8px">五处断点都能点到原话：L-32、L-28、L-33 和你在 K-20 讨论里说的话。</div>
+    <div class="small" style="margin-top:8px">出处：① L-32 和你在 K-20 讨论里说的话 · ② L-32 · ③ L-28 · ④⑤ L-33。原话在放行门首层「当初要做的」和立项卡 K-20 里点编号旁的出处看。</div>
   </div>
 
   <h2>这次怎么解决的 · 逐处</h2>
   <div class="card">
-    <div class="row"><div class="no">①</div><div><div class="lab">现在</div>记线索直接写库，前面没有任何查重（lead/index.ts:88）</div><div class="after"><div class="lab">改完</div>记之前按字面找相似的线索和在做的任务，列给你选；字面重合 3 处以上或改同一块代码就列（你选的「宁可多提示」）<span class="tag ai">同义说法靠同义词表补；表改成项目可配 · 智能体定的</span></div></div>
+    <div class="row"><div class="no">①</div><div><div class="lab">现在</div>记线索直接写库，前面没有任何查重（lead/index.ts:88）</div><div class="after"><div class="lab">改完</div>记之前按字面 + 同义词表找相似的线索和在做的任务，列给你选；字面重合 3 处以上或改同一块代码就列（你选的「宁可多提示」）<span class="tag ai">同义词表改成项目可配 · 智能体定的</span><span data-if="b" class="tag warn">按你回开始门授权的 B：旧 46 条也补扫（C8）；12 条假并入给 3 个在做任务补范围，各自授权（C9）</span></div></div>
     <div class="row"><div class="no">②</div><div><div class="lab">现在</div>线索只有一段话，改了就丢原话</div><div class="after"><div class="lab">改完</div>线索拆成原话和结论两栏；改写结论时旧结论进历史，原话不动</div></div>
-    <div class="row"><div class="no">③</div><div><div class="lab">现在</div>线索状态改成「已并入」，任务范围没变</div><div class="after"><div class="lab">改完</div>并入时把线索的范围追加到任务上，任务页看得到；两边同时并入加了锁</div></div>
-    <div class="row"><div class="no">④</div><div><div class="lab">现在</div>一条线索立一个任务</div><div class="after"><div class="lab">改完</div>立项卡列出同主题的待立项线索，勾上一起立；一批超 6 条提醒「别大到难审」。两人同时确认同一批时按批次加锁，后到的一方拿到已建的任务，只建一个（验收 C7）</div></div>
+    <div class="row"><div class="no">③</div><div><div class="lab">现在</div>线索状态改成「已并入」，任务范围没变</div><div class="after"><div class="lab">改完</div>并入时接到「给已有任务追加范围」：任务页看得到追加的范围；两边同时并入加了锁</div></div>
+    <div class="row"><div class="no">④</div><div><div class="lab">现在</div>一条线索立一个任务</div><div class="after"><div class="lab">改完</div>立项卡列出同主题的待立项线索，勾上一起立；一批超 6 条提醒「别大到难审」。两人同时确认同一批时按批次加锁，只建一个（验收 C7：<span id="c7"></span>）</div></div>
     <div class="row"><div class="no">⑤</div><div><div class="lab">现在</div>智能体自建的任务你看不到</div><div class="after"><div class="lab">改完</div>建任务时记下是谁建的；智能体建的标「智能体自建」进等你，先开工，你随时叫停（叫停后改动不合入）</div></div>
   </div>
 
+  <h2>给已有任务追加范围 · 从哪里进来</h2>
+  <div class="card">
+    <div class="flow">
+      <div class="nd good"><b>③ 记线索时并入</b>约定内</div>
+      <div class="nd extra" data-if="dev"><b>立项卡选「指向已有任务」</b>和约定不一样</div>
+      <div class="ar">→</div>
+      <div class="nd"><b>给已有任务追加范围</b>会改：被并进去的那个在做任务的范围<br>对方什么时候知道：领着它的智能体下次同步时（没有即时通知，L-36 还没做）<br>怎么移出：线索页「移出任务」，范围随之退回</div>
+    </div>
+  </div>
+
+  <div data-if="dev">
   <h2>和约定不一样的 1 处 <span class="tag warn">没回开始门问你</span></h2>
   <div class="card">
     <div class="flow">
@@ -78,19 +91,15 @@ th{color:var(--fg-3);font-weight:600;font-size:12px;border-top:0}
       <div class="ar">→</div>
       <div class="nd extra"><b>实际</b>立项卡选「指向已有任务」时，线索直接并进那个任务</div>
     </div>
-    <div class="small" style="margin-top:8px"><b>为什么：</b>不改的话，立项卡这样选仍报假成功（L-28 的另一半）。<b>影响：</b>以前这样选什么都不发生，现在会并入。<b>撤回：</b>单条在线索页「移出任务」。合不合由你定，放行门首层可以追问或打回这处。</div>
+    <div class="small" style="margin-top:8px"><b>为什么：</b>不改的话，立项卡这样选仍报假成功（L-28 的另一半）。<b>影响：</b>被选中的在做任务不经授权变大，没有自动兜底。<b>撤回：</b>单条在线索页「移出任务」。合不合由你定，放行门首层可以追问或打回这处。</div>
   </div>
+  </div>
+  <div data-if="nodev" class="card small" style="margin-top:12px">这一版没有和约定不一样的地方：立项卡只能新建任务，「指向已有任务」这条支路没做。</div>
 
   <h2>怎么证明的 · 证据是 GIX 自己去取的</h2>
   <div class="card">
-    <table>
-      <tr><th>验收</th><th>证据</th><th>结果</th></tr>
-      <tr><td>记一句和 L-28 同义的话，先列出它</td><td>GitLab 自动测试报告</td><td>52ef697 ✓</td></tr>
-      <tr><td>两人同时立项同一批线索，只建出一个任务</td><td>GitLab 自动测试报告</td><td>52ef697 ✓</td></tr>
-      <tr><td>其余 5 项（改写结论、并入、攒批、自建、叫停）</td><td>GitLab 自动测试报告</td><td>52ef697 ✓</td></tr>
-      <tr><td>和约定不一样的那处：选已有任务 → 线索并入</td><td>本机冒烟封存报告 V-207</td><td>52ef697 ✓</td></tr>
-    </table>
-    <div class="small" style="margin-top:8px">换模型审核：codex 写完，Claude Code 只读审了 5 轮，22 条意见都有结论（修 20，转任务或线索 2）。结果以放行门顶部条为准：新提交进来后这里的提交号会过时。</div>
+    <table id="ev"></table>
+    <div class="small" style="margin-top:8px">换模型审核：codex 写完，Claude Code 只读审了 5 轮，22 条意见都有结论（修 20，转任务或线索 2）。</div>
   </div>
 
   <h2>难撤回的两块</h2>
@@ -102,5 +111,21 @@ th{color:var(--fg-3);font-weight:600;font-size:12px;border-top:0}
     </table>
   </div>
 </div>
+<script>
+(function(){
+  /* 从放行门带过来的状态：提交、有没有偏离、C7 结果、偏离那处有没有这一版的验证、门结论。没带参数时是 11-18 15:30 的历史快照。 */
+  var q = new URLSearchParams(location.search), has = q.has('head');
+  var head = q.get('head') || '52ef697', dev = (q.get('dev') || '1')==='1', c7 = q.get('c7') || 'pass', v207 = (q.get('v207') || '1')==='1', b = q.get('b')==='1', g = q.get('g') || '可以合 · 有 1 处和约定不一样（没回开始门问你）';
+  var R = {pass:head+' ✓', fail:head+' ✗ 没过（并发立项会建出重复任务）', run:head+' 运行中', none:head+' 没有结果'};
+  document.getElementById('snap').innerHTML = (has ? '<b>对应放行门当前状态</b> · 这一版 '+head : '<b>历史快照</b> · 11-18 15:30 · 验的是 52ef697')+' · 门结论：'+g.replace(/</g,'&lt;')+' · <b>以放行门为准</b>';
+  document.getElementById('one').textContent = '记线索前先查重（宁可多提示），能改写结论、原话不动；并入后任务页看得到追加的范围；立项卡能把同主题的线索攒成一批，两人同时立项只建一个任务；智能体自建的任务先开工、进「等你」。'+(dev ? '另外多做了一处：立项卡指向已有任务时也会并入（和约定不一样）。' : '');
+  document.getElementById('c7').textContent = R[c7] || R.none;
+  [].forEach.call(document.querySelectorAll('[data-if]'), function(e){ var k = e.getAttribute('data-if'); e.style.display = (k==='dev' && dev) || (k==='nodev' && !dev) || (k==='b' && b) ? '' : 'none'; });
+  var rows = [['必过检查 C1–C6（查重、改写结论、并入、攒批、自建、叫停）','GitLab 自动测试报告', c7==='run' ? R.run : head+' ✓'],['C7 两人同时立项只建一个任务','GitLab 自动测试报告', R[c7] || R.none]];
+  if(b) rows.push(['C8 补扫 / C9 补账（回开始门授权的 B）','GitLab 自动测试报告','见放行门对照：两条分别有结果']);
+  if(dev) rows.push(['和约定不一样的那处：选已有任务 → 线索并入 → 范围更新（只验到这里，不验通知）','本机冒烟封存报告 V-207', v207 ? head+' ✓' : head+' 还没验证（上一版 52ef697 ✓，不算这一版）']);
+  document.getElementById('ev').innerHTML = '<tr><th>验收</th><th>证据</th><th>结果</th></tr>' + rows.map(function(r){ return '<tr><td>'+r[0]+'</td><td>'+r[1]+'</td><td>'+r[2]+'</td></tr>'; }).join('');
+})();
+</script>
 </body>
 </html>

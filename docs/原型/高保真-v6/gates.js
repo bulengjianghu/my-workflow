@@ -18,17 +18,18 @@ var HOW = {
   n1:'记之前按字面 + 同义词表（智能体定的 i）找相似的线索和在做的任务，列给你选：重合 3 处或改同一块代码就列（你选的 A）',
   lk:'两人同时确认同一批线索时按批次加锁，后到的一方拿到已建的任务，只建一个（验收 C7）',
   n2:'结论单列一栏，改写时旧结论进历史，原话不动',
-  n3:'并入时线索变「已并入」，范围追加到任务上，任务页看得到',
+  n3:'并入时线索变「已并入」，接到下面「给已有任务追加范围」，任务页看得到',
   n4:'立项卡列出同主题的待立项线索，勾上一起立；一批超 6 条提醒',
   x1:'立项卡选「指向已有任务」时，线索直接并进那个任务（约定里没有这一条）',
-  n5:'建任务时记下是谁建的；智能体建的标「智能体自建」进等你'};
+  n5:'建任务时记下是谁建的；智能体建的标「智能体自建」进等你',
+  mg:'<b>会改谁的任务：</b>被并进去的那个在做任务，范围多出这批线索<br><b>对方什么时候知道：</b>领着它的智能体下次同步时才看到（没有即时通知，通知在 L-36 里还没做）<br><b>怎么移出：</b>线索页「移出任务」，范围随之退回'};
 function diagram(mode){
   var A = mode==='a', DEV = (mode==='c'), C = !A;
   function n(cls, txt, opt){ opt=opt||{};
     var h='<div class="nd '+cls+'"'+(opt.node?' data-node="'+opt.node+'"':'')+(opt.attr?' '+opt.attr:'')+'>';
     if(opt.badge) h+='<span class="badge'+(opt.badge==='i'?' i':opt.badge==='✓'?' okb':'')+'">'+opt.badge+'</span>';
     h+=txt; if(opt.lid) h+='<span class="lid">'+opt.lid+'</span>';
-    if(C && opt.node && HOW[opt.node]) h+='<span class="how">'+HOW[opt.node]+(opt.node==='n1' && RAS['gix-10011'] && RAS['gix-10011'].v==='B' ? '；另外按你回开始门授权的 B，旧 46 条也补扫（C8）' : '')+'</span>';
+    if(C && opt.node && HOW[opt.node]) h+='<span class="how">'+HOW[opt.node]+(opt.node==='n1' && RAS['gix-10011'] && RAS['gix-10011'].v==='B' ? '；另外按你回开始门授权的 B：旧 46 条也补扫（C8），12 条假并入给 3 个在做任务补范围（C9）' : '')+'</span>';
     return h+'</div>'; }
   var fx = A ? 'fix' : 'done', ck = A ? '' : '✓ ';
   var ar = '<span class="ar">→</span>';
@@ -39,8 +40,11 @@ function diagram(mode){
   h += '<div class="lane"><div class="ln">记线索</div><div class="row">'+ n('', '冒出想法')+ar+ one +ar+
     '<div class="stack">'+ n(fx, '<span class="cond">同一件事 →</span>'+ck+'<span class="no">②</span>改写结论', {node:'n2', lid:'L-32'}) + n(fx, '<span class="cond">已有任务在做 →</span>'+ck+'<span class="no">③</span>并入在做的任务', {node:'n3', lid:'L-28'}) +'</div></div></div>';
   var c7 = C ? resOf('C7') : '', lock = C ? ar + n(c7==='fail' ? 'bad' : c7==='pass' ? 'done' : '', (c7==='pass' ? '✓ ' : c7==='fail' ? '✗ ' : '')+'同一批同时立项 → 按批次加锁<span class="cond">验收 C7：'+(c7==='pass' ? REL.head+' 通过' : c7==='fail' ? REL.head+' 没过' : c7==='run' ? '这一版运行中' : '这一版没有结果')+'</span>', {node:'lk'}) : '';
-  h += '<div class="lane"><div class="ln">立项</div><div class="row">'+ n(fx, ck+'<span class="no">④</span>攒批立项', {node:'n4', lid:'L-33'})+lock+ar+ n('', '你确认立项')+
-    (DEV ? ar + n('extra', '立项卡指向已有任务时也并入<span class="cond">和约定不一样</span>', {node:'x1', badge:xBadge()}) : '<span style="flex:1.3"></span>')+'</div></div>';
+  var branch = C ? ar + '<div class="stack">'+ n('done', '<span class="cond">选「新建任务」→</span>✓ 建新任务（约定内）') +
+      (DEV ? n('extra', '<span class="cond">选「指向已有任务」→</span>接到下面「给已有任务追加范围」<span class="cond">和约定不一样：约定是不改立项流程</span>', {node:'x1', badge:xBadge()}) : n('', '<span class="cond">没有「指向已有任务」这条支路</span>立项卡只能新建')) +'</div>' : '<span style="flex:1.3"></span>';
+  h += '<div class="lane"><div class="ln">立项</div><div class="row">'+ n(fx, ck+'<span class="no">④</span>攒批立项', {node:'n4', lid:'L-33'})+lock+ar+ n('', '你确认立项')+branch+'</div></div>';
+  if(C) h += '<div class="lane"><div class="ln">追加范围</div><div class="row">'+ n('', '<span class="cond">从这里进来：</span>③ 记线索时并入（约定内）'+(DEV ? '<br>立项卡指向已有任务（和约定不一样）' : '')) + ar +
+      n(DEV ? 'extra' : 'done', (DEV ? '' : '✓ ')+'给已有任务追加范围', {node:'mg'}) + '</div></div>';
   h += '<div class="lane"><div class="ln">建任务</div><div class="row">'+ n('', '智能体自建任务')+ar+ n(fx, ck+'<span class="no">⑤</span>先开工、进等你', {node:'n5', lid:'L-33'})+ar+n('', '你留着或叫停')+'</div></div>';
   return h+'</div>';
 }
@@ -125,7 +129,13 @@ var CARD = {
   a2:{rows:[{id:'p1', no:'中文路径', name:'', now:'变乱码，被当成范围外', done:'原样取，判断正确', src:[['code-git','git-local-cli.ts:72'],['L-24','L-24']]},
              {id:'p2', no:'断线', name:'', now:'进队列，ping 反而报连通成功', done:'四个调用都直接报不通', src:[['vague','待补到行'],['L-27','L-27']]}],
       scope:[{id:'b1',sec:'不做',t:'离线队列怎么排、怎么补发不改'},{id:'b2',sec:'怎么算做到',t:'改了 docs/决策.md 不报范围外；服务停掉时四个调用都报不通'}], rev:{}, dec:null, why:'', sheet:null, done:null, q:false},
-  i:{scope:[{id:'i1',sec:'怎么算做到',t:'iPhone 真机切后台 20 秒再回来，2 秒内画面继续动 ×5'},{id:'i2',sec:'怎么算做到',t:'只切走 5 秒以内的，回来不黑、不重连'}], rev:{}, dec:null, why:'', sheet:null, done:null, q:true, issue:true}
+  i:{scope:[{id:'s1',sec:'有出处',t:'现在：直播切走约 20 秒再回来，画面停在切走那一刻，声音也没有，要手动刷新',src:[['i-issue','issue 原文']]},
+             {id:'s2',sec:'有出处',t:'现在：回前台时只看播放状态（还是「在播」，所以什么都不做）',src:[['i-code','foreground.ts:31']]},
+             {id:'s3',sec:'有出处',t:'做完：回来后画面和声音都恢复，不用手动刷新',src:[['i-issue','issue 原文']]},
+             {id:'s4',sec:'有出处',t:'范围：声音在范围里（原话说「声音也没有」）',src:[['i-issue','issue 原文']]},
+             {id:'s5',sec:'有出处',t:'不做：Android 不改（原话说 Android 没这个问题）',src:[['i-issue','issue 原文']]},
+             {id:'i1',sec:'怎么算做到（推断）',t:'iPhone 真机切后台 20 秒再回来，2 秒内画面继续动、声音恢复 ×5'},
+             {id:'i2',sec:'怎么算做到（推断）',t:'只切走 5 秒以内的，回来不黑、不重新拉流、声音不断'}], rev:{}, dec:null, why:'', sheet:null, done:null, q:true, issue:true}
 };
 function qOf(k){ return k==='a' ? Q1 : k==='i' ? QI : true; }
 function r1done(){ return !Q1 ? '先列相似的 · <span class="pill d">松紧等你定</span> 看第 1 题' : Q1==='A' ? '先列相似的，宁可多提示（重合 3 处或改同一块代码就列）' : '先列相似的，宁可少打扰（重合 6 处以上才列）'; }
@@ -139,33 +149,35 @@ function leadA(){ var base = '现在线索记重、两条结论打架、并入�
 function srcBtns(r){ return r.src.map(function(x){ return '<button class="src'+(x[0]==='you'?' you':'')+'" data-src="'+x[0]+'">'+x[1]+'</button>'; }).join(''); }
 function revpHTML(k, it, ctx){
   var c = CARD[k], rv = c.rev[it.id], key = k+'|'+it.id, nm = 'rv-'+ctx+'-'+k+'-'+it.id;
+  var ph = rv.mode==='todo' ? '怎么算做到：要做到什么' : rv.mode==='now' ? '现在：实际是怎样' : it.row ? '做完：改成什么' : '改成什么';
   return '<div class="revp"><div class="small muted">原文：'+(it.row ? rowText(it.row) : it.t)+'</div><div class="revm">'+
     '<label><input type="radio" name="'+nm+'" data-rvm="'+key+'|del"'+(rv.mode==='del'?' checked':'')+'> 删掉</label>'+
-    '<label><input type="radio" name="'+nm+'" data-rvm="'+key+'|rep"'+(rv.mode==='rep'?' checked':'')+'> 改成</label>'+
+    (it.row ? '<label><input type="radio" name="'+nm+'" data-rvm="'+key+'|now"'+(rv.mode==='now'?' checked':'')+'> 「现在」说得不对</label>' : '')+
+    '<label><input type="radio" name="'+nm+'" data-rvm="'+key+'|rep"'+(rv.mode==='rep'?' checked':'')+'> '+(it.row ? '「做完」改成' : '改成')+'</label>'+
     (it.sec==='不做' ? '<label><input type="radio" name="'+nm+'" data-rvm="'+key+'|todo"'+(rv.mode==='todo'?' checked':'')+'> 转为要做</label>' : '')+'</div>'+
-    '<input class="infx" id="rvt-'+ctx+'-'+k+'-'+it.id+'" data-rvt="'+key+'" value="'+qa(rv.text)+'" placeholder="'+(rv.mode==='todo'?'怎么算做到：要做到什么':(it.row ? '做完：改成什么' : it.sec+'：改成什么'))+'"'+(rv.mode==='rep'||rv.mode==='todo'?'':' hidden')+'>'+
+    '<input class="infx" id="rvt-'+ctx+'-'+k+'-'+it.id+'" data-rvt="'+key+'" value="'+qa(rv.text)+'" placeholder="'+ph+'"'+(rv.mode==='rep'||rv.mode==='todo'||rv.mode==='now'?'':' hidden')+'>'+
     '<div class="revs small" data-revs="'+key+'">'+revStatus(rv)+'</div></div>';
 }
 function infBtns(k, id){ var rv = CARD[k].rev[id]; return '<span class="inf'+(rv?' no':'')+'"><button data-sc="'+k+'|'+id+'|ok" aria-label="对">✓</button><button data-sc="'+k+'|'+id+'|no" aria-label="不对">✕</button></span>'; }
 function rowItem(r){ return {id:r.id, sec:'现在 → 做完', row:r}; }
 function rowsHTML(k){ k = k || 'a'; var c = CARD[k], v = k==='a' && c.redo==='new';
   return '<tr><th style="width:'+(k==='a' ? 26 : 64)+'px">'+(k==='a' ? '' : '哪里')+'</th><th>现在</th><th>做完</th><th style="width:150px">出处</th><th style="width:64px"></th></tr>' + rowsOf(k).map(function(r){ var rv = c.rev[r.id], mark = v && REDO_NEW[r.id] ? ' <span class="pill k">改</span>' : '';
-    return '<tr'+(rv?' class="rowrev"':'')+'><td class="no">'+r.no+'</td><td>'+r.now+'</td><td>'+(rv?'<s>'+rowDone(r)+'</s>':rowDone(r))+mark+'</td><td><span class="srcs">'+srcBtns(r)+'</span></td><td>'+infBtns(k, r.id)+'</td></tr>'+
+    return '<tr'+(rv?' class="rowrev"':'')+'><td class="no">'+r.no+'</td><td>'+(rv && rv.mode==='now' ? '<s>'+r.now+'</s>' : r.now)+'</td><td>'+(rv && rv.mode!=='now' ?'<s>'+rowDone(r)+'</s>':rowDone(r))+mark+'</td><td><span class="srcs">'+srcBtns(r)+'</span></td><td>'+infBtns(k, r.id)+'</td></tr>'+
       (rv ? '<tr class="rowrev"><td></td><td colspan="4">'+revpHTML(k, rowItem(r), 'd')+'</td></tr>' : ''); }).join(''); }
 function cardsHTML(ctx){ var c = CARD.a; ctx = ctx || 'n';
   return ROWS.map(function(r){ var rv = c.rev[r.id]; return '<div class="mcard"><b>'+r.no+' '+r.name+'</b> '+infBtns('a', r.id)+'<div><span class="muted">'+r.now+'</span> → '+(rv?'<s>'+rowDone(r)+'</s>':rowDone(r))+'</div><span class="srcs">'+srcBtns(r)+'</span>'+(rv ? revpHTML('a', rowItem(r), ctx) : '')+'</div>'; }).join(''); }
-function revOK(rv){ return rv.mode==='del' || ((rv.mode==='rep' || rv.mode==='todo') && !!rv.text.trim()); }
-function revStatus(rv){ if(rv.mode==='del') return '→ <b>删除</b>'; if(rv.mode==='rep' && rv.text.trim()) return '→ <b>按你写的改</b>'; if(rv.mode==='todo' && rv.text.trim()) return '→ <b>转为要做</b>'; return '<b>没写清，只能退回</b>'; }
+function revOK(rv){ return rv.mode==='del' || ((rv.mode==='rep' || rv.mode==='todo' || rv.mode==='now') && !!rv.text.trim()); }
+function revStatus(rv){ if(rv.mode==='del') return '→ <b>删除</b>'; if(rv.mode==='now' && rv.text.trim()) return '→ <b>「现在」按你写的改</b>'; if(rv.mode==='rep' && rv.text.trim()) return '→ <b>按你写的改</b>'; if(rv.mode==='todo' && rv.text.trim()) return '→ <b>转为要做</b>'; return '<b>没写清，只能退回</b>'; }
 function revCounts(k){ var c=CARD[k], n=0, bad=0; Object.keys(c.rev).forEach(function(id){ n++; if(!revOK(c.rev[id])) bad++; }); return {n:n, bad:bad}; }
-function scopeHTML(k, ctx){
-  var c = CARD[k], h = '', secs = [], sc = scopeOf(k);
-  if(c.sheet==='go' && !c.done) return '<div class="small muted">最终条文见确认清单</div>';
+function scopeHTML(k, ctx, only){
+  var c = CARD[k], h = '', secs = [], sc = scopeOf(k).filter(function(it){ return !only || it.sec===only; });
+  if(c.sheet==='go' && !c.done) return '<div class="small muted">最终条文见确认清单（在清单里也能逐条标错）</div>';
   sc.forEach(function(it){ if(secs.indexOf(it.sec)<0) secs.push(it.sec); });
   secs.forEach(function(sec){
     h += '<div class="kvrow scope"><div class="k">'+sec+'</div><div class="v"><ul>';
     sc.filter(function(it){ return it.sec===sec; }).forEach(function(it){
       var rv = c.rev[it.id];
-      h += '<li data-scope="'+it.id+'"><span class="tx">'+(rv?'<s>'+it.t+'</s>':it.t)+'</span>'+infBtns(k, it.id);
+      h += '<li data-scope="'+it.id+'"><span class="tx">'+(rv?'<s>'+it.t+'</s>':it.t)+(it.src ? ' <span class="srcs">'+srcBtns(it)+'</span>' : '')+'</span>'+infBtns(k, it.id);
       if(rv) h += revpHTML(k, it, ctx);
       h += '</li>';
     });
@@ -178,14 +190,18 @@ function finalList(k){ var c=CARD[k], groups={}, order=[], dels=[], n=0;
   function add(sec, x){ if(!groups[sec]){ groups[sec]=[]; order.push(sec); } groups[sec].push(x); n++; }
   var items = rowsOf(k).map(rowItem).concat(scopeOf(k));
   items.forEach(function(it){ var rv=c.rev[it.id], t = it.row ? rowText(it.row) : it.t;
-    var tg = it.row ? '<span class="tg">出处 '+it.row.src.map(function(x){ return x[1]; }).join('、')+'</span>' : '<span class="tg">推断 · 你确认</span>';
-    if(!rv) add(it.sec, t+tg);
-    else if(rv.mode==='del') dels.push('<s>'+t+'</s>');
-    else if(rv.mode==='rep') add(it.sec, '<b>'+(it.row ? it.row.no+(it.row.name ? ' '+it.row.name : '')+'：'+it.row.now+' → ' : '')+esc(rv.text.trim())+'</b><span class="pill k">你改过</span>');
-    else if(rv.mode==='todo') add('怎么算做到', '<b>'+esc(rv.text.trim())+'</b><span class="pill k">你改过 · 原在不做</span>');
+    var srcs = it.row ? it.row.src : it.src;
+    var tg = srcs ? '<span class="tg">出处 '+srcs.map(function(x){ return x[1]; }).join('、')+'</span>' : '<span class="tg">推断</span>';
+    var fx = infBtns(k, it.id) + (rv ? revpHTML(k, it, 's') : '');
+    var sec = it.row ? '现在 → 做完（有出处）' : it.sec;
+    if(!rv || !revOK(rv)) add(sec, (rv ? '<s>'+t+'</s>' : t)+tg+fx);
+    else if(rv.mode==='del'){ dels.push('<s>'+t+'</s>'); add(sec, '<s>'+t+'</s><span class="pill k">你删掉了</span>'+fx); n--; }
+    else if(rv.mode==='now') add(sec, '<b>'+it.row.no+(it.row.name ? ' '+it.row.name : '')+'：'+esc(rv.text.trim())+'</b> → '+rowDone(it.row).replace(/<[^>]+>/g,'')+'<span class="pill k">你改了「现在」</span>'+fx);
+    else if(rv.mode==='rep') add(sec, '<b>'+(it.row ? it.row.no+(it.row.name ? ' '+it.row.name : '')+'：'+it.row.now+' → ' : '')+esc(rv.text.trim())+'</b><span class="pill k">你改过</span>'+fx);
+    else if(rv.mode==='todo') add('怎么算做到', '<b>'+esc(rv.text.trim())+'</b><span class="pill k">你改过 · 原在不做</span>'+fx);
   });
-  var pref = ['现在 → 做完','不做','怎么算做到']; order.sort(function(a,b){ return pref.indexOf(a)-pref.indexOf(b); });
-  return {n:n, html: order.map(function(sec){ return '<div class="small muted" style="margin-top:4px">'+sec+'</div><ul class="fl">'+groups[sec].map(function(x){ return '<li>'+x+'</li>'; }).join('')+'</ul>'; }).join('')+(dels.length?'<div class="small"><span class="muted">删掉：</span>'+dels.join('、')+'</div>':'')};
+  var pref = ['现在 → 做完（有出处）','有出处','不做','怎么算做到','怎么算做到（推断）']; order.sort(function(a,b){ return pref.indexOf(a)-pref.indexOf(b); });
+  return {n:n, html: order.map(function(sec){ return '<div class="small muted" style="margin-top:4px">'+sec+'</div><ul class="fl">'+groups[sec].map(function(x){ return '<li>'+x+'</li>'; }).join('')+'</ul>'; }).join('')};
 }
 function btnState(k){
   var c = CARD[k], rc = revCounts(k), d = c.dec;
@@ -214,10 +230,10 @@ function sheetHTML(k){
   if(c.sheet==='go'){
     var fl = finalList(k);
     h += '<b>'+(c.issue ? '你确认的' : '你批准的')+' · 生效 '+fl.n+' 条</b>'+fl.html;
-    if(k==='i') h += '<div class="small">另 4 条有出处（issue 原文、代码），随确认生效 '+ORG.src+'</div>';
+    if(k==='a') h += '<div class="small muted">另 2 条交智能体定（做法、查重怎么算），不在你认可的条文里，放行门标「智能体自己定的」，可推翻。</div>';
     if(c.q) h += '<div class="small">'+(k==='i'?'方向':'第 1 题')+'：'+qLabel(k)+'（随'+(c.issue?'确认':'立项')+'生效）</div>';
     if(k==='a'){ var ex=[]; if($('#kc35').checked) ex.push('L-35 按结论搜不到'); if($('#kc36').checked) ex.push('L-36 并入没通知'); if(ex.length) h += '<div class="small">顺带：'+ex.join('；')+'</div>'; }
-    h += '<div class="small muted">确认后成为开工约定，来历标「你确认过的」。</div><div class="acts"><button class="btn p" data-ad="'+k+'|confirm">'+(c.issue?'确认，开工':'确认立项')+'</button><button class="btn g" data-ad="'+k+'|cancel">返回</button></div>';
+    h += '<div class="small muted">确认后成为开工约定，来历标「你确认过的」。</div><div class="acts"><button class="btn p" data-ad="'+k+'|confirm"'+(revCounts(k).bad ? ' disabled' : '')+'>'+(revCounts(k).bad ? '先把标错的那条写清' : (c.issue?'确认，开工':'确认立项'))+'</button><button class="btn g" data-ad="'+k+'|cancel">返回</button></div>';
   } else if(c.sheet==='back'){
     var items = rowsOf(k).map(rowItem).concat(scopeOf(k)), rcn = revCounts(k).n;
     var lines = items.filter(function(it){ return c.rev[it.id]; }).map(function(it){ var rv=c.rev[it.id]; return '<li>'+(it.row ? rowText(it.row) : it.t)+' → '+(rv.mode==='del'?'删掉':(rv.text.trim()?(rv.mode==='todo'?'转为要做：':'')+'「'+esc(rv.text.trim())+'」':'没写清'))+'</li>'; }).join('');
@@ -277,7 +293,7 @@ function syncLight(k){
   if(typeof renderW==='function' && W_READY) renderW();
 }
 function syncCard(k){
-  $$('[data-scopelist="'+k+'"]').forEach(function(el){ el.innerHTML = scopeHTML(k, el.dataset.ctx); });
+  $$('[data-scopelist="'+k+'"]').forEach(function(el){ el.innerHTML = scopeHTML(k, el.dataset.ctx, el.dataset.sec); });
   if(k==='a'){
     var c = CARD.a;
     $('#a-lead').innerHTML = leadA(); $('#m-a-lead').innerHTML = leadA();
@@ -309,21 +325,23 @@ function cardAct(k, act){
   syncCard(k);
 }
 /* h5player#312：已有 issue 的开始门 */
-function leadI(){ return 'iPhone 上看直播，切到后台约 20 秒再回来，画面停住不动；改成回来后画面继续动，'+(QI ? '<b>'+(QI==='A' ? '跳到最新画面' : '从停住的地方接着播')+'</b>' : '<b>回来播哪里等你定</b>')+'。Android 不动。'; }
+function leadI(){ return 'iPhone 上看直播，切到后台约 20 秒再回来，画面停住、声音也没了；改成回来后画面和声音都恢复，'+(QI ? '恢复后<b>'+(QI==='A' ? '跳到最新画面' : '从停住的地方接着播')+'</b>' : '<b>恢复后播哪里等你定</b>')+'。只切走一下的照旧。Android 不动。'; }
 function diagramI(){
   var ar = '<span class="ar">→</span>';
-  var q = !QI ? '<div class="nd ask" data-jumpq="i" role="button" tabindex="0"><span class="badge">?</span>回来播哪里 → 方向题</div>' : '<div class="nd fix">'+(QI==='A' ? '重连，跳到最新画面' : '从停住那一秒续上，慢慢追')+'</div>';
-  return '<div class="flow"><div class="lane"><div class="ln">切后台</div><div class="row"><div class="nd">切到别的 App</div>'+ar+'<div class="nd">系统暂停播放（约 20 秒）</div></div></div>'+
-    '<div class="lane"><div class="ln">回前台</div><div class="row"><div class="nd">切回来</div>'+ar+'<div class="nd fix">看画面动没动<span class="cond">现在只看播放状态</span><span class="lid">foreground.ts:31</span></div>'+ar+'<div class="nd fix">不动就重连<span class="cond">现在：画面停住，要手动刷新</span></div>'+ar+q+'</div></div></div>';
+  var q = !QI ? '<div class="nd ask" data-jumpq="i" role="button" tabindex="0"><span class="badge">?</span>恢复后播哪里 → 方向题<span class="cond">A 跳到最新 · B 从停住处接着播</span></div>' : '<div class="nd fix">恢复后'+(QI==='A' ? '跳到最新画面' : '从停住那一秒接着播，慢慢追')+'<span class="cond">你选的 '+QI+'</span></div>';
+  return '<div class="flow">'+
+    '<div class="lane"><div class="ln">复现（现在）</div><div class="row"><div class="nd">切到别的 App 约 20 秒</div>'+ar+'<div class="nd">切回来，只看播放状态<span class="lid">foreground.ts:31</span></div>'+ar+'<div class="nd fix">画面停住、没声音<span class="cond">要手动刷新</span></div></div></div>'+
+    '<div class="lane"><div class="ln">异常恢复（要改）</div><div class="row"><div class="nd">回前台</div>'+ar+'<div class="nd fix">画面或声音超过 1 秒没动？<span class="cond">两种方向用同一个判据</span></div>'+ar+'<div class="nd fix">重新拉流，2 秒内画面和声音都恢复</div>'+ar+q+'</div></div>'+
+    '<div class="lane"><div class="ln">短切照旧</div><div class="row"><div class="nd">只切走 5 秒以内</div>'+ar+'<div class="nd">画面、声音还在动</div>'+ar+'<div class="nd">什么都不做：不黑、不重新拉流</div></div></div>'+
+    '</div>';
 }
-
 /* ---------- A0 ---------- */
 var a0v = 'add';
 function syncA0(){
   if(a0v==='add'){
     $('#a0-raw').textContent = '把线索并进在做的任务以后，正在做的智能体根本不知道范围多了一条。';
     $('#a0-sug1').innerHTML = '<b>补进 L-36 当原话</b><div class="muted small">同一件事，结论不用改</div>';
-    $('#a0-acts').innerHTML = '<button class="btn p" data-a0act="sug">补进 L-36（建议）</button><button class="btn" data-a0act="merge">并入 gix#10011</button><button class="btn g" data-a0act="new">都不是，新记一条</button>';
+    $('#a0-acts').innerHTML = '<button class="btn p" data-a0act="sug">补进 L-36（建议）</button><button class="btn" data-a0act="merge">并入 gix#10011</button><button class="btn g" data-a0act="new">都不是，新记一条</button><span class="small muted" style="flex-basis:100%">并入 gix#10011 会扩大它的范围：要先回开始门请你授权，授权前它照原约定做。</span>';
   } else {
     $('#a0-raw').textContent = '其实不用另发通知，智能体每次同步都会重读任务范围。';
     $('#a0-sug1').innerHTML = '<b>改写 L-36 的结论</b><div class="muted small">新证据推翻了「要通知」；旧结论进历史，原话都留着</div>';
@@ -356,15 +374,22 @@ function raHTML(id, compact){
   h += '<div class="small" style="margin-top:8px"><b>选错的代价和能否撤回：</b>'+R.wrong+'</div>';
   h += '<div class="small" style="margin-top:4px;background:var(--fill);padding:6px 8px;border-radius:3px"><b>'+R.rec.split('：')[0]+'：</b>'+R.rec.split('：').slice(1).join('：')+'</div>';
   if(RAVOID[id]) h += '<div class="state">这道题已作废：'+refOf(id)+' 在 '+RAVOID[id]+' 合入了，你没答之前按原约定做的，范围没变；时间线记了一笔，「等你」里这一行也去掉了。</div>';
+  else if(s && id==='gix-10011' && s.v==='B') h += '<div class="state"><b>你授权的（'+s.at+'）· 两条分别核对：</b><br>B1 补扫 46 条旧线索 → 验收 C8：'+gixRes('C8')+' <button class="src" data-src="report-c8">报告</button><br>B2 给 3 个在做任务补范围（每个任务各自回开始门授权）→ 验收 C9：'+gixRes('C9')+' <button class="src" data-src="report-c9">报告</button><br>写错了：线索页「移出任务」，那个任务的范围随之退回。来历「回开始门 · 你 '+s.at+' 授权」，放行门对照里也分两行显示。 · <button class="link" data-raundo="'+id+'">撤销</button></div>';
   else if(s) h += '<div class="state">你选了 '+s.v+' '+R.opts[s.v].name+'（'+s.at+'）。已写进开工约定：「'+R.done[s.v]+'」，来历「回开始门 · 你 '+s.at+' 授权」。放行门对照时一句话带过。 · <button class="link" data-raundo="'+id+'">撤销</button></div>';
   else h += '<div class="answer"><b class="small">你选</b><label><input type="radio" name="'+nm+'" data-rapick="'+id+'" value="A"'+(pick==='A'?' checked':'')+'> A '+R.opts.A.name+'</label><label><input type="radio" name="'+nm+'" data-rapick="'+id+'" value="B"'+(pick==='B'?' checked':'')+'> B '+R.opts.B.name+'</label><button class="btn p" data-rasubmit="'+id+'">提交</button></div>';
   return h + '</div>';
 }
+function gixRes(id){ var save = {TK:TK, TD:TD, REL:REL, CHECKS:CHECKS, CHK:CHK}; var out;
+  TK = 'gix-10011'; TD = null; REL = save.TK==='gix-10011' ? save.REL : (RELS['gix-10011'] || null); if(!REL){ scenario('dev'); RELS['gix-10011'] = REL; } CHECKS = gixChecks(); setChk();
+  var x = resOf(id); out = x==='pass' ? REL.head+' ✓（'+(RAS['gix-10011'] && RAS['gix-10011'].hist ? '样例报告，验的是 '+REL.head+'，运行范围见报告' : '这一版')+'）' : x==='run' ? '这一版运行中' : x==='fail' ? '✗ 没过' : '<b class="no2">还没结果：'+(id==='C8' ? 'codex 在做补扫（约半天）' : '要等 3 个任务各自授权后才补，codex 在发起')+'</b>';
+  TK = save.TK; TD = save.TD; REL = save.REL; CHECKS = save.CHECKS; CHK = save.CHK; return out; }
 function renderRA(id){ var b = $('#r-body'); if(b) b.innerHTML = raHTML(id || 'h5player-517', false); }
 /* hist：开工约定页的演示变体（开工核对时就答了，11-18 10:40）；其余（回开始门页提交、演示钩子）用演示时钟的「现在」 */
-function raAnswer(id, v, hist){ RAS[id] = v ? {v:v, at: hist ? '11-18 10:40' : demoNow()} : null; RAPICK[id] = null; delete RAVOID[id];
-  if(id==='gix-10011'){ if(TK==='gix-10011' && REL){ scenario(REL.name); RELS['gix-10011'] = REL; } else RELS['gix-10011'] = null; }
-  if(id==='h5player-517'){ if(TK==='h5player-517' && TD){ REL = buildREL(TD); RELS['h5player-517'] = REL; } else RELS['h5player-517'] = null; }
+function raAnswer(id, v, hist){ var at = hist ? '11-18 10:40' : demoNow(); RAS[id] = v ? {v:v, at:at, hist:!!hist} : null; RAPICK[id] = null; delete RAVOID[id];
+  /* 不重建放行记录：之前的追问、打回、撤销都留着；只追加一条授权事件，并按授权时间重算 C8、C9 有没有结果 */
+  var R0 = id===TK ? REL : RELS[id];
+  if(R0 && R0.events){ if(id==='gix-10011'){ if(TK==='gix-10011'){ CHECKS = gixChecks(); setChk(); } syncAuthRes(R0); }
+    if(!hist) R0.events.push({type: v ? 'auth' : 'authundo', at:at, v:v, ra:id}); R0.clock = Math.max(R0.clock, tmin(at)); }
   refreshAll(); }
 
 /* ---------- 开工约定 ---------- */
@@ -404,7 +429,11 @@ var BASECHECKS = [
   ['C7','两人同时立项同一批线索，只建出一个任务','report-c7','并发立项会建出重复任务','并发立项尚无验证结果']];
 var C8 = ['C8','扫完 46 条旧线索，出疑似重复卡','report-c8','旧线索补扫没出卡','新增验收 C8（旧线索补扫）还没结果'];
 var CHECKS = BASECHECKS.slice(), CHK = {};
-function gixChecks(){ var s = RAS['gix-10011']; return BASECHECKS.concat(s && s.v==='B' ? [C8] : []); }
+var C9 = ['C9','3 个在做任务的范围补上 12 条假并入的线索（各自授权后）','report-c9','补账后任务范围没更新','新增验收 C9（补账）还没结果'];
+function gixChecks(){ var s = RAS['gix-10011']; return BASECHECKS.concat(s && s.v==='B' ? [C8, C9] : []); }
+/* 回开始门选 B 的两项检查（C8 补扫、C9 补账）只在授权之后的运行里有结果；授权写成追加事件，不重建放行记录 */
+function syncAuthRes(R){ var s = RAS['gix-10011'], on = s && s.v==='B';
+  R.runs.forEach(function(r){ if(!r.done) return; ['C8','C9'].forEach(function(id){ if(on && r.at > s.at){ r.res[id] = 'pass'; r.log[id] = PASSLOG[id](0).concat(['验的是 '+r.commit+' · 流水线 '+r.pipeline]); } else { delete r.res[id]; delete r.log[id]; } }); }); }
 function setChk(){ CHK = {}; CHECKS.forEach(function(c){ CHK[c[0]] = c; }); }
 var PASSLOG = {
   C1:function(k){ return ['输入：并进任务后显示成功，其实没并','候选 1：L-28 并入在做的任务返回成功，但什么都没变（字面重合 7 处）','候选 2：gix#10011 线索到任务的入口（在做）','✓ L-28 排第 1 ('+(19+k)+'ms)',' Tests  1 passed (1)']; },
@@ -414,7 +443,8 @@ var PASSLOG = {
   C5:function(k){ return ['✓ 自建任务标「智能体自建」进等你 ('+(23+k)+'ms)',' Tests  1 passed (1)']; },
   C6:function(k){ return ['✓ 叫停要写理由，能改回 ('+(17+k)+'ms)',' Tests  1 passed (1)']; },
   C7:function(k){ return ['✓ 两边同时确认同一批线索只建一个任务 ('+(408+k*3)+'ms)','✓ 后到的一方拿到已建任务的 iid ('+(36+k)+'ms)',' Tests  2 passed (2)']; },
-  C8:function(k){ return ['扫描 46 条待立项线索','✓ 出疑似重复卡 8 组 ('+(1200+k*10)+'ms)',' Tests  1 passed (1)']; }};
+  C8:function(k){ return ['运行范围：46 条待立项线索（11-18 10:40 那一刻的快照）','✓ 46 条两两比过','✓ 出疑似重复卡 8 组 ('+(1200+k*10)+'ms)',' Tests  2 passed (2)']; },
+  C9:function(k){ return ['运行范围：gix#10006、gix#10008、gix#10009 三个任务，12 条线索','✓ gix#10006 追加 5 条 · 你 11-18 11:05 在它的回开始门授权','✓ gix#10008 追加 4 条 · 你 11-18 11:20 授权','✓ gix#10009 追加 3 条 · 你 11-18 11:31 授权','✓ 3 个任务页都看得到追加的线索',' Tests  4 passed (4)']; }};
 var FAILLOG = {C7:['✗ 两边同时确认同一批线索只建一个任务 (397ms)','    期望建出 1 个任务，实际建出 2 个（gix#10019、gix#10020）','    at intake/service.ts:118  confirm()','✓ 后到的一方拿到已建任务的 iid (41ms)',' Tests  1 failed | 1 passed (2)']};
 function mkRun(commit, pipeline, at, at2, res, k){
   var r = {commit:commit, pipeline:pipeline, at:at, at2:at2||null, done:!!res, res:res||{}, log:{}};
@@ -423,7 +453,7 @@ function mkRun(commit, pipeline, at, at2, res, k){
 }
 function fillLog(r, k){ r.log = {}; CHECKS.forEach(function(c){ var x = r.res[c[0]]; if(x==='pass') r.log[c[0]] = PASSLOG[c[0]](k); else if(x==='fail') r.log[c[0]] = FAILLOG[c[0]] || ['✗ 未通过']; }); }
 function finishRun(r, res, k){ r.done = true; r.res = res; fillLog(r, k); }
-var E2ELOG = function(k){ return ['本机冒烟封存报告 · 端到端','✓ 立项卡选「指向已有任务」gix#10011，线索 L-36','✓ L-36 状态 → 已并入（taskId = 10011）','✓ gix#10011 任务范围追加「并入后通知在做的智能体」',' Tests  3 passed (3) · '+(2.1+k/10).toFixed(1)+'s']; };
+var E2ELOG = function(k){ return ['本机冒烟封存报告 · 端到端 · 只验到：并入 + 任务范围更新（不验通知：通知在线索 L-36 里，还没做）','✓ 立项卡选「指向已有任务」gix#10011，线索 L-36','✓ L-36 状态 → 已并入（taskId = 10011）','✓ gix#10011 的任务范围多了 1 条（内容是 L-36 的原话）',' Tests  3 passed (3) · '+(2.1+k/10).toFixed(1)+'s']; };
 function allPass(){ var r = {}; CHECKS.forEach(function(c){ r[c[0]] = 'pass'; }); return r; }
 function tmin(x){ var p = x.slice(6).split(':'); return (+p[0])*60 + (+p[1]); }
 function lastT(){ var m = 0; REL.runs.forEach(function(r){ m = Math.max(m, tmin(r.at), r.at2 ? tmin(r.at2) : 0); }); REL.events.forEach(function(e){ m = Math.max(m, tmin(e.at)); }); REL.verifs.forEach(function(v){ m = Math.max(m, tmin(v.at)); }); return m; }
@@ -445,7 +475,7 @@ function scenario(v){
   if(v==='back'){ REL.events.push({type:'ask', dev:'x1', at:'11-18 15:36', q:'选已有任务时并进去，原来立项卡上勾的范围还算数吗？', a:'不算数：并进去的线索只追加范围，立项卡上其余内容不生效。'}, {type:'back', dev:'x1', at:'11-18 15:40'}); }
   if(v==='rejected'){ REL.events.push({type:'rejall', at:'11-18 15:40', note:'立项卡指向已有任务这块先别做，单独立项再说'}); }
   if(v==='merged'){ REL.events.push({type:'merge', at:'11-18 15:42'}); }
-  var sB = RAS['gix-10011']; if(sB && sB.v==='B') REL.runs.forEach(function(r){ if(r.at < sB.at){ delete r.res.C8; delete r.log.C8; } });
+  syncAuthRes(REL); var sB = RAS['gix-10011'];
   delete RAVOID['gix-10011'];
   REL.clock = Math.max(lastT(), 15*60+34, sB ? tmin(sB.at) : 0);
 }
@@ -488,7 +518,7 @@ function devLine(){ var n = devsOf('dev').length; if(!n) return ''; var u = unve
 function blockerText(){
   if(TD) return gBlocker();
   var b = badChecks();
-  if(!REL.conflict && !isStale() && b.length===1 && b[0][0]==='C8' && resOf('C8')==='none') return '新增验收 C8（旧线索补扫）还没结果，codex 在做（约半天）';
+  if(!REL.conflict && !isStale() && b.length && b.every(function(c){ return (c[0]==='C8' || c[0]==='C9') && resOf(c[0])==='none'; })) return '新增验收 C8、C9 还没结果：codex 在做旧线索补扫（约半天），补账要等 3 个在做任务各自回开始门、你授权';
   return REL.conflict ? '和主干冲突 1 处，codex 在同步' : isStale() ? '这一版 '+REL.head+' 的检查还在跑' : b.length ? b.map(badTxt).join('、')+(b.some(function(c){ return resOf(c[0])==='fail'; }) ? '，codex 在修' : '，codex 在补跑') : ''; }
 function gate(){
   if(TD) return gGate();
@@ -508,7 +538,7 @@ function verShort(){ var hr = headRun(); return isStale() ? REL.head+' 运行中
 /* 顶部条三件事实：检查（验的是哪一版）· 换模型审核 · 和主干冲突没有 */
 function reviewFact(){
   if(TD){ var rv = TD.review||{};
-    if(rv.skip) return '<button class="fact w" data-src="tl">审核：智能体判断任务很简单，免了</button>';
+    if(rv.skip) return '<button class="fact w" data-jump="#ev-review">审核：智能体判断任务很简单，免了 · 看理由 ›</button>';
     if(rv.open) return '<button class="fact w" data-src="tl">换模型审核 '+rv.n+' 条，'+rv.open+' 条没结论</button>';
     return '<span class="fact">换模型审过 · '+(rv.n===1 ? '1 条意见，有结论' : rv.n+' 条都有结论')+'</span>'; }
   return REL.regress ? '<button class="fact x" data-src="report-c7">换模型审核：1 条回归</button>' : REL.prevRegress ? '<button class="fact w" data-src="report-c7">换模型审核：1 条回归待复验</button>' : '<button class="fact" data-src="report-review">换模型审过 · 22 条都有结论</button>'; }
@@ -530,8 +560,8 @@ function barHTML(){
   if(TD) return gBar(g, v, f);
   if(g.k==='merged'){ var nd = devsOf('dev').length; return v + f + (nd ? '<span class="fact w">合入时有 '+nd+' 处和约定不一样</span>' : '<span class="fact">合入时和约定一致</span>') + '<span class="acts"><button class="btn" data-src="irrev">回退怎么做 ›</button></span>'; }
   if(g.k==='rejected') return v + '<span class="acts"><button class="btn" data-act="rejundo">撤销整单打回</button></span>';
-  var acts = askBtn() + '<button class="btn" data-act="rejall">整单打回…</button>' + '<button class="btn'+(g.can?' p':'')+'"'+(g.can?'':' disabled')+'>去 GitLab 合入</button>';
-  return v + f + '<span class="acts">'+acts+'</span>' + (REL.rejAsk ? rejConfirmHTML() : '');
+  var acts = askBtn() + '<button class="btn" data-act="rejall">整单打回…</button>' + '<button class="btn'+(g.can?' p':'')+'"'+(g.can?' data-act="mergeask"':' disabled')+'>去 GitLab 合入</button>';
+  return v + f + '<span class="acts">'+acts+'</span>' + (REL.rejAsk ? rejConfirmHTML() : '') + (REL.mergeAsk ? mergeConfirmHTML() : '');
 }
 var UNDO = '<b>撤回</b><span>单条：线索页「移出任务」，随时</span><span>整批：回退合入请求后还要写迁移删 2 列、重新分发技能（合入后新写的结论会丢，在跑的智能体要重连）<button class="link" data-src="irrev">›</button></span>';
 function xBadge(){ var m = devOf('dev'); if(!m) return '✓'; return devState(m)==='back' ? '↩' : '!'; }
@@ -574,7 +604,8 @@ function authLines(){
   var s = RAS['gix-10011'];
   if(RAVOID['gix-10011']) return '<div class="authline">回开始门 1 次，没答就合入了：这道题 '+RAVOID['gix-10011'].slice(6)+' 作废，范围没变</div>';
   if(s===undefined || s===null){ return bAsk==='1' ? '<div class="authline">回开始门 1 次，还没答：旧线索要不要补扫（没答前按原约定做，不影响合入） <a class="link" href="#r@gix-10011">去看 ›</a></div>' : ''; }
-  return '<div class="authline">'+(s.v==='A' ? '回开始门 1 次：旧线索不补扫，范围没变 · <span class="ok2">你 '+s.at+' 定的</span>' : '范围改过 1 次：加上旧线索补扫（新增验收 C8）· <span class="ok2">你已授权（'+s.at+'）</span>')+' <button class="src you" data-src="ra10011">来历</button></div>';
+  var rl = function(id){ var x = resOf(id); return x==='pass' ? REL.head+' ✓' : x==='run' ? '这一版运行中' : x==='fail' ? '✗ 没过' : '<b class="no2">还没结果</b>'; };
+  return '<div class="authline">'+(s.v==='A' ? '回开始门 1 次：旧线索不补扫，范围没变 · <span class="ok2">你 '+s.at+' 定的</span>' : '范围改过 1 次（两条）· <span class="ok2">你已授权（'+s.at+'）</span><br>B1 补扫 46 条旧线索 → C8：'+rl('C8')+' <button class="src" data-src="report-c8">报告</button><br>B2 给 3 个在做任务补范围（各自授权）→ C9：'+rl('C9')+' <button class="src" data-src="report-c9">报告</button>')+' <button class="src you" data-src="ra10011">来历</button></div>';
 }
 function rightHTML(){
   if(TD) return gRight();
@@ -624,9 +655,10 @@ function taskHTML(){
   $('#c-origin').innerHTML = TD ? ORG[TD.origin||'you'] : ORG.you+' <span class="muted small" style="font-weight:400">K-20 立项时你认可的 9 条 + 第 1 题 · <a class="link" href="#a">看立项卡 K-20（11-18 09:55 已立项，可重放）›</a></span>';
   $('#c-startnote').innerHTML = TD && TD.startNote ? '<div class="startnote">'+TD.startNote+'</div>' : '';
   $('#c-leadlbl').textContent = mg ? '改完会怎样（'+mg.at+' 已合入）' : '改完会怎样';
-  $('#c-lead').innerHTML = TD ? esc(TD.lead) : '记线索前先查重（宁可多提示），能改写结论、原话不动；并入后任务页看得到追加的范围；立项卡能把同主题的线索攒成一批，两人同时立项只建一个任务；智能体自建的任务先开工、进「等你」。'+(RAS['gix-10011'] && RAS['gix-10011'].v==='B' ? '另外按你回开始门授权的 B，旧 46 条线索也补扫，出疑似重复卡，12 条假并入补上任务范围（C8）。' : '')+(devOf('dev') ? '<div class="small" style="font-weight:500;margin-top:6px">另外，立项卡指向已有任务时也会并入：<b>这处和约定不一样</b>，见下面对照。</div>' : '');
+  $('#c-lead').innerHTML = TD ? esc(TD.lead) : '记线索前先查重（宁可多提示），能改写结论、原话不动；并入后任务页看得到追加的范围；立项卡能把同主题的线索攒成一批，两人同时立项只建一个任务；智能体自建的任务先开工、进「等你」。'+(RAS['gix-10011'] && RAS['gix-10011'].v==='B' ? '另外按你回开始门授权的 B：B1 旧 46 条线索也补扫，出疑似重复卡（C8）；B2 12 条假并入给 3 个在做任务补范围，每个任务各自授权（C9）。' : '')+(devOf('dev') ? '<div class="small" style="font-weight:500;margin-top:6px">另外，立项卡指向已有任务时也会并入：<b>这处和约定不一样</b>，见下面对照。</div>' : '');
   var ex = TD ? TD.explain : '10011';
-  $('#c-explain').innerHTML = ex ? '<a class="link" href="explain/'+ex+'.html" target="_blank" rel="noopener">看完整方案图解 ›</a>' : '<span class="muted">这个任务没有单独的完整图解，上面的图就是全部</span>';
+  var exq = TD ? '' : '?head='+REL.head+'&dev='+(devOf('dev') ? 1 : 0)+'&c7='+resOf('C7')+'&v207='+(verifFor(REL.head) ? 1 : 0)+'&b='+(RAS['gix-10011'] && RAS['gix-10011'].v==='B' ? 1 : 0)+'&g='+encodeURIComponent(gate().main+(gate().sub ? ' · '+gate().sub : ''));
+  $('#c-explain').innerHTML = ex ? '<a class="link" href="explain/'+ex+'.html'+exq+'" target="_blank" rel="noopener">看完整方案图解 ›</a>' : '<span class="muted">这个任务没有单独的完整图解，上面的图就是全部</span>';
 }
 function mbarC(){
   var g = gate();
@@ -637,7 +669,8 @@ function mbarC(){
   if(g.k==='blocked'){ var bd = badChecks(); return bd.length && !REL.conflict ? '<span class="st">不能合 · 检查没过，codex 在处理</span><button class="btn" data-src="'+bd[0][2]+'">'+(resOf(bd[0][0])==='fail' ? '看失败证据' : '看缺失证据')+'</button>' : '<span class="st">不能合 · 你现在不用做什么</span><button class="btn" disabled>去 GitLab 合入</button>'; }
   return okMbar(g, devOf('dev') ? 'x1' : null);
 }
-function okMbar(g, devId){ return devId ? '<button class="st stlink" data-godev="'+devId+'">'+g.main+' · '+g.sub+' ↑</button><button class="btn p">去 GitLab 合入</button>' : '<span class="st">'+g.main+' · '+g.sub+'</span><button class="btn" data-act="rejall">整单打回…</button><button class="btn p">去 GitLab 合入</button>'; }
+function okMbar(g, devId){ return devId ? '<button class="st stlink" data-godev="'+devId+'">'+g.main+' · '+g.sub+' ↑</button><button class="btn p" data-act="mergeask">去 GitLab 合入</button>' : '<span class="st">'+g.main+' · '+g.sub+'</span><button class="btn" data-act="rejall">整单打回…</button><button class="btn p" data-act="mergeask">去 GitLab 合入</button>'; }
+function mergeConfirmHTML(){ return '<div class="inline-confirm" style="width:100%"><b>演示：模拟在 GitLab 点合入</b>。真实界面里你去 GitLab 点合入，GIX 回读合入事实，这里再变成「已合入」。<div class="acts"><button class="btn p" data-act="mergeyes">确认（演示）</button><button class="btn g" data-act="mergeno">取消</button></div></div>'; }
 function phoneC(){
   var g = gate(), open = g.k==='ok' || g.k==='blocked' || g.k==='back';
   var t = TD;
@@ -646,7 +679,7 @@ function phoneC(){
     '<div class="small muted">现在进行到哪</div>'+progressHTML();
   var goal = t ? esc(t.goal||'') : '记线索时不重复、能改结论、并入真生效、能攒批立项，智能体自建的任务你看得到。';
   return '<div class="bar0" style="padding:6px 8px">'+verdictHTML()+factsHTML()+(open ? '<span class="acts">'+askBtn()+'<button class="btn g" data-act="rejall">整单打回…</button></span>' : '')+'</div>'+
-    (REL.rejAsk ? rejConfirmHTML() : '')+ qboxHTML(null) + riskHTML() +
+    (REL.rejAsk ? rejConfirmHTML() : '')+ (REL.mergeAsk ? mergeConfirmHTML() : '') + qboxHTML(null) + riskHTML() +
     '<div class="small muted">当初要做的 '+(t ? ORG[t.origin||'you'] : ORG.you)+'</div><div style="font-weight:600">'+goal+'</div>'+(t && t.startNote ? '<div class="startnote">'+t.startNote+'</div>' : '')+
     '<div class="small muted">改完会怎样</div><div class="small">'+esc(t ? t.lead : '记线索先查重（宁可多提示）、能改结论、并入真生效、能攒批立项；自建任务先开工、进「等你」。')+'</div>'+
     '<div class="box" style="padding:6px"><span class="muted small">方案图解（同一副骨架，泳道竖排）</span><div class="dscroll" style="padding-top:12px">'+(t ? gDiagram() : diagram(devOf('dev') ? 'c' : 'nodev'))+'</div></div>'+
@@ -709,25 +742,26 @@ function e2eReport(){
   if(v) return '<div class="muted small">端到端 · 立项卡指向已有任务</div>'+hd(v, '这一版')+logPre(v.log);
   return '<div class="muted small">端到端 · 立项卡指向已有任务</div><div class="blk cur bad">这一版 '+REL.head+' 还没有验证记录。</div>'+(o ? '<div class="muted small" style="margin-top:12px">旧记录：验的是 '+o.commit+'，不算这一版</div>'+hd(o, '旧')+logPre(o.log) : '');
 }
+function gateLine(){ var g = gate(); return '<div class="blk cur'+(g.can ? '' : ' bad')+'">门结论：'+g.main+(g.sub ? ' · '+g.sub : '')+'</div>'; }
 function gateReport(){
   var hr = headRun(), p = prevRun();
-  if(mergedEv() && hr && hr.done) return runHd(hr, '合入前最后一次') + logPre(CHECKS.map(function(c){ var x = hr.res[c[0]]; return (x==='pass' ? '✓ ' : x==='fail' ? '✗ ' : '? ')+c[0]+' '+c[1]; }));
+  if(mergedEv() && hr && hr.done) return runHd(hr, '合入前最后一次') + logPre(CHECKS.map(function(c){ var x = hr.res[c[0]]; return (x==='pass' ? '✓ ' : x==='fail' ? '✗ ' : '? ')+c[0]+' '+c[1]; })) + gateLine();
   if(!hr || !hr.done){ return '<div class="muted small">这一版 '+REL.head+'（流水线 '+(hr ? hr.pipeline : '—')+'）运行中，0/'+CHECKS.length+' 有结果</div>'+
       (p ? '<div class="muted small" style="margin-top:10px">上一次有结果的运行（验的是 '+p.commit+'，不算这一版）</div>'+runHd(p, '旧')+logPre(CHECKS.map(function(c){ var x = p.res[c[0]]; return (x==='pass' ? '✓ ' : x==='fail' ? '✗ ' : '? ')+c[0]+' '+c[1]+(x==='fail' ? '：未通过' : x ? '' : '：没有结果'); })) : '')+
-      '<div class="blk cur bad" style="margin-top:10px">合入门：红（这一版还没有结果；上一版的记录不算数）</div>'; }
+      '<div class="blk cur bad" style="margin-top:10px">必过检查：这一版还没有结果（上一版的记录不算数）</div>'+gateLine(); }
   var b = badChecks();
   return runHd(hr, '这一版') + logPre(CHECKS.map(function(c){ var r = resOf(c[0]); return (r==='pass' ? '✓ ' : r==='fail' ? '✗ ' : '? ')+c[0]+' '+c[1]+(r==='fail' ? '：未通过' : r==='none' ? '：这一版没有结果' : ''); })) +
-    '<div class="blk cur'+(b.length ? ' bad' : '')+'">'+(b.length ? '合入门：红（'+b.map(badTxt).join('、')+'；每个必过项都要有这一版的通过记录）' : '合入门：绿（'+CHECKS.length+' 个必过项都有这一版的通过记录）；和约定不一样的地方只提示，不影响红绿')+'</div>';
+    '<div class="blk cur'+(b.length ? ' bad' : '')+'">'+(b.length ? '必过检查：'+b.map(badTxt).join('、')+'（每个必过项都要有这一版的通过记录）' : '必过检查：'+CHECKS.length+' 项都有这一版的通过记录')+'</div>'+gateLine();
 }
 SRC['report-checks'] = {t:'检查', tfn: function(){ return isStale() ? '检查 · 这一版 '+REL.head+' 运行中' : '检查 '+passN()+'/'+CHECKS.length+' · 这一版 '+REL.head; }, s:'合入门', fn: function(){ return gateReport(); }};
 SRC['report-x1'] = {t:'验证 · 立项卡指向已有任务', s:'本机冒烟 · 端到端', fn: function(){ return e2eReport(); }};
-['1','2','3','4','5','6','7','8'].forEach(function(n){ SRC['report-c'+n] = {t:'原始报告 · C'+n, tfn:function(){ return '原始报告 · C'+n+' '+(CHK['C'+n] ? CHK['C'+n][1] : ''); }, s:'GitLab 自动测试报告 · @@V@@', fn:function(){ return CHK['C'+n] ? checkReport('C'+n) : '<div class="small">这一项不在开工约定里。</div>'; }}; });
+['1','2','3','4','5','6','7','8','9'].forEach(function(n){ SRC['report-c'+n] = {t:'原始报告 · C'+n, tfn:function(){ return '原始报告 · C'+n+' '+(CHK['C'+n] ? CHK['C'+n][1] : ''); }, s:'GitLab 自动测试报告 · @@V@@', fn:function(){ return CHK['C'+n] ? checkReport('C'+n) : '<div class="small">这一项不在开工约定里。</div>'; }}; });
 function cmpHTML(){
   if(TD) return gCmp();
   var m = devOf('dev'), i = devOf('info'), s = RAS['gix-10011'];
   var h = '<div class="muted small" style="margin-bottom:6px">左：开工约定（10:02 定稿，唯一基准）· 右：现在 · 加框 = 有实质变化 · 每条标来历</div>'+
     '<div class="cmp"><div class="hd">开工约定</div><div class="hd">现在</div>'+
-    '<div><b class="small">① 记前查重</b> '+ORG.you+'<br>只管新记的线索；宁可多提示：重合 3 处或改同一块代码就列（第 1 题 A）</div>'+(s && s.v==='B' ? '<div class="chg"><b class="small">① 记前查重</b><br>新记的 + 已有的 46 条都查（新增验收 C8）；松紧同左 <span class="muted small">回开始门 · 你 '+s.at+' 授权</span></div>' : '<div><b class="small">① 记前查重</b><br>同左'+(s ? ' <span class="muted small">回开始门问过：你 '+s.at+' 选维持原范围</span>' : '')+'</div>')+
+    '<div><b class="small">① 记前查重</b> '+ORG.you+'<br>只管新记的线索；宁可多提示：重合 3 处或改同一块代码就列（第 1 题 A）</div>'+(s && s.v==='B' ? '<div class="chg"><b class="small">① 记前查重</b><br>B1 新记的 + 已有的 46 条都查（C8）；B2 12 条假并入给 3 个在做任务补范围，各自授权（C9）；松紧同左 <span class="muted small">回开始门 · 你 '+s.at+' 授权</span></div>' : '<div><b class="small">① 记前查重</b><br>同左'+(s ? ' <span class="muted small">回开始门问过：你 '+s.at+' 选维持原范围</span>' : '')+'</div>')+
     '<div data-row="ai"><b class="small">智能体定的 · 查重做法</b> '+ORG.ai+'<br>先按字面，同义说法用一张小同义词表补（表写在代码里）</div>'+(i ? '<div class="chg" data-row="ai"><b class="small">智能体定的 · 查重做法</b><br>同义词表挪进项目配置，项目能自己加词 <span class="muted small">知会 i · 验收「和 L-28 同义」：'+(resOf('C1')==='pass' ? REL.head+' ✓' : '这一版没有通过记录')+'</span></div>' : '<div data-row="ai"><b class="small">智能体定的 · 查重做法</b><br>同左</div>')+
     '<div><b class="small">⑤ 自建任务</b> '+ORG.you+'<br>先开工、进「等你」，你随时叫停（L-33）</div><div><b class="small">⑤ 自建任务</b><br>同左</div>'+
     '<div data-row="out2"><b class="small">不做 · 第 2 条</b> '+ORG.you+'<br>不改立项流程（立项卡、建任务照旧）</div>'+(m ? '<div class="chg" data-row="out2"><b class="small">不做 · 第 2 条</b><br>（删去）立项卡指向已有任务时，线索并进该任务 <span class="muted small">和约定不一样 · 没回开始门问你</span></div>' : '<div data-row="out2"><b class="small">不做 · 第 2 条</b><br>同左</div>')+
@@ -735,7 +769,8 @@ function cmpHTML(){
   if(m || i) h += '<div class="muted small" style="margin:10px 0 4px">原始 −/+</div><pre class="code">'+(i?'<span class="del">智能体定的：同义词表写在代码里</span><span class="add">智能体定的：同义词表挪进项目配置</span>':'')+(m?'<span class="del">不做 · 第 2 条：不改立项流程</span>':'')+'<span class="ctx">不做 · 第 1 条：不自动合并相似线索</span></pre>';
   return h;
 }
-var EVTXT = {back:function(e){ return e.dev==='n1' ? '你推翻「同义词表改成项目可配」：codex 改回写在代码里' : '你打回「指向已有任务时也并入」：codex 撤出这块'; }, backundo:function(){ return '你撤销了打回'; },
+var EVTXT = {auth:function(e){ return '回开始门（③ 范围要变）：你选 '+e.v+'，'+(e.v==='A' ? '范围没变' : '补扫（C8）+ 补账（C9，3 个任务各自授权）')+'；写进开工约定（追加一条记录，之前的追问、打回都在）'; }, authundo:function(){ return '你撤销了回开始门的回答（追加一条记录）'; },
+  back:function(e){ return e.dev==='n1' ? '你推翻「同义词表改成项目可配」：codex 改回写在代码里' : '你打回「指向已有任务时也并入」：codex 撤出这块'; }, backundo:function(){ return '你撤销了打回'; },
   ask:function(e){ return '你追问'+(e.dev ? '（'+(e.dev==='x1' ? '指向已有任务时也并入' : e.dev==='n1' ? '同义词表改成项目可配' : e.dev)+'）' : '')+'：「'+esc(e.q)+'」'+(e.a ? '；'+agentShort()+' 答：'+esc(e.a) : '；等回答'); },
   rejall:function(e){ return '你整单打回：本轮结束'+(e.note ? '，意见：「'+esc(e.note)+'」（'+agentShort()+' 按这条改）' : '（没写意见）'); }, rejundo:function(){ return '你撤销整单打回'; }, merge:function(){ return '你在 GitLab 合入主干（合入时有 '+REL.devs.filter(function(d){ return d.kind==='dev'; }).length+' 处和约定不一样）'; }, conflict:function(){ return '和主干冲突（lead/index.ts），codex 同步中'; }};
 function timelineHTML(){
@@ -744,7 +779,7 @@ function timelineHTML(){
   var L = [
   ['k','11-18 09:55','你立项 K-20：认可 9 条（现在 → 做完 5 条 + 推断 4 条），第 1 题选 A 宁可多提示'],
   ['k','11-18 10:02','codex 领取，开工约定定稿：<b>唯一基准</b>（事实更正 1 条、落实你的答案 1 条）']];
-  if(s) L.push(['k', s.at, '回开始门（③ 范围要变）：旧线索要不要补扫 → 你选 '+s.v+'，'+(s.v==='A' ? '范围没变' : '范围加上旧线索，新增验收 C8')+'；写进开工约定']);
+  if(s && s.hist) L.push(['k', s.at, '回开始门（③ 范围要变）：旧线索要不要补扫 → 你选 '+s.v+'，'+(s.v==='A' ? '范围没变' : '补扫（C8）+ 补账（C9，3 个任务各自授权）')+'；写进开工约定']);
   else if(bAsk==='1') L.push(['k', '11-18 10:40', '回开始门（③ 范围要变）：旧线索要不要补扫，等你答（没答之前按原约定做）']);
   if(RAVOID['gix-10011']) L.push(['k', RAVOID['gix-10011'], '回开始门那道题作废：没答就合入了，范围按原约定没变']);
   L.push(['','11-18 11:40','换模型审核第 1 轮 · 7 条 · 修于 ba6d830、3c1d9e4（并发立项加锁）'],
@@ -754,19 +789,25 @@ function timelineHTML(){
   else L.push(['','11-18 14:10','实施中只改了 1 处智能体自己定的：同义词表改成项目可配（知会）']);
   L.push(['','11-18 14:40','换模型审核第 4、5 轮 · 4 条 · 修于 58dbb08；自建 gix#10014；记 L-42 · 22 条都有结论']);
   REL.runs.forEach(function(r){
-    var sB0 = RAS['gix-10011'], late = sB0 && sB0.v==='B' && r.at < sB0.at, keep = CHECKS; if(late) CHECKS = CHECKS.filter(function(c){ return c[0]!=='C8'; });
+    var sB0 = RAS['gix-10011'], late = sB0 && sB0.v==='B' && r.at < sB0.at, keep = CHECKS; if(late) CHECKS = CHECKS.filter(function(c){ return c[0]!=='C8' && c[0]!=='C9'; });
     var cur = r===headRun() && r.done, bad = r.done && runBad(r).length;
     L.push(['k', r.at, (r===REL.runs[0] ? '' : '新提交 '+r.commit+' · ')+'检查（流水线 '+r.pipeline+'）'+(!r.done ? '：运行中 0/'+CHECKS.length : '开始')]);
-    if(r.done) L.push([bad ? 'bad' : 'k', r.at2||r.at, r.commit+' 检查 '+runTxt(r)+(cur ? '（这一版）' : '')+(late ? '（那时还没有 C8）' : '')]);
+    if(r.done) L.push([bad ? 'bad' : 'k', r.at2||r.at, r.commit+' 检查 '+runTxt(r)+(cur ? '（这一版）' : '')+(late ? '（那时还没有 C8、C9）' : '')]);
     CHECKS = keep;
-    if(late && cur) L.push(['bad', sB0.at, '新增验收 C8 后：这一版 '+r.commit+' 还没有 C8 的结果，codex 在做旧线索补扫（约半天），做完重跑']);
+    if(late && cur) L.push(['bad', sB0.at, '新增验收 C8、C9 后：这一版 '+r.commit+' 还没有它们的结果；codex 在做补扫（约半天），补账要等 3 个在做任务各自回开始门授权']);
   });
   REL.verifs.forEach(function(v){ L.push(['', v.at, '端到端验证 '+v.id+' · '+v.commit+' 通过（立项卡指向已有任务）']); });
   if(REL.touch) L.push(['', REL.touch.to===REL.runs[1].commit ? REL.runs[1].at : '11-18 16:02', REL.touch.to+' 又改到「指向已有任务时也并入」这处（只提示）']);
   REL.events.forEach(function(e){ var tx = EVTXT[e.type] ? EVTXT[e.type](e) : null; if(tx) L.push(['k', e.at, tx]); });
   L.forEach(function(x, i){ x.push(i); });
   L.sort(function(a, b){ return a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : a[3]-b[3]; });
-  return '<ul class="tline">'+L.map(function(x){ return '<li'+(x[0]?' class="'+x[0]+'"':'')+'><span class="tm">'+x[1]+'</span>'+x[2]+'</li>'; }).join('')+'</ul>';
+  var c7g = '';
+  if(REL.regress || REL.prevRegress){ var fix = REL.prevRegress ? REL.head : null;
+    c7g = '<div class="c7grp"><b>C7 并发立项 · 放在一起看</b><ol>'+
+      '<li>11-18 11:40 原修复：按批次加锁 <button class="src" data-src="diff-intakelock">3c1d9e4</button></li>'+
+      '<li>11-18 16:18 回归：7a1c2e0 把「先查同一批」挪到锁外，同一批建出两个任务 <button class="src" data-src="diff-c7reg">7a1c2e0 改动</button><button class="src" data-src="report-c7">失败报告</button></li>'+
+      (fix ? '<li>11-18 16:30 复验：'+fix+' 改回加锁顺序 <button class="src" data-src="diff-c7fix">'+fix+' 改动</button> · C7 '+(resOf('C7')==='pass' ? fix+' ✓' : '运行中')+'</li>' : '<li>复验：还没有，codex 在修</li>')+'</ol></div>'; }
+  return c7g + '<ul class="tline">'+L.map(function(x){ return '<li'+(x[0]?' class="'+x[0]+'"':'')+'><span class="tm">'+x[1]+'</span>'+x[2]+'</li>'; }).join('')+'</ul>';
 }
 function fillV(x){ return x ? x.replace('@@V@@', verShort()) : x; }
 function drawerTitle(it){ return it.tfn ? it.tfn() : it.t; }
@@ -894,8 +935,8 @@ function gBar(g, v, f){
   if(g.k==='rejected') return v + '<span class="acts"><button class="btn" data-act="rejundo">撤销整单打回</button></span>';
   var y = g.k==='blocked' ? youItems() : [], ra = y.filter(function(c){ return noneWhy(c[0]).you==='reauth'; })[0];
   var acts = (ra ? '<a class="btn p" href="'+noneWhy(ra[0]).href+'">去重新授权 ›</a>' : '') + askBtn() + '<button class="btn" data-act="rejall">整单打回…</button>' +
-    '<button class="btn'+(g.can ? ' p' : '')+'"'+(g.can ? '' : ' disabled')+'>去 GitLab 合入</button>';
-  return v + f + '<span class="acts">'+acts+'</span>' + (REL.rejAsk ? rejConfirmHTML() : '');
+    '<button class="btn'+(g.can ? ' p' : '')+'"'+(g.can ? ' data-act="mergeask"' : ' disabled')+'>去 GitLab 合入</button>';
+  return v + f + '<span class="acts">'+acts+'</span>' + (REL.rejAsk ? rejConfirmHTML() : '') + (REL.mergeAsk ? mergeConfirmHTML() : '');
 }
 function gMbar(g){
   if(g.k==='none') return '<span class="st">'+g.main+' · '+g.sub+'</span>';
@@ -922,9 +963,9 @@ function gCheckReport(id){
 function gEvid(){
   if(TD.nomr) return '<div class="lbl">能信吗</div><div class="small muted">还没有合入请求，还没有证据。</div>';
   var rows = effChecks(TD).map(function(c){ var w = noneWhy(c.id), why = w ? w.t + (w.you==='reauth' ? ' <a class="link" href="'+w.href+'">去重新授权 ›</a>' : '') : '';
-    return '<tr><td>'+c.name+'<div class="who">'+c.id+' · 证据：'+(HOWSRC[c.how]||c.how)+(c.how==='人工听' || c.how==='人工看' ? '' : '（GIX 自己取）')+'</div></td><td class="r">'+resCell(c.id, why)+'</td><td class="r"><button class="link" data-src="rep:'+c.id+'">原始报告</button></td></tr>'; }).join('');
+    return '<tr><td>'+c.name+'<div class="who">'+c.id+' · 证据：'+(HOWSRC[c.how]||c.how)+(c.how==='人工听' || c.how==='人工看' ? '' : '（GIX 自己取）')+'</div></td><td class="r">'+resCell(c.id, why)+'</td><td class="r">'+(resOf(c.id)==='pass' || resOf(c.id)==='fail' ? '<button class="link" data-src="rep:'+c.id+'">原始报告</button>' : w && w.you==='reauth' ? '<a class="link" href="'+w.href+'">去授权</a>' : w && w.you==='chat' ? '<a class="link" href="#c@'+TK+'" data-jump="[data-screen=c] [data-risk]">看对话位置</a>' : '<button class="link" data-src="rep:'+c.id+'">看缺什么</button>')+'</td></tr>'; }).join('');
   var rv = TD.review||{};
-  var rvRow = rv.skip ? '<tr><td>换模型审核<div class="who">智能体判断任务很简单，免了</div></td><td class="r" colspan="2"><span class="wait2">免了</span><div class="who">理由：'+rv.skip+'</div></td></tr>'
+  var rvRow = rv.skip ? '<tr id="ev-review"><td>换模型审核<div class="who">智能体判断任务很简单，免了</div></td><td class="r" colspan="2"><span class="wait2">免了</span><div class="who">理由：'+rv.skip+'</div></td></tr>'
     : '<tr><td>换模型审核<div class="who">'+(rv.by||'换模型')+' 只读审</div></td><td class="r" colspan="2">'+(rv.open ? '<span class="wait2">'+rv.n+' 条，'+rv.open+' 条没结论</span>' : rv.n===1 ? '1 条意见，有结论' : rv.n+' 条都有结论')+' <a class="link" href="#c2@'+TK+'">看意见 ↓</a></td></tr>';
   var lbl = mergedEv() ? '能信吗 · 合入前的证据' : '能信吗 · 证据是 GIX 自己去取的';
   return '<div class="lbl">'+lbl+' <span class="r"><a class="link" href="#c2@'+TK+'">展开检查项和审核 ↓</a></span></div><table class="evtbl">'+rows+rvRow+'</table><div class="undo" style="margin-top:10px">'+UNDO_T+'</div>';
@@ -933,14 +974,14 @@ function gC2(){
   var A = TD.areas||[], tf = 0, tp = 0, tm = 0; A.forEach(function(a){ tf++; tp += a[2]; tm += a[3]; });
   var nd = TD.devs.filter(function(d){ return d.kind==='dev'; }).length;
   var sum = $('#c2-sum'); if(sum) sum.textContent = A.length ? A.length+' 块 · '+tf+' 个文件 · +'+tp+' −'+tm+(nd ? ' · '+nd+' 处和约定不一样' : ' · 和约定一致') : '还没有改动';
-  var ar = $('#c2-areas'); if(ar) ar.innerHTML = A.length ? '<div class="tscroll"><table class="tbl"><tr><th>改了什么</th><th style="width:120px">规模</th><th style="width:90px">约定</th><th style="width:56px"></th></tr>'+A.map(function(a){ return '<tr><td>'+a[0]+'<div class="muted small mono">'+a[1]+'</div></td><td class="num">+'+a[2]+' −'+a[3]+'</td><td>'+a[4]+'</td><td><button class="link" data-src="file:'+a[1]+'">看改动</button></td></tr>'; }).join('')+'</table></div><div class="small muted" style="margin-top:6px">撤回：'+(TD.undo||'回退合入请求即可')+'</div>' : '<div class="small muted">还没有合入请求。</div>';
+  var ar = $('#c2-areas'); if(ar) ar.innerHTML = A.length ? '<div class="tscroll"><table class="tbl g4"><tr><th>改了什么</th><th style="width:120px">规模</th><th style="width:90px">约定</th><th style="width:56px"></th></tr>'+A.map(function(a){ return '<tr><td>'+a[0]+'<div class="muted small mono">'+a[1]+'</div></td><td class="num">+'+a[2]+' −'+a[3]+'</td><td>'+a[4]+'</td><td><button class="link" data-src="file:'+a[1]+'">看改动</button></td></tr>'; }).join('')+'</table></div><div class="small muted" style="margin-top:6px">撤回：'+(TD.undo||'回退合入请求即可')+'</div>' : '<div class="small muted">还没有合入请求。</div>';
   var cc = $('#c2-chk'); if(cc) cc.textContent = TD.nomr ? '还没跑' : chkSum();
   var ck = $('#c2-checks'); if(ck) ck.innerHTML = TD.checks.length ? '<div class="tscroll"><table class="tbl">'+effChecks(TD).map(function(c){ var w = noneWhy(c.id);
     return '<tr><td>'+c.id+' '+c.name+(w && resOf(c.id)!=='pass' ? '<div class="muted small">'+w.t+'</div>' : '')+'<div class="muted small">证据：'+(HOWSRC[c.how]||c.how)+'</div></td><td style="width:64px">'+c.how+'</td><td style="width:130px">'+(TD.nomr ? '还没跑' : resCell(c.id))+'</td><td style="width:70px">'+(TD.nomr ? '' : '<button class="link" data-src="rep:'+c.id+'">原始报告</button>')+'</td></tr>'; }).join('')+'</table></div>'+(TD.post ? '<div class="small muted" style="margin-top:6px">'+TD.post+'</div>' : '') : '<div class="small muted">还没有检查项。</div>';
   var au = TD.audit||[], rv = TD.review||{};
   var rs = $('#c2-revsum'); if(rs) rs.textContent = rv.skip ? '免了：'+rv.skip : au.length ? '换模型审核 '+au.length+' 条'+(rv.open ? '：'+rv.open+' 条没结论' : '都有结论') : '没有审核意见';
   var ad = $('#c2-audit'); if(ad) ad.innerHTML = rv.skip ? '<div class="small">智能体判断任务很简单，免了换模型审核。理由：'+rv.skip+'。你不同意可以追问，或整单打回要求补审。</div>' : au.length ? '<div class="tscroll"><table class="tbl"><tr><th style="width:44px">严重</th><th>意见</th><th style="width:240px">怎么处理的</th></tr>'+au.map(function(a){ return '<tr><td><span class="pill'+(a[0]==='高' ? ' k' : '')+'">'+a[0]+'</span></td><td>'+a[1]+'</td><td>'+a[2]+(a[3] ? ' <span class="src">'+a[3]+'</span>' : '')+'</td></tr>'; }).join('')+'</table></div>' : '<div class="small muted">没有审核意见。</div>';
-  var mt = $('#c-meta'); if(mt) mt.innerHTML = TD.ref+(TD.mr ? ' · '+TD.mr : '')+' · '+TD.title+' · '+TD.agent+' · <a class="link" href="#c2@'+TK+'">动了哪里 ↓</a> · <a class="link" href="#c3@'+TK+'">证据与记录 ›</a>';
+  var mt = $('#c-meta'); if(mt) mt.innerHTML = TD.ref+(TD.mr ? ' · '+TD.mr : '')+' · '+TD.title+' · '+TD.agent+(TD.nomr ? '' : ' · <a class="link" href="#c2@'+TK+'">动了哪里 ↓</a> · <a class="link" href="#c3@'+TK+'">证据与记录 ›</a>');
   var bk = $('#c2-back'); if(bk) bk.innerHTML = '<a class="link" href="#c@'+TK+'">← 回到首层</a> · '+TD.ref+' '+TD.title;
 }
 var ORGTXT = {you:'你确认过的', agent:'开工时智能体的理解', ai:'智能体自己定的'};
@@ -990,7 +1031,7 @@ function renderC(){
   $('#m-c-title').textContent = (TD ? TD.ref : 'gix#10011')+' · 放行门';
   $('#m-c-body').innerHTML = phoneC(); $('#m-c-bar').innerHTML = mbarC();
   $$('[data-mbar=c]').forEach(function(m){ m.innerHTML = mbarC(); });
-  $$('[data-msheet=c]').forEach(function(m){ m.hidden = !REL.rejAsk; m.innerHTML = REL.rejAsk ? rejConfirmHTML() : ''; });
+  $$('[data-msheet=c]').forEach(function(m){ m.hidden = !REL.rejAsk && !REL.mergeAsk; m.innerHTML = REL.rejAsk ? rejConfirmHTML() : REL.mergeAsk ? mergeConfirmHTML() : ''; });
   $$('#c-var button').forEach(function(b){ b.classList.toggle('on', !TD && b.dataset.cvar===REL.name); });
   renderC2();
   if(curKey && drawer.classList.contains('open') && SRC[curKey]){ $('#dt').textContent = drawerTitle(SRC[curKey]); $('#ds').textContent = fillV(SRC[curKey].s); $('#db').innerHTML = drawerHTML(curKey); markRow(SRC[curKey].row); }
@@ -1013,7 +1054,9 @@ function relAct(k, el){
   else if(k==='rejallyes'){ var bx = el && el.closest('.inline-confirm'), ip = bx && bx.querySelector('.infx');
     REL.rejAsk = false; REL.backAsk = false; REL.events.push({type:'rejall', at:now(), note: ip ? ip.value.trim() : ''}); }
   else if(k==='rejundo') REL.events.push({type:'rejundo', at:now()});
-  else if(k==='mergenow' || k==='voiddemo'){
+  else if(k==='mergeask'){ if(gate().can) REL.mergeAsk = true; }
+  else if(k==='mergeno'){ REL.mergeAsk = false; }
+  else if(k==='mergenow' || k==='voiddemo' || k==='mergeyes'){ REL.mergeAsk = false;
     if(k==='voiddemo'){ bAsk = '1'; RAS['gix-10011'] = null; useTask('gix-10011'); scenario('dev'); RELS['gix-10011'] = REL; }
     if(gate().can){ var mt = now(); REL.events.push({type:'merge', at:mt}); if(!TD && bAsk==='1' && !RAS['gix-10011']) RAVOID['gix-10011'] = mt; } syncB(); }
   else if(k==='runfinish'){ var r = REL.runs[REL.runs.length-1]; if(!r.done){ r.at2 = now(); finishRun(r, allPass(), REL.runs.length); if(r.commit==='9c4e1b2'){ REL.prevRegress = null; } } }
@@ -1045,29 +1088,36 @@ function renderW(){
     if(g.k!=='ok') return;
     var n = t ? t.devs.filter(function(d){ return d.kind==='dev'; }).length : (RELS['gix-10011'] || REL).devs.filter(function(d){ return d.kind==='dev'; }).length;
     var ni = t ? t.devs.filter(function(d){ return d.kind==='info'; }).length : 0;
-    add(0, {id:l.key, w:(t && t.waited) || 15, pill:'放行门', pc:'k', dev:g.dev, title:l.ref+' '+l.title, sub:g.main+' · '+g.sub+(ni ? ' · 智能体自己定的 '+ni+' 处' : ''), wt:mins((t && t.waited) || 15), btn:'<a class="btn" href="'+hashOf(l.key)+'">去看</a>'}); });
+    add(0, {id:l.key, w:(t && t.waited) || 15, pill:'放行门', pc:'k', dev:g.dev, title:l.ref+' '+l.title, sub:g.main+' · '+g.sub+(ni ? ' · 智能体自己定的 '+ni+' 处' : ''), wt:mins((t && t.waited) || 15), btn:'<a class="btn" href="'+hashOf(l.key)+'">'+(g.dev ? '审查偏离' : '去合入')+'</a>'}); });
   if(!DONE['by-1116']){ var D0 = GD.D['by-1116']; add(0, {id:'by-1116', w:D0.waited, pill:'绕过', pc:'k', title:D0.title, sub:'放行门的例外 · 一次核对合成一张', wt:mins(D0.waited), btn:'<a class="btn" href="#d@by-1116">去处理</a>'}); }
   /* 开始门：立项卡、已有 issue 的开始门、回开始门重新授权 */
   Object.keys(GD.K).forEach(function(k){ var K0 = GD.K[k], C0 = CARD[K0.screen]; if(K0.replay) return; if(C0 && C0.done && C0.done!=='hold') return;
     add(1, {id:k, w:K0.waited, pill:'立项卡', title:k+' '+K0.title, sub:K0.one+(K0.screen==='a' && CARD.a.redo==='new' ? ' · 重写回来的第 2 版' : ''), wt:mins(K0.waited), btn:'<a class="btn" href="#'+K0.screen+'">看立项</a>'}); });
   Object.keys(GD.I).forEach(function(k){ var I0 = GD.I[k]; if(CARD.i.done) return;
-    add(1, {id:k, w:I0.waited, pill:'issue 开始门', title:I0.ref+' '+I0.title, sub:I0.one, wt:mins(I0.waited), btn:'<a class="btn" href="#i">去看</a>'}); });
+    add(1, {id:k, w:I0.waited, pill:'issue 开始门', title:I0.ref+' '+I0.title, sub:I0.one, wt:mins(I0.waited), btn:'<a class="btn" href="#i">看验收</a>'}); });
   Object.keys(GD.RA).forEach(function(k){ var R = GD.RA[k], s = RAS[k], T0 = GD.T[k]; if(s || RAVOID[k]) return; if(k==='gix-10011' && bAsk!=='1') return;
-    add(1, {id:'ra-'+k, w:R.waited, pill:'回开始门', pc:'k', title:refOf(k)+' '+(T0 ? T0.title : '线索到任务的入口'), sub:R.caseText.split('：')[0]+'：'+R.title+' · 等你重新授权'+(T0 && T0.wait ? ' · 这个任务另有 1 件停在对话里等你（C3 出声许可）' : ''), wt:mins(R.waited), btn:'<a class="btn" href="#r@'+k+'">去看</a>'}); });
+    add(1, {id:'ra-'+k, w:R.waited, pill:'回开始门', pc:'k', title:refOf(k)+' '+(T0 ? T0.title : '线索到任务的入口'), sub:R.caseText.split('：')[0]+'：'+R.title+' · 等你重新授权'+(T0 && T0.wait ? ' · 这个任务另有 1 件停在对话里等你（C3 出声许可）' : ''), wt:mins(R.waited), btn:'<a class="btn" href="#r@'+k+'">去授权</a>'}); });
   /* 智能体自建 */
-  add(2, {self:true, w:60});
+  add(2, {self:true, w:60, done:!!SELF});
   /* 停在对话里等你（只读）：不放题目、不放回答按钮 */
   Object.keys(GD.T).forEach(function(k){ var t = GD.T[k]; if(!t.wait) return;
-    add(3, {id:'wait-'+k, w:t.wait.min, ro:true, pill:'对话里', title:t.ref+' '+t.title, sub:'停在对话里等你回答 · 等了 '+mins(t.wait.min)+' · 去哪里答：'+(t.wait.where||t.wait.who)+(GD.RA[k] && !RAS[k] && !RAVOID[k] ? ' · 这个任务另有 1 件在开始门等你重新授权（C4）' : ''), wt:mins(t.wait.min), btn:'<a class="btn g" href="'+hashOf(k)+'">看任务</a>'}); });
+    add(3, {id:'wait-'+k, w:t.wait.min, ro:true, pill:'对话里', title:t.ref+' '+t.title, sub:'停在对话里等你回答 · 去哪里答：'+(t.wait.where||t.wait.who)+(GD.RA[k] && !RAS[k] && !RAVOID[k] ? ' · 这个任务另有 1 件在开始门等你重新授权（C4）' : ''), wt:mins(t.wait.min), btn:'<a class="btn g" href="'+hashOf(k)+'">看对话位置</a>'}); });
   var n = 0, h = '';
-  G.forEach(function(g){ var rows = g[1]; if(!rows.length) return; rows.sort(function(a, b){ return b.w-a.w; }); n += rows.length;
-    h += '<div class="inhd">'+g[0]+' · '+rows.length+(g[0]==='停在对话里等你' ? ' <span class="ro2">· 只读：回答在智能体自己的对话里，GIX 只记一笔</span>' : g[0]==='放行门' ? ' <span class="ro2">· 检查没过、冲突、在跑的不在这里，你不用做什么</span>' : '')+'</div>' + rows.map(function(r){ return r.self ? '<div data-selfslot></div>' : wRow(r); }).join(''); });
+  G.forEach(function(g){ var rows = g[1]; if(!rows.length) return; rows.sort(function(a, b){ return b.w-a.w; }); var live = rows.filter(function(r){ return !r.done; }).length; n += live;
+    h += '<div class="inhd">'+g[0]+' · '+live+' 件'+(live < rows.length ? ' <span class="ro2">· 刚处理 '+(rows.length-live)+' 件，可撤销，不计数</span>' : '')+(g[0]==='停在对话里等你' ? ' <span class="ro2">· 只读：回答在智能体自己的对话里，GIX 只记一笔</span>' : g[0]==='放行门' ? ' <span class="ro2">· 检查没过、冲突、在跑的不在这里，你不用做什么</span>' : '')+'</div>' + rows.map(function(r){ return r.self ? '<div data-selfslot></div>' : wRow(r); }).join(''); });
   var hold = $('#w-selfhold'), selfEl = $('#w-self'); if(hold && selfEl && selfEl.parentNode!==hold) hold.appendChild(selfEl);   /* 先把自建那一行放回原处，再重画，否则 innerHTML 会把它连同状态一起删掉 */
   box.innerHTML = h;
   var slot = $('[data-selfslot]', box), self = $('#w-self'); if(slot && self) slot.replaceWith(self);
   $$('[data-wn]').forEach(function(x){ x.textContent = n; });
-  try{ if(window.parent!==window) window.parent.postMessage({gixGate:'count', n:n}, '*'); }catch(_){}
+  try{ if(window.parent!==window){ window.parent.postMessage({gixGate:'count', n:n}, '*'); window.parent.postMessage({gixGate:'status', st:statusAll()}, '*'); } }catch(_){}
 }
+/* 外壳任务列表、侧栏角标和这里读同一份记录：每次重画「等你」都把所有任务的结论发给外壳 */
+var SELF = null;
+function statusAll(){ var o = window.__statusTable();
+  o['h5player-312'] = CARD.i.done==='go' ? {k:'none', main:'进行中', sub:'开始门已确认（你确认过的），Claude Code 开工'} : CARD.i.done==='back' ? {k:'start', main:'开始门', sub:'你退回了任务理解，智能体在重写'} : {k:'start', main:'开始门', sub:'issue 没写怎么验：等你确认 2 条推断的验收和 1 道方向题'};
+  if(SELF==='keep') o['gix-10014'] = {k:'none', main:'进行中', sub:'智能体自建 · 你已留着，codex 继续做'};
+  if(SELF==='drop') o['gix-10014'] = {k:'closed', main:'已叫停', sub:'智能体自建 · 你叫停了，改动不合入'};
+  return o; }
 window.__statusTable = function(){ var o = {}; GD.LIST.forEach(function(l){ if(l.st) return; var g = gateFor(l.key); o[l.key] = {k:g.k, main:g.main, sub:g.sub||''}; }); return o; };
 window.__gate = function(key){ return gateFor(key); };
 
@@ -1142,12 +1192,12 @@ document.addEventListener('click', function(e){
   var c = t.closest('[data-focus]'); if(c && !t.closest('a,input,label,summary,details,button:not(.hd),.qbox')){ var ph = c.closest('.phone'); if(ph){ var ib = $('.infobody', c); if(ib) ib.hidden = !ib.hidden; return; } focusId(c.dataset.focus, true); return; }
   var nd = t.closest('#c-diagram [data-node]'); if(nd && $('[data-screen=c] .card[data-focus="'+nd.dataset.node+'"]')){ focusId(nd.dataset.node, false); $('[data-screen=c] .card[data-focus="'+nd.dataset.node+'"]').scrollIntoView({behavior:'smooth', block:'nearest'}); return; }
   if(t.closest('#c-showall')){ var on=$('[data-screen=c] .card.on'); if(on) focusId(on.dataset.focus); return; }
-  var sc = t.closest('[data-sc]'); if(sc){ var p = sc.dataset.sc.split('|'), C = CARD[p[0]]; if(p[2]==='no'){ if(!C.rev[p[1]]) C.rev[p[1]] = {mode:null, text:''}; } else delete C.rev[p[1]]; C.done=null; if(C.sheet==='go') C.sheet=null; syncCard(p[0]); return; }
+  var sc = t.closest('[data-sc]'); if(sc){ var p = sc.dataset.sc.split('|'), C = CARD[p[0]]; if(p[2]==='no'){ if(!C.rev[p[1]]) C.rev[p[1]] = {mode:null, text:''}; } else delete C.rev[p[1]]; C.done=null; syncCard(p[0]); return; }
   var ad = t.closest('[data-ad]'); if(ad){ var q = ad.dataset.ad.split('|'); cardAct(q[0], q[1]); return; }
   var rd = t.closest('[data-redo]'); if(rd){ CARD.a.redo = rd.dataset.redo; if(CARD.a.redo){ CARD.a.done = null; CARD.a.sheet = null; CARD.a.rev = {}; CARD.a.dec = null; } syncCard('a'); window.scrollTo(0,0); return; }
   var jq = t.closest('[data-jumpq]'); if(jq){ var ph2 = jq.closest('.phone'), k2 = jq.dataset.jumpq; var tq = ph2 ? $('#m-q') : (k2==='i' ? $('#qi') : $('#qa1')); tq.scrollIntoView({behavior:'smooth', block:'start'}); pulse(tq); return; }
   var a0b = t.closest('[data-a0act]'); if(a0b){ var o0 = A0OUT[a0b.dataset.a0act]; $('#a0-out').innerHTML = '<div class="state">'+(typeof o0==='string'?o0:o0[a0v])+'（原型演示）</div>'; return; }
-  var wb = t.closest('[data-w]'); if(wb){ var o = $('#w-selfout');
+  var wb = t.closest('[data-w]'); if(wb){ var o = $('#w-selfout'); SELF = wb.dataset.w==='keep' ? 'keep' : wb.dataset.w==='dropyes' ? 'drop' : wb.dataset.w==='undo' ? null : SELF; setTimeout(renderW, 0);
     o.innerHTML = wb.dataset.w==='keep' ? '<div class="state" style="margin-top:6px">已留着：codex 继续做，做完走放行门。<button class="link" data-w="undo">撤销</button></div>'
       : wb.dataset.w==='drop' ? '<div class="inline-confirm"><input class="infx" id="w-why" placeholder="叫停的理由（必填）"><div class="small" style="margin-top:4px">确认后：任务关闭，codex 停手，已做的改动不合入，记录留在任务页，能改回。</div><div class="acts"><button class="btn p" data-w="dropyes" id="w-dropyes" disabled>确认叫停（先写理由）</button><button class="btn g" data-w="undo">取消</button></div></div>'
       : wb.dataset.w==='dropyes' ? '<div class="state" style="margin-top:6px">已叫停：任务关闭，改动不合入。<button class="link" data-w="undo">改回</button></div>' : '';
@@ -1177,7 +1227,7 @@ document.addEventListener('change', function(e){
   if(t.name==='q1' || t.name==='q1m'){ Q1 = t.value; syncA(); }
   if(t.name==='qi'){ QI = t.value; syncCard('i'); }
   if(t.dataset.rapick){ RAPICK[t.dataset.rapick] = t.value; }
-  if(t.dataset.rvm){ var p = t.dataset.rvm.split('|'), C = CARD[p[0]], ctx = t.closest('[data-ctx]') ? t.closest('[data-ctx]').dataset.ctx : (t.closest('.mcards.narrow-only') ? 'n' : t.closest('[data-cards]') ? 'm' : 'd'); if(C.rev[p[1]].mode && C.rev[p[1]].mode!==p[2]) C.rev[p[1]].text = ''; C.rev[p[1]].mode = p[2]; syncCard(p[0]);
+  if(t.dataset.rvm){ var p = t.dataset.rvm.split('|'), C = CARD[p[0]], ctx = t.closest('.sheet') ? 's' : t.closest('[data-ctx]') ? t.closest('[data-ctx]').dataset.ctx : (t.closest('.mcards.narrow-only') ? 'n' : t.closest('[data-cards]') ? 'm' : 'd'); if(C.rev[p[1]].mode && C.rev[p[1]].mode!==p[2]) C.rev[p[1]].text = ''; C.rev[p[1]].mode = p[2]; syncCard(p[0]);
     if(p[2]==='rep' || p[2]==='todo'){ setTimeout(function(){ var inp = $('#rvt-'+ctx+'-'+p[0]+'-'+p[1]); if(inp) inp.focus(); }, 0); } }
   if(t.dataset.dec){ var d = t.dataset.dec.split('|'), C2 = CARD[d[0]], inSheet = !!t.closest('.sheet'); C2.dec = d[1]; if(C2.sheet!=='other') C2.sheet = null; syncLight(d[0]);
     if(d[1]==='drop'){ var w = inSheet ? $('#why-m-'+d[0]) : $('#why-d-'+d[0]); if(w) w.focus(); } }
@@ -1189,6 +1239,7 @@ document.addEventListener('input', function(e){
   if(t.dataset.rvt){ var p = t.dataset.rvt.split('|'), C = CARD[p[0]], rv = C.rev[p[1]]; rv.text = t.value;
     $$('[data-rvt="'+t.dataset.rvt+'"]').forEach(function(x){ if(x!==t) x.value = t.value; });
     $$('[data-revs="'+t.dataset.rvt+'"]').forEach(function(x){ x.innerHTML = revStatus(rv); });
+    if(t.closest('.sheet')){ var bd = revCounts(p[0]).bad; $$('.sheet [data-ad="'+p[0]+'|confirm"]').forEach(function(x){ if(x.dataset.backyes) return; x.disabled = !!bd; x.textContent = bd ? '先把标错的那条写清' : (C.issue ? '确认，开工' : '确认立项'); }); return; }
     syncLight(p[0]); return; }
   if(t.dataset.why){ var k = t.dataset.why, C3 = CARD[k]; C3.why = t.value; var b = btnState(k);
     $$('[data-ad="'+k+'|go"]').forEach(function(x){ x.disabled = !b.ok; x.textContent = b.label; });
