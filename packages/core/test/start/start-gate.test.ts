@@ -165,7 +165,7 @@ describe("检查项基线与差异（S2）", () => {
     // summary 视图：attention 带上，intent 摘要
     const s = (await call(env, "task_get", { task: "#10", detail: "summary" }, HUMAN)).data;
     expect(s.attention.some((a: { kind: string }) => a.kind === "check_changed")).toBe(true);
-    expect(s.intent).toEqual({ readiness: "ready", goal: "切回来 1 秒内恢复播放", inferred: 0 });
+    expect(s.intent).toEqual({ readiness: "ready", goal: "切回来 1 秒内恢复播放", inferred: 0, agent: 0 });
   });
 
   it("重新进入开始门：以最新一版开始档案为基线", async () => {
@@ -208,7 +208,7 @@ describe("中途偏离（S4）与偏离清单（S6）", () => {
     expect(v.deviations[1]).toMatchObject({ ref: "v3", text: "方案改到 v3：改成 B" });
     expect(v.process.timeline.filter((x: { kind: string }) => x.kind === "intent").map((x: { version: number }) => x.version)).toEqual([1, 4]);
     const s = (await call(env, "task_get", { task: "#20", detail: "summary" }, HUMAN)).data;
-    expect(s.intent).toEqual({ readiness: "needs_alignment", goal: "切回来 3 秒内恢复播放", inferred: 1 });
+    expect(s.intent).toEqual({ readiness: "needs_alignment", goal: "切回来 3 秒内恢复播放", inferred: 1, agent: 0 });
   });
 
   it("task_claim 任务包带 intent 与 checks_baseline；没有开始档案时为 null", async () => {

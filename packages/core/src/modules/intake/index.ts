@@ -4,6 +4,7 @@ import { projectById, resolveProject, taskRef } from "../task/repo.ts";
 import { computeNext } from "../task/next.ts";
 import { resolveExplain } from "../plan/explain.ts";
 import { IntakeInput, intakeDraft } from "./service.ts";
+import { checkIntent } from "../plan/intent-lint.ts";
 
 /** 立项：intake_draft（K1：只用于没 issue 的线索）。 */
 export const intakeDraftTool = defineTool({
@@ -21,12 +22,17 @@ export const intakeDraftTool = defineTool({
     const batchText = (o: { batch_candidates: Array<{ code: string; why: string }>; batch_note: string | null }) =>
       `${o.batch_candidates.length ? `。还有同主题的待立项线索 ${o.batch_candidates.map((c) => `${c.code}（${c.why}）`).join("、")}：是同一批小事就并进来（leads 加上${i.card ? "" : "，出卡前可重交"}），但别大到难审难回退` : ""}${o.batch_note ? `。${o.batch_note}` : ""}`;
     const ex = await resolveExplain(i);
-    const out = await runWrite(ctx.deps.db, ctx.actor, { action: "intake.draft", projectId: p0.id, requestId: ctx.requestId }, (w) => intakeDraft(w, ctx.deps, i, ex?.html ?? null));
+    // 任务模型核对（IQ）：agent 缺理由硬拒；出处 / 术语只提示，结果存进卡上的任务模型
+    const iq = i.intent ? await checkIntent(ctx.deps, p0.id, i.intent) : null;
+    const out = await runWrite(ctx.deps.db, ctx.actor, { action: "intake.draft", projectId: p0.id, requestId: ctx.requestId }, (w) =>
+      intakeDraft(w, ctx.deps, iq ? { ...i, intent: iq.intent } : i, ex?.html ?? null, iq?.lint ?? null),
+    );
+    const intent_lint = iq?.lint ?? null;
     if (out.card)
       return {
         data: {
           card: out.card.code as string | null, task: null as string | null, skipped_reason: null as string | null, split_leads: out.split_leads, issue: null as { iid: number; url: string | null } | null,
-          start_version: null as number | null, intent_hint: out.intent_hint, explain_url: (out.card.explain_url as string | null) ?? null,
+          start_version: null as number | null, intent_hint: out.intent_hint, intent_lint, explain_url: (out.card.explain_url as string | null) ?? null,
           batch_candidates: out.batch_candidates, batch_note: out.batch_note, merged_into: null as { task: string; added: string[] } | null,
         },
         next: { text: `已出立项卡 ${out.card.code}，等人确认；确认后 GIX 建 issue 并建任务${i.intent ? "，任务模型写成第一版开始档案" : ""}${out.intent_hint ? `。提示：${out.intent_hint}` : ""}${batchText(out)}`, waiting_on: "human", command: `gix3 card ${out.card.code}` },
@@ -35,7 +41,7 @@ export const intakeDraftTool = defineTool({
     const ref = taskRef(p.key, out.task!);
     return {
       data: {
-        card: null, task: ref, skipped_reason: out.skipped_reason, split_leads: out.split_leads, issue: out.issue, start_version: out.start_version, intent_hint: out.intent_hint, explain_url: null as string | null,
+        card: null, task: ref, skipped_reason: out.skipped_reason, split_leads: out.split_leads, issue: out.issue, start_version: out.start_version, intent_hint: out.intent_hint, intent_lint, explain_url: null as string | null,
         batch_candidates: out.batch_candidates, batch_note: out.batch_note, merged_into: out.merged_into,
       },
       next: {

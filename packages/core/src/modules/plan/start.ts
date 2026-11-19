@@ -4,6 +4,7 @@ import type { ServiceDeps } from "../../context.ts";
 import type { Queryable } from "../../db/pool.ts";
 import { PlanDoc } from "../../domain/entities.ts";
 import { stableJson } from "../evidence/hash.ts";
+import { codeRefWellFormed, normalizeStatement, unlocatedIdx } from "./intent-lint.ts";
 import type { WriteScope } from "../../write/run-write.ts";
 import type { TaskRow } from "../task/repo.ts";
 
@@ -14,15 +15,20 @@ import type { TaskRow } from "../task/repo.ts";
  */
 
 export const INTENT_PARTS = ["now", "goal", "out", "done", "how"] as const;
-export const SOURCE_KINDS = ["issue", "lead", "code", "rule", "human", "inferred"] as const;
+export const SOURCE_KINDS = ["issue", "lead", "code", "rule", "human", "inferred", "agent"] as const;
 export const PART_LABEL: Record<(typeof INTENT_PARTS)[number], string> = { now: "现在", goal: "做完", out: "不做", done: "怎么算做到", how: "大致怎么做" };
 
 export const IntentStatement = z.object({
   part: z.enum(INTENT_PARTS).describe("now 现在是什么情况 / goal 做完变成什么样 / out 不做什么 / done 怎么算做到 / how 大致怎么做"),
   text: z.string().min(1).describe("用人的语言写的一句陈述"),
   source: z.object({
-    kind: z.enum(SOURCE_KINDS).describe("来源：issue 原文 / lead 线索 / code 代码事实 / rule 规则 / human 人说的 / inferred 推断"),
-    ref: z.string().optional().describe("出处：issue 原文引用、file:line、规则编号、发问卡号等"),
+    kind: z
+      .enum(SOURCE_KINDS)
+      .describe(
+        "来源：issue 原文 / lead 线索 / code 代码事实 / rule 规则 / human 人说的 / inferred 推断（没核实，要人确认）/ agent 智能体定的（有明显答案、可撤回的技术取舍，你定了，人可推翻；必须带 why）",
+      ),
+    ref: z.string().optional().describe("出处：issue 原文引用、规则编号、发问卡号等；code 写仓库内完整相对路径 + 行号（path:line 或 path:a-b），多个用「；」分隔"),
+    why: z.string().optional().describe("kind=agent 必填：为什么这样定（答案为什么明显、以后怎么改回），一两句人话；text 只写定了什么"),
   }),
 });
 export type IntentStatement = z.infer<typeof IntentStatement>;
@@ -47,9 +53,24 @@ export const BaselineCheck = z.object({
 export type BaselineCheck = z.infer<typeof BaselineCheck>;
 
 /** plan_doc 一行（含 1007 新列；旧数据 phase 缺省为 plan） */
+/** 库里存的任务模型：提交时 GIX 的核对结果一并存下（lint；智能体不能传，入参 Intent 没有这个字段） */
+export const IntentLintProblem = z.object({
+  i: z.number().int(),
+  at: z.string(),
+  kind: z.enum(["source", "term"]),
+  ref: z.string().optional(),
+  word: z.string().optional(),
+  code: z.string().optional(),
+  detail: z.string(),
+});
+export const StoredIntent = Intent.extend({
+  lint: z.object({ ok: z.boolean(), problems: z.array(IntentLintProblem), repo_checked: z.boolean() }).nullable().optional(),
+});
+export type StoredIntent = z.infer<typeof StoredIntent>;
+
 export const PlanDocRow = PlanDoc.extend({
   phase: z.enum(["start", "plan"]).default("plan"),
-  intent: Intent.nullable().default(null),
+  intent: StoredIntent.nullable().default(null),
   checks_baseline: z.array(BaselineCheck).nullable().default(null),
   /** 1011 放行门：结果一句话、偏离说明、动了哪里（旧版本为 null / 空） */
   outcome: z.string().nullable().default(null),
@@ -58,10 +79,24 @@ export const PlanDocRow = PlanDoc.extend({
 });
 export type PlanDocRow = z.infer<typeof PlanDocRow>;
 
-/** readiness=ready 却有推断来源：不拒，给提示（接口约定 1） */
-export function intentHint(i: Intent): string | null {
-  const n = i.statements.filter((s) => s.source.kind === "inferred").length;
-  if (i.readiness === "ready" && n) return `判断为 ready，但有 ${n} 条陈述来源是 inferred（推断）：推断是唯一可能偏离意图的地方，要么补出处，要么改成 needs_alignment 用 ask_human 找人对齐`;
+/**
+ * 各类陈述数（IQ-D2）：inferred = 没核实的推断 + 代码出处定位不了的（待补到行，按推断算）；agent = 智能体定的（不算推断，也不算人说的）。
+ * 先按旧数据兼容规则归一（inferred + ref「智能体定」→ agent）。
+ */
+export function intentCounts(i: Pick<Intent, "statements"> & { lint?: StoredIntent["lint"] }): { inferred: number; unlocated: number; agent: number } {
+  const ss = i.statements.map(normalizeStatement);
+  const un = unlocatedIdx(i.lint);
+  // 没存核对结果的旧数据：按写法判（和界面同一套规则）
+  const bad = (k: number) => ss[k]!.source.kind === "code" && (i.lint ? un.has(k) : !codeRefWellFormed(ss[k]!.source.ref));
+  const unlocated = ss.filter((_, k) => bad(k)).length;
+  return { inferred: ss.filter((s) => s.source.kind === "inferred").length + unlocated, unlocated, agent: ss.filter((s) => s.source.kind === "agent").length };
+}
+
+/** readiness=ready 却有推断（含定位不了的代码出处）：不拒，给提示（接口约定 1）；智能体定的不算推断 */
+export function intentHint(i: Intent & { lint?: StoredIntent["lint"] }): string | null {
+  const c = intentCounts(i);
+  if (i.readiness === "ready" && c.inferred)
+    return `判断为 ready，但有 ${c.inferred} 条陈述来源是 inferred（推断${c.unlocated ? `，其中 ${c.unlocated} 条是代码出处定位不了、按推断算` : ""}）：推断是唯一可能偏离意图的地方，要么补出处（代码写到 path:行号），要么改成 needs_alignment 用 ask_human 找人对齐；有明显答案、可撤回的取舍写成 agent（智能体定的）并带 why`;
   return null;
 }
 
@@ -71,7 +106,7 @@ export function intentBody(i: Intent): string {
   for (const part of INTENT_PARTS) {
     const xs = i.statements.filter((s) => s.part === part);
     if (!xs.length) continue;
-    lines.push("", `**${PART_LABEL[part]}**`, ...xs.map((s) => `- ${s.text}（${s.source.kind}${s.source.ref ? `：${s.source.ref}` : ""}）`));
+    lines.push("", `**${PART_LABEL[part]}**`, ...xs.map((s) => `- ${s.text}（${s.source.kind === "agent" ? "智能体定的" : s.source.kind}${s.source.ref ? `：${s.source.ref}` : ""}${s.source.why ? `；理由：${s.source.why}` : ""}）`));
   }
   return lines.join("\n");
 }
@@ -101,7 +136,7 @@ export async function insertStartDoc(
   w: WriteScope,
   deps: ServiceDeps,
   task: Pick<TaskRow, "id" | "project_id" | "code">,
-  o: { intent: Intent; body?: string | null; impact_paths?: string[]; summary?: string | null; asks?: string[]; explain_path?: string | null; explain_sha256?: string | null; version?: number; created_by: string },
+  o: { intent: StoredIntent; body?: string | null; impact_paths?: string[]; summary?: string | null; asks?: string[]; explain_path?: string | null; explain_sha256?: string | null; version?: number; created_by: string },
 ): Promise<PlanDocRow> {
   const n = o.version ?? (await nextDocVersion(w.tx, task.id));
   const baseline = await snapshotChecks(w.tx, task.id);
@@ -119,7 +154,7 @@ export async function insertStartDoc(
     subjectId: doc.id,
     payload: {
       task_id: task.id, task: task.code, version: n, phase: "start", readiness: o.intent.readiness,
-      inferred: o.intent.statements.filter((s) => s.source.kind === "inferred").length, baseline: baseline.map((c) => c.code), created_by: o.created_by,
+      ...intentCounts(o.intent), baseline: baseline.map((c) => c.code), created_by: o.created_by,
     },
   });
   await w.tx.query("update task set updated_at = now() where id = $1", [task.id]);
@@ -132,17 +167,32 @@ export async function nextDocVersion(q: Queryable, taskId: string): Promise<numb
 
 /* ───────── 视图片段 ───────── */
 
-export type IntentView = { version: number; readiness: Intent["readiness"]; reason: string; statements: IntentStatement[]; at: string; by: string };
+export type IntentView = {
+  version: number;
+  readiness: Intent["readiness"];
+  reason: string;
+  statements: IntentStatement[];
+  at: string;
+  by: string;
+  /** 提交时 GIX 的核对结果（旧版本为 null）；以下几项 intentView 都会给，手搭的视图可省 */
+  lint?: StoredIntent["lint"] | null;
+  inferred?: number;
+  unlocated?: number;
+  agent?: number;
+};
 
+/** 读的时候按旧数据兼容规则归一（「智能体定」→ agent） */
 export function intentView(d: PlanDocRow): IntentView | null {
   if (!d.intent) return null;
-  return { version: d.version, readiness: d.intent.readiness, reason: d.intent.reason, statements: d.intent.statements, at: d.created_at, by: d.created_by };
+  const ss = d.intent.statements.map(normalizeStatement);
+  return { version: d.version, readiness: d.intent.readiness, reason: d.intent.reason, statements: ss, at: d.created_at, by: d.created_by, lint: d.intent.lint ?? null, ...intentCounts(d.intent) };
 }
 
-/** summary 视图：{ readiness, goal, inferred } */
+/** summary 视图：{ readiness, goal, inferred, agent }；inferred 含定位不了的代码出处 */
 export function intentBrief(v: IntentView | null) {
   if (!v) return null;
-  return { readiness: v.readiness, goal: v.statements.find((s) => s.part === "goal")?.text ?? null, inferred: v.statements.filter((s) => s.source.kind === "inferred").length };
+  const c = v.inferred === undefined || v.agent === undefined ? intentCounts(v) : { inferred: v.inferred, agent: v.agent };
+  return { readiness: v.readiness, goal: v.statements.find((s) => s.part === "goal")?.text ?? null, inferred: c.inferred, agent: c.agent };
 }
 
 /** 两版任务模型的差异（按 part + text 比；来源变了算改） */

@@ -12,7 +12,8 @@ import { ensureRuleChecks } from "./checks.ts";
 import { explainUrl, firstSentence, saveExplain, taskSlug } from "./explain.ts";
 import { lintForTask } from "../explain/service.ts";
 import type { LintResult } from "../explain/lint.ts";
-import { insertStartDoc, intentHint, nextDocVersion, PlanDocRow, type Intent } from "./start.ts";
+import { insertStartDoc, intentHint, nextDocVersion, PlanDocRow, type StoredIntent } from "./start.ts";
+import { lintText } from "./intent-lint.ts";
 
 /**
  * 方案档案（K1，X3）：plan_submit = 上报 / 更新方案，可多次调，每次追加一版（只追加、不锁定、不出卡）。
@@ -50,7 +51,8 @@ export function planDocView(cfg: ServiceDeps["config"], projectKey: string, t: P
 export interface PlanSubmitInput {
   /** 开始门：start = 开始档案（必须带 intent，body / impact_paths 可省）；默认 plan */
   phase?: "start" | "plan";
-  intent?: Intent;
+  /** 已由 checkIntent 归一并附上核对结果（lint） */
+  intent?: StoredIntent;
   body?: string;
   impact_paths?: string[];
   summary?: string;
@@ -102,7 +104,8 @@ export async function submitPlan(
       intent: i.intent!, body: i.body, impact_paths: i.impact_paths, summary, asks, explain_path: explainPath, explain_sha256: i.explain_sha256 ?? null, version: n, created_by: actorText(w.actor),
     });
     const lint = i.explain_html ? await backfillLint(w, task, doc, i) : null;
-    return { doc, rule_added, lint, hint: intentHint(i.intent!) };
+    const hint = [intentHint(i.intent!), i.intent!.lint ? lintText(i.intent!.lint) : null].filter(Boolean).join(" ") || null;
+    return { doc, rule_added, lint, hint };
   }
   const r = await w.tx.query(
     `insert into plan_doc(task_id, version, body, summary, explain_path, explain_sha256, impact_paths, rejected, ask_codes, created_by, created_at, outcome, deviations, areas)

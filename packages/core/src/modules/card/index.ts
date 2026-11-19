@@ -8,6 +8,8 @@ import { CARD_TYPE_LABEL, computeNext } from "../task/next.ts";
 import { projectById, resolveCard, resolveTask, taskById, taskRef, type CardRow } from "../task/repo.ts";
 import { taskStateOf } from "../task/state.ts";
 import { resolveExplain } from "../plan/explain.ts";
+import { intentCounts, type StoredIntent } from "../plan/start.ts";
+import { normalizeIntent } from "../plan/intent-lint.ts";
 import { AskOption, AskReversible, askTemplateHint, createAsk, type OptionNote } from "./ask.ts";
 import { checkDecideCaller, decideCard } from "./decide.ts";
 
@@ -34,7 +36,10 @@ export function intakeBlocks(payload: Record<string, unknown>) {
     severity: payload.severity ?? null,
     depends_on: draft.depends_on ?? [],
   };
-  return { authorize, intent: (payload.intent as Record<string, unknown> | null | undefined) ?? null };
+  // 任务模型：旧数据兼容（「智能体定」→ agent），按归一后的结果重算推断 / 智能体定的 / 待补到行条数（IQ-D1）
+  const pi = (payload.intent as (StoredIntent & Record<string, unknown>) | null | undefined) ?? null;
+  const intent = pi && Array.isArray(pi.statements) ? { ...normalizeIntent(pi), ...intentCounts(pi), lint: pi.lint ?? null } : pi;
+  return { authorize, intent };
 }
 
 async function cardView(q: Queryable, c: CardRow, now: Date) {

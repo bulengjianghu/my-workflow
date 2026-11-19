@@ -50,11 +50,44 @@ export const DEFAULT_GLOSSARY: readonly GlossaryEntry[] = [
   ...T("剧本", "不出现"),
 ];
 
-/** 项目的名词表：没配过用默认表 */
+/**
+ * GIX 自己（项目 gix）的词表（IQ-D4）：任务模型 / 图解里常冒出来、人不一定懂的实现词，use 写人话解释。
+ * 图解核对把它们当用词建议（advice，不影响 ok）；任务模型核对要求出现时带人话（括号）。界面上点词看 use。
+ */
+export const GIX_GLOSSARY: readonly GlossaryEntry[] = [
+  { word: "离线队列", use: "GIX 连不上时，命令行先把调用存在本机、等连上再发出去的那份清单" },
+  { word: "入队", use: "先存进离线清单，等连上再发" },
+  { word: "补发", use: "连上以后把存着的调用再发一遍" },
+  { word: "只读标记", use: "标明这个调用只看不改；断线时不用存起来补发" },
+  { word: "标只读", use: "标明这个调用只看不改；断线时不用存起来补发" },
+  { word: "路径转义", use: "git 把中文文件名输出成一串带引号的编码" },
+  { word: "八进制编码", use: "像 \\345\\206\\263 这样一串数字，是中文文件名被 git 改写后的样子" },
+  { word: "幂等", use: "同一个请求重复做几次，结果和做一次一样" },
+  { word: "事务", use: "一组改动要么全成、要么全不成" },
+  { word: "加锁", use: "同一时刻只让一个人改，其他人排队" },
+  { word: "竞态", use: "两件事同时发生、先后不定，结果就可能错" },
+  { word: "迁移", use: "改数据库表结构的脚本，升级时自动跑" },
+  { word: "回填", use: "给旧数据补上新加的那一项" },
+  { word: "降级", use: "出问题时退一步、用简单的办法先顶上" },
+  { word: "兜底", use: "前面都不行时最后的那个做法" },
+  { word: "缓存", use: "存一份副本，下次直接用，不再重新取" },
+  { word: "轮询", use: "隔一会儿问一次" },
+  { word: "鉴权", use: "核对是谁、能不能做这件事" },
+  { word: "序列化", use: "把数据写成一段文字（如 JSON）存起来或发出去" },
+  { word: "正则", use: "按模式匹配文字的写法" },
+  { word: "回调", use: "事情做完后自动通知的那一步" },
+  { word: "MR", use: "合入请求" },
+];
+
+/** 按项目 key 的预置表（没配过时用；配过以库里为准） */
+export const GLOSSARY_PRESETS: Readonly<Record<string, readonly GlossaryEntry[]>> = { gix: GIX_GLOSSARY };
+export const presetGlossary = (key: string | null | undefined): readonly GlossaryEntry[] => (key && GLOSSARY_PRESETS[key]) || DEFAULT_GLOSSARY;
+
+/** 项目的名词表：没配过用预置表（项目 gix 用 GIX_GLOSSARY，其余用默认表） */
 export async function glossaryOf(q: Queryable, projectId: string): Promise<{ entries: GlossaryEntry[]; is_default: boolean }> {
-  const r = await q.query<{ glossary: GlossaryEntry[] | null }>("select glossary from project where id = $1", [projectId]);
+  const r = await q.query<{ glossary: GlossaryEntry[] | null; key: string }>("select glossary, key from project where id = $1", [projectId]);
   const g = r.rows[0]?.glossary ?? null;
-  return g ? { entries: g, is_default: false } : { entries: [...DEFAULT_GLOSSARY], is_default: true };
+  return g ? { entries: g, is_default: false } : { entries: [...presetGlossary(r.rows[0]?.key)], is_default: true };
 }
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

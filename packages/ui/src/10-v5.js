@@ -6,10 +6,16 @@
 /* ── 任务模型（S1） ── */
 const PART={now:"现在",goal:"做完",out:"不做",done:"怎么算做到",how:"大致怎么做"};
 const PART_ORDER=["now","goal","out","done","how"];
-const SRCK={issue:"issue",lead:"线索",code:"代码",rule:"规则",human:"你说的",inferred:"推断"};
-const infN=i=>(i.statements||[]).filter(s=>s.source&&s.source.kind==="inferred").length;
+const SRCK={issue:"issue",lead:"线索",code:"代码",rule:"规则",human:"你说的",inferred:"推断",agent:"智能体定的"};
+/* 推断条数：含代码出处定位不了的（待补到行）；智能体定的不算（IQ-D2，10-intent-q.js） */
+const infN=i=>iqCounts(i).inferred;
 function srcTag(s){
-  s=s||{};const k=s.kind, ref=s.ref?esc(s.ref):"";
+  s=s||{};
+  /* IQ：智能体定的（含旧写法）；代码出处写法上定位不了 → 待补到行，不可点 */
+  if(s.kind==="inferred"&&/^\s*智能体定/.test(String(s.ref||"")))s=iqNorm({text:"",source:s}).source;
+  if(s.kind==="agent")return `<span class="isrc k-agent" title="${esc(s.why?"理由："+s.why:"智能体定的，你可推翻")}"><b>智能体定的</b>${s.ref?` · ${esc(s.ref)}`:""}</span>`;
+  if(s.kind==="code"&&!iqWellFormed(s.ref))return iqUnlocTag({source:s},["代码出处没写到「文件:行号」"]).replace("<b>代码</b>","<b>代码 · 待补到行</b>");
+  const k=s.kind, ref=s.ref?esc(s.ref):"";
   const r=k==="code"&&/:\d/.test(s.ref||"")?`<a class="mono" href="#" data-act="code" data-ref="code:${ref}">${ref}</a>`:k==="lead"&&/^L-\d+$/.test(s.ref||"")?`<a href="#/tasks/leads/${ref}">${ref}</a>`:ref;
   return `<span class="isrc k-${esc(k||"")}"><b>${esc(SRCK[k]||k||"—")}</b>${r?` · ${r}`:""}</span>`;
 }
@@ -20,17 +26,21 @@ function intentSentence(i){
   return `${now?`<span class="faint">现在</span> ${esc(now.text)}；`:""}<span class="faint">做完</span> ${esc(goal?goal.text:"—")}`;
 }
 function intentRows(i,t,o={}){
-  return PART_ORDER.map(p=>{const ss=(i.statements||[]).filter(s=>s.part===p);if(!ss.length)return "";
+  /* IQ：先按旧数据兼容规则归一；「智能体定的」从各部分抽出来单列一组（追问锚点仍按原部分里的序号）；定位不了的代码出处标「待补到行」按推断样式；词表里的词可点 */
+  const all=(i.statements||[]).map(iqNorm), I={...i,statements:all}, proj=o.project??(t&&t.repo)??(typeof INCTX!=="undefined"&&INCTX?INCTX.project:null), agents=[];
+  const rows=PART_ORDER.map(p=>{const ss=all.map((s,k)=>({s,k})).filter(x=>x.s.part===p);if(!ss.length)return "";
+    const own=ss.map((x,j)=>({...x,anc:`intent:${p}${j+1}`})).filter(x=>{if(x.s.source&&x.s.source.kind==="agent"){agents.push({s:x.s,p,anc:x.anc,t});return false}return true});
+    if(!own.length)return "";
     /* o.src：立项卡用可点的短出处（srcDrill）；o.minor：这几部分视觉上次一级（立项卡的「怎么算做到」「大致怎么做」）。审阅页不传，行为不变 */
-    return `<div class="igrp ${(o.minor||[]).includes(p)?"minor":""}"><div class="ipart">${PART[p]}</div><div class="ilist">${ss.map((s,j)=>{const inf=s.source&&s.source.kind==="inferred";const agd=inf&&/^智能体定/.test(String(s.source.ref||""));const anc=`intent:${p}${j+1}`;
-      /* 智能体定的（IC-D6）：有明显答案、可撤回的技术取舍，智能体自己定并写理由；ref 以「智能体定」开头 */
-      return `<div class="istmt ${inf?"inf":""} ${agd?"agd":""}">${agd?'<span class="infm agd" title="有明显答案、可撤回的技术取舍，智能体自己定了并写了理由；你不同意可以在开始门追问或推翻">智能体定的</span>':inf?'<span class="infm">推断</span>':""}<span class="grow">${esc(s.text)}</span>${inf?"":(o.src?o.src(s.source):srcTag(s.source))}${o.ask&&t?qBtn(t,anc):""}</div>${o.ask&&t?qThread(t,anc):""}`}).join("")}</div></div>`}).join("");
+    return `<div class="igrp ${(o.minor||[]).includes(p)?"minor":""}"><div class="ipart">${PART[p]}</div><div class="ilist">${own.map(({s,k,anc})=>{const un=iqUnloc(I,k);const inf=(s.source&&s.source.kind==="inferred")||!!un;
+      return `<div class="istmt ${inf?"inf":""} ${un?"unloc":""}">${un?'<span class="infm" title="代码出处没写到「文件:行号」，或在主干上对不上：按推断看，智能体开工时补到行">待补到行</span>':inf?'<span class="infm">推断</span>':""}<span class="grow">${iqText(s.text,proj)}</span>${un?iqUnlocTag(s,un):s.source&&s.source.kind==="inferred"?"":(o.src?o.src(s.source):srcTag(s.source))}${o.ask&&t?qBtn(t,anc):""}</div>${o.ask&&t?qThread(t,anc):""}`}).join("")}</div></div>`}).join("");
+  return rows+iqAgentGroup(agents,proj,o);
 }
 function intentCard(t,o={}){
   const i=o.intent||(t&&t.intent); if(!i)return "";
   const n=o.inferred??infN(i), H=t&&t.intentH||[];
   return `<div class="icard ${o.flat?"flat":""}"><div class="ihead">${o.noTitle?"":`<b>${esc(o.title||"任务模型")}</b>`}${o.noVer?"":`<span class="faint xs">开始档案 v${esc(i.version)}${H.length>1?` · 共 ${H.length} 版`:""} · ${esc(lvMd(i.at))} · ${readyWho(i)}</span>`}<span class="sp"></span>${readyTag(i)}</div>
-    <p class="ireason xs">${i.readiness==="ready"?"判断：":"为什么要对齐："}${esc(i.reason||"—")}${n?` · <b class="warnt">${n} 条是推断的</b>`:" · 每条都有出处"}${o.hint?` · <span class="warnt">${esc(o.hint)}</span>`:""}</p>
+    <p class="ireason xs">${i.readiness==="ready"?"判断：":"为什么要对齐："}${esc(i.reason||"—")}${n?` · <b class="warnt">${n} 条是推断的${iqCounts(i).unlocated?`（含 ${iqCounts(i).unlocated} 条出处待补到行）`:""}</b>`:" · 每条都有出处"}${iqCounts(i).agent?` · ${iqCounts(i).agent} 条智能体定的`:""}${o.hint?` · <span class="warnt">${esc(o.hint)}</span>`:""}</p>
     ${intentRows(i,t,o)}${o.foot||""}</div>`;
 }
 
