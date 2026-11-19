@@ -584,8 +584,17 @@ function evidHTML(){
     '<tr><td>换模型审核<div class="who">执行端 codex 写完，GIX 拉起 Claude Code 只读审</div></td><td class="r" colspan="2">'+(REL.regress ? '<span class="bad2">5 轮 22 条：1 条回归</span>' : REL.prevRegress ? '<span class="wait2">1 条回归待复验</span>' : '5 轮 · 22 条都有结论')+' <button class="link" data-src="report-review">审核记录</button></td></tr></table>'+
     '<div class="undo" style="margin-top:10px">'+UNDO+'</div>';
 }
+/* 还没有合入请求（还在复现、还没交方案）的任务：首层只讲当初要做的、现在进行到哪、停在对话里等人；不套「改完会怎样 / 方案图解 / 对照 / 证据」 */
+function noPlan(){ return !!(TD && TD.nomr); }
+function progressHTML(){ var t = TD;
+  return '<div class="lead" style="font-size:15px">'+esc(t.nomr)+'</div>'+
+    (t.wait ? '<div style="margin-top:6px"><span class="waitpill">停在对话里等你回答 · 等了 '+mins(t.wait.min)+'</span> <span class="muted small">回答在 '+t.wait.who+' 自己的对话里，GIX 不出题</span></div>' : '')+
+    '<div class="small muted" style="margin-top:8px">issue / 线索里说的：'+esc(t.lead)+'</div>'+
+    '<div class="authline" style="margin-top:8px"><b>还没有方案。</b>智能体交了方案、建了合入请求后，这里才会出现「改完会怎样」、方案图解、和开始时定的对照、证据。</div>'; }
 function taskHTML(){
-  var mg = mergedEv();
+  var mg = mergedEv(), np = noPlan();
+  ['#c-plan','#c-right','#c-evid'].forEach(function(id){ $(id).hidden = np; });
+  if(np){ $('#c-goal').innerHTML = esc(TD.goal||''); $('#c-origin').innerHTML = ORG[TD.origin||'you']; $('#c-startnote').innerHTML = ''; $('#c-leadlbl').textContent = '现在进行到哪'; $('#c-lead').innerHTML = progressHTML(); return; }
   $('#c-goal').innerHTML = TD ? esc(TD.goal||'') : '记线索时不重复、能改结论、并入真生效、能攒批立项，智能体自建的任务你看得到。';
   $('#c-origin').innerHTML = TD ? ORG[TD.origin||'you'] : ORG.you+' <span class="muted small" style="font-weight:400">K-20 立项时你认可的 9 条 + 第 1 题</span>';
   $('#c-startnote').innerHTML = TD && TD.startNote ? '<div class="startnote">'+TD.startNote+'</div>' : '';
@@ -607,6 +616,9 @@ function mbarC(){
 function phoneC(){
   var g = gate(), open = g.k==='ok' || g.k==='blocked' || g.k==='back';
   var t = TD;
+  if(noPlan()) return '<div class="bar0" style="padding:6px 8px">'+verdictHTML()+'</div>'+
+    '<div class="small muted">当初要做的 '+ORG[t.origin||'you']+'</div><div style="font-weight:600">'+esc(t.goal||'')+'</div>'+
+    '<div class="small muted">现在进行到哪</div>'+progressHTML();
   var goal = t ? esc(t.goal||'') : '记线索时不重复、能改结论、并入真生效、能攒批立项，智能体自建的任务你看得到。';
   return '<div class="bar0" style="padding:6px 8px">'+verdictHTML()+factsHTML()+(open ? '<span class="acts">'+askBtn()+'<button class="btn g" data-act="rejall">整单打回…</button></span>' : '')+'</div>'+
     (REL.rejAsk ? rejConfirmHTML() : '')+ qboxHTML(null) + riskHTML() +
@@ -867,7 +879,7 @@ function gMbar(g){
 }
 function gRisk(){
   var h = '';
-  if(TD.wait) h += '<div class="risk" data-riskline><span class="waitpill">停在对话里等你回答 · 等了 '+mins(TD.wait.min)+'</span> <span class="muted small">问答在 '+TD.wait.who+' 自己的对话里；GIX 不出题，只记这一笔</span></div>';
+  if(TD.wait && !TD.nomr) h += '<div class="risk" data-riskline><span class="waitpill">停在对话里等你回答 · 等了 '+mins(TD.wait.min)+'</span> <span class="muted small">问答在 '+TD.wait.who+' 自己的对话里；GIX 不出题，只记这一笔</span></div>';
   if(TD.merged && TD.merged.bypass) return h + '<div class="risk bad" data-riskline><b>没过门就合入：</b>'+TD.merged.bypass+' <a class="src" href="#d@by-1116">看绕过核对</a></div>';
   if(TD.risk) return h + '<div class="risk" data-riskline><b>审核</b>'+TD.risk+'</div>';
   if(TD.dep && depOpen()) return h + '<div class="risk" data-riskline><b>依赖</b>要等 '+refOf(TD.dep)+' 先合入 <a class="src" href="'+hashOf(TD.dep)+'">'+refOf(TD.dep)+'</a></div>';
@@ -1017,6 +1029,7 @@ function renderW(){
   var n = 0, h = '';
   G.forEach(function(g){ var rows = g[1]; if(!rows.length) return; rows.sort(function(a, b){ return b.w-a.w; }); n += rows.length;
     h += '<div class="inhd">'+g[0]+' · '+rows.length+(g[0]==='停在对话里等你' ? ' <span class="ro2">· 只读：回答在智能体自己的对话里，GIX 只记一笔</span>' : g[0]==='放行门' ? ' <span class="ro2">· 检查没过、冲突、在跑的不在这里，你不用做什么</span>' : '')+'</div>' + rows.map(function(r){ return r.self ? '<div data-selfslot></div>' : wRow(r); }).join(''); });
+  var hold = $('#w-selfhold'), selfEl = $('#w-self'); if(hold && selfEl && selfEl.parentNode!==hold) hold.appendChild(selfEl);   /* 先把自建那一行放回原处，再重画，否则 innerHTML 会把它连同状态一起删掉 */
   box.innerHTML = h;
   var slot = $('[data-selfslot]', box), self = $('#w-self'); if(slot && self) slot.replaceWith(self);
   $$('[data-wn]').forEach(function(x){ x.textContent = n; });

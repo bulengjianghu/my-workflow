@@ -225,7 +225,7 @@ T['h5player-507'] = {ref:'h5player#507', repo:'h5player', type:'缺陷', title:'
 /* ───────── h5player#512 iPad 转屏拉伸：进行中，还没提交合入 ───────── */
 T['h5player-512'] = {ref:'h5player#512', repo:'h5player', type:'缺陷', title:'iPad 横竖屏切换后画面拉伸', mr:null, agent:'Claude Code · Opus', origin:'you',
   goal:'iPad 转屏后画面比例正确。',
-  lead:'转屏后按新的宽高重新排画面，不再沿用转屏前的比例。', head:null, nomr:'Claude Code 改代码中，还没提交合入请求',
+  lead:'iPad 横竖屏切换后画面被拉伸，还是按转屏前的比例画。', head:null, nomr:'Claude Code 改代码中，还没提交合入请求',
   checks:[{id:'C1',name:'转屏后按新宽高重排画面',how:'单测'},{id:'C2',name:'Safari 窗口横竖比例切换 10 次不拉伸',how:'冒烟'}],
   runs:[], devs:[],
   flow:[['转屏',[['iPad 转屏',''],['按新宽高重排','',null,'还在做']]]],
