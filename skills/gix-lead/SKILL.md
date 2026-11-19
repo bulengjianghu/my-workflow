@@ -56,7 +56,7 @@ version: 5.0.0
 - 讨论有了新结论：`lead_amend { project, lead: "L-3", conclusion: "<当前结论>" }`——覆盖结论，**原话不动**；改前的内容记在历史里
 - 人补充 / 更正原话：`lead_amend { project, lead, text?, kind?, source_ref?, decided? }`
 - 看一条线索和它的历史（录入、每次改写改前改后、并入）：`lead_get { project, lead }`
-- 并进进行中的任务：`lead_merge { project, leads: ["L-5"], task: "<项目#iid>", scope_do? }`——线索标「已并入」、任务范围追加、任务页时间线留痕、领任务的智能体在新动静里收到；只能并进行中的任务（关了的报 `task_closed`）
+- 并进进行中的任务：`lead_merge { project, leads: ["L-5"], task: "<项目#iid>", scope_do? }`——线索标「已并入」、任务范围追加、任务页时间线留痕、领任务的智能体在新动静里收到；只能并进行中的任务（关了的报 `task_closed`）。**那个任务已经开工（有开工约定）时，并入等于扩大它的范围**（第 17 版 M3）：GIX 不直接并，而是在那个任务上发一笔回开始门的提案（返回 `pending_authorization: true` 和卡号 `back`），人授权「并入」后线索才标「已并入」；授权前那个任务照原约定做，没答就按原约定合入时提案作废、线索回到待立项。把返回的 `next.text` 原样告诉人
 - 不要了：`lead_withdraw { project, lead, reason }`（reason 写人的原话）
 - 和已有的重复：`lead_mark_duplicate { project, lead: "L-4", of: "L-2" }`
 - 看有哪些：`lead_list { project, status?: ["pending"], kind? }`，把 `code / text / status_label` 列给人
