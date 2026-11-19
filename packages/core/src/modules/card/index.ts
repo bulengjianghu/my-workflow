@@ -13,6 +13,8 @@ import { normalizeIntent } from "../plan/intent-lint.ts";
 import { AskOption, AskReversible, askTemplateHint, createAsk, type OptionNote } from "./ask.ts";
 import { checkDecideCaller, decideCard } from "./decide.ts";
 import { Revision, revokeContract, startContractOf } from "../plan/contract.ts";
+import { BackInput, backsOf, openBack } from "../plan/back.ts";
+import { rejudgeIfJudged } from "../gate/service.ts";
 
 /**
  * 卡（K1）：card_list / card_get / card_decide / ask_human。
@@ -24,7 +26,7 @@ const Proj = z.string().optional().describe("项目 key；只登记一个项目�
 /** 排序键：数字越小越靠前 */
 export function waitRank(c: Pick<CardRow, "type" | "payload">): number {
   if (c.type === "ask") return c.payload.mode === "proceeding" ? 3 : 1;
-  if (c.type === "start") return 2;
+  if (c.type === "start" || c.type === "back") return 2;
   if (c.type === "intake") return 4;
   return 5;
 }
@@ -96,7 +98,9 @@ async function cardView(q: Queryable, c: CardRow, now: Date) {
     intake: c.type === "intake" ? intakeBlocks(c.payload) : null,
     /** P1 开始门卡 / 立项卡：条文（带 id，逐条标对错用）、一句话、值不值得做、代价、重写时相对旧卡改了什么；任务当前的开工约定 */
     start: c.type === "start" || c.type === "intake" ? startBlock(c.payload) : null,
-    start_contract: t && (c.type === "start" || c.type === "intake") ? await startContractOf(q, t.id) : null,
+    start_contract: t && (c.type === "start" || c.type === "intake" || c.type === "back") ? await startContractOf(q, t.id) : null,
+    /** P2 回开始门：五种情况的哪一种、改前（约定里现在写的）、每个选项的改后、状态（待答 / 已授权 · 选了什么 / 已作废） */
+    back: c.type === "back" && t ? ((await backsOf(q, t.id, now)).find((b) => b.code === c.code) ?? null) : null,
     explain_url: c.explain_url,
     questions: c.questions,
     missing_by_rule: c.missing_by_rule,
@@ -189,14 +193,50 @@ export const cardDecideTool = defineTool({
     if (c.type === "ask") next = { text: `已回答 ${c.code} · 智能体下次查看时会看到（card_get / updates / task_claim）`, waiting_on: "agent", command: task ? `继续做 ${taskRef(p.key, task)}` : undefined };
     else if (c.type === "start" && i.decision === "revise")
       next = { text: `已退回 ${c.code} · 智能体按人的意见重写任务理解（plan_submit phase=start），新卡只露出改了什么`, waiting_on: "agent", command: task ? `继续做 ${taskRef(p.key, task)}` : undefined };
-    else if (task && i.decision === "confirm") next = { ...next, text: `已确认 ${c.code}，成为开工约定（你确认过的）· ${next.text}` };
+    else if (c.type === "back" && task) {
+      // 授权后新增 / 改过判据的验收进合入判定：判过门的立刻按新的检查项重判
+      const regate = await rejudgeIfJudged(ctx, task.id);
+      const ck = out.effects.checks as { added?: string[]; updated?: string[]; removed?: string[] } | undefined;
+      const newer = [...(ck?.added ?? []), ...(ck?.updated ?? [])];
+      next = {
+        text: `已授权 ${c.code}：开工约定追加一版（来历「你确认过的」，注明来自 ${c.code}）${newer.length ? `；新的验收 ${newer.join("、")} 要有这一版的通过记录才能合` : ""}${regate?.result ? `；门已重判：${regate.result === "pass" ? "通过" : "还不能合"}` : ""}`,
+        waiting_on: "agent",
+        command: `继续做 ${taskRef(p.key, task)}`,
+      };
+    } else if (task && i.decision === "confirm") next = { ...next, text: `已确认 ${c.code}，成为开工约定（你确认过的）· ${next.text}` };
     return { data: { card: c.code, status: out.card.status, task: task ? taskRef(p.key, task) : null, effects: out.effects }, next };
+  },
+});
+
+export const startBack = defineTool({
+  name: "start_back",
+  description:
+    "回开始门（第 17 版 M2–M5）：中途要改开始门里人看得见的条文时，发一笔「待授权提案」，进「等你」。判断只有一条：会不会改写开工约定里人看得见的条文。五种情况必须回来：" +
+    "① loosen 验收删了或改松了；② direction 方向变了；③ scope 范围或内容变了；④ premise 前提被推翻（复现不了、代价远超预期）；⑤ hard 要做开始时没提到的难撤回动作。" +
+    "写清：哪一种情况、改前（targets：约定里哪几条）、每个选项的改后（after 原样给人看 + edits 对约定的改动 + checks 验收的增改删）、四段出题（situation 情境 → 每个选项的 label 做法 / effect 会怎样 / pros 好处 / cons 代价 → wrong_cost 选错的代价和能否撤回 → suggestion 建议，不预选）。不限字数。" +
+    "只能改本任务的约定；要扩大另一个在做任务的范围，在那个任务上发它自己的提案。待答期间照原约定继续做、不扩大范围；人没答就按原约定合入时，这笔提案自动作废。" +
+    "人授权后 GIX 追加一版约定（改了的条文来历「你确认过的」，注明来自这张卡），新增或改过判据的验收要有这一版的通过记录才能合。普通中途问题不走这里：在你的对话里问，并调 chat_wait。",
+  input: BackInput.extend({
+    project: Proj,
+    task: z.string().describe("任务：项目#号 / #号"),
+    sessionId: z.string().optional().describe("智能体会话 id"),
+  }),
+  async handler(ctx, i) {
+    const t = await resolveTask(ctx.deps.db, i.task, i.project);
+    const actor = roundActor(ctx.actor, i.sessionId);
+    const card = await runWrite(ctx.deps.db, actor, { action: "back.open", projectId: t.project_id, requestId: ctx.requestId }, (w) => openBack(w, ctx.deps, t, i, { askedBy: `${actor.kind}:${actor.id}` }));
+    const p = await projectById(ctx.deps.db, t.project_id);
+    return {
+      data: { card: card.code, task: taskRef(p.key, t), case: i.case, status: "pending" },
+      next: { text: `已发回开始门 ${card.code}，等人授权。期间照原约定继续做、不扩大范围；人答了在 card_get ${card.code} / updates 里看到；没答就按原约定合入时自动作废`, waiting_on: "agent", command: `gix3 card ${card.code}` },
+    };
   },
 });
 
 export const askHuman = defineTool({
   name: "ask_human",
   description:
+    "【第 17 版起不用于普通中途问题】中途问人直接在你自己的对话里问，并调 chat_wait 报「停在对话里等人」；要改开工约定里的条文用 start_back 回开始门。本工具只为旧会话保留，仍可用：" +
     "向人发问（出一张发问卡，进「等你」）。只在你自己认为必须找人时用：判断不了、或判断错了代价大。" +
     "写清题干、问题背景、选项、你的建议与理由（不预选）、为什么需要人；可附一屏图解。mode：blocking = 答之前我先停下；proceeding = 我先按建议做，人可以改。" +
     "让人看得懂（发问卡模板）：context 用业务语言讲背景（不限字数）；每个选项带 effect（业务上会看到什么）和 change_cost（以后改的代价）；reversible 说能否回退、已做到哪、换选项要返工多少。blocking 卡缺这些不拒，但返回 hint 提示补。" +
@@ -227,8 +267,9 @@ export const askHuman = defineTool({
     const p = await projectById(ctx.deps.db, t.project_id);
     const ref = taskRef(p.key, t);
     const hint = askTemplateHint(i, card.code);
+    const notice = "第 17 版：中途问人请直接在对话里问并调 chat_wait；要改开工约定用 start_back。ask_human 只为旧会话保留";
     return {
-      data: { card: card.code, task: ref, mode: i.mode, explain_url: card.explain_url, ...(i.replaces ? { replaced: String(card.payload.replaces ?? i.replaces) } : {}), ...(hint ? { hint } : {}) },
+      data: { card: card.code, task: ref, mode: i.mode, explain_url: card.explain_url, ...(i.replaces ? { replaced: String(card.payload.replaces ?? i.replaces) } : {}), ...(hint ? { hint } : {}), notice },
       next:
         i.mode === "blocking"
           ? { text: `已发问 ${card.code}，你先停下等人回答（人回答后 card_get ${card.code} 看答案）`, waiting_on: "human", command: `gix3 card ${card.code}` }
@@ -265,6 +306,6 @@ export const startRevoke = defineTool({
   },
 });
 
-export const module = defineModule({ name: "card", owner: "W1", tools: [cardList, cardGet, cardDecideTool, askHuman, startRevoke] });
+export const module = defineModule({ name: "card", owner: "W1", tools: [cardList, cardGet, cardDecideTool, askHuman, startRevoke, startBack] });
 export { createCard, voidPendingCards } from "./create.ts";
 export { registerCardHandler, decideCard } from "./decide.ts";

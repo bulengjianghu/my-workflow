@@ -20,6 +20,8 @@ import { missingReasonOf, runScopesOf } from "./run-scope.ts";
 import { startContractOf as releaseContractOf } from "./contract.ts";
 import { headRunOf, regressionOf, runningOf, runsOf, type RunRec } from "./runs.ts";
 import { selfMadeOf, taskPageUrl } from "./create.ts";
+import { backsOf, type BackView } from "../plan/back.ts";
+import { chatWaitOf } from "../trail/chat.ts";
 import { defaultWho, isLegacyGate, LEGACY_GATE_NOTE, normalizeGateMissing } from "./gate-legacy.ts";
 
 /**
@@ -406,6 +408,9 @@ export async function taskRow(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   const gate = (await q.query("select result, head_sha, mr_iid, missing, rules_version from gate_decision where task_id = $1 order by created_at desc limit 1", [t.id])).rows[0] ?? null;
   const asks = (await q.query<{ code: string; mode: string | null }>("select code, payload->>'mode' as mode from card where task_id = $1 and type = 'ask' and status = 'pending' order by no", [t.id])).rows;
   const att = (await q.query("select kind from reminder where task_id = $1 and resolved_at is null", [t.id])).rows.map((x) => x.kind as string);
+  // P2：停在对话里等你回答、回开始门待答（任务列表 / 等你的最小入口）
+  const cw = await chatWaitOf(q, t.id, deps.now());
+  const backs = (await q.query<{ code: string; title: string }>("select code, title from card where task_id = $1 and type = 'back' and status = 'pending' order by no", [t.id])).rows;
   return {
     ref: taskRef(p.key, t), project: p.key, code: t.code, issue_iid: t.issue_iid, title: t.title, kind: t.kind, kind_label: KIND_LABEL[t.kind],
     status: t.status, ...st,
@@ -413,6 +418,8 @@ export async function taskRow(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     self_made: selfMadeOf(t),
     now, checks: checks.rows[0], gate: gate ? { result: gate.result, mr_iid: gate.mr_iid, head_sha: gate.head_sha, ...(isLegacyGate(gate) ? { stale: true, stale_note: LEGACY_GATE_NOTE } : {}) } : null,
     waiting_asks: asks.map((a) => ({ code: a.code, mode: a.mode ?? "blocking" })), attention: att, updated_at: t.updated_at,
+    chat_wait: cw.waiting ? { text: cw.text, where_text: cw.where_text, since: cw.since, waited_minutes: cw.waited_minutes } : null,
+    back_pending: backs,
     next: await computeNext(q, t),
   };
 }
@@ -433,6 +440,10 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   const forge0 = forgeOf(deps, p);
   const gate = await gateOf(q, t, head, mr ? { mr_iid: mr.mr_iid, state: groups.subject.mr_iid === mr.mr_iid && groups.subject.mr_state ? groups.subject.mr_state : mr.state } : null, forge0.getBranchHead ? (b) => forge0.getBranchHead!(p.gitlab_path, b) : undefined);
   const asks = await asksOf(q, t.id);
+  // P2：对话里等人、回开始门的提案、免审
+  const chatWait = await chatWaitOf(q, t.id, deps.now());
+  const backs: BackView[] = await backsOf(q, t.id, deps.now());
+  const skip = (await q.query<{ reason: string; by: string; at: string | Date }>("select reason, by, at from review_skip where task_id = $1 order by at desc, id desc limit 1", [t.id])).rows[0] ?? null;
   const milestones = await milestonesOf(q, t.id);
   const review = await reviewRounds(q, t.id);
   const deps2 = await dependencies(q, t.id);
@@ -527,6 +538,17 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     timeline.push({ at: a.asked_at, kind: "ask", text: a.question, card: a.code, mode: a.mode, by: a.asked_by, void: true });
     if (a.voided_at) timeline.push({ at: a.voided_at, kind: "ask_void", text: a.why ? `${a.code} 作废：${a.why}` : `${a.code} 作废`, card: a.code, replaced_by: a.replaced_by });
   }
+  // P2：对话里等人（只记状态与问答原话 / 转述）、回开始门（发起 / 授权 / 作废）、免审
+  for (const h of chatWait.history) {
+    timeline.push({ at: h.from, kind: "chat_wait", text: `停在对话里等人回答${h.question ? `：${h.question.text}` : ""}`, quoted: h.question?.quoted ?? null, session_id: h.session_id, who: h.who, executor: h.executor, session: h.session });
+    if (h.to) timeline.push({ at: h.to, kind: "chat_resume", text: `已继续${h.answer ? `：${h.answer.text}` : ""}`, quoted: h.answer?.quoted ?? null, session_id: h.session_id });
+  }
+  for (const b of backs) {
+    timeline.push({ at: b.asked_at, kind: "back_open", text: `回开始门（${b.case_label}）：${b.title}`, card: b.code, by: b.asked_by });
+    if (b.answer) timeline.push({ at: b.answer.at ?? b.asked_at, kind: "back_authorize", text: `你授权了 ${b.code}：选 ${b.answer.option}「${b.answer.label ?? ""}」`, card: b.code, option: b.answer.option, by: b.answer.by });
+    if (b.void) timeline.push({ at: b.void.at ?? b.asked_at, kind: "back_void", text: `${b.code} 已作废${b.void.why ? `：${b.void.why}` : ""}`, card: b.code });
+  }
+  if (skip) timeline.push({ at: new Date(String(skip.at instanceof Date ? skip.at.toISOString() : skip.at)).toISOString(), kind: "review_skip", text: `智能体判断任务很简单，免了换模型审核：${skip.reason}`, by: skip.by });
   for (const r of review.rounds) timeline.push({ at: r.at, kind: "review_round", text: `审核第 ${r.n} 轮（${r.by}）：${r.findings.length} 条意见${r.open ? `，${r.open} 条没结论` : ""}`, n: r.n, by: r.by, by_kind: r.by_kind, reviewer: r.reviewer, findings: r.findings });
   let lastGate: string | null = null;
   for (const g of gates) {
@@ -590,7 +612,12 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     files: changes.fetched ? changes.files.map((f) => ({ path: f.path, in_scope: f.in_scope, added: fileStats.get(f.path)?.added ?? null, removed: fileStats.get(f.path)?.removed ?? null })) : null,
     outside: outside.map((f) => f.path),
     asks: asks.filter((a) => a.status === "pending" && a.mode === "proceeding").map((a) => ({ code: a.code, question: a.question })),
-    answered: new Set(asks.filter((a) => a.answer).map((a) => a.code.toUpperCase())),
+    answered: new Set([...asks.filter((a) => a.answer).map((a) => a.code.toUpperCase()), ...backs.filter((b) => b.status === "authorized").map((b) => b.code.toUpperCase())]),
+    backs: backs.filter((b) => b.status === "authorized").map((b) => ({
+      code: b.code, title: b.title, case_label: b.case_label,
+      before: b.before.map((x) => x.text).join("；") || null, after: b.answer ? (b.after[b.answer.option]?.text ?? null) : null,
+      label: b.answer?.label ?? null, at: b.answer?.at ?? null,
+    })),
     regressions: groups.regressions,
     trust: trustOf({
       gate: { state: gate.state, head_sha: gate.head_sha, judged_head_sha: gate.judged_head_sha, target_moved: "target_moved" in gate ? gate.target_moved : null, checks: { passed: groups.pre_merge_summary.passed, total: groups.pre_merge_summary.total } },
@@ -602,7 +629,10 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     }),
   });
   const lastReviewRun = (await q.query<{ status: string; waive_reason: string | null }>("select status, waive_reason from review_run where task_id = $1 order by created_at desc limit 1", [t.id])).rows[0] ?? null;
-  const reviewSummary = reviewSummaryOf({ rounds: review.rounds.filter((r) => r.by_kind !== "human").length, findings: review.findings, regressions: groups.regressions, lastRun: lastReviewRun });
+  const reviewSummary = reviewSummaryOf({
+    rounds: review.rounds.filter((r) => r.by_kind !== "human").length, findings: review.findings, regressions: groups.regressions, lastRun: lastReviewRun,
+    skip: skip ? { reason: skip.reason, at: new Date(String(skip.at instanceof Date ? skip.at.toISOString() : skip.at)).toISOString() } : null,
+  });
   const checkLite = groups.all.map((c) => ({ code: c.code, name: c.name, when: c.when, state: c.state, head_run: c.head_run }));
   const releaseState = releaseStateOf({
     status: t.status,
@@ -617,6 +647,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     agent: null,
     now: milestones.length ? milestones[milestones.length - 1]!.name : null,
     title: t.title,
+    backs: backs.filter((b) => b.status === "pending").map((b) => ({ code: b.code, title: b.title })),
   });
   // 每张对照卡：这一版有没有验证、打回状态（放行门直接渲染，不在界面另算）
   const liveRejects = feedback.rejects.filter((r) => !r.withdrawn && r.scope === "part");
@@ -660,6 +691,10 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     /** 放行状态（第 17 版 R3 / X1；task/release-state.ts）：放行门、任务列表、「等你」那一行、角标都只读这一份 */
     release_state: releaseState,
     review_summary: reviewSummary,
+    /** P2（第 17 版 M1）：停在对话里等你回答 · 等了多久 · 去哪里答；history 是每次等人 */
+    chat_wait: chatWait,
+    /** P2（第 17 版 M2–M5）：回开始门的提案（待答 / 已授权 · 选了什么 / 已作废） */
+    back_to_start: backs,
     /** 验收项 b：每次检查运行开始时固化的验收集合与结果 */
     run_scopes: groups.run_scopes,
     /** S7：人的追问（带最新回答）与打回 */
@@ -736,6 +771,10 @@ export function taskSummary(v: Awaited<ReturnType<typeof taskView>>) {
     intent: ((b) => (b ? { ...b, goal: cut(b.goal, 200) } : null))(intentBrief(v.intent)),
     /** P1 开工约定（同 detail=full） */
     start_contract: v.start_contract,
+    /** P2：停在对话里等你回答（没在等为 null）；回开始门待答的提案；审核摘要（含免审） */
+    chat_wait: v.chat_wait.waiting ? { text: v.chat_wait.text, where_text: v.chat_wait.where_text, since: v.chat_wait.since, waited_minutes: v.chat_wait.waited_minutes } : null,
+    back_pending: v.back_to_start.filter((b) => b.status === "pending").map((b) => ({ code: b.code, case_label: b.case_label, title: b.title, waited_minutes: b.waited_minutes })),
+    review_summary: { state: v.review_summary.state, text: v.review_summary.text, waive_reason: v.review_summary.waive_reason },
     attention: v.attention.map((a) => ({ kind: a.kind, text: cut(a.text, 200) })),
     review: { rounds: v.process.review_rounds.length, open: v.review_findings.filter((f) => f.conclusion === "open").length },
     time: { duration_ms: sum.duration_ms, headline: sum.headline, slices: sum.slices ? { agent_ms: sum.slices.agent_ms, human_ms: sum.slices.human_ms, external_ms: sum.slices.external_ms, unclassified_ms: sum.slices.unclassified_ms } : null },

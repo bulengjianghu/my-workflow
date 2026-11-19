@@ -11,12 +11,22 @@ export const CARD_TYPE_LABEL: Record<string, string> = {
   ask: "发问",
   approval: "审批卡",
   bypass: "绕过卡",
+  back: "回开始门",
 };
 
 /** 「做 #312」/「继续做 #312」指令（原型第 4 版 Z13） */
 export const claimCommand = (ref: string, continuing = false) => `${continuing ? "继续做" : "做"} ${ref}`;
 
 export async function computeNext(q: Queryable, t: TaskRow): Promise<Next> {
+  const n = await computeNext0(q, t);
+  if (t.status !== "open") return n;
+  // P2：回开始门的提案待答——不挡智能体（照原约定做），但写在下一步里；按原约定合入时自动作废
+  const backs = (await q.query<{ code: string }>("select code from card where task_id = $1 and type = 'back' and status = 'pending' order by no", [t.id])).rows;
+  if (!backs.length) return n;
+  return { ...n, text: `${n.text}；回开始门 ${backs.map((b) => b.code).join("、")} 等人授权（期间照原约定做；按原约定合入时自动作废）` };
+}
+
+async function computeNext0(q: Queryable, t: TaskRow): Promise<Next> {
   const p = await projectById(q, t.project_id);
   const ref = taskRef(p.key, t);
   if (t.status === "done") return { text: `${ref} 已完成`, waiting_on: "none" };
@@ -29,6 +39,18 @@ export async function computeNext(q: Queryable, t: TaskRow): Promise<Next> {
   // P1：开始门卡没确认前智能体停着等（开始门比普通发问先）
   const sc = (await q.query<{ code: string }>("select code from card where task_id = $1 and type = 'start' and status = 'pending' order by no desc limit 1", [t.id])).rows[0];
   if (sc) return { text: `等人在开始门确认 ${sc.code}：逐条看任务理解对不对${asks.rows.length ? `（另有 ${asks.rows.length} 个发问）` : ""}`, waiting_on: "human", command: `gix3 card ${sc.code}` };
+  // P2：停在对话里等人（chat_wait）——问题在智能体的对话里，GIX 只显示状态和去哪里答
+  const hasChat = (await q.query<{ ok: boolean }>("select to_regclass('chat_wait') is not null as ok")).rows[0]!.ok;
+  const chat = hasChat
+    ? (
+        await q.query<{ who: string | null; executor: string | null; session_name: string | null; session_id: string }>(
+          `select * from (select distinct on (session_id) * from chat_wait where task_id = $1 and kind in ('wait', 'resume') order by session_id, at desc, n desc) x where kind = 'wait' order by at limit 1`,
+          [t.id],
+        )
+      ).rows[0]
+    : undefined;
+  if (chat)
+    return { text: `停在对话里等你回答：去${[chat.who, chat.executor, chat.session_name ? `会话「${chat.session_name}」` : `会话 ${chat.session_id.slice(0, 8)}`].filter(Boolean).join(" · ")} 里答`, waiting_on: "human" };
   const blocking = asks.rows.find((a) => a.mode !== "proceeding");
   if (blocking) return { text: `等人回答 ${blocking.code}：${blocking.title}${asks.rows.length > 1 ? `（共 ${asks.rows.length} 个发问）` : ""}`, waiting_on: "human", command: `gix3 card ${blocking.code}` };
   const seg = await q.query<{ n: number; actor: string; expires_at: string }>("select n, actor, expires_at from round where task_id = $1 and ended_at is null", [t.id]);

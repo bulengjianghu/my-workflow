@@ -4,7 +4,7 @@
 //   node claude-settings.mjs add    <settings.json> <备份目录> <钩子命令>
 //   node claude-settings.mjs remove <settings.json> <备份目录>
 //
-// add：先把原文件备份到 <备份目录>/claude-settings-<时间>.json，再在 hooks.Stop 与 hooks.SessionEnd 各放一条
+// add：先把原文件备份到 <备份目录>/claude-settings-<时间>.json，再在 hooks.Stop、hooks.SessionEnd、hooks.UserPromptSubmit 各放一条
 //   { type: "command", command: <钩子命令>, timeout: 10 }。幂等：已有的 gix3-trail.mjs 条目先删再加（命令路径变了也能更新）。
 // remove：只删命令里含 gix3-trail.mjs 的条目，删空的分组 / 事件也一并去掉；别的钩子一概不动。
 // settings.json 不是合法 JSON 时不改、退出码 3。
@@ -13,7 +13,8 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFil
 import path from "node:path";
 
 const MARK = "gix3-trail.mjs";
-const EVENTS = ["Stop", "SessionEnd"];
+// P2：UserPromptSubmit 用来采「停在对话里等人」之后人回答的原话，并自动记「已继续」
+const EVENTS = ["Stop", "SessionEnd", "UserPromptSubmit"];
 
 const [, , op, file, backupDir, command] = process.argv;
 if (!["add", "remove"].includes(op) || !file || !backupDir || (op === "add" && !command)) {

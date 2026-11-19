@@ -32,7 +32,7 @@ export async function lockLeads(w: WriteScope, ids: string[]): Promise<Lead[]> {
 }
 
 /** 校验线索能并入：待立项、同项目、不在待定的立项卡里 */
-export async function assertMergeable(w: WriteScope, project: Project, leads: Lead[], ownCard: string | null = null): Promise<void> {
+export async function assertMergeable(w: WriteScope, project: Project, leads: Lead[], ownCard: string | null = null, ownBack: string | null = null): Promise<void> {
   for (const l of leads) {
     if (l.project_id !== project.id) throw new GixError("bad_input", `${l.code} 不是本项目的线索`, "只能并入同项目线索");
     if (l.status !== "pending") throw new GixError("lead_not_pending", `${l.code} 已是「${l.status}」`, "只能并入待立项的线索；用 lead_list 看状态");
@@ -41,6 +41,12 @@ export async function assertMergeable(w: WriteScope, project: Project, leads: Le
       [project.id, l.code, ownCard],
     );
     if (other.rows[0]) throw new GixError("lead_not_pending", `${l.code} 已在立项卡 ${other.rows[0].code} 里`, `等 ${other.rows[0].code} 拍板，或带 card 重写那张卡时去掉它`);
+    // P2：线索并入在做的任务要先回开始门授权；待授权期间这条线索不能再并到别处
+    const back = await w.tx.query<{ code: string }>(
+      "select code from card where project_id = $1 and type = 'back' and status = 'pending' and payload->'lead'->'leads' ? $2 and ($3::text is null or code <> $3) limit 1",
+      [project.id, l.code, ownBack],
+    );
+    if (back.rows[0]) throw new GixError("lead_not_pending", `${l.code} 已在回开始门的提案 ${back.rows[0].code} 里等授权`, `等人答 ${back.rows[0].code}；没答就按原约定合入时这笔提案作废，线索回到待立项`);
   }
 }
 
@@ -53,11 +59,11 @@ export interface MergeResult {
   active_round: { n: number; actor: string } | null;
 }
 
-export async function mergeLeadsIntoTask(w: WriteScope, project: Project, task0: TaskRow, leads: Lead[], scopeDo?: string[], ownCard: string | null = null): Promise<MergeResult> {
+export async function mergeLeadsIntoTask(w: WriteScope, project: Project, task0: TaskRow, leads: Lead[], scopeDo?: string[], ownCard: string | null = null, ownBack: string | null = null): Promise<MergeResult> {
   if (!leads.length) throw new GixError("bad_input", "没给要并入的线索", "leads 填 L-n");
   // 先按编号锁线索、读最新状态（Codex RV-efa4919b ba60fbc8：并发下同一线索不能并进两个任务），再锁任务
   leads = await lockLeads(w, leads.map((l) => l.id));
-  await assertMergeable(w, project, leads, ownCard);
+  await assertMergeable(w, project, leads, ownCard, ownBack);
   const task = await lockTask(w.tx, task0.id);
   const ref = taskRef(project.key, task);
   if (task.status !== "open")

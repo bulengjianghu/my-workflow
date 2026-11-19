@@ -92,6 +92,38 @@ describe("hook 汇总会话 jsonl", () => {
   });
 });
 
+describe("P2 对话里等人：钩子采问答原话、人回答后自动记「已继续」", () => {
+  it("Stop：chat_wait(waiting) 之后智能体问人的那段话 → 问题原话；UserPromptSubmit：人的回答 → 已继续 + 回答原话；不报执行记录、不 stdout", async () => {
+    t.env.deps.ports.gitlab.seedIssue(GL, { iid: 520, title: "Safari 音量记忆" });
+    await t.ok("task_claim", { task: "h5player#520", sessionId: "cc-520" }, "agent:cc-520");
+    await t.ok("chat_wait", { session_id: "cc-520", state: "waiting", question: "问存储方式（转述）", where: { who: "dev-a 的 MacBook", session_name: "h5player#520 复现" } }, "agent:cc-520");
+    const dir = mkdtempSync(path.join(tmpdir(), "gix3-p2-"));
+    const tr = path.join(dir, "t.jsonl");
+    const lines = [
+      { type: "user", message: { content: "做 h5player#520" }, timestamp: "2026-11-19T10:00:00.000Z" },
+      { type: "assistant", message: { id: "m1", model: "claude-opus-5-5", content: [{ type: "tool_use", name: "mcp__gix3__chat_wait", input: { state: "waiting" } }], usage: { input_tokens: 1, output_tokens: 1 } }, timestamp: "2026-11-19T10:01:00.000Z" },
+      { type: "assistant", message: { id: "m2", model: "claude-opus-5-5", content: [{ type: "text", text: "Safari 17 下音量存 localStorage 还是 cookie？" }], usage: { input_tokens: 1, output_tokens: 1 } }, timestamp: "2026-11-19T10:01:10.000Z" },
+    ];
+    writeFileSync(tr, lines.map((x) => JSON.stringify(x)).join("\n"));
+    const home = homeWithToken();
+    let r = await runHook({ GIX3_HOME: home, GIX3_URL: t.base }, { session_id: "cc-520", transcript_path: tr, hook_event_name: "Stop" });
+    expect(r).toMatchObject({ code: 0, stdout: "" });
+    let v = (await t.ok("task_get", { task: "h5player#520", detail: "full" }, "human:qingkong")).data as { chat_wait: Record<string, any> };
+    expect(v.chat_wait).toMatchObject({ waiting: true, question: { text: "Safari 17 下音量存 localStorage 还是 cookie？", quoted: true } });
+    // 再触发一次 Stop 不重复记
+    await runHook({ GIX3_HOME: home, GIX3_URL: t.base }, { session_id: "cc-520", transcript_path: tr, hook_event_name: "Stop" });
+    expect((await t.env.db.query("select count(*)::int as n from chat_wait where session_id = 'cc-520' and kind = 'question' and quoted")).rows[0].n).toBe(1);
+    r = await runHook({ GIX3_HOME: home, GIX3_URL: t.base }, { session_id: "cc-520", transcript_path: tr, hook_event_name: "UserPromptSubmit", prompt: "用 localStorage" });
+    expect(r).toMatchObject({ code: 0, stdout: "" });
+    v = (await t.ok("task_get", { task: "h5player#520", detail: "full" }, "human:qingkong")).data as { chat_wait: Record<string, any> };
+    expect(v.chat_wait).toMatchObject({ waiting: false, state: "resumed" });
+    expect(v.chat_wait.history[0]).toMatchObject({ answer: { text: "用 localStorage", quoted: true } });
+    // 不在等人时人的消息不传
+    await runHook({ GIX3_HOME: home, GIX3_URL: t.base }, { session_id: "cc-other-2", transcript_path: TRANSCRIPT, hook_event_name: "UserPromptSubmit", prompt: "随便说说" });
+    expect((await t.env.db.query("select count(*)::int as n from chat_wait where text = '随便说说'")).rows[0].n).toBe(0);
+  });
+});
+
 describe("hook 上报与本地队列", () => {
   it("子进程跑 hook：GIX 通 → 记到领取时登记的任务；不 stdout、退出码 0", async () => {
     t.env.deps.ports.gitlab.seedIssue(GL, { iid: 104, title: "时移事件对外通知" });
@@ -173,6 +205,7 @@ describe("装机：把钩子写进 / 撤出 ~/.claude/settings.json（临时 HOM
     expect(s.hooks.PreToolUse).toEqual(orig.hooks.PreToolUse);
     expect(s.hooks.Stop).toEqual([...orig.hooks.Stop, { hooks: [{ type: "command", command: cmd, timeout: 10 }] }]);
     expect(s.hooks.SessionEnd).toEqual([{ hooks: [{ type: "command", command: cmd, timeout: 10 }] }]);
+    expect(s.hooks.UserPromptSubmit).toEqual([{ hooks: [{ type: "command", command: cmd, timeout: 10 }] }]);
     const backups = readdirSync(path.join(home, ".gix3/backup")).filter((f) => f.startsWith("claude-settings-"));
     expect(backups).toHaveLength(1);
     expect(JSON.parse(readFileSync(path.join(home, ".gix3/backup", backups[0]!), "utf8"))).toEqual(orig);
@@ -192,7 +225,7 @@ describe("装机：把钩子写进 / 撤出 ~/.claude/settings.json（临时 HOM
     const home = mkdtempSync(path.join(tmpdir(), "gix3-home-"));
     expect((await sh(home, "hooks", "install")).code).toBe(0);
     const file = path.join(home, ".claude/settings.json");
-    expect(Object.keys(JSON.parse(readFileSync(file, "utf8")).hooks)).toEqual(["Stop", "SessionEnd"]);
+    expect(Object.keys(JSON.parse(readFileSync(file, "utf8")).hooks)).toEqual(["Stop", "SessionEnd", "UserPromptSubmit"]);
     writeFileSync(file, "{ broken");
     const r = await sh(home, "hooks", "install");
     expect(r.code).toBe(0);

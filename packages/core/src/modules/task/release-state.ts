@@ -93,6 +93,8 @@ export interface ReleaseState {
   waiting: boolean;
   /** 打回：整单的、某一处的（未撤销），每张偏离卡上的打回状态 */
   rejects: { whole: RejectLite | null; parts: RejectLite[] };
+  /** P2：回开始门的提案——待答的（不挡合入；按原约定合入时自动作废）、授权过几次 */
+  back: { pending: Array<{ code: string; title: string }>; authorized: number; text: string | null };
 }
 
 export interface ReviewSummary {
@@ -102,6 +104,8 @@ export interface ReviewSummary {
   open: number;
   text: string;
   waive_reason: string | null;
+  /** 谁免的：human（没审成、人决定不审）/ agent（智能体判断任务很简单，第 17 版 M7）；没免为 null */
+  waived_by?: "human" | "agent" | null;
 }
 
 /** 审核摘要（验收项 c）：审过几条、是否都有结论；或免了（理由）；后来出现回归时不再写「都有结论」 */
@@ -110,11 +114,14 @@ export function reviewSummaryOf(o: {
   findings: Array<{ conclusion: string; by_kind?: string }>;
   regressions: Regression[];
   lastRun: { status: string; waive_reason: string | null } | null;
+  /** P2：智能体记的「免审 + 理由」（最近一条）；之后真跑了审核就按审核结果 */
+  skip?: { reason: string; at: string } | null;
 }): ReviewSummary {
   const fs = o.findings.filter((f) => f.by_kind !== "human" && f.conclusion !== "withdrawn");
   const open = fs.filter((f) => f.conclusion === "open").length;
   const base = { rounds: o.rounds, findings: fs.length, open, waive_reason: null as string | null };
-  if (o.lastRun?.status === "waived") return { ...base, state: "waived", waive_reason: o.lastRun.waive_reason, text: `换模型审核免了${o.lastRun.waive_reason ? `（${o.lastRun.waive_reason}）` : ""}` };
+  if (o.lastRun?.status === "waived") return { ...base, state: "waived", waived_by: "human", waive_reason: o.lastRun.waive_reason, text: `换模型审核免了${o.lastRun.waive_reason ? `（${o.lastRun.waive_reason}）` : ""}` };
+  if (o.skip && !o.rounds && !o.lastRun) return { ...base, state: "waived", waived_by: "agent", waive_reason: o.skip.reason, text: "智能体判断任务很简单，免了" };
   if (o.lastRun?.status === "running") return { ...base, state: "running", text: "换模型审核在跑" };
   if (!o.rounds && (o.lastRun?.status === "failed" || o.lastRun?.status === "aborted")) return { ...base, state: "failed", text: "换模型审核没审成" };
   if (!o.rounds) return { ...base, state: "none", text: "没做换模型审核" };
@@ -200,6 +207,8 @@ export function releaseStateOf(o: {
   agent: string | null;
   now: string | null;
   title: string;
+  /** P2：回开始门待答的提案 */
+  backs?: Array<{ code: string; title: string }>;
 }): ReleaseState {
   const agent = o.agent ? `${o.agent} ` : "智能体";
   const head = short(o.gate.head_sha);
@@ -235,12 +244,19 @@ export function releaseStateOf(o: {
   const mc = o.gate.merge_check;
   const mergeFact = merged || !o.mr ? null : mc?.state === "conflict" ? { text: `和 ${mc.target_branch} 冲突${mc.files?.length ? ` ${mc.files.length} 个文件` : ""}`, tone: "bad" as const } : mc?.state === "clean" ? { text: `与 ${mc.target_branch} 无冲突`, tone: "ok" as const } : null;
   const facts = { checks: checksFact, review: { text: o.review.text, tone: reviewTone as "ok" | "warn" | "bad" | "idle", state: o.review.state }, merge: mergeFact };
-  const base = { notes, deviations, facts, rejects, dev: deviations.n > 0, merged: null as ReleaseState["merged"] };
+  const pend = o.backs ?? [];
+  const back = {
+    pending: pend,
+    authorized: deviations.authorized,
+    text: pend.length ? `回开始门 ${pend.map((b) => b.code).join("、")} 待你授权（不挡合入；按原约定合入时自动作废）` : null,
+  };
+  if (back.text) notes.push(back.text);
+  const base = { notes, deviations, facts, rejects, dev: deviations.n > 0, merged: null as ReleaseState["merged"], back };
   const noHuman = { needed: false, text: "你现在不用做什么", act: null };
 
   // R6：没有合入请求
   if (!o.mr && !merged)
-    return { ...base, k: "none", main: "还没到合入", sub: o.now ? `现在：${o.now}` : "智能体还没建合入请求", notes: [], can_merge: false, dev: false, human: noHuman, blocker: null, line: `还没到合入${o.now ? ` · ${o.now}` : ""}`, waiting: false };
+    return { ...base, k: "none", main: "还没到合入", sub: o.now ? `现在：${o.now}` : "智能体还没建合入请求", notes: back.text ? [back.text] : [], can_merge: false, dev: false, human: noHuman, blocker: null, line: `还没到合入${o.now ? ` · ${o.now}` : ""}`, waiting: false };
   // R7：已合入
   if (merged) {
     const m = {

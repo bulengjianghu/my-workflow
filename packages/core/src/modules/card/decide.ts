@@ -7,6 +7,7 @@ import { closeIntake, confirmIntake } from "../intake/service.ts";
 import { applyRuleChange, applyScenarioChange, type RuleChange, type ScenarioChange } from "../rule/service.ts";
 import { CardRow } from "../task/repo.ts";
 import { confirmStartCard, type Revision } from "../plan/contract.ts";
+import { authorizeBack } from "../plan/back.ts";
 
 /**
  * 人拍板（G7）：校验入口与原话 → 记答案 → 按卡类型落实。
@@ -42,6 +43,8 @@ const ALLOWED: Record<string, Decision[]> = {
   bypass: ["confirm", "reject"],
   // P1 开始门卡：确认（含按修订确认）/ 退回重写；issue 已有人决定要做，没有先放着 / 不做
   start: ["confirm", "revise"],
+  // P2 回开始门：只有授权（选一个选项）；不答就按原约定做，合入时自动作废
+  back: ["confirm"],
 };
 const DECISION_LABEL: Record<Decision, string> = { confirm: "确认 / 回答", revise: "要改 / 退回重写", shelve: "先放着", reject: "不做 / 驳回" };
 
@@ -91,6 +94,9 @@ export async function decideCard(w: WriteScope, deps: ServiceDeps, card0: CardRo
       break;
     case "start":
       if (i.decision === "confirm") Object.assign(effects, await confirmStartCard(w, deps, card, { answers, revisions, via: i.via, quote: i.humanQuote ?? null }));
+      break;
+    case "back":
+      Object.assign(effects, await authorizeBack(w, deps, card, { option: answers.q!, via: i.via, quote: i.humanQuote ?? null }));
       break;
     case "approval":
       // 归因来的规则变更由 trace 模块的 handler 一并落实（先补回归场景再改规则）

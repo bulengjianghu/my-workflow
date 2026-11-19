@@ -134,15 +134,17 @@ export const taskSetStatus = defineTool({
 
 export const taskSelfMadeAck = defineTool({
   name: "task_self_made_ack",
-  description: "人处理智能体自建的任务（gix#10011，K-20 q1 = visible）：keep 留着（不再进「等你」，标签保留）/ drop 不做（必填理由，任务改为不做）。只许人调。",
-  input: z.object({ project: Proj, task: TaskArg, decision: z.enum(["keep", "drop"]), reason: z.string().optional().describe("drop 时必填") }),
+  description:
+    "人处理智能体自建的任务（第 17 版 M6：智能体自建不拦，进人的待办，人留着或叫停）：keep 留着（不再进「等你」，标签保留）/ stop 叫停（必填理由）。" +
+    "叫停的后果：任务改为不做，改动不合入（GIX 不再判门、不再提示合入；已建的合入请求请在 GitLab 关掉，GIX 不替你关）；之后要做得改回进行中。drop 是 stop 的旧名。只许人调。",
+  input: z.object({ project: Proj, task: TaskArg, decision: z.enum(["keep", "stop", "drop"]), reason: z.string().optional().describe("stop 时必填：为什么叫停") }),
   actors: ["human"],
   expose: { mcp: false },
   http: { method: "POST", path: "/api/tasks/self-made" },
   async handler(ctx, i) {
     const t0 = await resolveTask(ctx.deps.db, i.task, i.project);
     if (!selfMadeOf(t0)) throw new GixError("bad_input", `${t0.code} 不是智能体建的任务`, "只有智能体自建的任务要在这里处理");
-    if (i.decision === "drop" && !i.reason?.trim()) throw new GixError("bad_input", "不做要写理由", "reason 写一句为什么不做");
+    if (i.decision !== "keep" && !i.reason?.trim()) throw new GixError("bad_input", "叫停要写理由", "reason 写一句为什么叫停");
     await runWrite(ctx.deps.db, ctx.actor, { action: "task.self_made_ack", projectId: t0.project_id, requestId: ctx.requestId }, async (w) => {
       const t = await lockTask(w.tx, t0.id);
       await w.tx.query("update task set self_made_ack_at = coalesce(self_made_ack_at, now()), self_made_ack_by = coalesce(self_made_ack_by, $2), updated_at = now() where id = $1", [t.id, actorText(ctx.actor)]);
@@ -150,15 +152,22 @@ export const taskSelfMadeAck = defineTool({
         w.emit({ action: "task.self_made_ack", projectId: t.project_id, subjectType: "task", subjectId: t.id, payload: { task_id: t.id, task: t.code, decision: "keep" } });
         return;
       }
-      if (t.status !== "open") throw new GixError("bad_input", `${t.code} 已不是进行中`, "只有进行中的任务能改成不做");
-      const reason = `智能体自建，人不做：${i.reason!.trim()}`;
+      if (t.status !== "open") throw new GixError("bad_input", `${t.code} 已不是进行中`, "只有进行中的任务能叫停");
+      const reason = `智能体自建，人叫停：${i.reason!.trim()}`;
       await setTaskStatus(w, t, "dropped", reason);
       const p = await projectById(w.tx, t.project_id);
-      await syncIssueNote(w, ctx.deps, p, t, `不做：${reason}`);
+      await syncIssueNote(w, ctx.deps, p, t, `叫停：${reason}（改动不合入）`);
     });
     const t = await resolveTask(ctx.deps.db, i.task, i.project);
     const p = await projectById(ctx.deps.db, t.project_id);
-    return { data: { task: taskRef(p.key, t), status: t.status, self_made: selfMadeOf(t) }, next: { text: i.decision === "keep" ? `已留着 ${taskRef(p.key, t)}` : `${taskRef(p.key, t)} 已改为不做`, waiting_on: "none" } };
+    const mr = (await ctx.deps.db.query<{ mr_iid: number }>("select mr_iid from task_mr where task_id = $1 and state = 'opened' limit 1", [t.id])).rows[0];
+    return {
+      data: { task: taskRef(p.key, t), status: t.status, self_made: selfMadeOf(t), stopped: i.decision !== "keep" },
+      next: {
+        text: i.decision === "keep" ? `已留着 ${taskRef(p.key, t)}` : `已叫停 ${taskRef(p.key, t)}：任务改为不做，改动不合入${mr ? `；合入请求 !${mr.mr_iid} 还开着，请在 GitLab 关掉` : ""}`,
+        waiting_on: "none",
+      },
+    };
   },
 });
 

@@ -5,6 +5,10 @@
 // 做什么：读 transcript_path 那份会话 jsonl，按 message.id 去重汇总 usage（输入 / 输出 / 缓存读 / 缓存写，按模型分开），
 //   取首末时间戳、首条指令与末条回复各一句做摘要，POST 到 GIX `/api/trail`（GIX 按会话 id 找领取时登记的任务；
 //   和 GIX 任务无关的会话 GIX 不存）。只传摘要和本机路径，不传会话全文（拍板 2）。
+// P2（第 17 版 M1，对话里等人）：智能体中途在对话里问人时调 GIX 的 chat_wait(state=waiting)。钩子顺带采问答原话：
+//   Stop：会话里最近一次 chat_wait 是 waiting、之后还没有人的新消息 → 把这之后智能体最后一段回复（就是它问人的话）作为问题原话报给 GIX；
+//   UserPromptSubmit：最近一次 chat_wait 是 waiting、之后没报过 resumed → 人这条消息就是回答，报「已继续」+ 回答原话。
+//   只在「停在对话里等人」时才传这两句原话，别的对话一概不传；送不到不排队（状态由智能体自己也会报，原话丢了就只剩它的转述）。
 // GIX 不通：静默写本地队列 $GIX3_HOME/trail-queue.jsonl（同一会话只留最新一条），下次任意会话触发时先补发。
 // 任何失败都不挡会话：永远 exit 0、不往 stdout 写东西，单次请求 2 秒超时、整体 8 秒兜底退出。只依赖 Node（≥18）。
 //
@@ -32,6 +36,76 @@ const textOf = (content) => {
   if (Array.isArray(content)) return content.filter((b) => b && b.type === "text" && typeof b.text === "string").map((b) => b.text).join(" ");
   return "";
 };
+
+/**
+ * 对话里等人（P2）：找最近一次 chat_wait 调用（mcp__…__chat_wait）。
+ * 返回 { waiting, question, after_prompt }：waiting = 最近一次是 state=waiting 且之后没有 resumed；
+ * question = 那次调用之后、人下一条消息之前智能体最后一段回复（问人的原话）；after_prompt = 那之后人已经发过消息。
+ */
+export function chatWaitOf(text) {
+  let waiting = false;
+  let question = null;
+  let afterPrompt = false;
+  for (const line of String(text).split("\n")) {
+    if (!line.trim()) continue;
+    let o;
+    try {
+      o = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const m = o?.message;
+    if (!m || o.isSidechain) continue;
+    if (o.type === "assistant" && Array.isArray(m.content)) {
+      for (const b of m.content) {
+        if (b?.type === "tool_use" && typeof b.name === "string" && /(^|__)chat_wait$/.test(b.name)) {
+          const st = b.input?.state;
+          if (st === "waiting") {
+            waiting = true;
+            question = null;
+            afterPrompt = false;
+          } else if (st === "resumed") waiting = false;
+        }
+      }
+      const t = textOf(m.content);
+      if (waiting && !afterPrompt && t.trim()) question = t;
+    }
+    if (o.type === "user" && !o.isMeta && waiting) {
+      const t = textOf(m.content);
+      if (t && !t.startsWith("<")) afterPrompt = true;
+    }
+  }
+  return { waiting, question, after_prompt: afterPrompt };
+}
+
+/** 发一条对话里等人的记录（/api/chat-wait）；失败不排队 */
+export async function postChat(conf, body, fetchImpl = fetch) {
+  if (!conf.token) return false;
+  try {
+    const res = await fetchImpl(`${conf.url}/api/chat-wait`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${conf.token}`, "content-type": "application/json", "x-gix3-actor": `agent:${body.session_id}` },
+      body: JSON.stringify({ ...body, source: "hook" }),
+      signal: AbortSignal.timeout(REQ_TIMEOUT_MS),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/** hook 输入 + 会话全文 → 要报的对话里等人记录（没有返回 null） */
+export function chatBodyOf(input, text) {
+  const c = chatWaitOf(text);
+  if (!c.waiting) return null;
+  if (input.hook_event_name === "UserPromptSubmit") {
+    const p = typeof input.prompt === "string" ? input.prompt.trim() : "";
+    if (!p || p.startsWith("/") || p.startsWith("<")) return null;
+    return { session_id: input.session_id, state: "resumed", answer: p.slice(0, 8000), quoted: true };
+  }
+  if (input.hook_event_name === "Stop" && c.question && !c.after_prompt) return { session_id: input.session_id, question: c.question.trim().slice(0, 8000), quoted: true };
+  return null;
+}
 
 /** 汇总一份会话 jsonl（字符串）。坏行跳过；同一条 assistant 消息流式写多行时按 message.id 只算最后一次 */
 export function summarizeTranscript(text) {
@@ -214,10 +288,21 @@ async function main() {
   }
   if (!input.session_id) return log(conf, "跳过：没有 session_id");
   let body = null;
+  let chat = null;
   if (input.transcript_path && existsSync(input.transcript_path) && statSync(input.transcript_path).size <= MAX_TRANSCRIPT) {
-    const s = summarizeTranscript(readFileSync(input.transcript_path, "utf8"));
-    if (Object.keys(s.models).length) body = buildPayload(input, s);
+    const text = readFileSync(input.transcript_path, "utf8");
+    chat = chatBodyOf(input, text);
+    // UserPromptSubmit 只为采回答原话，不报执行记录（Stop / SessionEnd 会报）
+    if (input.hook_event_name !== "UserPromptSubmit") {
+      const s = summarizeTranscript(text);
+      if (Object.keys(s.models).length) body = buildPayload(input, s);
+    }
   }
+  if (chat) {
+    if (process.env.GIX3_TRAIL_DRY_RUN === "1") process.stderr.write(`${JSON.stringify({ chat })}\n`);
+    else log(conf, `session=${input.session_id} chat_wait ${chat.state ?? "question"} delivered=${await postChat(conf, chat)}`);
+  }
+  if (input.hook_event_name === "UserPromptSubmit") return;
   if (process.env.GIX3_TRAIL_DRY_RUN === "1") {
     process.stderr.write(`${JSON.stringify(body)}\n`);
     return;

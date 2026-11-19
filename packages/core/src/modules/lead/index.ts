@@ -6,8 +6,10 @@ import { LeadSourceType, LeadStatus, TaskKind } from "../../domain/enums.ts";
 import { defineModule, defineTool } from "../../tools/define.ts";
 import { GixError } from "../../tools/result.ts";
 import { runWrite, type WriteScope } from "../../write/run-write.ts";
-import { resolveLead, resolveProject, resolveTask } from "../task/repo.ts";
-import { lockLeads, mergeLeadsIntoTask } from "./merge.ts";
+import { resolveLead, resolveProject, resolveTask, taskRef } from "../task/repo.ts";
+import { assertMergeable, lockLeads, mergeLeadsIntoTask, scopeItemOf } from "./merge.ts";
+import { startContractOf } from "../plan/contract.ts";
+import { openBack } from "../plan/back.ts";
 import { similarLeads, similarTasks, type SimilarLead, type SimilarTask } from "./similar.ts";
 
 /**
@@ -249,7 +251,8 @@ export const leadMerge = defineTool({
   name: "lead_merge",
   description:
     "把待立项线索并入一个进行中的任务（不另立任务）：线索标「已并入」、任务范围「做什么」追加（不给 scope_do 用线索结论或原话首句）、任务页过程时间线留痕、领过这个任务的智能体在 updates 里收到。" +
-    "只并进行中的任务（已合入 / 完成 / 不做 / 先放着报 task_closed）；在立项卡里的线索不能并。正在做的智能体收到后按「重新进入开始门」更新任务模型。",
+    "只并进行中的任务（已合入 / 完成 / 不做 / 先放着报 task_closed）；在立项卡里的线索不能并。" +
+    "第 17 版 M3：任务已有开工约定（开工了）时，并入等于扩大它的范围——GIX 不直接并，而是在那个任务上发一笔回开始门的提案（③ 范围或内容变了），人授权「并入」后才并；授权前那个任务照原约定做，没答就按原约定合入时提案作废、线索回到待立项。",
   input: z.object({
     project: Proj,
     leads: z.array(z.string()).min(1).describe("要并入的线索 L-n"),
@@ -262,6 +265,33 @@ export const leadMerge = defineTool({
     const p = (await ctx.deps.db.query("select * from project where id = $1", [t.project_id])).rows[0] as Parameters<typeof mergeLeadsIntoTask>[1];
     const leads: Lead[] = [];
     for (const c of i.leads) leads.push(await resolveLead(ctx.deps.db, c, p.key));
+    // P2：已开工（有开工约定、不在开始门里）的任务——并入要回开始门授权
+    const c = await startContractOf(ctx.deps.db, t.id);
+    if (c && (c.status === "confirmed" || c.status === "unreviewed") && t.status === "open") {
+      const ref = taskRef(p.key, t);
+      const scopeDo = (i.scope_do?.length ? i.scope_do : leads.map(scopeItemOf)).map((x) => x.trim()).filter(Boolean);
+      const card = await runWrite(ctx.deps.db, ctx.actor, { action: "back.open", projectId: p.id, requestId: ctx.requestId }, async (w) => {
+        await assertMergeable(w, p, await lockLeads(w, leads.map((l) => l.id)));
+        return openBack(w, ctx.deps, t, {
+          case: "scope",
+          title: `把 ${leads.map((l) => l.code).join("、")} 并入 ${ref}：范围要加 ${scopeDo.length} 条`,
+          targets: [],
+          situation:
+            `${leads.map((l) => `${l.code} 原话：「${l.text}」${l.conclusion ? `（当前结论：${l.conclusion}）` : ""}`).join("；")}。` +
+            `并进来会给 ${ref}「${t.title}」追加范围：${scopeDo.join("；")}。这会改写它开工约定里你看得见的范围，所以要你授权；授权前 ${ref} 照原约定做。`,
+          options: [
+            { id: "A", label: "并入这个任务", effect: `${ref} 的范围变大，正在做的智能体按授权后的约定做；线索标「已并入」`, pros: "一次做完，不用另排", cons: `${ref} 变大、合入可能晚一些`, after: scopeDo.map((x) => `做完：${x}`).join("；"), edits: scopeDo.map((x) => ({ mode: "add" as const, part: "goal" as const, text: x })), merge_lead: true },
+            { id: "B", label: "不并入，线索留着待立项", effect: `${ref} 照原约定做；线索仍待立项，以后单独立项或并到别处`, pros: `${ref} 不变大`, cons: "这件事要另排", after: `（不变）${ref} 的范围照原约定`, edits: [], merge_lead: false },
+          ],
+          wrong_cost: "两种都能撤回：没合入前可以再发一笔提案改回；并错了在线索页把线索移出（也要回开始门）",
+          suggestion: { option: "B", reason: "第 17 版：范围外的新问题默认记成线索另做，不顺手扩大在做的任务；除非这件事和它离不开" },
+        }, { askedBy: actorText(ctx.actor), lead: { leads: leads.map((l) => l.code), scope_do: scopeDo } });
+      });
+      return {
+        data: { task: ref, leads: leads.map((l) => l.code), added: [] as string[], scope: t.scope, active_round: null as { n: number; actor: string } | null, back: card.code as string | null, pending_authorization: true } as Record<string, unknown>,
+        next: { text: `${ref} 已开工：并入会扩大它的范围，已发回开始门 ${card.code} 等人授权；授权「并入」后线索才并进去，授权前 ${ref} 照原约定做`, waiting_on: "human", command: `gix3 card ${card.code}` },
+      };
+    }
     const out = await runWrite(ctx.deps.db, ctx.actor, { action: "lead.merge", projectId: p.id, requestId: ctx.requestId }, (w) => mergeLeadsIntoTask(w, p, t, leads, i.scope_do));
     return {
       data: { task: out.ref, leads: out.leads, added: out.added, scope: out.task.scope, active_round: out.active_round },

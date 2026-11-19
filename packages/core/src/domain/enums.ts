@@ -36,9 +36,9 @@ export const RequiredLevel = z.enum(["independent", "sealed"]);
 export const ActiveStatus = z.enum(["active", "void"]);
 export const RuleStatus = z.enum(["active", "retired"]);
 /** 卡（K1，X2；P1 加 start）：立项（只用于没 issue 的线索）/ 发问（智能体发起）/ 审批（改规则、发版豁免、归因后的规则变更）/ 绕过 / 开始门确认（任务理解有推断或方向取舍时，迁移 1013） */
-export const CardType = z.enum(["intake", "ask", "approval", "bypass", "start"]);
+export const CardType = z.enum(["intake", "ask", "approval", "bypass", "start", "back"]);
 /** 卡的对象 */
-export const CardSubjectType = z.enum(["intake", "ask", "rule_change", "waiver", "merge_request", "start"]);
+export const CardSubjectType = z.enum(["intake", "ask", "rule_change", "waiver", "merge_request", "start", "back"]);
 /** 出卡原因：首次 / 其他 */
 export const CardReason = z.enum(["first", "other"]);
 /** 卡状态：待确认 / 已确认 / 要改 / 先放着 / 不做 / 已作废 */

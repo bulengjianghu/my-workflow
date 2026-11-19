@@ -182,7 +182,7 @@ const covers = (cv: string[], key: string, item?: DiffItem) =>
 export type AttnGroup = "dev" | "authorized" | "decided" | "ask";
 export interface AttnCard {
   id: string;
-  type: "agent" | "gix" | "ask";
+  type: "agent" | "gix" | "ask" | "back";
   group: AttnGroup;
   what: string;
   agreed: string | null;
@@ -402,8 +402,10 @@ export function releaseBrief(o: {
   files: FileStat[] | null;
   outside: string[];
   asks: Array<{ code: string; question: string }>;
-  /** 人答过的卡号（回开始门授权用；P2 换成待授权提案） */
+  /** 人答过的卡号（智能体在偏离说明里写 asked=K-n；P2 起认已授权的回开始门提案，旧数据也认答过的发问卡） */
   answered?: Set<string>;
+  /** P2：已授权的回开始门提案——没被智能体的偏离说明引用的，各成一张 authorized 卡（一句话带过） */
+  backs?: Array<{ code: string; title: string; case_label: string; before: string | null; after: string | null; label: string | null; at: string | null }>;
   /** 当前头提交上回归的检查项（runs.ts） */
   regressions?: Regression[];
   trust: ReturnType<typeof trustOf>;
@@ -412,6 +414,14 @@ export function releaseBrief(o: {
   const intentItems = h.length >= 2 ? classifyIntent(h[0]!, h[h.length - 1]!) : [];
   const items = [...intentItems, ...classifyChecks(o.checksDiff, o.checkNames), ...classifyScope(o.outside, o.plan?.impact_paths ?? [])];
   const att = attentionOf(items, o.plan?.deviations ?? [], o.asks, o.answered ?? new Set());
+  // P2：授权过的提案（智能体没在偏离说明里引用的）也进对照的「你已授权」一句话
+  (o.backs ?? []).forEach((b, k) => {
+    if (att.cards.some((c) => c.asked === b.code.toUpperCase())) return;
+    att.cards.push({
+      id: `b${k + 1}`, type: "back", group: "authorized", what: `${b.title}`, agreed: b.before, actual: b.after, why: b.case_label, impact: null,
+      ...NO_DETAIL, asked: b.code, anchor: null, gix: [], explained: true, auto: true, ref: b.code,
+    });
+  });
   const outcome = o.plan?.outcome ? { text: o.plan.outcome, source: "outcome" as const, trimmed: false } : fallbackOutcome(o.plan?.summary);
   const areas = areasOf(o.files, o.plan?.areas ?? [], o.plan?.impact_paths ?? []);
   const hard = areas ? [...new Set(areas.flatMap((a) => a.hard))] : [];

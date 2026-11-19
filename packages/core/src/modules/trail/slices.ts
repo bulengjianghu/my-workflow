@@ -1,12 +1,14 @@
 import type { Queryable } from "../../db/pool.ts";
 import { DEFAULT_PRICING, priceOf, type PricingConfig, type TokenUse } from "./pricing.ts";
 import { isLegacyGate } from "../task/gate-legacy.ts";
+import { chatWaitSpans } from "./chat.ts";
 
 /**
  * 耗时按「谁在等」切片（精简改造 D2，gix#10004 小做）：只用已有记录，不要人填。
  *
  * 口径（同一时刻只归一类，按优先级取第一个命中的）：
- *   1. 等人   = 停着等的发问卡（mode=blocking）从发出到回答；门绿等合入（有效区间见 mergeWaitSpans：按 MR + 头提交截断，旧规则绿灯不算）。
+ *   1. 等人   = 停在对话里等人（chat_wait：wait → resume，第 17 版 M1，P2 起中途问人都走这里）；开始门卡从发出到确认；
+ *              旧数据里停着等的发问卡（mode=blocking）从发出到回答；回开始门的提案不算（待答期间智能体照原约定继续做）；门绿等合入（有效区间见 mergeWaitSpans：按 MR + 头提交截断，旧规则绿灯不算）。
  *   2. 等外部 = GIX 的本机 runner / 交叉审核在跑（runner_run、review_run 的起止）。
  *   3. 智能体干活 = 有执行记录的会话起止之间（exec_trail.started_at → ended_at）。
  *      会话内部的空档（API 断连、模型在等）看不出来，算在这里——这一段只会偏多，不会偏少。
@@ -72,7 +74,7 @@ export function sliceSpan(span: Span, s: SliceInput): Slices {
 }
 
 export const SLICE_NOTE =
-  "等人 = 停着等的发问未答 + 门绿等合入（只算新规则绿灯，推了新提交 / MR 合入或关闭即止）；等外部 = GIX runner / 交叉审核在跑 + 有人领着但没有会话在跑的空档（多为断连）；" +
+  "等人 = 停在对话里等你回答（智能体报的「在等人 → 已继续」）+ 开始门等确认 + 旧的停着等的发问未答 + 门绿等合入（只算新规则绿灯，推了新提交 / MR 合入或关闭即止）；等外部 = GIX runner / 交叉审核在跑 + 有人领着但没有会话在跑的空档（多为断连）；" +
   "智能体干活 = 会话起止之间（会话内的断连看不出，只会偏多）；没人领着或没有执行记录的时间归「未归类」";
 
 /** 作废卡的作废时间（SQL 片段，card 别名 c）：card.void 事件时间 → decided_at → 替它的新卡发出时间；都没有为 null */
@@ -197,6 +199,8 @@ export async function taskSlices(q: Queryable, taskId: string, start: string | n
        from card c where c.task_id = $1 and (c.type = 'start' or (c.type = 'ask' and coalesce(c.payload->>'mode', 'blocking') = 'blocking'))`,
     [taskId],
   );
+  // P2：停在对话里等人（chat_wait）也是「等人」
+  const chat = await chatWaitSpans(q, taskId);
   const mergeWait = await taskMergeWait(q, taskId, e);
   const runner = await q.query(
     `select coalesce(started_at, created_at) as f, coalesce(finished_at, case when status = 'running' then null else coalesce(started_at, created_at) end) as t
@@ -213,7 +217,7 @@ export async function taskSlices(q: Queryable, taskId: string, start: string | n
   const rounds = await q.query("select claimed_at as f, coalesce(ended_at, expires_at) as t from round where task_id = $1", [taskId]);
   const r = sliceSpan(
     { from: ms(start), to: e },
-    { human_ask: spans(asks.rows, e), human_merge: mergeWait, runner: spans(runner.rows, e), review: spans(review.rows, e), agent: spans(trails.rows, e), rounds: spans(rounds.rows, e), has_trail: hasTrail },
+    { human_ask: [...spans(asks.rows, e), ...spans(chat, e)], human_merge: mergeWait, runner: spans(runner.rows, e), review: spans(review.rows, e), agent: spans(trails.rows, e), rounds: spans(rounds.rows, e), has_trail: hasTrail },
   );
   return { ...r, has_trail: hasTrail, note: SLICE_NOTE };
 }

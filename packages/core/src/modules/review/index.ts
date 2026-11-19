@@ -2,6 +2,11 @@ import { z } from "zod";
 import { defineModule, defineTool } from "../../tools/define.ts";
 import type { Next } from "../../tools/result.ts";
 import { addFinding, concludeFinding, finalizeBatch, getBatch } from "./service.ts";
+import { runWrite } from "../../write/run-write.ts";
+import { actorText } from "../../domain/actor.ts";
+import { GixError } from "../../tools/result.ts";
+import { projectById, resolveTask, taskRef } from "../task/repo.ts";
+import { roundActor } from "../round/service.ts";
 import { allowReview, awaitReview, listReviews, MAX_REVIEW_ROUNDS, recordReceipt, setReviewDefaults, startReview, waiveReview, type ReviewRunView } from "./run.ts";
 
 /** 审核意见：review_finding_add / review_finding_conclude（W2）。 */
@@ -180,4 +185,45 @@ export const reviewWaive = defineTool({
   },
 });
 
-export const module = defineModule({ name: "review", owner: "W2", tools: [reviewFindingAdd, reviewFindingConclude, reviewBatchFinalize, reviewBatchGet, reviewRun, reviewRunStatus, reviewDone, reviewConfig, reviewAllow, reviewWaive] });
+/** 只改文档（不算代码改动）的路径：Markdown / 纯文本 / docs 目录 */
+export const isDocPath = (p: string) => /\.(md|mdx|txt|rst|adoc)$/i.test(p) || /(^|\/)docs?\//.test(p);
+
+export const reviewSkip = defineTool({
+  name: "review_skip",
+  description:
+    "很简单的任务，智能体自己决定免掉换模型审核（第 17 版 M7）：记一条「免审 + 理由」，任务视图和放行门都显示「智能体判断任务很简单，免了」并带理由。" +
+    "什么算很简单：只改文档、注释、文案，没有代码改动（技能 gix-claim 第 4 节）。常规任务都要审（review_run）；拿不准就审。" +
+    "免了以后又跑了审核，按审核结果显示。理由必填，写清为什么简单（改了哪些、没动哪些）。",
+  input: z.object({
+    project: z.string().optional(),
+    task: z.string().describe("任务：项目#号 / #号"),
+    sessionId: z.string().optional().describe("智能体会话 id"),
+    reason: z.string().min(1).max(2000).describe("为什么很简单：改了哪些、没动哪些（例如「只改接入文档一节，没有代码改动；示例已在示例工程跑过」）"),
+  }),
+  http: { method: "POST", path: "/api/review/skip" },
+  async handler(ctx, i) {
+    const t = await resolveTask(ctx.deps.db, i.task, i.project);
+    if (["merged", "done", "dropped"].includes(t.status)) throw new GixError("task_closed", `${t.code} 已是「${t.status}」`, "合入 / 关了的任务不用再记免审");
+    const actor = roundActor(ctx.actor, i.sessionId);
+    // 只提示不拦：方案影响范围或合入请求改动里有不是文档的文件 → 提醒常规任务要审
+    const paths = (
+      await ctx.deps.db.query<{ p: string }>(
+        `select unnest(impact_paths) as p from plan_doc where task_id = $1 and phase = 'plan' and version = (select max(version) from plan_doc where task_id = $1 and phase = 'plan')`,
+        [t.id],
+      )
+    ).rows.map((r) => r.p);
+    const code = paths.filter((p) => !isDocPath(p));
+    await runWrite(ctx.deps.db, actor, { action: "review.skip", projectId: t.project_id, requestId: ctx.requestId }, async (w) => {
+      await w.tx.query("insert into review_skip(task_id, reason, by, at) values ($1,$2,$3,$4)", [t.id, i.reason.trim(), actorText(actor), ctx.deps.now().toISOString()]);
+      w.emit({ action: "review.skip", projectId: t.project_id, subjectType: "task", subjectId: t.id, payload: { task_id: t.id, task: t.code, reason: i.reason.trim(), code_paths: code.slice(0, 20) } });
+    });
+    const p = await projectById(ctx.deps.db, t.project_id);
+    const hint = code.length ? `方案影响范围里有不是文档的文件（${code.slice(0, 3).join("、")}${code.length > 3 ? " 等" : ""}）：有代码改动的常规任务都要审，确认真的很简单再免` : null;
+    return {
+      data: { task: taskRef(p.key, t), skipped: true, reason: i.reason.trim(), ...(hint ? { hint } : {}) },
+      next: { text: `已记 ${taskRef(p.key, t)} 免审：放行门显示「智能体判断任务很简单，免了」和理由${hint ? `。注意：${hint}` : ""}`, waiting_on: "agent" },
+    };
+  },
+});
+
+export const module = defineModule({ name: "review", owner: "W2", tools: [reviewFindingAdd, reviewFindingConclude, reviewBatchFinalize, reviewBatchGet, reviewRun, reviewRunStatus, reviewDone, reviewConfig, reviewAllow, reviewWaive, reviewSkip] });

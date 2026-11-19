@@ -40,7 +40,7 @@ type Source = IntentStatement["source"];
 /** 卡上的一条条文（智能体写的原样，带 id） */
 export type CardItem = { id: string; part: Part; text: string; source: Source };
 /** 约定里的一条（P3 只读：id / part / text / origin / source；其余字段是附加） */
-export type ContractItem = { id: string; part: Part; text: string; origin: Origin; source?: Source; was?: string | null; check?: string | null };
+export type ContractItem = { id: string; part: Part; text: string; origin: Origin; source?: Source; was?: string | null; check?: string | null; /** P2：这条来自哪次回开始门授权（卡号） */ auth?: string | null };
 
 export type StartContract = {
   status: "confirmed" | "unreviewed" | "revoked" | "pending";
@@ -61,7 +61,9 @@ export type StartContract = {
   revoked_by?: string;
   revoked_at?: string;
   /** 每次确认 / 撤销（时间线、回看用） */
-  history: Array<{ seq: number; kind: "confirm" | "revoke"; card: string | null; by: string; at: string; doc_version: number | null; revised: number; reason: string | null }>;
+  history: Array<{ seq: number; kind: "confirm" | "revoke" | "amend"; card: string | null; by: string; at: string; doc_version: number | null; revised: number; reason: string | null }>;
+  /** P2：确认（或开工）之后回开始门授权过的改动（每次一条，按时间） */
+  amended: Array<{ card: string | null; by: string; at: string; reason: string | null; doc_version: number | null }>;
 };
 
 /** 任务模型 → 卡上条文（id 按顺序 s1..） */
@@ -323,6 +325,8 @@ export async function revokeContract(w: WriteScope, deps: ServiceDeps, task0: Ta
     throw new GixError("not_confirmed", `${task.code} 的开工约定现在是「${c?.status_label ?? "还没有"}」，没有可撤销的确认`, "只有已确认的约定能撤销；待确认的直接在开始门卡上改");
   const last = (await w.tx.query("select * from start_confirm where task_id = $1 and kind = 'confirm' order by seq desc limit 1", [task.id])).rows[0] as ConfirmRow;
   const lastCard = last.card_id ? CardRow.parse((await w.tx.query("select * from card where id = $1", [last.card_id])).rows[0]) : null;
+  // P2：确认之后回开始门授权过的改动也在撤销前生效的条文里（条文与开始档案取最近一次确认或授权）
+  const bound = (await w.tx.query("select * from start_confirm where task_id = $1 and kind in ('confirm', 'amend') order by seq desc limit 1", [task.id])).rows[0] as ConfirmRow;
   const seq = await nextSeq(w.tx, task.id);
   const by = actorText(w.actor);
   const at = deps.now().toISOString();
@@ -331,8 +335,8 @@ export async function revokeContract(w: WriteScope, deps: ServiceDeps, task0: Ta
     [task.id, seq, last.card_id, last.doc_version, last.goal_line, i.reason, by, i.via, i.quote, at],
   );
   // 新卡的条文 = 撤销前生效的条文（方向的验收不进条文，靠方向题重选；智能体定的照旧列出）
-  const doc = (await startDocs(w.tx, task.id)).find((d) => d.version === last.doc_version)!;
-  const dirIds = new Set((last.items as ContractItem[]).filter((x) => x.id.startsWith("dir:")).map((x) => x.text));
+  const doc = (await startDocs(w.tx, task.id)).find((d) => d.version === bound.doc_version)!;
+  const dirIds = new Set((bound.items as ContractItem[]).filter((x) => x.id.startsWith("dir:")).map((x) => x.text));
   const statements = doc.intent!.statements.filter((s) => !dirIds.has(s.text));
   // 一句话回到选方向之前那句（确认时按所选方向改写过）
   const line0 = (lastCard?.payload.line as string | undefined) ?? doc.intent!.line;
@@ -345,7 +349,7 @@ export async function revokeContract(w: WriteScope, deps: ServiceDeps, task0: Ta
 }
 
 type ConfirmRow = {
-  seq: number; kind: "confirm" | "revoke"; card_id: string | null; card_code?: string | null; doc_version: number | null; goal_line: string | null;
+  seq: number; kind: "confirm" | "revoke" | "amend"; card_id: string | null; card_code?: string | null; doc_version: number | null; goal_line: string | null;
   items: ContractItem[]; direction: StartContract["direction"] | null; revisions: Revision[]; reason: string | null; by: string; at: string | Date;
 };
 
@@ -385,6 +389,9 @@ export async function startContractOf(q: Queryable, taskId: string): Promise<Sta
   const lastDoc = docs[docs.length - 1] ?? null;
   const lastRec = recs[recs.length - 1] ?? null;
   const lastConfirm = [...recs].reverse().find((r) => r.kind === "confirm") ?? null;
+  // P2：最近一次「定下条文」的记录 = 确认或回开始门授权（amend）；授权不改确认状态，只换条文
+  const lastBind = [...recs].reverse().find((r) => r.kind === "confirm" || r.kind === "amend") ?? null;
+  const lastRevoke = [...recs].reverse().find((r) => r.kind === "revoke") ?? null;
   const pending = (
     await q.query<{ code: string; doc_version: number | null }>(
       "select code, (payload->>'doc_version')::int as doc_version from card where task_id = $1 and type = 'start' and status = 'pending' order by no desc limit 1",
@@ -392,7 +399,9 @@ export async function startContractOf(q: Queryable, taskId: string): Promise<Sta
     )
   ).rows[0] ?? null;
   if (!lastDoc && !lastRec) return null;
-  const history = recs.map((r) => ({ seq: r.seq, kind: r.kind, card: r.card_code ?? null, by: r.by, at: iso(r.at), doc_version: r.doc_version, revised: (r.revisions ?? []).length, reason: r.reason }));
+  const history = recs.map((r) => ({ seq: r.seq, kind: r.kind, card: r.card_code ?? null, by: r.by, at: iso(r.at), doc_version: r.doc_version, revised: r.kind === "amend" ? 0 : (r.revisions ?? []).length, reason: r.reason }));
+  // 最近一次确认（没有就从头）之后的授权
+  const amended = recs.filter((r) => r.kind === "amend" && r.seq > (lastConfirm?.seq ?? 0) && r.seq > (lastRevoke?.seq ?? 0)).map((r) => ({ card: r.card_code ?? null, by: r.by, at: iso(r.at), reason: r.reason, doc_version: r.doc_version }));
   const fromRec = (r: ConfirmRow) => ({
     goal_line: r.goal_line ?? "",
     items: r.items,
@@ -401,14 +410,23 @@ export async function startContractOf(q: Queryable, taskId: string): Promise<Sta
     revised: (r.revisions ?? []).length,
   });
   // 确认之后又交了新版开始档案（中途回开始门，P2）：按新档案推，人确认过的同文条文仍算 you
-  const newerDoc = lastDoc && lastConfirm && lastDoc.version > (lastConfirm.doc_version ?? 0) ? lastDoc : null;
+  const newerDoc = lastDoc && lastBind && lastDoc.version > (lastBind.doc_version ?? 0) ? lastDoc : null;
   if (lastRec?.kind === "confirm" && !newerDoc)
-    return { status: "confirmed", confirmed_by: lastRec.by, confirmed_at: iso(lastRec.at), status_label: STATUS_LABEL.confirmed, card: lastRec.card_code ?? null, ...fromRec(lastRec), history };
+    return { status: "confirmed", confirmed_by: lastRec.by, confirmed_at: iso(lastRec.at), status_label: STATUS_LABEL.confirmed, card: lastRec.card_code ?? null, ...fromRec(lastRec), revised: (lastRec.revisions ?? []).length, history, amended };
+  // 回开始门授权过（amend）：条文按授权后那份；确认状态沿用授权前的（确认过 → confirmed；开工时没人看过 → unreviewed，授权过的那几条来历 you）
+  if (lastRec?.kind === "amend" && !newerDoc) {
+    const wasConfirmed = !!lastConfirm && (!lastRevoke || lastRevoke.seq < lastConfirm.seq);
+    const st = wasConfirmed ? "confirmed" : "unreviewed";
+    return {
+      status: st, status_label: STATUS_LABEL[st], ...(wasConfirmed ? { confirmed_by: lastConfirm!.by, confirmed_at: iso(lastConfirm!.at) } : {}),
+      card: lastConfirm?.card_code ?? null, ...fromRec(lastRec), revised: lastConfirm ? (lastConfirm.revisions ?? []).length : 0, history, amended,
+    };
+  }
   // 撤销后智能体又交了新开始档案（退回重写回来）：按新档案推；否则仍是「撤销了、等重新确认」
   if (lastRec?.kind === "revoke" && lastConfirm && !(newerDoc && Date.parse(iso(newerDoc.created_at)) > Date.parse(iso(lastRec.at))))
     return {
-      status: "revoked", status_label: STATUS_LABEL.revoked, card: pending?.code ?? null, ...fromRec(lastConfirm),
-      items: lastConfirm.items, revoked_by: lastRec.by, revoked_at: iso(lastRec.at), history,
+      status: "revoked", status_label: STATUS_LABEL.revoked, card: pending?.code ?? null, ...fromRec(lastBind ?? lastConfirm),
+      revoked_by: lastRec.by, revoked_at: iso(lastRec.at), history, amended: [],
     };
   const d = lastDoc!;
   const status = pending ? "pending" : "unreviewed";
@@ -416,17 +434,19 @@ export async function startContractOf(q: Queryable, taskId: string): Promise<Sta
     status,
     status_label: STATUS_LABEL[status],
     goal_line: d.intent!.line?.trim() || d.intent!.statements.find((s) => s.part === "goal")?.text || d.summary || "",
-    items: itemsOfDoc(d, lastConfirm?.items ?? []),
+    items: itemsOfDoc(d, lastBind?.items ?? []),
     doc_version: d.version,
     card: pending?.code ?? null,
     direction: [],
     revised: 0,
     history,
+    amended: [],
   };
 }
 
 /** 最近一次确认对应的开始档案版本（放行门对照的基线从它开始；没确认过为 null） */
 export async function confirmedDocVersion(q: Queryable, taskId: string): Promise<number | null> {
-  const r = await q.query<{ v: number }>("select doc_version as v from start_confirm where task_id = $1 and kind = 'confirm' order by seq desc limit 1", [taskId]);
+  // P2：回开始门授权（amend）也是人定下的一版，对照基线从它开始（授权过的改动不再算偏离）
+  const r = await q.query<{ v: number }>("select doc_version as v from start_confirm where task_id = $1 and kind in ('confirm', 'amend') order by seq desc limit 1", [taskId]);
   return r.rows[0]?.v ?? null;
 }
