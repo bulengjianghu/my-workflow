@@ -605,6 +605,15 @@ async function seed() {
     readiness: "needs_alignment", reason: "验收是推断",
   } }, "agent:sess-552");
 
+  // #553 放行门：方案档案没画图、写了理由（图的位置显示理由 + 要图 / 看不懂）
+  issue(553, "接入文档补一节起播清晰度（放行门不画图演示）");
+  ago(15);
+  await claim(553, "sess-553");
+  await ok("plan_submit", { task: "#553", sessionId: "sess-553", body: "接入文档「设置项」一节补上 startQuality 的说明和示例。", impact_paths: ["docs/integration.md"], outcome: "接入方能在文档里查到起播清晰度怎么设", no_explain: "只改接入文档的一节，没有先后环节，也不改界面" }, "agent:sess-553");
+  ports.gitlab.seedMrChanges(GL_PATH, 353, ["docs/integration.md"]);
+  ports.gitlab.seedMr(GL_PATH, { iid: 353, sha: sha("e"), state: "opened", title: "接入文档补起播清晰度" } as never);
+  await report(553, "sess-553", 353, sha("e"), { evidence: [] });
+
   /* ── 需要留意（演示直接写，真实由定时对账生成） ── */
   await q(`insert into reminder(project_id, kind, task_id, detail, dedupe_key, first_seen, last_seen) select t.project_id, 'stuck', t.id, $2::jsonb, 'stuck:' || t.code, now(), now() from task t join project p on p.id = t.project_id where p.key = 'media-platform' and t.code = $1`, ["#509", JSON.stringify({ task: "#509", text: "7 小时没报阶段" })]);
   clock.fixed = false;

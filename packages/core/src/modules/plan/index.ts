@@ -50,6 +50,10 @@ export const planSubmit = defineTool({
     asks: z.array(z.string()).optional().describe("这版方案关联的发问卡 K-n（问过人什么）"),
     explain_html: z.string().optional().describe("图解 HTML（一个任务一份图解：方案 + 怎么证明）；与 explain_path 二选一"),
     explain_path: ExplainPath,
+    no_explain: z
+      .string()
+      .optional()
+      .describe("不画图解时写一句为什么（画不画看任务特征，见 gix-claim 第 4 节）；放行门 / 开始门在放图的位置显示「智能体判断不需要图解：理由」。交了图解就不写；开始档案也可写在 intent.no_explain"),
   }),
   async handler(ctx, i) {
     const t0 = await resolveTask(ctx.deps.db, i.task, i.project);

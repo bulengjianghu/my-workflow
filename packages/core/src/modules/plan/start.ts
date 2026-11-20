@@ -105,6 +105,8 @@ export const PlanDocRow = PlanDoc.extend({
   outcome: z.string().nullable().default(null),
   deviations: z.array(DeviationDecl).default([]),
   areas: z.array(AreaDecl).default([]),
+  /** gix#10014（1040）：方案档案不画图时智能体写的理由（开始档案用 intent.no_explain；旧版本为 null） */
+  no_explain: z.string().nullable().default(null),
 });
 export type PlanDocRow = z.infer<typeof PlanDocRow>;
 

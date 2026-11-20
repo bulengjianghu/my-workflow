@@ -80,6 +80,29 @@ describe("图直接挂在开始门卡和开工约定上", () => {
   });
 });
 
+describe("放行门：方案档案不画图的理由（K-31 选 A：方案档案表加一列）", () => {
+  it("方案档案没交图、写了 no_explain：任务视图 plan.no_explain 是理由；交了图的那一版为 null；旧版本为 null", async () => {
+    seedIssue(env, 905, { title: "改接入文档" });
+    await call(env, "task_open", { task: "#905" });
+    await call(env, "plan_submit", { task: "#905", body: "只改接入文档的一节", impact_paths: ["docs/integration.md"] }, A);
+    expect((await call(env, "task_get", { task: "h5player#905", detail: "full" }, HUMAN)).data.plan.no_explain).toBeNull();
+    await call(env, "plan_submit", { task: "#905", body: "只改接入文档的一节", impact_paths: ["docs/integration.md"], no_explain: "只改文档的一节，没有先后环节" }, A);
+    const v = (await call(env, "task_get", { task: "h5player#905", detail: "full" }, HUMAN)).data;
+    expect(v.plan).toMatchObject({ no_explain: "只改文档的一节，没有先后环节", explain_url: null });
+    await call(env, "plan_submit", { task: "#905", body: "补了图", impact_paths: ["docs/integration.md"], no_explain: "写了也不收", explain_html: minimalExplainHtml() }, A);
+    const w = (await call(env, "task_get", { task: "h5player#905", detail: "full" }, HUMAN)).data;
+    expect(w.plan.no_explain).toBeNull();
+    expect(w.plan.explain_url).toBeTruthy();
+  });
+
+  it("开始档案也可以用顶层 no_explain（并进任务模型）", async () => {
+    seedIssue(env, 906, { title: "改一处文案 2" });
+    await call(env, "task_open", { task: "#906" });
+    const s = await call(env, "plan_submit", { task: "#906", phase: "start", intent: intent(), no_explain: "单点文案" }, A);
+    expect((await card(s.data.start_card)).start.no_explain).toBe("单点文案");
+  });
+});
+
 describe("要图：回给智能体", () => {
   it("开工约定页点「要图」= 锚在任务模型上的追问，领任务的智能体在 updates 里收到", async () => {
     seedIssue(env, 903, { title: "要图" });
