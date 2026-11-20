@@ -115,7 +115,7 @@ function rgCardHTML(t,c,i,nAnchor){
   const row=(k,v,cls)=>v?`<dt>${k}</dt><dd class="${cls||""}">${v}</dd>`:"";
   if(c.type==="ask")return `<div class="rgc ask" id="rgc-${c.id}"><div class="rgc-h"><span class="rgn q">?</span><b>${esc(c.what)}</b></div><p class="sm">「${esc(c.actual)}」</p><a class="golink" href="#/waiting/ask-${esc(c.ref)}">去回答 →</a></div>`;
   const anc=`deviation:${c.id}`, decided=c.group==="decided";
-  const tag=decided?`<span class="tg ai">智能体自己定的 · 可推翻</span>`:`<span class="tg warn">和开始时定的不一样 · 没回开始门问你</span>`;
+  const tag=decided?`<span class="tg ai">智能体自己定的 · 可推翻</span>`:`<span class="tg warn">和开始时定的不一样</span>`;
   // 改了什么：GIX 对照出来的「改到了方案没提的地方」标题已经说了，路径清单在证据里；其余写改成什么（智能体没解释的再写原来是什么）
   const scope=!c.explained&&(c.gix||[]).some(x=>x.key==="scope");
   const changed=scope?"":c.actual?row("改成",esc(c.actual))+(!c.explained&&c.agreed?row("原来",esc(c.agreed)):""):c.agreed?row("去掉了",esc(c.agreed)):"";
@@ -152,7 +152,7 @@ function rgJudgeHTML(t,b){
   const regs=rgRegressHTML(t,b);
   const ckIss=issues.some(x=>x.kind==="checks");
   const n=dev.length+dec.length+issues.length+pend.length;
-  const head=merged?`<h2>合入时留下的 · ${n} 件</h2><span class="xs faint">已合入，能追问；要撤回用顶上的「回退怎么做」</span>`:`<h2>要你判断的 · ${n} 件</h2><span class="xs faint">偏离只提示、不拦合入；合不合由你定</span>`;
+  const head=merged?`<h2>合入时留下的 · ${n} 件</h2><span class="xs faint">已合入，能追问</span>`:`<h2>要你判断的 · ${n} 件</h2><span class="xs faint">和开始时定的不一样的地方都没回开始门问过你；偏离只提示、不拦合入，合不合由你定</span>`;
   const body=n?[
     ...pend.map(p=>`<div class="rgc"><div class="rgc-t"><span class="tg warn">回开始门 · 待你授权</span></div><div class="rgc-h"><span class="rgn none">?</span><b>${esc(p.title)}</b></div><p class="sm muted">不挡合入；按原约定合入时自动作废</p><a class="golink" href="#/back/${esc(t.key)}/${esc(p.code)}">去授权 →</a></div>`),
     ...dev.map(c=>rgCardHTML(t,c,0,nums.get(c.id))),
@@ -224,10 +224,9 @@ function rgReviewHTML(t){
 function rgTrustHTML(t,b){
   const rs=rgRS(t); if(!rs||rs.k==="none")return "";
   const tr=rs.trust||{line:"",issues:[]}, hard=(b&&b.hard)||[];
-  const risk=b&&b.trust&&b.trust.review&&b.trust.review.risk;
   const said=[tr.line,(tr.issues||[]).length?`另有 ${tr.issues.length} 件见上面「要你判断的」`:""].filter(Boolean).join("；")||"—";
   const back=hard.length?`回退时要另处理：${hard.join("、")}`:"回退只是代码回退";
-  return `<section class="card rgtrust" id="rg-trust"><p><b>能信吗</b>　${esc(said)}${risk?`；<span title="${esc(risk)}">审核修过：${esc(cutT(risk,48))}</span>`:""}　·　${esc(back)}${rs.k==="merged"?"":` <button class="tlink" data-act="rg-revert" data-key="${t.key}">回退怎么做 ›</button>`} <button class="tlink" data-act="rg-ev" data-key="${t.key}">证据 ›</button></p></section>`;
+  return `<section class="card rgtrust" id="rg-trust"><p><b>能信吗</b>　${esc(said)}　·　${esc(back)}${rs.k==="merged"?"":` <button class="tlink" data-act="rg-revert" data-key="${t.key}">回退怎么做 ›</button>`} <button class="tlink" data-act="rg-ev" data-key="${t.key}">证据 ›</button></p></section>`;
 }
 
 /* ── 证据折叠（第二层）：检查项、审核意见、动了哪里、和约定逐条对照（含路径范围、核实的提交号）、过程与花费 ── */
