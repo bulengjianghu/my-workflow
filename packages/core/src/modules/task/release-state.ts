@@ -127,12 +127,13 @@ export function reviewSummaryOf(o: {
   const fs = o.findings.filter((f) => f.by_kind !== "human" && f.conclusion !== "withdrawn");
   const open = fs.filter((f) => f.conclusion === "open").length;
   // gix#10016：轮数以 GIX 拉起并审完的次数为准（没提意见的一轮也算审过；以前只按意见的批次数，审完没意见会显示成「没做」）
-  const rounds = Math.max(o.rounds, o.runs?.length ?? 0);
+  // 审核 RV-eafd8693 第 4 条：传了 runs 时 rounds 只是没挂审核记录的旧批次，两者相加；没传 runs 的旧调用方照旧
+  const rounds = o.runs ? o.rounds + o.runs.length : o.rounds;
   const base = { rounds, findings: fs.length, open, waive_reason: null as string | null, plan_text: o.plan?.text ?? null, runs: o.runs ?? [] };
   // gix#10016：开始门定了免审、也没跑过审核 → 写明是开始门上谁免的（人确认的不是智能体判断的）
   // 审核 RV-1731e6dc 第 3 条：之后回开始门改成免审的，以前没审成的那次（failed / aborted）不再显示成「没审成」
   const lastFailed = o.lastRun?.status === "failed" || o.lastRun?.status === "aborted";
-  if (o.plan?.mode === "skip" && (!o.lastRun || lastFailed) && (!rounds || lastFailed)) {
+  if (o.plan?.mode === "skip" && (!o.lastRun || (lastFailed && o.plan.confirmed)) && (!rounds || lastFailed)) {
     const who = o.plan.by === "human" ? "你在开始门选了免审、自己把关" : o.plan.confirmed ? `你在开始门确认了${o.plan.by === "project" ? "项目默认的" : " GIX 建议的"}免审、自己把关` : `开工约定预填免审（${o.plan.by === "project" ? "项目默认" : "GIX 建议"}，你没确认过）`;
     // 审核 RV-5851628c 第 2 条：审完过几轮、之后一次没审成再改成免审 → 两件事都交代
     const text = rounds ? `换模型审过 ${rounds} 轮；之后一次没审成，${who}` : who;

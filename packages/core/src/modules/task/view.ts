@@ -612,7 +612,8 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     plan: start.contract?.review ? { mode: start.contract.review.mode, by: start.contract.review.by, text: start.contract.review_text ?? planText(start.contract.review), confirmed: !!start.contract.review_locked } : null,
     runs: reviewRuns.filter((r) => r.status === "done").map((r) => r.run_text),
     // 审核 RV-e4f656a4 第 3 条：GIX 拉起、却没审成的那次里记下的意见不算审过一轮（意见本身照旧各自要结论）
-    rounds: review.rounds.filter((r) => r.by_kind !== "human" && (!(r.reviewer as { run?: { status?: string } | null }).run || (r.reviewer as { run: { status: string } }).run.status === "done")).length,
+    // 审完的 GIX 拉起按 runs 算；这里只数没挂审核记录的旧批次（手动兜底 / 以前的），两者在摘要里相加
+    rounds: review.rounds.filter((r) => r.by_kind !== "human" && !(r.reviewer as { run?: unknown }).run).length,
     findings: review.findings, regressions: groups.regressions, lastRun: lastReviewRun,
     // 审核 RV-e4f656a4 第 4 条：约定里锁定了要审，之前的智能体免审记录不算
     skip: skip && !(start.contract?.review?.mode === "review" && start.contract.review_locked) ? { reason: skip.reason, at: new Date(String(skip.at instanceof Date ? skip.at.toISOString() : skip.at)).toISOString() } : null,

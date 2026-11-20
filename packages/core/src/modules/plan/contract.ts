@@ -211,7 +211,7 @@ export async function confirmedReview(q: Queryable, deps: ServiceDeps, taskId: s
   // 审核 RV-5851628c 第 1 条：确认时按执行者解析出的默认审核者核一遍，跑不了的组合当场说，不等合入前才发现
   const rd = await resolvedDefault(q, card.project_id, taskId);
   const runnable = (p: ReviewPlan) => {
-    const why = unrunnable(p, reviewerOptions(deps), rd.resolved);
+    const why = unrunnable(p, reviewerOptions(deps), rd);
     if (why) throw new GixError("bad_input", `${card.code}「怎么审」这样配跑不了：${why}`, "在「怎么审」里给这一轮写明审核者（Codex / Claude），或去掉强度，再确认");
   };
   if (!input) {

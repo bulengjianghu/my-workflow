@@ -158,23 +158,33 @@ export function checkPlan(p: ReviewPlan, opts: ReviewerOptions, o: { executor?: 
  * fitPlan：GIX 预填时换成能设强度、又不和执行者同一种的审核者（都没有就去掉强度）；
  * unrunnable：人确认时据此拒绝，写清哪一轮、为什么。执行者还认不出（resolved 为 null）时不判，拉起那一刻再兜底。
  */
-export function fitPlan(p: ReviewPlan, opts: ReviewerOptions, resolved: ReviewerKind | null, avoid: ReviewerKind[]): ReviewPlan {
+export type DefaultReviewer = { resolved: ReviewerKind | null; avoid: ReviewerKind[]; ambiguous?: ReviewerKind[] | null };
+export function fitPlan(p: ReviewPlan, opts: ReviewerOptions, rd: DefaultReviewer): ReviewPlan {
+  const { resolved, avoid } = rd;
   if (!resolved) return p;
-  const can = (k: ReviewerKind, e: string) => (opts[k]?.efforts ?? []).includes(e);
-  const alt = (e: string) => (Object.keys(opts) as ReviewerKind[]).find((k) => !avoid.includes(k) && can(k, e));
+  const can = (k: ReviewerKind, e: string | null | undefined) => !e || (opts[k]?.efforts ?? []).includes(e);
+  const alt = (e: string | null | undefined) => (Object.keys(opts) as ReviewerKind[]).find((k) => !avoid.includes(k) && can(k, e));
   return {
     ...p,
     rounds: p.rounds.map((r) => {
-      if (!r.effort || r.reviewer || can(resolved, r.effort)) return r;
+      if (r.reviewer) return r;
+      // 执行者种类分不清、默认审核者对它们不一样 → 每一轮都写明审核者；否则只在默认审核者设不了强度时换
+      if (!rd.ambiguous?.length && can(resolved, r.effort)) return r;
       const k = alt(r.effort);
       return k ? { ...r, reviewer: k } : { ...r, effort: undefined };
     }),
   };
 }
-export function unrunnable(p: ReviewPlan, opts: ReviewerOptions, resolved: ReviewerKind | null): string | null {
+export function unrunnable(p: ReviewPlan, opts: ReviewerOptions, rd: DefaultReviewer): string | null {
+  const { resolved } = rd;
   if (!resolved || p.mode === "skip") return null;
-  const k = p.rounds.findIndex((r) => r.effort && !r.reviewer && !(opts[resolved]?.efforts ?? []).includes(r.effort));
-  return k < 0 ? null : `第 ${k + 1} 轮没写审核者、配了强度${EFFORT_LABEL[p.rounds[k]!.effort!] ?? ""}，按默认会由 ${REVIEWER_LABEL[resolved] ?? resolved} 审，它设不了强度`;
+  const rows = p.rounds.length ? p.rounds : [{}];
+  if (rd.ambiguous?.length) {
+    const k = rows.findIndex((r) => !r.reviewer);
+    if (k >= 0) return `执行者可能是 ${rd.ambiguous.map((x) => REVIEWER_LABEL[x] ?? x).join(" 或 ")}，默认审核者对它们不一样，第 ${k + 1} 轮要写明审核者`;
+  }
+  const k = rows.findIndex((r) => r.effort && !r.reviewer && !(opts[resolved]?.efforts ?? []).includes(r.effort));
+  return k < 0 ? null : `第 ${k + 1} 轮没写审核者、配了强度${EFFORT_LABEL[rows[k]!.effort!] ?? ""}，按默认会由 ${REVIEWER_LABEL[resolved] ?? resolved} 审，它设不了强度`;
 }
 
 /** 第 n 轮按哪一行（超出沿用最后一行） */

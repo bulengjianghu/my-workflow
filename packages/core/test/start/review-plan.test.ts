@@ -390,7 +390,7 @@ describe("审核 RV-5851628c 第 3 轮的 3 条意见", () => {
 
   it("第 2 条：审完一轮、下一轮没审成、再授权免审 → 两件事都交代", async () => {
     const { reviewSummaryOf } = await import("../../src/modules/task/release-state.ts");
-    const s = reviewSummaryOf({ rounds: 1, runs: ["第 1 轮 Codex（你配的）"], findings: [], regressions: [], lastRun: { status: "failed", waive_reason: null }, plan: { mode: "skip", by: "human", text: "免审", confirmed: true } });
+    const s = reviewSummaryOf({ rounds: 0, runs: ["第 1 轮 Codex（你配的）"], findings: [], regressions: [], lastRun: { status: "failed", waive_reason: null }, plan: { mode: "skip", by: "human", text: "免审", confirmed: true } });
     expect(s).toMatchObject({ state: "waived", rounds: 1, text: "换模型审过 1 轮；之后一次没审成，你在开始门选了免审、自己把关" });
   });
 
@@ -402,5 +402,58 @@ describe("审核 RV-5851628c 第 3 轮的 3 条意见", () => {
     const v = await contract(9134);
     expect(v.start_contract.status).not.toBe("confirmed");
     expect(v.review_summary.text).toBe("你在开始门确认了 GIX 建议的免审、自己把关");
+  });
+});
+
+describe("审核 RV-eafd8693 第 4 轮的 4 条意见", () => {
+  it("第 1 条：没人确认过的预填免审，放不过以前没审成的那次", async () => {
+    seedIssue(env, 9141, { title: "先改代码" });
+    await call(env, "task_open", { task: "#9141" });
+    await call(env, "task_claim", { task: "h5player#9141", sessionId: A.id }, A);
+    const ready = (paths: string[]) => call(env, "plan_submit", { task: "#9141", project: "h5player", phase: "start", intent: { ...intent(9141), readiness: "ready", reason: "清楚", statements: intent(9141).statements.map((x) => (x.source.kind === "inferred" ? { ...x, source: { kind: "issue", ref: "原文" } } : x)) }, impact_paths: paths, sessionId: A.id }, A);
+    await ready(["src/a.ts"]);
+    await withMr(9141);
+    env.deps.ports.reviewer.script(() => ({ exit_code: 1, stderr: "崩了" }));
+    tick();
+    expect((await call(env, "review_run", { project: "h5player", task: "h5player#9141", sessionId: A.id, wait_seconds: 5 }, A)).data.status).toBe("failed");
+    await env.db.query("update task set impact_paths = '{}' where issue_iid = 9141");
+    await ready(["docs/a.md"]);
+    const c = (await contract(9141)).start_contract;
+    expect(c).toMatchObject({ review: { mode: "skip", by: "gix" }, review_locked: false });
+    const g = await call(env, "gate_check", { project: "h5player", mr_iid: 9141 }, A);
+    expect(g.data.missing.some((m: { kind: string }) => m.kind === "review_run")).toBe(true);
+    expect((await contract(9141)).review_summary.state).toBe("failed");
+  });
+
+  it("第 2 条：执行者种类分不清、默认审核者对它们不一样 → 预填每轮写明审核者；没写的确认时拒", async () => {
+    const { fitPlan, unrunnable } = await import("../../src/modules/review/plan.ts");
+    const opts = env.deps.ports.reviewer.options();
+    const rd = { resolved: "codex" as const, avoid: ["claude" as const, "glm" as const], ambiguous: ["claude" as const, "glm" as const] };
+    expect(fitPlan({ mode: "review", rounds: [{ effort: "max" }, {}] }, opts, rd).rounds).toEqual([{ reviewer: "codex", effort: "max" }, { reviewer: "codex" }]);
+    expect(unrunnable({ mode: "review", rounds: [{ reviewer: "codex" }, {}] }, opts, rd)).toContain("第 2 轮要写明审核者");
+    expect(unrunnable({ mode: "review", rounds: [{ reviewer: "codex" }, { reviewer: "codex" }] }, opts, rd)).toBeNull();
+  });
+
+  it("第 3 条：回开始门的选项审法跑不了 → 发提案时就拒", async () => {
+    const card = await openTask(9143, ["src/a.ts"]);
+    await call(env, "card_decide", { card, decision: "confirm", via: "ui", review: { mode: "review", rounds: [{ reviewer: "codex" }] } }, HUMAN);
+    await withMr(9143);
+    await env.db.query(`update project set review_defaults = '{"claude":"glm","codex":"claude","glm":"codex"}' where key = 'h5player'`);
+    try {
+      const e = await raw(env, "start_back", {
+        task: "h5player#9143", sessionId: A.id, case: "scope", title: "加强", situation: "要更深",
+        options: [{ id: "A", label: "加强", effect: "更深", cons: "慢", after: "加强", review: { mode: "review", rounds: [{ effort: "max" }] } }, { id: "B", label: "不改", effect: "照旧", cons: "无", after: "照旧" }],
+        wrong_cost: "能撤回", suggestion: { option: "A", reason: "深" },
+      }, A);
+      expect(e).toMatchObject({ ok: false, code: "bad_input" });
+    } finally {
+      await env.db.query("update project set review_defaults = null where key = 'h5player'");
+    }
+  });
+
+  it("第 4 条：旧批次和 GIX 审完的轮次相加", async () => {
+    const { reviewSummaryOf } = await import("../../src/modules/task/release-state.ts");
+    const s = reviewSummaryOf({ rounds: 1, runs: ["第 1 轮 Codex"], findings: [], regressions: [], lastRun: { status: "failed", waive_reason: null }, plan: { mode: "skip", by: "human", text: "免审", confirmed: true } });
+    expect(s).toMatchObject({ rounds: 2, text: "换模型审过 2 轮；之后一次没审成，你在开始门选了免审、自己把关" });
   });
 });

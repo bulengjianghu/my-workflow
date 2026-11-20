@@ -206,7 +206,7 @@ export async function prefillReview(q: Queryable, task: Pick<TaskRow, "id" | "pr
   const s = suggestReview({ paths, hard: o.hard ?? [], lines: o.lines ?? null });
   // 审核 RV-5851628c 第 1 条：GIX 的建议按本机能拉起的配（默认审核者设不了强度就换一种能设的），预填出来的就一定跑得了
   const rd = await resolvedDefault(q, task.project_id, task.id);
-  const fitted = { ...s, plan: fitPlan(s.plan, reviewerOptions(deps), rd.resolved, rd.avoid) };
+  const fitted = { ...s, plan: fitPlan(s.plan, reviewerOptions(deps), rd) };
   return defaultReview(await projectPolicy(q, task.project_id), fitted);
 }
 

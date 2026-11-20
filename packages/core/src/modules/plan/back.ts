@@ -12,9 +12,9 @@ import { CardRow, lockTask, projectById, type TaskRow } from "../task/repo.ts";
 import { CheckInput, upsertChecks } from "./checks.ts";
 import { startContractOf, type ContractItem, type StartContract } from "./contract.ts";
 import { INTENT_PARTS, insertStartDoc, startDocs } from "./start.ts";
-import { BY_LABEL, checkPlan, normalizePlan, planTextFull, ReviewPlan, reviewerOptions, type ConfiguredReview } from "../review/plan.ts";
+import { BY_LABEL, checkPlan, normalizePlan, planTextFull, ReviewPlan, reviewerOptions, unrunnable, type ConfiguredReview } from "../review/plan.ts";
 import { stableJson } from "../evidence/hash.ts";
-import { executorFamily } from "../review/executor.ts";
+import { executorFamily, resolvedDefault } from "../review/executor.ts";
 
 /**
  * 回开始门（第 17 版 M2–M5；落地文档 P2；决策 P2-D*）：中途要动开始门里人看得见的条文时，智能体发一笔「待授权提案」（卡类型 back）。
@@ -110,7 +110,14 @@ export async function openBack(w: WriteScope, deps: ServiceDeps, task0: TaskRow,
   // gix#10016：改审法的选项先按本机可选项和执行者种类校验
   if (i.options.some((o) => o.review)) {
     const ex = await executorFamily(w.tx, task.id, null);
-    for (const o of i.options) if (o.review) o.review = checkPlan(o.review, reviewerOptions(deps), { executor: ex.family, maybe: ex.maybe, where: `选项 ${o.id} 的审法` });
+    const rd = await resolvedDefault(w.tx, task.project_id, task.id);
+    for (const o of i.options)
+      if (o.review) {
+        o.review = checkPlan(o.review, reviewerOptions(deps), { executor: ex.family, maybe: ex.maybe, where: `选项 ${o.id} 的审法` });
+        // 审核 RV-eafd8693 第 3 条：和开始门确认同一套可执行性校验
+        const why = unrunnable(o.review, reviewerOptions(deps), rd);
+        if (why) throw new GixError("bad_input", `选项 ${o.id} 的审法这样配跑不了：${why}`, "给这一轮写明审核者（Codex / Claude），或去掉强度");
+      }
   }
   // 检查项：只认本任务的（upsert 带 code 的、remove 的）
   const active = new Set((await w.tx.query<{ code: string }>(`select code from "check" where task_id = $1 and status = 'active'`, [task.id])).rows.map((r) => r.code));
@@ -189,6 +196,10 @@ export async function authorizeBack(w: WriteScope, deps: ServiceDeps, card: Card
   const gone = after.edits.filter((e) => e.mode !== "add" && !ids.has(e.id!)).map((e) => e.id);
   if (gone.length)
     throw new GixError("stale_proposal", `${card.code} 要改的条文 ${gone.join("、")} 已不在现在的约定里`, "约定在提案之后又变过：请智能体按现在的约定重发一笔提案");
+  if (after.review) {
+    const why = unrunnable(after.review, reviewerOptions(deps), await resolvedDefault(w.tx, task.project_id, task.id));
+    if (why) throw new GixError("stale_proposal", `${card.code} 选项 ${i.option} 的审法现在跑不了：${why}`, "请智能体改好审法后重发一笔提案");
+  }
   if ("review_base" in card.payload && stableJson(card.payload.review_base ?? null) !== stableJson(c.review ?? null))
     throw new GixError("stale_proposal", `${card.code} 发出之后，约定里的审法已被别的授权改过，这张卡上的「改前 / 改后」已经不对`, "请智能体按现在的审法重发一笔提案");
   const items = applyBackEdits(c.items, after.edits, card.code);

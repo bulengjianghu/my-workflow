@@ -85,12 +85,20 @@ export async function executorFamily(q: Queryable, taskId: string, callerSession
 }
 
 /** 按执行者种类和项目默认表解析出的默认审核者（执行者认不出为 null）；avoid = 不能选的种类（执行者及可能的种类） */
-export async function resolvedDefault(q: Queryable, projectId: string, taskId: string | null): Promise<{ resolved: ReviewerKind | null; avoid: ReviewerKind[] }> {
-  if (!taskId) return { resolved: null, avoid: [] };
+export interface ResolvedDefault {
+  resolved: ReviewerKind | null;
+  avoid: ReviewerKind[];
+  /** 执行者可能是几种之一（只凭客户端名字），而默认表对它们给的审核者不一样：没写审核者的轮次拉起时会被拒（审核 RV-eafd8693 第 2 条） */
+  ambiguous: ReviewerKind[] | null;
+}
+export async function resolvedDefault(q: Queryable, projectId: string, taskId: string | null): Promise<ResolvedDefault> {
+  if (!taskId) return { resolved: null, avoid: [], ambiguous: null };
   const ex = await executorFamily(q, taskId, null);
-  if (!ex.family) return { resolved: null, avoid: [] };
+  if (!ex.family) return { resolved: null, avoid: [], ambiguous: null };
   const pd = await q.query<{ review_defaults: Partial<Record<ReviewerKind, ReviewerKind>> | null }>("select review_defaults from project where id = $1", [projectId]);
   const d = { ...DEFAULT_REVIEWERS, ...(pd.rows[0]?.review_defaults ?? {}) };
-  return { resolved: d[ex.family], avoid: [ex.family, ...ex.maybe] };
+  const possible = [ex.family, ...ex.maybe];
+  const ambiguous = possible.some((f) => d[f] !== d[ex.family!]) ? possible : null;
+  return { resolved: d[ex.family], avoid: possible, ambiguous };
 }
 
