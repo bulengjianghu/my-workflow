@@ -79,7 +79,8 @@ describe("任务包大小上限（gix#10021）", () => {
 
     const size = sizeOf(pkg);
     console.log(`gix#10014 形状任务包：${size} 字节（上限 ${PACKAGE_BUDGET}），截短：${pkg.trimmed.join("、") || "无"}`);
-    expect(size).toBeLessThanOrEqual(PACKAGE_BUDGET);
+    expect(PACKAGE_BUDGET).toBe(16384);
+    expect(size).toBeLessThanOrEqual(16384);
 
     expect(pkg.segment.n).toBe(2);
     // 开工约定全文：31 条正文一字不少
@@ -96,7 +97,7 @@ describe("任务包大小上限（gix#10021）", () => {
     expect(pkg.checks[0].criteria.run).toEqual({ commands: checks[0]!.criteria.run!.commands });
     expect(pkg.missing[0]).toMatchObject({ code: "C1", state: "missing", reason: expect.any(String), hint: expect.stringContaining("check_run") });
     expect(pkg.trimmed.length).toBeGreaterThan(0);
-    expect(pkg.trimmed.join("\n")).not.toContain("仍有");
+    expect(pkg.trimmed).not.toContain("只给索引");
     expect(pkg.checks_baseline.checks).toEqual(Array.from({ length: 7 }, (_, i) => ({ code: `C${i + 1}`, fp: expect.stringMatching(/^[0-9a-f]{12}$/) })));
     // 最新方案 + 版本列表
     expect(pkg.plan).toMatchObject({ version: 10 });
@@ -128,5 +129,29 @@ describe("任务包大小上限（gix#10021）", () => {
 
   it("prune 去掉嵌套的 null 和空对象，保留空数组", () => {
     expect(prune({ a: null, b: { c: undefined, d: {} }, e: [], f: [null, 1], g: 0, h: "" })).toEqual({ e: [], f: [null, 1], g: 0, h: "" });
+  });
+
+  it("审核意见 / 发问特别长时也不超过 16384 字节：先截长文字、最后只给索引，编号和状态都在", async () => {
+    env.deps.ports.gitlab.seedIssue("web/h5player", { iid: 16, title: "长意见", labels: [] });
+    await call(env, "task_claim", { task: "h5player#16", sessionId: "w16" }, agent("w16"));
+    const huge = long("重试时没有清计时器，", 6000);
+    for (let i = 0; i < 3; i++) await call(env, "review_finding_add", { project: "h5player", task: "h5player#16", text: `${i}${huge}`, by_kind: "human", by: "qingkong" }, HUMAN);
+    const pkg = (await call(env, "task_claim", { task: "h5player#16", sessionId: "w16" }, agent("w16"))).data.package;
+    expect(sizeOf(pkg)).toBeLessThanOrEqual(16384);
+    expect(pkg.open_review_findings).toHaveLength(3);
+    expect(pkg.open_review_findings.every((f: { id: string; text: string }) => f.id && f.text.includes("more.full"))).toBe(true);
+    expect(pkg.trimmed.length).toBeGreaterThan(0);
+  });
+
+  it("没过的检查项保留证据级别和副作用标注；完整 run 能按 more.checks 从 task_get detail=full 取回", async () => {
+    env.deps.ports.gitlab.seedIssue("web/h5player", { iid: 17, title: "副作用", labels: [] });
+    await call(env, "task_claim", { task: "h5player#17", sessionId: "w17" }, agent("w17"));
+    const run = { setup: ["pnpm i"], commands: ["pnpm test"], side_effects: ["会出声"], timeout_sec: 300 };
+    await call(env, "checks_upsert", { task: "h5player#17", checks: [{ name: "出声单测", category: "unit", required_level: "sealed", criteria: { text: "响一下" }, run }] }, agent("w17"));
+    const pkg = (await call(env, "task_claim", { task: "h5player#17", sessionId: "w17" }, agent("w17"))).data.package;
+    expect(pkg.checks[0]).toMatchObject({ code: "C1", required_level: "sealed", criteria: { run: { commands: ["pnpm test"], side_effects: ["会出声"] } } });
+    expect(pkg.more.checks).toContain("task_get detail=full");
+    const full = (await call(env, "task_get", { task: "h5player#17", detail: "full" }, agent("w17"))).data;
+    expect([...full.checks.rule, ...full.checks.agent][0].criteria.run).toMatchObject(run);
   });
 });

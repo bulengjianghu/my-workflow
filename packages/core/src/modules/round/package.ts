@@ -17,12 +17,15 @@ import { localWorkGuide } from "../../forge/index.ts";
  * - 检查项基线只给编号和指纹；已通过的检查项只给一行（编号、名字、状态），没过的给全（运行历史只留这一版的）；
  * - 只给最新方案加版本列表；线索只给编号和当前结论一句；任务有开工约定时 issue 原文、整合结论 / 范围不再重复给；
  * - 嵌套对象里的空值字段去掉（顶层键保留，null 表示「没有」）；
- * - 拼完超过 PACKAGE_BUDGET 时按 TRIM_ORDER 依次截短可再取的部分（开工约定、还缺的检查项、没答的发问、没结论的审核意见不截）。
+ * - 拼完超过 PACKAGE_BUDGET 时按 TRIM_ORDER 依次截短可再取的部分（开工约定、还缺的检查项、没答的发问、没结论的审核意见不截）；
+ *   还超才按 LAST_RESORT 截这些的长文字、最后只给索引，保证不超上限。
  * 不规定做法；必须上报什么只给一句提要，规则在技能 gix-claim 第 3 节。
  */
 
 /** 任务包大小上限（UTF-8 字节，JSON 序列化后）：gix#10021 定 16KB，以后要调只改这个数 */
 export const PACKAGE_BUDGET = 16 * 1024;
+
+const SEALED_BY_DEFAULT = new Set(["iphone", "android", "local_smoke", "regression"]);
 
 export const MUST_REPORT = [
   "动手前 checks_upsert + plan_submit phase=start（约定已有且成立就不交）；改约定 start_back；问人 chat_wait；节点 milestone；方案 plan_submit；建合入请求后登记、gate_check 让门变绿，不合入。细则：技能 gix-claim 第 3 节",
@@ -30,8 +33,8 @@ export const MUST_REPORT = [
 
 /** 省掉的全文怎么取 */
 const MORE = {
-  full: "task_get detail=full：issue 全文、约定条文的完整出处、三句人话、历次开始档案、方案全文和历次版本、全部节点、上一段汇报全文",
-  checks: "检查项判据 / 证据 / 运行历史：check_status { check }",
+  full: "task_get detail=full：issue、约定出处、三句人话、开始档案历次、最新方案、全部节点、汇报、审核意见和发问全文（旧版方案只有版本号和图解地址）",
+  checks: "完整判据、run 全部字段、运行历史：task_get detail=full 的 checks.rule / agent；判定：check_status",
   leads: "线索原话：lead_get",
   forge: "本地托管的规矩：技能 gix-claim「本地托管项目」一节",
   items: "start_contract.items 没写 origin 的是 you（你确认过的）",
@@ -173,10 +176,13 @@ async function assemblePackage(q: Queryable, deps: ServiceDeps, task: TaskRow, r
         : {
             ...c, category_label: undefined, runs: undefined,
             // 执行命令只留 commands（准备步骤、前提等见 more.checks）；还缺的原因和提示在 missing 里，不重复
-            criteria: { ...(c.criteria as Record<string, unknown>), run: (c.criteria as { run?: { commands?: unknown } }).run ? { commands: (c.criteria as { run: { commands?: unknown } }).run.commands } : undefined },
+            // 执行命令留 commands 和副作用标注（改检查项时要带全 run，全文见 more.checks）
+            criteria: { ...(c.criteria as Record<string, unknown>), run: ((r) => (r ? { commands: r.commands, side_effects: r.side_effects } : undefined))((c.criteria as { run?: { commands?: unknown; side_effects?: unknown } }).run) },
             ...(missingCodes.has(c.code) ? { reason: undefined, hint: undefined } : {}),
             // 默认值不写：证据级别按类别、没要求先红、没复用、这一版还没跑、没有证据
-            required_level: undefined, needs_red_first: c.needs_red_first || undefined, reused: c.reused || undefined,
+            // 证据级别只在和类别默认不一样时写（真机 / 本机冒烟 / 回归默认 sealed，其余 independent）
+            required_level: c.required_level === (SEALED_BY_DEFAULT.has(c.category) ? "sealed" : "independent") ? undefined : c.required_level,
+            needs_red_first: c.needs_red_first || undefined, reused: c.reused || undefined,
             head_run: c.head_run.status === "none" && !c.head_run.reason ? undefined : c.head_run,
             evidence_ids: c.evidence_ids.length ? c.evidence_ids : undefined, runs_count: c.runs.length || undefined,
             source: c.source === "rule" ? "rule" : undefined,
@@ -243,13 +249,46 @@ const TRIM_ORDER: Array<[string, (p: Pkg) => void]> = [
   }],
 ];
 
+/**
+ * 前面都截完还超（约定特别长、审核意见 / 发问 / 缺项原因特别长）：先把这些长文字截短（编号、状态不动），
+ * 还超就只给索引（编号 + 状态 + 一句），保证任务包永远 ≤ PACKAGE_BUDGET；全文都能从 more.full 取。
+ */
+const LAST_RESORT: Array<[string, (p: Pkg) => void]> = [
+  ["长文字截短（审核意见 / 发问 / 缺项原因 300B）", (p) => {
+    for (const f of p.open_review_findings as Array<{ text: string }>) f.text = cutText(f.text, 300, "more.full")!;
+    for (const a of p.asks as Array<Record<string, unknown>>) {
+      if (a.question) a.question = cutText(a.question, 300, "more.full");
+      const ans = a.answer as Record<string, unknown> | undefined;
+      if (ans) for (const k of ["text", "quote"]) if (ans[k]) ans[k] = cutText(ans[k], 300, "more.full");
+    }
+    for (const m of p.missing as Array<Record<string, unknown>>) for (const k of ["reason", "hint"]) if (m[k]) m[k] = cutText(m[k], 200, "more.checks");
+  }],
+  ["约定条文截到 150B", (p) => {
+    const c = p.start_contract as { items?: Array<{ text: string; src?: string }> } | null;
+    for (const it of c?.items ?? []) { it.text = cutText(it.text, 150, "more.full")!; delete it.src; }
+  }],
+  ["只给索引", (p) => {
+    const q = p as unknown as Record<string, unknown>;
+    const c = p.start_contract as { items?: Array<{ id: string; part: string; text: string }> } | null;
+    if (c?.items) (c as Record<string, unknown>).items = c.items.map((it) => ({ id: it.id, part: it.part, text: cutText(it.text, 45, "more.full") }));
+    q.open_review_findings = (p.open_review_findings as Array<{ id: string; text: string }>).map((f) => ({ id: f.id, text: cutText(f.text, 60, "more.full") }));
+    q.asks = (p.asks as Array<{ code: string; status: string; question?: string }>).map((a) => ({ code: a.code, status: a.status, question: cutText(a.question, 60, "more.full") }));
+    q.missing = (p.missing as Array<{ code: string; state: string }>).map((m) => ({ code: m.code, state: m.state }));
+    q.checks = (p.checks as Array<{ code: string; name: string; state: string }>).map((c2) => ({ code: c2.code, name: cutText(c2.name, 60, "more.checks"), state: c2.state }));
+    if (p.plan) q.plan = { version: p.plan.version, summary: cutText(p.plan.summary, 200, "more.full") };
+    q.last_segment = p.last_segment ? { n: p.last_segment.n, end_kind: p.last_segment.end_kind, abnormal: p.last_segment.abnormal } : null;
+    q.milestones = [];
+    q.issue = { iid: p.issue.iid, url: p.issue.url, title: p.issue.title };
+    q.leads = (p.leads as Array<{ code: string }>).map((l) => ({ code: l.code }));
+  }],
+];
+
 function fitBudget(p: Pkg): Pkg {
-  for (const [what, cut] of TRIM_ORDER) {
+  for (const [what, cut] of [...TRIM_ORDER, ...LAST_RESORT]) {
     const before = sizeOf(p);
     if (before <= PACKAGE_BUDGET) break;
     cut(p);
     if (sizeOf(p) < before) p.trimmed.push(what);
   }
-  if (sizeOf(p) > PACKAGE_BUDGET) p.trimmed.push(`仍有 ${sizeOf(p)} 字节（约定很长），不再截`);
   return p;
 }
