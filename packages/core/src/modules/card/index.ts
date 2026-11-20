@@ -13,6 +13,7 @@ import { normalizeIntent } from "../plan/intent-lint.ts";
 import { AskOption, AskReversible, askTemplateHint, createAsk, type OptionNote } from "./ask.ts";
 import { checkDecideCaller, decideCard } from "./decide.ts";
 import { Revision, revokeContract, startContractOf } from "../plan/contract.ts";
+import { ReviewPlan } from "../review/plan.ts";
 import { BackInput, backsOf, openBack } from "../plan/back.ts";
 import { rejudgeIfJudged } from "../gate/service.ts";
 
@@ -55,6 +56,8 @@ function startBlock(payload: Record<string, unknown>) {
     rewrite: payload.rewrite ?? null,
     revoked_from: payload.revoked_from ?? null,
     prefill: payload.prefill ?? null,
+    // gix#10016：「怎么审」一块（预填、一句话、本机可选项、执行者种类）；旧卡没有为 null
+    review: payload.review ?? null,
     doc_version: (payload.doc_version as number | undefined) ?? null,
     // gix#10014：三句人话、不画图的理由（开始门卡存在 payload 顶层；立项卡在 payload.intent 里）
     plain: payload.plain ?? (payload.intent as { plain?: unknown } | null | undefined)?.plain ?? null,
@@ -187,6 +190,7 @@ export const cardDecideTool = defineTool({
     text: z.string().optional().describe("发问卡：人写的回答 / 补充"),
     reason: z.string().optional().describe("理由：不做必填；退回重写时理由和 revisions 至少一样"),
     revisions: z.array(Revision).optional().describe("开始门卡 / 立项卡：人逐条标的修订 [{ id 条文 id（卡 payload.items[].id）, mode: del 删掉 | rep 改成, text 改成什么, part? }]；人的原话照抄，不替人改写"),
+    review: ReviewPlan.optional().describe("开始门卡 / 立项卡：人在「怎么审」里配的审法 { mode: skip 免审 | review 要审, rounds: [{ reviewer?, model?, effort? }], note? }；不给 = 按卡上预填的（项目默认 / GIX 建议）。智能体经对话代人确认时只照人的原话填"),
     via: DecideVia,
     humanQuote: z.string().optional().describe("via=chat 时必填：人在对话里的原话"),
   }),

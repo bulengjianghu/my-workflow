@@ -1,7 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { ReviewerPort, ReviewerRecord, ReviewerRequest } from "@gix3/core";
+import { REVIEW_EFFORTS, type ReviewerOptions, type ReviewerPort, type ReviewerRecord, type ReviewerRequest } from "@gix3/core";
 import { ACTOR_HEADER } from "../auth.ts";
 import { withRepoLock } from "./repo-lock.ts";
 
@@ -57,6 +57,8 @@ export interface LocalReviewerOptions {
   /** Codex 执行→Opus 审 */
   claudeModel?: string;
   glm?: { baseUrl: string; apiKeyFile: string | null; model: string | null };
+  /** gix#10016：开始门「怎么审」里各审核者可选的模型 */
+  models?: { codex?: string[]; claude?: string[]; glm?: string[] };
 }
 
 function git(args: string[]): Promise<{ ok: boolean; stdout: string; stderr: string }> {
@@ -70,9 +72,24 @@ function git(args: string[]): Promise<{ ok: boolean; stdout: string; stderr: str
 const noProxy = (v: string | undefined) => ["127.0.0.1", "localhost", ...(v ? [v] : [])].join(",");
 
 export class LocalReviewer implements ReviewerPort {
-  private readonly o: Required<Omit<LocalReviewerOptions, "glm" | "codexModel">> & Pick<LocalReviewerOptions, "glm" | "codexModel">;
+  private readonly o: Required<Omit<LocalReviewerOptions, "glm" | "codexModel" | "models">> & Pick<LocalReviewerOptions, "glm" | "codexModel" | "models">;
   constructor(o: LocalReviewerOptions) {
     this.o = { timeoutSec: 1200, codexBin: "codex", claudeBin: "claude", claudeModel: "opus", ...o };
+  }
+
+  /**
+   * gix#10016：本机可选的审核者、模型、推理强度。codex（-c model_reasoning_effort）和 claude（--effort）都认 low / medium / high / xhigh / max
+   * （11-20 按本机 codex 0.169、claude 2.1.316 核实）；glm 走 Claude Code 改地址，智谱后端认不认 --effort 没核实，不给设强度；没配密钥文件就不列 glm。
+   */
+  options(): ReviewerOptions {
+    const m = this.o.models ?? {};
+    const uniq = (xs: Array<string | null | undefined>) => [...new Set(xs.filter((x): x is string => !!x))];
+    const out: ReviewerOptions = {
+      codex: { models: uniq([this.o.codexModel, ...(m.codex ?? [])]), efforts: [...REVIEW_EFFORTS], default_model: this.o.codexModel ?? null },
+      claude: { models: uniq([this.o.claudeModel, ...(m.claude ?? ["opus", "sonnet"])]), efforts: [...REVIEW_EFFORTS], default_model: this.o.claudeModel },
+    };
+    if (this.o.glm?.apiKeyFile) out.glm = { models: uniq([this.o.glm.model, ...(m.glm ?? [])]), efforts: [], default_model: this.o.glm.model ?? null };
+    return out;
   }
 
   async review(req: ReviewerRequest): Promise<ReviewerRecord> {
@@ -118,13 +135,15 @@ export class LocalReviewer implements ReviewerPort {
           // 审核第 2 轮 F5：连接上绑定审核身份，漏传 / 乱传 sessionId 也按审核者判（codex 0.169 的 RawMcpServerConfig.http_headers）
           "-c", `mcp_servers.gix3.http_headers={${JSON.stringify(ACTOR_HEADER)}=${JSON.stringify(reviewActor(req.sessionId))}}`,
           ...REVIEW_WRITE_TOOLS.flatMap((t) => ["-c", `mcp_servers.gix3.tools.${t}.approval_mode="approve"`]),
-          ...(this.o.codexModel ? ["-m", this.o.codexModel] : []),
+          // gix#10016：开工约定里这一轮配的模型 / 推理强度（没配用服务配置的默认、命令行自己的默认强度）
+          ...((req.model ?? this.o.codexModel) ? ["-m", (req.model ?? this.o.codexModel)!] : []),
+          ...(req.effort ? ["-c", `model_reasoning_effort=${JSON.stringify(req.effort)}`] : []),
           req.prompt,
         ];
       } else {
         bin = this.o.claudeBin;
         writeFileSync(mcpFile, JSON.stringify({ mcpServers: { gix3: { type: "http", url: this.o.mcpUrl, headers: { Authorization: `Bearer ${this.o.token}`, [ACTOR_HEADER]: reviewActor(req.sessionId) } } } }), { mode: 0o600 });
-        let model = this.o.claudeModel;
+        let model = req.model ?? this.o.claudeModel;
         // 服务环境里的 ANTHROPIC_BASE_URL 若指向智谱，「claude」审核者实际会是 GLM：去掉，免得审核者和执行者其实同一种
         if (req.reviewer === "claude" && /bigmodel|zhipu/i.test(env.ANTHROPIC_BASE_URL ?? "")) {
           delete env.ANTHROPIC_BASE_URL;
@@ -137,12 +156,14 @@ export class LocalReviewer implements ReviewerPort {
           env.ANTHROPIC_BASE_URL = g.baseUrl;
           env.ANTHROPIC_AUTH_TOKEN = key;
           delete env.ANTHROPIC_API_KEY;
-          model = g.model ?? model;
+          model = req.model ?? g.model ?? model;
         }
         args = [
           "-p", req.prompt, "--output-format", "json", "--strict-mcp-config", "--mcp-config", mcpFile,
           "--allowedTools", CLAUDE_REVIEW_TOOLS.join(","), "--disallowedTools", CLAUDE_DENY_TOOLS.join(","),
           ...(model ? ["--model", model] : []),
+          // glm 不给设强度（开始门上就不让配）；claude 按这一轮配的
+          ...(req.effort && req.reviewer === "claude" ? ["--effort", req.effort] : []),
         ];
       }
       // 记下的命令不含提示词全文（单独存）和令牌
