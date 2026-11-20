@@ -12,7 +12,7 @@ import { CardRow, lockTask, projectById, type TaskRow } from "../task/repo.ts";
 import { CheckInput, upsertChecks } from "./checks.ts";
 import { startContractOf, type ContractItem, type StartContract } from "./contract.ts";
 import { INTENT_PARTS, insertStartDoc, startDocs } from "./start.ts";
-import { checkPlan, normalizePlan, ReviewPlan, reviewerOptions, type ConfiguredReview } from "../review/plan.ts";
+import { checkPlan, configuredText, normalizePlan, planText, ReviewPlan, reviewerOptions, type ConfiguredReview } from "../review/plan.ts";
 import { executorFamily } from "../review/run.ts";
 
 /**
@@ -140,6 +140,7 @@ export async function openBack(w: WriteScope, deps: ServiceDeps, task0: TaskRow,
       case_label: BACK_CASE_LABEL[i.case],
       before,
       after: Object.fromEntries(i.options.map((x) => [x.id, { text: x.after, edits: x.edits, checks: x.checks ?? null, merge_lead: x.merge_lead ?? false, review: x.review ?? null }])),
+      review_before: i.options.some((x) => x.review) ? (c.review ? configuredText(c.review) : "这个任务没配过审法（按以前的规则：常规都审）") : null,
       contract_version: c.doc_version,
       contract_status: c.status,
       asked_by: o.askedBy,
@@ -262,7 +263,9 @@ export type BackView = {
   waited_minutes: number;
   before: Array<{ id: string; part: string; text: string; origin: string; check: string | null }>;
   question: unknown;
-  after: Record<string, { text: string }>;
+  after: Record<string, { text: string; review_text: string | null }>;
+  /** gix#10016：发提案时约定里的审法（一句话）；有选项改审法时界面对照着显示 */
+  review_before: string | null;
   answer: { option: string; label: string | null; by: string | null; at: string | null; via: string | null; quote: string | null } | null;
   void: { at: string | null; why: string | null } | null;
   lead: LeadMergeAsk | null;
@@ -291,7 +294,9 @@ export async function backsOf(q: Queryable, taskId: string, now: Date): Promise<
       waited_minutes: Math.max(0, Math.round((end - Date.parse(c.created_at)) / 60000)),
       before: (c.payload.before as BackView["before"]) ?? [],
       question: q0 ?? null,
-      after: Object.fromEntries(Object.entries((c.payload.after as Record<string, { text: string }>) ?? {}).map(([k, v]) => [k, { text: v.text }])),
+      // gix#10016（审核 RV-1731e6dc 第 2 条）：选项改审法时，按结构化的审法原样给人看（不靠选项文字）
+      after: Object.fromEntries(Object.entries((c.payload.after as Record<string, { text: string; review?: ReviewPlan | null }>) ?? {}).map(([k, v]) => [k, { text: v.text, review_text: v.review ? planText(v.review) : null }])),
+      review_before: (c.payload.review_before as string | null | undefined) ?? null,
       answer: status === "authorized" && opt ? { option: opt.id, label: opt.label, by: c.decided_by, at: iso(c.decided_at), via: c.via, quote: c.quote } : null,
       void: status === "void" ? { at: iso(c.decided_at), why: (c.payload.void_why as string | undefined) ?? (c.payload.replaced_by ? `被 ${String(c.payload.replaced_by)} 替换` : null) } : null,
       lead: (c.payload.lead as LeadMergeAsk | null) ?? null,

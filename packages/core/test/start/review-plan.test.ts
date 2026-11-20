@@ -210,3 +210,100 @@ describe("旧任务（约定里没有审法）按今天的规则", () => {
     await call(env, "review_skip", { task: "h5player#9107", sessionId: A.id, reason: "只改文档" }, A);
   });
 });
+
+describe("审核 RV-1731e6dc 第 1 轮的 7 条意见", () => {
+  const backToSkip = async (n: number) => {
+    const b = await call(env, "start_back", {
+      task: `h5player#${n}`, sessionId: A.id, case: "scope", title: "改成免审", situation: "人说要快",
+      options: [
+        { id: "A", label: "照旧", effect: "不变", cons: "无", after: "照旧", review: { mode: "skip" } },
+        { id: "B", label: "不改", effect: "照原审法", cons: "慢一点", after: "照旧" },
+      ],
+      wrong_cost: "能撤回", suggestion: { option: "A", reason: "人要快" },
+    }, A);
+    return b.data.card as string;
+  };
+
+  it("第 1 条：立项卡上的审法不合法 → 先拒，不在 GitLab 留下孤立 issue", async () => {
+    const l = (await call(env, "lead_record", { project: "h5player", kind: "requirement", text: "立项审法校验", source_type: "conversation" }, A)).data.code;
+    const k = (await call(env, "intake_draft", { project: "h5player", summary: "整合结论", scope: { do: ["做"], not: [] }, priority: { level: "high", reason: "急" }, issue: { mode: "create" }, kind: "requirement", title: "立项审法校验", leads: [l] }, A)).data.card;
+    const count = () => env.deps.ports.gitlab.calls.filter((c) => c.method === "createIssue").length;
+    const n0 = count();
+    expect(await raw(env, "card_decide", { project: "h5player", card: k, decision: "confirm", via: "ui", review: { mode: "review", rounds: [{ model: "invalid" }] } }, HUMAN)).toMatchObject({ ok: false, code: "bad_input" });
+    expect(count()).toBe(n0);
+    await call(env, "card_decide", { project: "h5player", card: k, decision: "confirm", via: "ui", review: { mode: "skip" } }, HUMAN);
+    expect(count()).toBe(n0 + 1);
+  });
+
+  it("第 3 条：要审、第一轮没审成，回开始门授权改成免审后：合入门不再报审核缺项，放行门写开始门定的免审", async () => {
+    const card = await openTask(9111, ["src/a.ts"]);
+    await call(env, "card_decide", { card, decision: "confirm", via: "ui", review: { mode: "review", rounds: [{ reviewer: "codex" }] } }, HUMAN);
+    await withMr(9111);
+    env.deps.ports.reviewer.script(() => ({ exit_code: 1, stderr: "崩了" }));
+    tick();
+    const r = await call(env, "review_run", { project: "h5player", task: "h5player#9111", sessionId: A.id, wait_seconds: 5 }, A);
+    expect(r.data.status).toBe("failed");
+    const g1 = await call(env, "gate_check", { project: "h5player", mr_iid: 9111 }, A);
+    expect(g1.data.missing.some((m: { kind: string }) => m.kind === "review_run")).toBe(true);
+    const b = await backToSkip(9111);
+    await call(env, "card_decide", { card: b, decision: "confirm", via: "ui", answers: { q: "A" } }, HUMAN);
+    const g2 = await call(env, "gate_check", { project: "h5player", mr_iid: 9111 }, A);
+    expect(g2.data.missing.filter((m: { kind: string }) => m.kind.startsWith("review"))).toEqual([]);
+    expect((await contract(9111)).review_summary).toMatchObject({ state: "waived", text: "你在开始门选了免审、自己把关" });
+  });
+
+  it("第 4 条：确认了预填的要审（GIX 建议）后，智能体改写条文重交，仍不能自己免审、不能换审核者", async () => {
+    const card = await openTask(9112, ["src/a.ts"]);
+    await call(env, "card_decide", { card, decision: "confirm", via: "ui" }, HUMAN);
+    expect((await contract(9112)).start_contract.review).toMatchObject({ mode: "review", by: "gix" });
+    await call(env, "plan_submit", { task: "#9112", project: "h5player", phase: "start", intent: { ...intent(9112), readiness: "ready", reason: "改了一条", statements: [...intent(9112).statements, { part: "out", text: "不动别的", source: { kind: "issue", ref: "原文" } }] }, sessionId: A.id }, A);
+    const c = (await contract(9112)).start_contract;
+    expect(c.status).not.toBe("confirmed");
+    expect(c).toMatchObject({ review_locked: true, review: { by: "gix" } });
+    expect(await raw(env, "review_skip", { task: "h5player#9112", sessionId: A.id, reason: "很简单" }, A)).toMatchObject({ ok: false, code: "bad_input" });
+  });
+
+  it("第 5 条：开始档案写了预计改动行数（去掉测试）超过 800 → 卡上预填加强", async () => {
+    seedIssue(env, 9113, { title: "大改" });
+    await call(env, "task_open", { task: "#9113" });
+    const s = await call(env, "plan_submit", { task: "#9113", project: "h5player", phase: "start", intent: { ...intent(9113), cost: { size: "约两天", hard: [], lines: 1200 } }, impact_paths: ["src/a.ts"], sessionId: A.id }, A);
+    const r = (await call(env, "card_get", { card: s.data.start_card }, HUMAN)).data.start.review.prefill;
+    expect(r).toMatchObject({ by: "gix", suggestion: { tier: "strong", reasons: ["去掉测试后改动约 1200 行（超过 800 行）"] } });
+  });
+
+  it("第 6 条：配了强度但没写审核者，实际解析成设不了强度的 GLM → 明说拒绝，不记成用过", async () => {
+    const card = await openTask(9114, ["src/a.ts"]);
+    await call(env, "card_decide", { card, decision: "confirm", via: "ui", review: { mode: "review", rounds: [{ effort: "max" }] } }, HUMAN);
+    await withMr(9114);
+    await env.db.query(`update project set review_defaults = '{"claude":"glm","codex":"claude","glm":"codex"}' where key = 'h5player'`);
+    const calls = env.deps.ports.reviewer.calls.length;
+    const e = await raw(env, "review_run", { project: "h5player", task: "h5player#9114", sessionId: A.id }, A);
+    await env.db.query("update project set review_defaults = null where key = 'h5player'");
+    expect(e).toMatchObject({ ok: false, code: "bad_input" });
+    expect((e as { message: string }).message).toContain("glm");
+    expect(env.deps.ports.reviewer.calls.length).toBe(calls);
+    expect((await env.db.query("select count(*)::int n from review_run v join task t on t.id = v.task_id where t.issue_iid = 9114")).rows[0].n).toBe(0);
+  });
+
+  it("第 7 条：读到审法之后、拉起之前人授权改成免审 → 不按旧快照拉起", async () => {
+    const card = await openTask(9115, ["src/a.ts"]);
+    await call(env, "card_decide", { card, decision: "confirm", via: "ui", review: { mode: "review", rounds: [{ reviewer: "codex" }] } }, HUMAN);
+    await withMr(9115);
+    const b = await backToSkip(9115);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const gl = env.deps.ports.gitlab as any;
+    const orig = gl.getMr.bind(gl);
+    gl.getMr = async (...a: unknown[]) => {
+      gl.getMr = orig;
+      await call(env, "card_decide", { card: b, decision: "confirm", via: "ui", answers: { q: "A" } }, HUMAN);
+      return orig(...a);
+    };
+    const calls = env.deps.ports.reviewer.calls.length;
+    tick();
+    const e = await raw(env, "review_run", { project: "h5player", task: "h5player#9115", sessionId: A.id }, A);
+    gl.getMr = orig;
+    expect(e).toMatchObject({ ok: false, code: "conflict" });
+    expect(env.deps.ports.reviewer.calls.length).toBe(calls);
+    expect(await raw(env, "review_run", { project: "h5player", task: "h5player#9115", sessionId: A.id }, A)).toMatchObject({ ok: false, code: "review_skipped" });
+  });
+});

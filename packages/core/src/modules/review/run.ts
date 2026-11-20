@@ -17,7 +17,8 @@ import { requireLiveReviewSession } from "./session.ts";
 import { startContractOf } from "../plan/contract.ts";
 import { latestStartDoc } from "../plan/start.ts";
 import { hardOf } from "../task/hard.ts";
-import { BY_LABEL, focusLines, planText, roundOf, type ConfiguredReview, type ReviewBy } from "./plan.ts";
+import { BY_LABEL, focusLines, planText, reviewerOptions, roundOf, type ConfiguredReview, type ReviewBy } from "./plan.ts";
+import { stableJson } from "../evidence/hash.ts";
 
 /**
  * gix#10006 / L-25：GIX 自己拉起交叉审核。
@@ -310,7 +311,8 @@ export async function startReview(ctx: ToolCtx, i: StartReviewInput): Promise<Re
       `${task.code} 的开工约定定了免审（${BY_LABEL[cfg.by]}：${planText(cfg)}），合入前不拉起审核者`,
       "合入门不会报审核缺项，放行门写明是开始门定的免审；真要审，先回开始门改审法（start_back，选项带 review）",
     );
-  const locked = !!cfg && (contract?.status === "confirmed" || cfg.by === "human");
+  // 审核 RV-1731e6dc 第 4 条：看审法本身是否经人确认 / 授权，不看当前条文版本的确认状态
+  const locked = !!contract?.review_locked;
   const n0 = (await ctx.deps.db.query<{ n: number }>(`select count(*)::int as n from review_run where task_id = $1 and status = 'done'`, [task.id])).rows[0]!.n + 1;
   const planned = cfg ? roundOf(cfg, n0) : null;
   if (locked && planned?.reviewer && i.reviewer && i.reviewer !== planned.reviewer)
@@ -351,6 +353,13 @@ export async function startReview(ctx: ToolCtx, i: StartReviewInput): Promise<Re
   // 模型只在这一轮配的审核者就是实际拉起的种类时生效（配的是「默认审核者」时，模型跟不上种类，不带）
   const model = planned?.model && planned.reviewer === reviewer ? planned.model : null;
   const effort = planned?.effort ?? null;
+  // 审核 RV-1731e6dc 第 6 条：配的是「默认审核者」时，按实际解析出的那一种核对它设不设得了强度；设不了就明说，不把没生效的强度记成用过
+  if (effort && !(reviewerOptions(ctx.deps)[reviewer]?.efforts ?? []).includes(effort))
+    throw new GixError(
+      "bad_input",
+      `开工约定里第 ${n0} 轮配了推理强度「${effort}」，但这一轮实际拉起的是 ${reviewer}，它设不了这个强度`,
+      "回开始门改审法（start_back，选项带 review：这一轮写明审核者，或去掉强度）；不要绕开约定审",
+    );
   const focus = cfg ? await reviewFocus(ctx.deps.db, task.id, contract!, cfg) : [];
 
   const head = (await resolveMrHead(ctx.deps, project, mrIid)).sha;
@@ -366,6 +375,9 @@ export async function startReview(ctx: ToolCtx, i: StartReviewInput): Promise<Re
     const limit = await roundLimit(w.tx, task.id, cfg ? cfg.rounds.length : null);
     const n = rounds + 1;
     if (cfg && n !== n0) throw new GixError("review_busy", "刚有一轮审完，轮次变了", "再调一次 review_run");
+    // 审核 RV-1731e6dc 第 7 条：锁住任务后复核约定里的审法（回开始门授权也先锁任务）；读配置到这里之间改过 → 不按旧快照拉起
+    const now2 = (await startContractOf(w.tx, task.id))?.review ?? null;
+    if (stableJson(now2) !== stableJson(cfg)) throw new GixError("conflict", "开工约定里的审法刚改过", "重新调 review_run，按新的审法审（免审就不用审了）");
     const id = (await w.tx.query<{ id: string }>("select gen_random_uuid() as id")).rows[0]!.id;
     const sessionId = `review-${id.slice(0, 8)}`;
     const prompt = buildPrompt({ project, task, n, sessionId, mrIid, commit: head, previous: n > 1 ? await previousFindings(w.tx, task.id) : "", max: limit, focus });

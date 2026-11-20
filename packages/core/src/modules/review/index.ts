@@ -249,7 +249,7 @@ export const reviewSkip = defineTool({
     const actor = roundActor(ctx.actor, i.sessionId);
     // gix#10016：开工约定里人确认过「要审」，智能体不能自己免掉（要改走回开始门）
     const c = await startContractOf(ctx.deps.db, t.id);
-    if (c?.review?.mode === "review" && (c.status === "confirmed" || c.review.by === "human"))
+    if (c?.review?.mode === "review" && c.review_locked)
       throw new GixError("bad_input", `${t.code} 的开工约定里定了要审（${BY_LABEL[c.review.by]}：${planText(c.review)}），智能体不能自己免掉`, "按约定调 review_run；真要免审，回开始门改审法（start_back，选项带 review: { mode: \"skip\" }）");
     // 只提示不拦：方案影响范围或合入请求改动里有不是文档的文件 → 提醒常规任务要审
     const paths = (

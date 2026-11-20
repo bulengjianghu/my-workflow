@@ -130,7 +130,8 @@ export function reviewSummaryOf(o: {
   const rounds = Math.max(o.rounds, o.runs?.length ?? 0);
   const base = { rounds, findings: fs.length, open, waive_reason: null as string | null, plan_text: o.plan?.text ?? null, runs: o.runs ?? [] };
   // gix#10016：开始门定了免审、也没跑过审核 → 写明是开始门上谁免的（人确认的不是智能体判断的）
-  if (o.plan?.mode === "skip" && !rounds && !o.lastRun) {
+  // 审核 RV-1731e6dc 第 3 条：之后回开始门改成免审的，以前没审成的那次（failed / aborted）不再显示成「没审成」
+  if (o.plan?.mode === "skip" && !rounds && (!o.lastRun || o.lastRun.status === "failed" || o.lastRun.status === "aborted")) {
     const who = o.plan.by === "human" ? "你在开始门选了免审、自己把关" : o.plan.confirmed ? `你在开始门确认了${o.plan.by === "project" ? "项目默认的" : " GIX 建议的"}免审、自己把关` : `开工约定预填免审（${o.plan.by === "project" ? "项目默认" : "GIX 建议"}，你没确认过）`;
     return { ...base, state: "waived", waived_by: "human", waive_reason: o.plan.text, text: who };
   }

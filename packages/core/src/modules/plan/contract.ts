@@ -15,6 +15,7 @@ import { normalizeStatement } from "./intent-lint.ts";
 import { INTENT_PARTS, insertStartDoc, PlanDocRow, startDocs, type IntentStatement, type Plain, type StartCost, type StoredIntent } from "./start.ts";
 import { checkPlan, configuredText, normalizePlan, reviewerOptions, samePlan, type ConfiguredReview, type ReviewPlan } from "../review/plan.ts";
 import { executorFamily } from "../review/run.ts";
+import { stableJson } from "../evidence/hash.ts";
 
 /**
  * 开工约定（P1，第 17 版 S5–S8）：开始门的确认、按修订确认、撤销确认都是**追加**——
@@ -79,6 +80,8 @@ export type StartContract = {
   review?: ConfiguredReview | null;
   /** 审法一句人话 */
   review_text?: string | null;
+  /** 审法是人配的，或人在开始门 / 立项卡上确认过这份（和之后条文有没有被智能体改无关）：智能体不能自己改审法、不能自己免审 */
+  review_locked?: boolean;
 };
 
 /** 任务模型 → 卡上条文（id 按顺序 s1..） */
@@ -479,7 +482,11 @@ export async function startContractOf(q: Queryable, taskId: string): Promise<Sta
   if (!lastDoc && !lastRec) return null;
   // gix#10016：审法以最近一次确认 / 授权那版为准（之后智能体再交的开始档案改不了它）；没确认过取最新一版的预填
   const rv = (lastBind ? docs.find((d) => d.version === lastBind.doc_version)?.intent?.review : lastDoc?.intent?.review) ?? null;
-  const review = { review: rv, review_text: rv ? configuredText(rv) : null };
+  // 锁住 = 人配的（开始门 / 立项卡上改过，或回开始门授权改的），或人在开始门 / 立项卡上确认过这份审法（不看之后条文有没有被智能体改，审核 RV-1731e6dc 第 4 条）；
+  // 只因为别的事回开始门授权过（审法原样带过去）不算人看过审法
+  const confirmedRv = lastConfirm ? docs.find((d) => d.version === lastConfirm.doc_version)?.intent?.review ?? null : null;
+  const locked = !!rv && (rv.by === "human" || (!!confirmedRv && stableJson(confirmedRv) === stableJson(rv)));
+  const review = { review: rv, review_text: rv ? configuredText(rv) : null, review_locked: locked };
   const history = recs.map((r) => ({ seq: r.seq, kind: r.kind, card: r.card_code ?? null, by: r.by, at: iso(r.at), doc_version: r.doc_version, revised: r.kind === "amend" ? 0 : (r.revisions ?? []).length, reason: r.reason }));
   // 最近一次确认（没有就从头）之后的授权
   const amended = recs.filter((r) => r.kind === "amend" && r.seq > (lastConfirm?.seq ?? 0) && r.seq > (lastRevoke?.seq ?? 0)).map((r) => ({ card: r.card_code ?? null, by: r.by, at: iso(r.at), reason: r.reason, doc_version: r.doc_version }));

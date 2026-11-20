@@ -38,6 +38,7 @@ export type IntentStatement = z.infer<typeof IntentStatement>;
 export const StartCost = z.object({
   size: z.string().min(1).describe("大概多大：人话说工作量和规模，如「约 1 天；只动回前台那一处」"),
   hard: z.array(z.string()).default([]).describe("会动的难撤回的东西（数据库表结构、对外接口、技能分发、发版、删数据……）；不动就给空数组。GIX 另按预计改动路径补一份 hard_auto"),
+  lines: z.number().int().nonnegative().optional().describe("gix#10016：预计改动多少行（去掉测试）；超过约 800 行时 GIX 建议加强审（开始门「怎么审」的预填）"),
   hold: z.string().optional().describe("「先放着」会怎样（一句人话；线索立项时写）"),
   drop: z.string().optional().describe("「不做」会怎样（一句人话；线索立项时写）"),
 });
@@ -175,7 +176,7 @@ export async function insertStartDoc(
   const n = o.version ?? (await nextDocVersion(w.tx, task.id));
   const baseline = await snapshotChecks(w.tx, task.id);
   // gix#10016：调用方没给审法（智能体交的开始档案、立项直接建的）→ GIX 预填：项目默认优先，没设用按风险算的建议
-  if (o.intent.review === undefined) o = { ...o, intent: { ...o.intent, review: await prefillReview(w.tx, task, { impact_paths: o.impact_paths, hard: o.intent.cost?.hard }) } };
+  if (o.intent.review === undefined) o = { ...o, intent: { ...o.intent, review: await prefillReview(w.tx, task, { impact_paths: o.impact_paths, hard: o.intent.cost?.hard, lines: o.intent.cost?.lines }) } };
   const goal = o.intent.statements.find((s) => s.part === "goal")?.text ?? null;
   const r = await w.tx.query(
     `insert into plan_doc(task_id, version, phase, intent, checks_baseline, body, summary, explain_path, explain_sha256, impact_paths, rejected, ask_codes, created_by, created_at)
@@ -198,10 +199,10 @@ export async function insertStartDoc(
 }
 
 /** 按任务影响范围 + 这一版预计改动路径 + 约定里写的难撤回动作，算预填的审法 */
-export async function prefillReview(q: Queryable, task: Pick<TaskRow, "id" | "project_id">, o: { impact_paths?: string[]; hard?: string[] }): Promise<ConfiguredReview> {
+export async function prefillReview(q: Queryable, task: Pick<TaskRow, "id" | "project_id">, o: { impact_paths?: string[]; hard?: string[]; lines?: number | null }): Promise<ConfiguredReview> {
   const t = await q.query<{ impact_paths: string[] | null }>("select impact_paths from task where id = $1", [task.id]);
   const paths = [...new Set([...(t.rows[0]?.impact_paths ?? []), ...(o.impact_paths ?? [])])];
-  return defaultReview(await projectPolicy(q, task.project_id), suggestReview({ paths, hard: o.hard ?? [] }));
+  return defaultReview(await projectPolicy(q, task.project_id), suggestReview({ paths, hard: o.hard ?? [], lines: o.lines ?? null }));
 }
 
 export async function nextDocVersion(q: Queryable, taskId: string): Promise<number> {
