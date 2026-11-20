@@ -41,4 +41,21 @@ describe("K5 技能", () => {
     expect(hits).toEqual([]);
     for (const s of SKILLS) expect(/^description: (.*)$/m.exec(readFileSync(path.join(ROOT, s, "SKILL.md"), "utf8"))![1]).not.toContain("版本级检查");
   });
+
+  it("gix#10021：gix-claim 主文件不超过 1.2 万字符；同目录参考文件都在主文件里点了名、点了名的都在；示例图只留一份", () => {
+    const dir = path.join(ROOT, "gix-claim");
+    const main = readFileSync(path.join(dir, "SKILL.md"), "utf8");
+    expect(main.length).toBeLessThanOrEqual(12000);
+    const refs = readdirSync(dir).filter((f) => f.endsWith(".md") && f !== "SKILL.md").sort();
+    expect(refs).toEqual(["back.md", "checks.md", "evidence.md", "explain.md", "plan.md", "review.md", "start.md"]);
+    // 「走到哪一步先读」表里逐个点名
+    const table = main.slice(main.indexOf("| 走到哪一步 | 先读 |"), main.indexOf("工具在 MCP 服务"));
+    for (const r of refs) expect(table).toContain(`\`${r}\``);
+    // 主文件和参考文件里提到的参考文件都真有
+    const named = new Set([...walk(dir).filter((f) => f.endsWith(".md")).flatMap((f) => [...readFileSync(f, "utf8").matchAll(/`([a-z]+\.md)`/g)].map((m) => m[1]!))]);
+    for (const n of named) if (n !== "SKILL.md" && n !== "TEMPLATE.md") expect(refs).toContain(n);
+    expect(readdirSync(path.join(dir, "explain")).filter((f) => f.endsWith(".html"))).toEqual(["505.html"]);
+    // 其他技能引用 gix-claim 的参考文件时文件要在
+    for (const s of SKILLS) for (const m of readFileSync(path.join(ROOT, s, "SKILL.md"), "utf8").matchAll(/`gix-claim` 的 `([a-z]+\.md)`/g)) expect(refs).toContain(m[1]!);
+  });
 });

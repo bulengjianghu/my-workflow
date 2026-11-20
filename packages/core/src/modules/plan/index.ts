@@ -53,7 +53,7 @@ export const planSubmit = defineTool({
     no_explain: z
       .string()
       .optional()
-      .describe("不画图解时写一句为什么（画不画看任务特征，见 gix-claim 第 4 节）；放行门 / 开始门在放图的位置显示「智能体判断不需要图解：理由」。交了图解就不写；开始档案也可写在 intent.no_explain"),
+      .describe("不画图解时写一句为什么（画不画看任务特征，见技能 gix-claim 的 explain.md）；放行门 / 开始门在放图的位置显示「智能体判断不需要图解：理由」。交了图解就不写；开始档案也可写在 intent.no_explain"),
   }),
   async handler(ctx, i) {
     const t0 = await resolveTask(ctx.deps.db, i.task, i.project);

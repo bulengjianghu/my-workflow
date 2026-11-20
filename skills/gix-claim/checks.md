@@ -1,0 +1,43 @@
+# gix-claim · 检查项：`checks_upsert`
+
+建检查项初版（开始档案之前）、或要增改检查项时读这里。
+
+```jsonc
+{ "project": "media-platform", "task": "#104",
+  "checks": [
+    { "name": "进出时移各发一条事件", "category": "unit", "needs_red_first": true,
+      "criteria": { "text": "判断条件", "tests": ["测试名"] }, "test_draft": "10–20 行：准备 / 操作 / 判断条件" },
+    { "name": "iPhone Safari 往回拖 10 秒", "category": "iphone", "required_level": "sealed",
+      "criteria": { "text": "5/5 落点 1 秒内出画面", "expect": { "assertions": [ /* 按 Remote 指南 */ ], "min_runs": 5 } } }
+  ],
+  "remove": ["C4"] }                                  // 删自己加的（作废）；规则要求的删不掉（rule_required）
+```
+
+- 带 `code` = 改那一条，不带 = 新增（GIX 分配 C1…）。返回全部检查项与 `rule_added`（GIX 按规则自动补的，`source=rule`：不能删、不能改类别 / 回归场景，判据可改）。
+- **检查项是开始时和人的约定**：新增随便加；删除、放宽判据（降低要求、减少场景或次数、`when` 从合入前挪到合入后）要在方案档案正文里写原因，并作为一条 `deviations`（`covers: ["check:C3"]`）交（`plan.md`）。GIX 拿开工约定（最近一次确认或授权的那版）的基线对照，在放行门首层标出删改（只提示，不挡门）。删除、放宽属于「① 验收删了或改松了」，先按 `back.md` 发 `start_back`，人授权后 GIX 按选项改检查项；只加不减不用回来。
+- 类别：`unit` 自动测试 / `local_smoke` 本机冒烟 / `iphone` / `android` / `manual` 人工看 / `regression` 回归场景（带 `scenario_ref`）。
+- **真机、本机冒烟、回归场景一律 `required_level: "sealed"`**（只认 Remote / 冒烟报告的原始记录）；`when` 默认 `pre_merge`，合入后验收的写 `post_merge`。
+- **判断条件拆成情形 `criteria.cases[]`**（建项时就把「哪种结局被哪个用例证明」写清）：每条 `{ situation: 情形（人话）, expect: 期望, test: 用例名 }`；用例名写法同判据 tests（`<测试文件> › <用例名>`，也认裸用例名）。GIX 建项时就去代码里找用例名，找不到不算对上、只提醒（返回 `cases_unmatched`，先写判据后补测试的正常路径不拦）。
+- **可取证预检（建项当场）**：返回 `probes[]` 逐条说这条的证据从哪来（本机替跑 / CI / 真机 / 冒烟报告 / 人确认）、能不能取到；`status: "block"` = 取不到（本地托管没 CI 的单测没登记 run、项目没登记真机能力等），当场把 `hint` 里怎么办做掉；真取不到就是「① 验收要改」，按 `back.md` 办；`"warn"` = 能取但要留意。取不到的项靠后补，门判时还是会挡。
+- `needs_red_first: true` 的项：GIX 要先看到这条测试**在断言上红过**（推测试 → CI 红 → `evidence_fetch` 取到，GIX 锁测试指纹），再看到修复后绿。之后改测试文件不拦，审阅页会标「测试首次失败后被改过」。
+- 规则不要求、你也觉得不用验的改动（如只改文档）可以零检查项；写清原因（图解「怎么证明的」那一行）。
+
+## 执行命令（本机 runner）
+
+单测 / 本机冒烟项在 CI 上跑不到（MR 流水线不跑这组测试、CI 挂了、本地托管项目没有 CI），或冒烟脚本本来就是本机跑的，就给检查项登记 `run`，之后由 GIX 自己在本机跑、自己出证据（怎么跑见 `evidence.md`）：
+
+```jsonc
+{ "code": "C1", "name": "播放器单测全过", "category": "unit", "criteria": { "text": "web 播放器单测全部通过" },
+  "run": { "setup": ["pnpm install --frozen-lockfile --offline"],          // 准备：装依赖 / 构建；失败 = 环境异常
+           "commands": ["pnpm --filter <包> test -- --run"],              // 仓库根执行；退出码全 0 = 通过
+           "timeout_sec": 900,                                             // 每条命令超时（超时 = 未通过）
+           "tap": "out/tests.tap",                                         // 可选：TAP 逐用例报告（node --test / vitest --reporter=tap 的输出重定向成的文件，如 `pnpm test -- --reporter=tap > out/tests.tap`）；junit 同理。跑完 GIX 按它给每条情形单独的通过 / 失败（证据 case_results）
+           "shell_init": "source ~/.nvm/nvm.sh && nvm use 22 >/dev/null",  // 可选：每步前先执行
+           "requires": { "bins": ["pnpm"] },                               // 可选：前提（缺 = 环境异常）
+           "link": ["<被 git 忽略的缓存目录>"],                            // 可选：从本机工作目录软链进临时工作区
+           "test_files": ["<测试文件>"],                                    // 可选：记哈希
+           "side_effects": ["会出声"] } }                                  // 有副作用才写：项目已常驻授权就直接跑，否则 GIX 出发问卡等人
+```
+
+- 命令按项目真实的跑法写（看 `capabilities` 的指南和仓库脚本），不要为 GIX 改测试脚本或输出格式。临时工作区是 MR 头提交的干净检出，**没有** `node_modules`、构建产物：用 `setup` 现装 / 现建；现建太慢的被忽略缓存（如构建目录）才用 `link`（会记进证据，审阅页看得到）。
+- 只用于 `unit` / `local_smoke`。`run` 存进判据：改命令 = 改检查项，旧证据不再算；增改都进审阅页过程时间线。改检查项时不带 `run` = 去掉命令。

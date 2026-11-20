@@ -1,7 +1,7 @@
 ---
 name: gix-report
 description: GIX 执行段收尾汇报（round_report，结束这一段）：做了什么、新增决策、还剩什么、合入请求（登记到任务）、证据位置（CI 流水线 / Remote 作业号 / 冒烟报告路径）、审核意见及结论、遗留。建好或更新合入请求后、门绿后、一段告一段落、停在对话里等人回答而人不在、要中断或交给别人、会话要结束时使用；非 Claude Code 执行端还要手动 trail_report 报 token / 耗时。
-version: 4.6.0
+version: 4.6.1
 ---
 
 # gix-report：执行段收尾
@@ -18,7 +18,7 @@ version: 4.6.0
 ## 汇报前先补齐（都要在 GIX 里，不能只留在对话里）
 
 - 关键节点都报过 `milestone` 了吗（复现完成 / 方案 v2 / 换模型复审 / 合入请求已建 / 门绿…）？
-- 开始门过了吗？任务包里没有开始档案时，交了 `plan_submit { phase: "start", intent }` 吗（见 `gix-claim`「开始」一节）？判的是 `needs_alignment` 的，GIX 出了开始门卡，人确认了吗？
+- 开始门过了吗？任务包里没有开始档案时，交了 `plan_submit { phase: "start", intent }` 吗（见 `gix-claim` 的 `start.md`）？判的是 `needs_alignment` 的，GIX 出了开始门卡，人确认了吗？
 - 执行中有没有动到开工约定里人看得见的条文（五种情况：验收删了或改松了、方向变了、范围或内容变了、前提被推翻、要做开始时没提到的难撤回动作）？有就发了 `start_back` 回开始门吗（见 `gix-claim`「回开始门」）？还没答的在 `remaining` 写「回开始门 K-n 等授权（期间照原约定做）」；人授权过的，偏离说明里写 `asked: "K-n"`。没回来问就改了的，放行门会摆在首层。
 - 中途在对话里问过人吗？问之前报了 `chat_wait state=waiting`、人答了报 `resumed` 吗（Claude Code 装了钩子会自动记「已继续」和问答原话；其它执行端要自己报，摘要标转述）？人不在、要等回答就结束这一段：`remaining` 写「停在对话里等你回答：问了什么、去哪里答」，不要用 `ask_human` 另发卡。
 - 出了开始门卡 / 回开始门卡在等人吗？人不在时先按 `gix-claim`「出卡后等人」用 `gix3 wait` 等着（等着不结束这一段）；等满 4 小时没动静（命令打印「没等到」）才汇报，`remaining` 写「等 K-n」。
@@ -80,7 +80,7 @@ GIX 自己按位置去取原始记录判定；你写「通过 / 5/5」不算数�
 ## 汇报之后
 
 - 把 `next` 告诉人。带了证据位置时 GIX 马上去取，结果在 `data.auto_fetch`（`fetched` 取到的 / `unrecognized` 写法认不出的 / `errors` 取失败的，不影响汇报）；`check_status { project, task, mr_iid }` 看六状态。
-- 带 `mr_iid` 后接着 `gate_check { project, mr_iid }` 看门（见 `gix-claim` 第 9 节）：缺项带 `who`，只补 `who: "agent"` 的；`human` 的在对话里告诉人、请人定（`chat_wait` 记一笔）；`gix` 的如实写进下次汇报。门绿：告诉人「请打开审阅页 `<review_url>` 看完，在 GitLab 合入请求 !<iid> 上点合入」——**不要自己合入**。
+- 带 `mr_iid` 后接着 `gate_check { project, mr_iid }` 看门（见 `gix-claim` 第 6 节）：缺项带 `who`，只补 `who: "agent"` 的；`human` 的在对话里告诉人、请人定（`chat_wait` 记一笔）；`gix` 的如实写进下次汇报。门绿：告诉人「请打开审阅页 `<review_url>` 看完，在 GitLab 合入请求 !<iid> 上点合入」——**不要自己合入**。
 - 还要接着干（补证据、改代码）：先 `task_claim` 再干，干完再汇报。
 - MR 已登记在**别的**任务上 → `bad_input`（hint 写明属于哪个任务）：告诉人，只有人能改挂；本次先不带 `mr_iid`。
 - 外网建不了 MR：不带 `mr_iid` 汇报，`remaining` 写「push + 建合入请求」。

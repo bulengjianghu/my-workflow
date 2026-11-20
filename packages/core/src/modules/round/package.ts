@@ -55,7 +55,7 @@ function compactContract(c: Contract) {
       ...(origin === "you" ? {} : { origin }),
       src: source ? [source.kind, source.ref, (source as { why?: string }).why ? `· 为什么：${(source as { why?: string }).why}` : null].filter(Boolean).join(" ") : null,
     })),
-    review: review ? { mode: review.mode, rounds: review.rounds, by: review.by } : null,
+    review: review ? { mode: review.mode, rounds: review.rounds, by: review.by, note: review.note } : null,
     history_count: history?.length ?? 0,
   };
 }
