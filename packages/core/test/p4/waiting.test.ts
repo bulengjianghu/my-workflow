@@ -95,6 +95,13 @@ describe("board（纯函数）：任务阶段、门结论、当前待办分开",
     const m = boardOf(input({ status: "merged", has_open_mr: false, release: releaseStateOf({ ...rsBase, status: "merged", mr: { iid: 1, state: "merged" } }) }), now);
     expect(m.stage.k).toBe("merged");
     expect(m.row).toMatchObject({ g: "merged", label: "已合入" });
+    // gix#10020：已合入行的「为什么」只写何时合入、哪个合入请求，不再写检查项和提交号
+    expect(m.row.line).toBe("合入请求没记下");
+    const at = new Date(2026, 10, 18, 15, 30).toISOString();
+    const m2 = boardOf(input({ status: "merged", has_open_mr: false, merged_mr: { iid: 10008, at }, release: releaseStateOf({ ...rsBase, status: "merged", mr: { iid: 10008, state: "merged" } }) }), now);
+    expect(m2.row.line).toBe("11-18 合入 · !10008");
+    expect(m2.row.line).not.toMatch(/合入前检查|验的是|和约定/);
+    expect(boardOf(input({ status: "merged", merged_mr: { iid: 7, at: null } }), now).row.line).toBe("已合入 · !7（合入时间没记下）");
     const s = boardOf(input({ status: "dropped", status_reason: "智能体自建，人叫停：范围外", self: { by: "agent:x", at: null, ack: { at: "t", by: "me" } } }), now);
     expect(s.stage).toEqual({ k: "closed", label: "已叫停" });
     expect(s.row).toMatchObject({ g: "closed", label: "已叫停", line: "智能体自建，人叫停：范围外" });
@@ -122,7 +129,7 @@ describe("board（纯函数）：任务阶段、门结论、当前待办分开",
 beforeAll(async () => {
   env = await createTestEnv("p4_waiting");
   await seedProject(env);
-  for (const [iid, title] of [[601, "开始门待确认"], [602, "对话里等人"], [603, "回开始门待答"], [605, "退回重写"], [606, "已开工的任务被立项指向"]] as const) {
+  for (const [iid, title] of [[601, "开始门待确认"], [602, "对话里等人"], [603, "回开始门待答"], [605, "退回重写"], [606, "已开工的任务被立项指向"], [607, "已合入"]] as const) {
     seedIssue(env, iid, { title });
     await call(env, "task_open", { task: `#${iid}` }, HUMAN); // 人发起的任务（智能体 task_claim 自动建的算自建）
   }
@@ -203,6 +210,12 @@ describe("waiting_list：按两道门分组，计数 = 各组之和", () => {
     const v604 = await view("#604");
     expect(v604.board.row).toMatchObject({ g: "closed", label: "已叫停" });
     expect(v604.board.todo).toEqual([]);
+    // gix#10020：已合入（合入请求记了合入时间）→ 「为什么」写何时合入、哪个合入请求
+    const t607 = (await env.db.query<{ id: string; project_id: string }>("select id, project_id from task where issue_iid = 607")).rows[0]!;
+    const mergedAt = new Date(2026, 10, 18, 15, 30);
+    await env.db.query("insert into task_mr(project_id, mr_iid, task_id, source_branch, state, merged_at) values ($1, 10008, $2, 'gix/607', 'merged', $3)", [t607.project_id, t607.id, mergedAt]);
+    await env.db.query("update task set status = 'merged' where id = $1", [t607.id]);
+    expect((await view("#607")).board.row).toMatchObject({ g: "merged", label: "已合入", line: "11-18 合入 · !10008" });
     expect(v604.process.timeline.at(-1)).toMatchObject({ kind: "status", text: "叫停：智能体自建，人叫停：范围外的小事，录线索" });
     // 摘要也带同一份
     expect((await call(env, "task_get", { task: "#603" }, HUMAN)).data.board.row.label).toBe("进行中 · 回开始门待答");
