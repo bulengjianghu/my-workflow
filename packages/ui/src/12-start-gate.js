@@ -55,13 +55,17 @@ function sgPlainHTML(plain,line,rf){
 function sgRefNorm(r){const t=String(r||"").trim();let m=/^(?:s|条文\s*)(\d+)$/i.exec(t);if(m)return "s"+Number(m[1]);m=/^C(\d+)$/i.exec(t);return m?"C"+Number(m[1]):null}
 const sgDoneCode=x=>{const m=x&&x.part==="done"?/^\s*C(\d+)\s*[：:]/.exec(x.text||""):null;return m?"C"+Number(m[1]):null};
 function sgRefTarget(items,r,ck){
+  // 开工约定视图里服务端已换成约定条文 id（含回开始门授权加的 b:K-n:1、方向验收 dir:q），本页有这条就直接跳
+  const raw=String(r||"").trim();if(items.some(x=>x.id===raw))return {id:raw};
   const n=sgRefNorm(r);if(!n)return null;
   if(n[0]==="s")return items.some(x=>x.id===n)?{id:n}:null;
   if(ck){if(!ck.includes(n))return null;const it=items.find(x=>x.check===n);return it?{id:it.id}:{check:n}}
   const it=items.find(x=>sgDoneCode(x)===n);return it?{id:it.id}:null;
 }
 function sgRefsFn(prefix,items,ck,taskKey){
-  return refs=>(refs||[]).length?`<span class="sg-refs">${refs.map(r=>{const n=sgRefNorm(r), g=sgRefTarget(items,r,ck), lab=n?(n[0]==="s"?"条文 "+n.slice(1):n):r;
+  // 小标写「条文 N」：N 是这条在本页条文里的位置（约定页上授权加的、方向验收也有个人能读的号）
+  const pos=id=>{const k=items.findIndex(x=>x.id===id);return k<0?null:k+1};
+  return refs=>(refs||[]).length?`<span class="sg-refs">${refs.map(r=>{const n=sgRefNorm(r), g=sgRefTarget(items,r,ck), p=g&&g.id?pos(g.id):null, lab=n&&n[0]==="C"?n:p?"条文 "+p:n?"条文 "+n.slice(1):r;
     return g&&g.id?`<button class="sg-ref" data-sg="ref" data-t="sg-${esc(prefix)}-${esc(g.id)}" title="跳到这一条">${esc(lab)}</button>`
       :g&&g.check&&taskKey?`<button class="sg-ref" data-sg="refck" data-k="${esc(taskKey)}" data-ck="${esc(g.check)}" title="去任务页看这条检查项">${esc(lab)}</button>`
       :`<span class="sg-ref off" title="没找到这一条">${esc(lab)}</span>`}).join("")}</span>`:"";
@@ -371,7 +375,15 @@ function sgWantText(kind,has){return `${SG_XW}${kind==="plan"?"（方案图解�
 /* 指回编号跳到那一条：收在「有出处的 N 条」里的先展开（toggle 事件顺带记住展开状态） */
 function sgJump(id){const el=document.getElementById(id);if(!el)return;const d=el.closest("details");if(d&&!d.open)d.open=true;sgScroll("#"+CSS.escape(id))}
 /* C 编号没有绑定的条文：去任务页，定位并高亮那条检查项（任务页的检查项行 id 是 ck-C2） */
-function sgJumpCheck(key,ck){if(typeof UI==="object"&&UI){UI.hlRow=key+ck;setTimeout(()=>{if(UI.hlRow===key+ck)UI.hlRow=null},1800)}go("#/tasks/"+key);setTimeout(()=>{const el=document.getElementById("ck-"+ck);if(el){el.scrollIntoView({block:"center",behavior:"smooth"});el.classList.add("flash");setTimeout(()=>el.classList.remove("flash"),1600)}},80)}
+/* 任务页上「通过、和开始时一样」的检查项默认折叠：先展开全部（UI.ckAll），再等那一行渲染出来才定位（审核 RV-c7c269c1 第 3 条） */
+function sgJumpCheck(key,ck){
+  if(typeof UI==="object"&&UI){UI.ckAll[key]=true;UI.hlRow=key+ck}
+  go("#/tasks/"+key);
+  let n=0;const find=()=>{const el=document.getElementById("ck-"+ck);
+    if(el){el.scrollIntoView({block:"center",behavior:"smooth"});el.classList.add("flash");setTimeout(()=>{el.classList.remove("flash");if(typeof UI==="object"&&UI&&UI.hlRow===key+ck)UI.hlRow=null},1600);return}
+    if(++n<20)setTimeout(find,80)};
+  setTimeout(find,80);
+}
 function sgScroll(sel){setTimeout(()=>{const el=document.querySelector(sel);if(el){el.scrollIntoView({block:"start",behavior:"smooth"});el.classList.add("sg-pulse");setTimeout(()=>el.classList.remove("sg-pulse"),900)}},40)}
 
 document.addEventListener("click",e=>{

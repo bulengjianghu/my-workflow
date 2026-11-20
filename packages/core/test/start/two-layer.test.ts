@@ -211,3 +211,51 @@ describe("审核 RV-f98c4e8c：编号按条文位置一一对应，不按文字�
     expect(c.start.plain.refs.change).toEqual(["s2"]);
   });
 });
+
+describe("审核 RV-c7c269c1：调序重交、授权加的条文", () => {
+  const goal = (ref: string) => ({ part: "goal", text: "同一句目标", source: { kind: "lead", ref } });
+  it("同文不同出处的两条调了顺序再照抄重交：约定页按出处对上，撤销重开也指同一条", async () => {
+    seedIssue(env, 960, { title: "调序" });
+    await call(env, "task_open", { task: "#960" });
+    const s = await call(env, "plan_submit", { task: "#960", phase: "start", intent: intent({ statements: [goal("L-49"), goal("L-56")], plain: { ...plain, refs: {}, each: [] } }) }, A);
+    await call(env, "card_decide", { card: s.data.start_card, decision: "confirm", via: "cli" }, HUMAN);
+    // 按 B（L-56）、A（L-49）的顺序重交，三句指 s1 = B
+    await call(env, "plan_submit", { task: "#960", phase: "start", intent: intent({ statements: [goal("L-56"), goal("L-49")], readiness: "ready", reason: "调序重交", plain: { ...plain, refs: { change: ["s1"] }, each: [] } }) }, A);
+    const k = await contract("h5player#960");
+    expect(k.status).toBe("confirmed");
+    const target = k.items.find((x: { id: string }) => x.id === k.plain.refs.change[0]);
+    expect(target.source.ref).toBe("L-56");
+    const r = await call(env, "start_revoke", { task: "h5player#960", via: "cli" }, HUMAN);
+    const c = await card(r.data.card);
+    const t2 = c.start.items.find((x: { id: string }) => x.id === c.start.plain.refs.change[0]);
+    expect(t2.source.ref).toBe("L-56");
+  });
+
+  it("回开始门授权加的条文：约定页上指向它（内部 id），撤销重开后换成新卡上的编号", async () => {
+    seedIssue(env, 961, { title: "授权加条" });
+    await call(env, "task_claim", { task: "#961", sessionId: "s961" }, agent("s961"));
+    const a0 = { part: "goal", text: "A：首屏先放三句", source: { kind: "lead", ref: "L-49" } };
+    const s = await call(env, "plan_submit", { task: "#961", sessionId: "s961", phase: "start", intent: intent({ statements: [a0], plain: { ...plain, refs: {}, each: [] } }) }, agent("s961"));
+    await call(env, "card_decide", { card: s.data.start_card, decision: "confirm", via: "cli" }, HUMAN);
+    const b = await call(env, "start_back", {
+      task: "#961", sessionId: "s961", case: "scope", title: "加一条", targets: ["s1"], situation: "要多做一处",
+      options: [
+        { id: "A", label: "加上", effect: "多做一处", cons: "范围变大", after: "加 B", edits: [{ mode: "add", part: "goal", text: "B：逐项一行一件" }] },
+        { id: "B", label: "不加", effect: "照原约定", cons: "少一处", after: "（不变）", edits: [] },
+      ],
+      wrong_cost: "能改回", suggestion: { option: "A", reason: "顺手" },
+    }, agent("s961"));
+    await call(env, "card_decide", { card: b.data.card, decision: "confirm", answers: { q: "A" }, via: "cli" }, HUMAN);
+    // 照抄重交 A、B，三句指 s2 = B
+    await call(env, "plan_submit", { task: "#961", sessionId: "s961", phase: "start", intent: intent({ statements: [a0, { part: "goal", text: "B：逐项一行一件", source: { kind: "human", ref: `${b.data.card} 授权（回开始门）` } }], readiness: "ready", reason: "照抄重交", plain: { ...plain, refs: { change: ["s2"] }, each: [] } }) }, agent("s961"));
+    const k = await contract("h5player#961");
+    const bid = k.items.find((x: { text: string }) => x.text === "B：逐项一行一件").id;
+    expect(bid).toMatch(/^b:K-\d+:1$/);
+    expect(k.plain.refs.change).toEqual([bid]);
+    const r = await call(env, "start_revoke", { task: "h5player#961", via: "cli" }, HUMAN);
+    const c = await card(r.data.card);
+    expect(c.start.plain.refs.change).toEqual(["s2"]);
+    expect(c.start.items.find((x: { id: string }) => x.id === "s2").text).toBe("B：逐项一行一件");
+  });
+});
+

@@ -620,16 +620,18 @@ function plainForItems(pres: ReturnType<typeof presentation>, items: ContractIte
   const ps = pd.intent.statements;
   const is = itemsDoc?.intent?.statements ?? null;
   const posOf = (sid: string) => Number(sid.slice(1)) - 1;
-  if (is && is.length === items.length && itemsDoc!.version === pd.version) return mapPlainRefs(pres.plain, (sid) => items[posOf(sid)]?.id ?? null);
-  // 不同版本：第 k 条 →（类别 + 文字）在本版里是第几次出现 → 显示条文里同一（类别 + 文字）的第几次出现
-  const key = (x: { part: string; text: string }) => `${x.part}\u0000${x.text}`;
-  const nth = (xs: ReadonlyArray<{ part: string; text: string }>, k: number) => xs.slice(0, k).filter((x) => key(x) === key(xs[k]!)).length;
+  if (is && is.length === items.length && itemsDoc!.version === pd.version) return mapPlainRefs(pres.plain, (sid) => (/^s\d+$/.test(sid) ? items[posOf(sid)]?.id ?? null : null));
+  // 不同版本：按（类别 + 文字 + 出处）对上；同样的条文不止一条、分不清是哪条就不跳（审核 RV-c7c269c1 第 1 条）
+  const key = (x: { part: string; text: string; source?: unknown }) => `${x.part}\u0000${x.text}\u0000${stableJson(x.source ?? null)}`;
+  const shown = items.map((x, k) => ({ id: x.id, key: key({ ...x, source: is && is.length === items.length ? is[k]!.source : x.source }) }));
   return mapPlainRefs(pres.plain, (sid) => {
+    if (!/^s\d+$/.test(sid)) return null;
     const k = posOf(sid);
     if (!ps[k]) return null;
-    const want = key(ps[k]!), j = nth(ps, k);
-    const hits = items.filter((x) => key(x) === want);
-    return hits[j]?.id ?? null;
+    const want = key(ps[k]!);
+    if (ps.filter((x) => key(x) === want).length > 1) return null;
+    const hits = shown.filter((x) => x.key === want);
+    return hits.length === 1 ? hits[0]!.id : null;
   });
 }
 

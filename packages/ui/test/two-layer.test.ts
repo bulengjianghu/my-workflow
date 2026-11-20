@@ -193,16 +193,29 @@ describe("审核 RV-a5d99be3：C 编号按真实检查项判能不能点", () =>
     const bound = items.map((x) => (x.id === "s4" ? { ...x, check: "C1" } : x));
     expect(withTask(bound, ["C1"])).toContain('data-t="sg-K-90-s4" title="跳到这一条">C1</button>');
   });
-  it("点去任务页的 C 编号：打开任务页、高亮并滚到那条检查项", () => {
+  it("点去任务页的 C 编号：先展开折叠的检查项，等那一行渲染出来再高亮、滚过去", () => {
     let went = "";
     let scrolled = 0;
-    const UI = { hlRow: null as string | null };
-    const ctx = vm.createContext({ document: { ...doc, getElementById: (id: string) => (id === "ck-C1" ? { scrollIntoView: () => scrolled++, classList: { add() {}, remove() {} } } : null) }, UI, go: (h: string) => { went = h; }, setTimeout: (f: () => void, ms?: number) => (ms && ms > 1000 ? 0 : f()), esc, CSS: { escape: (x: string) => x }, renderWaiting: () => "", intakeCard: () => "", pageHTML: () => "", crumbHTML: () => "" });
+    let tries = 0;
+    const UI = { hlRow: null as string | null, ckAll: {} as Record<string, boolean> };
+    // 任务页的检查项要等路由渲染后才有：前几次找不到，展开（ckAll）之后才出现
+    const getElementById = (id: string) => (id === "ck-C1" && ++tries > 3 && UI.ckAll["gix-10017"] ? { scrollIntoView: () => scrolled++, classList: { add() {}, remove() {} } } : null);
+    const ctx = vm.createContext({ document: { ...doc, getElementById }, UI, go: (h: string) => { went = h; }, setTimeout: (f: () => void, ms?: number) => (ms && ms > 1000 ? 0 : f()), esc, CSS: { escape: (x: string) => x }, renderWaiting: () => "", intakeCard: () => "", pageHTML: () => "", crumbHTML: () => "" });
     vm.runInContext(`${readFileSync(path.join(SRC_DIR, "12-start-gate.js"), "utf8")}\n;globalThis.__J=sgJumpCheck;`, ctx);
     (ctx as unknown as { __J: (k: string, c: string) => void }).__J("gix-10017", "C1");
     expect(went).toBe("#/tasks/gix-10017");
+    expect(UI.ckAll["gix-10017"]).toBe(true);
     expect(UI.hlRow).toBe("gix-10017C1");
     expect(scrolled).toBe(1);
+  });
+  it("开工约定页：指向回开始门授权加的条文、方向验收（内部 id）也能点，小标按本页位置写「条文 N」", () => {
+    const its = [...items.map((x) => ({ ...x, origin: "you" })), { id: "b:K-31:1", part: "goal", text: "授权加的一条", origin: "you", source: { kind: "human", ref: "K-31 授权（回开始门）" } }, { id: "dir:q1", part: "done", text: "所选方向的验收", origin: "you", check: "C2", source: { kind: "human", ref: "K-30 方向：A" } }];
+    const t = { key: "gix-10017", ref: "gix#10017", code: "#10017", repo: "gix", title: "两层", type: "req", checks: [{ id: "C2" }],
+      _v: { start_contract: { status: "confirmed", status_label: "你确认过的", goal_line: "两层", items: its, direction: [], history: [], amended: [], plain: { ...plain, refs: { change: ["b:K-31:1", "dir:q1"] }, each: [] }, explain_url: null, no_explain: "演示" } } };
+    const h = G.sgContractHTML(t);
+    expect(h).toContain('data-t="sg-ct-gix-10017-b:K-31:1" title="跳到这一条">条文 5</button>');
+    expect(h).toContain('data-t="sg-ct-gix-10017-dir:q1" title="跳到这一条">条文 6</button>');
+    expect(h).toContain('id="sg-ct-gix-10017-b:K-31:1"');
   });
   it("立项卡（还没有检查项）：只认「怎么算做到」里以「C1：」开头的那条；正文里提到、别的类别开头都不算", () => {
     const odd = [

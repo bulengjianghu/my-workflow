@@ -143,9 +143,11 @@ export function mapPlainRefs(plain: Plain | null | undefined, f: (sid: string) =
   const map = (rs?: string[]) =>
     rs?.flatMap((r) => {
       const n = normRef(r);
-      if (!n || n.startsWith("C")) return [r];
-      const m = f(n);
-      return m ? [m === n ? r : m] : [];
+      if (n?.startsWith("C")) return [r];
+      // s 编号先归一；约定视图里的内部条文 id（回开始门授权加的 b:K-n:1、方向验收 dir:q）原样交给 f
+      const k = n ?? r.trim();
+      const m = f(k);
+      return m ? [m === k ? r : m] : [];
     });
   const refs = plain.refs ? { ...(plain.refs.problem ? { problem: map(plain.refs.problem) } : {}), ...(plain.refs.impact ? { impact: map(plain.refs.impact) } : {}), ...(plain.refs.change ? { change: map(plain.refs.change) } : {}) } : undefined;
   return { ...plain, ...(refs ? { refs } : {}), ...(plain.each ? { each: plain.each.map((r) => (r.refs ? { ...r, refs: map(r.refs) } : r)) } : {}) };
