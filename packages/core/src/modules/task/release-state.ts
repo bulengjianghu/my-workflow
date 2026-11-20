@@ -357,14 +357,17 @@ function blockerOf(g: GateLite, checks: CheckLite[], agent: string): Blocker {
       const why = c.state === "fail" ? "没过" : c.head_run?.reason === "not_in_run" ? "那次运行时还没有这一项" : c.head_run?.reason === "not_run" ? "这次没跑到" : "没结果";
       return `${c.code}「${c.name}」${why}`;
     }).join("、")}${list.length > 3 ? ` 等 ${list.length} 项` : ""}`;
+    // 逐项分：这一版正在跑的（GIX 在跑）、门判归 GIX 等取证的、智能体要修 / 补跑的——和放行门检查卡同一套说法
+    const isRun = (c: CheckLite) => c.head_run?.status === "running";
     const agentText = (list: CheckLite[]) => {
-      const mine = list.filter((c) => !gixOf(c)), gix = list.filter(gixOf);
+      const run = list.filter(isRun), gix = list.filter((c) => !isRun(c) && gixOf(c)), mine = list.filter((c) => !isRun(c) && !gixOf(c));
       return [
         mine.length ? `${names(mine)}，${agent}${mine.some((c) => c.state === "fail") ? "在修" : "在补跑"}` : "",
         gix.length ? `${names(gix)}，在等 GIX 取到结果` : "",
+        run.length ? `${run.map((c) => `${c.code}「${c.name}」`).join("、")} GIX 在跑` : "",
       ].filter(Boolean).join("；");
     };
-    const whoOf = (list: CheckLite[]) => (list.every(gixOf) ? "gix" : "agent");
+    const whoOf = (list: CheckLite[]) => (list.every((c) => isRun(c) || gixOf(c)) ? "gix" : "agent");
     if (first.kind === "check" && humanRefs.length)
       return { kind: "check", text: `要你看过并勾选：${humanRefs.join("、")}${agentBad.length ? `；另外 ${agentText(agentBad)}` : ""}`, who: "human", humanRefs };
     // 流水线排在前面：先说流水线没过的原因，再带智能体能补的检查；只剩要人勾的就按流水线说（要你勾的由 releaseStateOf 另外补一句，不说成智能体在补跑）
