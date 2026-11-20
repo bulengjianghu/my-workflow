@@ -1,0 +1,122 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createTestEnv, type TestEnv } from "../../src/testing/index.ts";
+import { agent, call, HUMAN, intakeBase, seedIssue, seedProject } from "../w1/helpers.ts";
+
+/**
+ * gix#10017（L-49 两层信息模型、L-44、L-56）服务端一半；界面一半在 packages/ui/test/two-layer.test.ts：
+ * - 条文可带「要点」（gist），三句人话可带「逐项列表」（each：现在 → 改后）和指回编号（refs：条文 s3 / 检查项 C2）；
+ * - 这些一路带到开始门卡、立项卡、开工约定（确认后、撤销重开后都在）；
+ * - GIX 只核指回的编号在不在：对不上在返回的 upper_lint / hint 里提示，档案照样存下；不写这些的旧写法照旧。
+ */
+
+let env: TestEnv;
+const A = agent("sess-two");
+const plain = {
+  problem: "门上有 3 处会让你误判或白点一下",
+  impact: "你可能同意了没看过的事、漏掉该你做的事",
+  change: "每处都改成看到的就是实际的，逐处见下面",
+  refs: { problem: ["s1"], change: ["条文 3", "C1"] },
+  each: [
+    { what: "确认 / 退回", now: "右栏列全部条文", after: "只列这次会变的", refs: ["s3"] },
+    { what: "混批立项", now: "一张卡混着已有 issue 的线索", after: "已有 issue 的直接建任务", refs: ["C1"] },
+  ],
+};
+const intent = (o: Record<string, unknown> = {}) => ({
+  line: "门上写给人的话分两层",
+  plain,
+  statements: [
+    { part: "now", text: "确认时右栏列出全部 25 条条文，你要自己找哪条变了", source: { kind: "code", ref: "packages/ui/src/12-start-gate.js:122-130" } },
+    { part: "goal", text: "确认 / 退回时右栏只列这次确认会改变的条文和方向", source: { kind: "inferred" }, gist: "右栏只列会变的" },
+    { part: "done", text: "C1：确认清单只列变化（自动测试）", source: { kind: "inferred" }, gist: "右栏只列变化" },
+  ],
+  readiness: "needs_alignment",
+  reason: "验收是推断",
+  no_explain: "演示数据",
+  ...o,
+});
+const card = async (code: string) => (await call(env, "card_get", { card: code }, HUMAN)).data;
+const contract = async (ref: string) => (await call(env, "task_get", { task: ref, detail: "full" }, HUMAN)).data.start_contract;
+
+beforeAll(async () => {
+  env = await createTestEnv("two_layer");
+  await seedProject(env);
+});
+afterAll(() => env.cleanup());
+
+describe("上层的可选位置一路带到卡和约定", () => {
+  it("开始门卡带着要点、逐项和指回编号，确认后开工约定也带着", async () => {
+    seedIssue(env, 951, { title: "两层" });
+    await call(env, "task_open", { task: "#951" });
+    await call(env, "checks_upsert", { task: "#951", checks: [{ name: "右栏只列变化", category: "unit", criteria: { text: "只列变化" } }] }, A);
+    const s = await call(env, "plan_submit", { task: "#951", phase: "start", intent: intent() }, A);
+    // 编号都对得上：没有提示
+    expect(s.data.upper_lint).toEqual({ ok: true, problems: [] });
+    expect(String(s.data.hint ?? "")).not.toMatch(/指回/);
+    const c = await card(s.data.start_card);
+    expect(c.start.plain).toEqual(plain);
+    expect(c.start.items.map((x: { id: string; gist?: string }) => [x.id, x.gist ?? null])).toEqual([["s1", null], ["s2", "右栏只列会变的"], ["s3", "右栏只列变化"]]);
+
+    await call(env, "card_decide", { card: s.data.start_card, decision: "confirm", via: "cli" }, HUMAN);
+    const k = await contract("h5player#951");
+    expect(k.status).toBe("confirmed");
+    expect(k.plain).toEqual(plain);
+    expect(k.items.find((x: { id: string }) => x.id === "s2")).toMatchObject({ gist: "右栏只列会变的", origin: "you" });
+
+    // 撤销确认后重开的卡：要点和逐项还在
+    const r = await call(env, "start_revoke", { task: "h5player#951", via: "cli" }, HUMAN);
+    const c2 = await card(r.data.card);
+    expect(c2.start.plain).toEqual(plain);
+    expect(c2.start.items.find((x: { text: string }) => x.text.startsWith("C1："))).toMatchObject({ gist: "右栏只列变化" });
+  });
+
+  it("人改写过的条文不带原来的要点", async () => {
+    seedIssue(env, 952, { title: "改写" });
+    await call(env, "task_open", { task: "#952" });
+    const s = await call(env, "plan_submit", { task: "#952", phase: "start", intent: intent() }, A);
+    await call(env, "card_decide", { card: s.data.start_card, decision: "confirm", revisions: [{ id: "s2", mode: "rep", text: "右栏只列变化，删掉的划掉" }], via: "cli" }, HUMAN);
+    const k = await contract("h5player#952");
+    const s2 = k.items.find((x: { id: string }) => x.id === "s2");
+    expect(s2.text).toBe("右栏只列变化，删掉的划掉");
+    expect(s2.gist).toBeUndefined();
+  });
+});
+
+describe("GIX 只核指回的编号在不在，对不上只提示", () => {
+  it("指回不存在的编号：只提示，照样收下", async () => {
+    seedIssue(env, 953, { title: "指错" });
+    await call(env, "task_open", { task: "#953" });
+    const bad = { ...plain, refs: { problem: ["s9"], change: ["C7", "第三条"] }, each: [{ now: "a", after: "b", refs: ["s2"] }] };
+    const s = await call(env, "plan_submit", { task: "#953", phase: "start", intent: intent({ plain: bad }) }, A);
+    expect(s.data.upper_lint.ok).toBe(false);
+    expect(s.data.upper_lint.problems.map((p: { ref: string }) => p.ref)).toEqual(["s9", "C7", "第三条"]);
+    expect(s.data.upper_lint.problems[0].detail).toMatch(/只有 3 条/);
+    expect(s.data.upper_lint.problems[1].detail).toMatch(/没有这条检查项/);
+    expect(s.data.hint).toMatch(/上层指回的编号有 3 处对不上（只提示，照样收下/);
+    // 档案照样存下、卡照样出，编号原样保留（界面上对不上的不可点）
+    const c = await card(s.data.start_card);
+    expect(c.start.plain.refs).toEqual(bad.refs);
+  });
+
+  it("不写要点、逐项、编号的旧写法照旧：没有 upper_lint 问题", async () => {
+    seedIssue(env, 954, { title: "旧写法" });
+    await call(env, "task_open", { task: "#954" });
+    const old = intent({ plain: { problem: "p", impact: "i", change: "c" }, statements: intent().statements.map(({ gist: _g, ...x }: Record<string, unknown>) => x) });
+    const s = await call(env, "plan_submit", { task: "#954", phase: "start", intent: old }, A);
+    expect(s.data.upper_lint).toEqual({ ok: true, problems: [] });
+    const c = await card(s.data.start_card);
+    expect(c.start.items.every((x: { gist?: string }) => x.gist === undefined)).toBe(true);
+    expect(c.start.plain).toEqual({ problem: "p", impact: "i", change: "c" });
+  });
+
+  it("立项卡也带着要点和逐项，指错只提示", async () => {
+    const l = (await call(env, "lead_record", { kind: "requirement", text: "门上的话分两层", source_type: "conversation" })).data.code;
+    const bad = { ...plain, refs: { change: ["s5", "C1"] } };
+    const r = await call(env, "intake_draft", { ...intakeBase, kind: "requirement", title: "两层", leads: [l], intent: intent({ plain: bad }) }, A);
+    // 立项时还没有检查项：C1 认「怎么算做到」里写过的「C1：」；s5 超出 3 条
+    expect(r.data.upper_lint.problems.map((p: { ref: string }) => p.ref)).toEqual(["s5"]);
+    expect(r.data.intent_hint).toMatch(/上层指回的编号有 1 处对不上/);
+    const c = await card(r.data.card);
+    expect(c.start.plain).toEqual(bad);
+    expect(c.start.items.find((x: { id: string }) => x.id === "s2")).toMatchObject({ gist: "右栏只列会变的" });
+  });
+});

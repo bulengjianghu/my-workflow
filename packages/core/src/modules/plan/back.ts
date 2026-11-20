@@ -153,7 +153,8 @@ export function applyBackEdits(items: ContractItem[], edits: BackEdit[], code: s
       continue;
     }
     if (e.mode === "del") continue;
-    out.push({ ...it, part: e.part ?? it.part, text: e.text!.trim(), origin: "you", source: { kind: "human", ref: `${code} 授权（回开始门）` }, was: it.text, auth: code } as ContractItem);
+    // 改写过的条文不再带原来的要点（要点说的是旧文字；gix#10017）
+    out.push({ ...it, gist: undefined, part: e.part ?? it.part, text: e.text!.trim(), origin: "you", source: { kind: "human", ref: `${code} 授权（回开始门）` }, was: it.text, auth: code } as ContractItem);
   }
   edits.filter((e) => e.mode === "add").forEach((e, k) =>
     out.push({ id: `b:${code}:${k + 1}`, part: e.part!, text: e.text!.trim(), origin: "you", source: { kind: "human", ref: `${code} 授权（回开始门）` }, was: null, auth: code } as ContractItem),
@@ -194,7 +195,7 @@ export async function authorizeBack(w: WriteScope, deps: ServiceDeps, card: Card
   const ex = c.explain_version ? docs.find((d) => d.version === c.explain_version) ?? null : null;
   const doc = await insertStartDoc(w, deps, task, {
     intent: {
-      statements: items.map((it) => ({ part: it.part, text: it.text, source: it.source ?? { kind: "human", ref: card.code } })),
+      statements: items.map((it) => ({ part: it.part, text: it.text, source: it.source ?? { kind: "human", ref: card.code }, ...(it.gist ? { gist: it.gist } : {}) })),
       readiness: "ready",
       reason: `${card.code} 回开始门授权（${BACK_CASE_LABEL[card.payload.case as BackCase] ?? ""}）`,
       line: c.goal_line,

@@ -7,7 +7,7 @@ import { CheckInput, upsertChecks } from "./checks.ts";
 import { probeChecks } from "./probe.ts";
 import { explainUrl, resolveExplain, taskSlug } from "./explain.ts";
 import { Rejected, submitPlan } from "./service.ts";
-import { Intent } from "./start.ts";
+import { Intent, lintUpper, upperText } from "./start.ts";
 import { checkIntent } from "./intent-lint.ts";
 import { AreaDecl, DeviationDecl, lintBrief } from "./brief.ts";
 import { lintSummary } from "../explain/lint.ts";
@@ -69,12 +69,15 @@ export const planSubmit = defineTool({
     const p = await projectById(ctx.deps.db, task.project_id);
     const next = await computeNext(ctx.deps.db, task);
     const start = out.doc.phase === "start";
+    // gix#10017：上层（三句人话、逐项列表）指回的条文 / 检查项编号在不在：只提示，照样收下
+    const upper = start ? lintUpper(out.doc.intent!, (out.doc.checks_baseline ?? []).map((c) => c.code)) : null;
+    const hint = [out.hint, upper ? upperText(upper) : null].filter(Boolean).join(" ") || null;
     const brief = start ? null : lintBrief({ outcome: i.outcome, deviations: i.deviations, areas: i.areas, explainHtml: ex?.html ?? null });
     const extra =
       (start
         ? `这是开始档案（${out.doc.intent!.readiness === "ready" ? "任务清楚，直接开工；开工约定标「开工时智能体的理解，你没确认过」，放行门会一并摆给人" : `需要找人对齐：已出开始门卡 ${out.card}，人逐条标对错、选方向后确认（停下等人，期间不要动手改代码）`}；检查项基线 ${out.doc.checks_baseline!.length} 条）。`
         : "") +
-      (out.hint ? `提示：${out.hint}。` : "") +
+      (hint ? `提示：${hint}。` : "") +
       (brief && !brief.ok ? `放行门核对（只提示）：${brief.problems.map((p) => p.text).join("；")}。` : "") +
       (out.rule_added.length ? `规则要求的检查项已自动补上：${out.rule_added.join("、")}。` : "") +
       (out.lint ? `图解${lintSummary(out.lint)}${out.lint.ok ? "。" : "：可按 explain_lint.problems 改完再 plan_submit（只提示：不拦执行，也不挡合入门，门判里进 attention）。"}` : start ? "" : "没交图解（只提示，不挡合入门；给人看的审阅页会缺图解）。");
@@ -84,8 +87,9 @@ export const planSubmit = defineTool({
         version: out.doc.version,
         phase: out.doc.phase,
         ...(start ? { readiness: out.doc.intent!.readiness, checks_baseline: out.doc.checks_baseline, start_card: out.card } : {}),
-        hint: out.hint,
+        hint,
         ...(iq ? { intent_lint: iq.lint } : {}),
+        ...(upper ? { upper_lint: upper } : {}),
         summary: out.doc.summary,
         impact_paths: out.doc.impact_paths,
         explain_url: out.doc.explain_path ? explainUrl(ctx.deps.config, p.key, taskSlug(task), out.doc.version) : null,

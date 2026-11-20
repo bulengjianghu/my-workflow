@@ -30,6 +30,10 @@ export const IntentStatement = z.object({
     ref: z.string().optional().describe("出处：issue 原文引用、规则编号、发问卡号等；code 写仓库内完整相对路径 + 行号（path:line 或 path:a-b），多个用「；」分隔"),
     why: z.string().optional().describe("kind=agent 必填：为什么这样定（答案为什么明显、以后怎么改回），一两句人话；text 只写定了什么"),
   }),
+  gist: z
+    .string()
+    .optional()
+    .describe("要点（gix#10017，上层，可选）：一句人话说这条要你定什么；开始门 / 立项卡先显示要点，原条文和出处点开再看。text 仍写准写全（底层），不写要点就照旧显示 text"),
 });
 export type IntentStatement = z.infer<typeof IntentStatement>;
 
@@ -42,11 +46,32 @@ export const StartCost = z.object({
 });
 export type StartCost = z.infer<typeof StartCost>;
 
-/** 三句人话（gix#10014 A）：开始门首屏先给这三句，再给要你拍板的 */
+/** 上层指回底层的编号（gix#10017）：条文写 s3（第 3 条，也认「条文 3」），检查项写 C2 */
+const Refs = z.array(z.string().min(1)).max(20);
+
+/** 逐项列表的一行（gix#10017）：批量任务的逐项细节，每项一行「现在 → 改后」 */
+export const EachRow = z.object({
+  what: z.string().optional().describe("哪一处 / 哪件事（短名，可省）"),
+  now: z.string().min(1).describe("现在：人看到什么"),
+  after: z.string().min(1).describe("改后：人会看到什么"),
+  refs: Refs.optional().describe("这一行指回哪条条文（s3）或检查项（C2）；界面上点了跳过去"),
+});
+export type EachRow = z.infer<typeof EachRow>;
+
+/** 三句人话（gix#10014 A）：开始门首屏先给这三句，再给要你拍板的；gix#10017 起可带逐项列表和指回编号 */
 export const Plain = z.object({
-  problem: z.string().min(1).describe("出了什么问题（人能感受到的现象）"),
+  problem: z.string().min(1).describe("出了什么问题（人能感受到的现象）；只讲这件事的共同点，一句一个意思"),
   impact: z.string().min(1).describe("对你有什么影响"),
-  change: z.string().min(1).describe("打算怎么改（一句，不写做法细节）"),
+  change: z.string().min(1).describe("打算怎么改（一句，不写做法细节；批量任务的逐项改法放 each）"),
+  each: z
+    .array(EachRow)
+    .max(30)
+    .optional()
+    .describe("逐项列表（可选）：批量任务（并了几条线索、改几处）逐项一行「现在 → 改后」，显示在三句下面、图上面；三句里就不再逐项重复"),
+  refs: z
+    .object({ problem: Refs.optional(), impact: Refs.optional(), change: Refs.optional() })
+    .optional()
+    .describe("三句各指回哪几条条文（s3）或检查项（C2）（可选）；界面上点了跳过去，GIX 只核编号在不在、对不上只提示"),
 });
 export type Plain = z.infer<typeof Plain>;
 
@@ -68,6 +93,53 @@ export const Intent = z.object({
     .describe("不画任务图解时写一句为什么（开始门在放图的位置显示「智能体判断不需要图解：理由」）；交了图解就不写"),
 });
 export type Intent = z.infer<typeof Intent>;
+
+/* ───────── 上层指回底层的编号核对（gix#10017，只提示，不拒收） ───────── */
+
+/** 编号归一：s3 / 条文 3 / 条文3 → s3；C2 / c2 → C2；认不出为 null */
+export function normRef(r: string): string | null {
+  const t = r.trim();
+  let m = /^(?:s|条文\s*)(\d+)$/i.exec(t);
+  if (m) return `s${Number(m[1])}`;
+  m = /^C(\d+)$/i.exec(t);
+  return m ? `C${Number(m[1])}` : null;
+}
+
+export type UpperLint = { ok: boolean; problems: Array<{ at: string; ref: string; detail: string }> };
+
+/** 上层（三句人话、逐项列表）里写到的全部编号，带位置 */
+export function upperRefs(plain: Plain | null | undefined): Array<{ at: string; ref: string }> {
+  if (!plain) return [];
+  const out: Array<{ at: string; ref: string }> = [];
+  const L = { problem: "出了什么问题", impact: "对你有什么影响", change: "打算怎么改" } as const;
+  for (const k of ["problem", "impact", "change"] as const) for (const ref of plain.refs?.[k] ?? []) out.push({ at: `三句人话「${L[k]}」`, ref });
+  (plain.each ?? []).forEach((r, n) => { for (const ref of r.refs ?? []) out.push({ at: `逐项第 ${n + 1} 行`, ref }) });
+  return out;
+}
+
+/**
+ * 核上层指回的编号在不在（L-49：GIX 只核「指的东西真不真」，不核写得好不好）：
+ * 条文 sN 要在 1..条文数之内；检查项 Cn 要是任务现有的检查项。checks 为 null（立项时还没有检查项）时，
+ * Cn 认「有一条条文以 Cn：开头」（「怎么算做到」的写法），否则提示建任务后才有。
+ */
+export function lintUpper(i: Pick<Intent, "statements" | "plain">, checks: readonly string[] | null): UpperLint {
+  const n = i.statements.length;
+  const cs = new Set(checks ?? []);
+  const named = new Set(i.statements.flatMap((s) => [...s.text.matchAll(/(?:^|[^A-Za-z0-9])C(\d+)\s*[：:]/g)].map((m) => `C${Number(m[1])}`)));
+  const problems: UpperLint["problems"] = [];
+  for (const { at, ref } of upperRefs(i.plain)) {
+    const r = normRef(ref);
+    if (!r) problems.push({ at, ref, detail: `${at}写的「${ref}」认不出：条文写 s3（第 3 条），检查项写 C2` });
+    else if (r.startsWith("s") && Number(r.slice(1)) > n) problems.push({ at, ref, detail: `${at}指回条文 ${r.slice(1)}，但任务模型只有 ${n} 条（条文按提交顺序 s1..s${n} 编号）` });
+    else if (r.startsWith("s") && Number(r.slice(1)) < 1) problems.push({ at, ref, detail: `${at}指回的条文编号从 s1 起` });
+    else if (r.startsWith("C") && checks && !cs.has(r)) problems.push({ at, ref, detail: `${at}指回检查项 ${r}，但任务没有这条检查项（现有：${checks.length ? checks.join("、") : "没有"}）` });
+    else if (r.startsWith("C") && !checks && !named.has(r)) problems.push({ at, ref, detail: `${at}指回检查项 ${r}：立项时还没有检查项，也没有条文以「${r}：」开头；先指回条文（s3）` });
+  }
+  return { ok: !problems.length, problems };
+}
+
+export const upperText = (l: UpperLint): string | null =>
+  l.ok ? null : `上层指回的编号有 ${l.problems.length} 处对不上（只提示，照样收下；界面上这些编号不可点）：${l.problems.map((p) => p.detail).join("；")}`;
 
 /** 基线里一条检查项（接口约定 2：code / name / category / criteria / when / source；另带 required_level，放宽证据级别也算判据改动） */
 export const BaselineCheck = z.object({

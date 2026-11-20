@@ -39,9 +39,9 @@ export type Revision = z.infer<typeof Revision>;
 type Part = (typeof INTENT_PARTS)[number];
 type Source = IntentStatement["source"];
 /** 卡上的一条条文（智能体写的原样，带 id） */
-export type CardItem = { id: string; part: Part; text: string; source: Source };
+export type CardItem = { id: string; part: Part; text: string; source: Source; /** gix#10017：要点（上层；可选） */ gist?: string };
 /** 约定里的一条（P3 只读：id / part / text / origin / source；其余字段是附加） */
-export type ContractItem = { id: string; part: Part; text: string; origin: Origin; source?: Source; was?: string | null; check?: string | null; /** P2：这条来自哪次回开始门授权（卡号） */ auth?: string | null; /** gix#10014：确认之后智能体改过（这条你没确认过） */ changed?: boolean };
+export type ContractItem = { id: string; part: Part; text: string; origin: Origin; source?: Source; was?: string | null; check?: string | null; /** P2：这条来自哪次回开始门授权（卡号） */ auth?: string | null; /** gix#10014：确认之后智能体改过（这条你没确认过） */ changed?: boolean; /** gix#10017：要点（上层；人改写过的条文不带） */ gist?: string };
 
 export type StartContract = {
   status: "confirmed" | "unreviewed" | "revoked" | "pending";
@@ -77,7 +77,7 @@ export type StartContract = {
 
 /** 任务模型 → 卡上条文（id 按顺序 s1..） */
 export function itemsOfStatements(ss: IntentStatement[]): CardItem[] {
-  return ss.map(normalizeStatement).map((s, k) => ({ id: `s${k + 1}`, part: s.part, text: s.text, source: s.source }));
+  return ss.map(normalizeStatement).map((s, k) => ({ id: `s${k + 1}`, part: s.part, text: s.text, source: s.source, ...(s.gist?.trim() ? { gist: s.gist.trim() } : {}) }));
 }
 
 /** 没带任务模型的旧立项草稿：范围「做什么 / 不做什么」当条文（来源记为推断） */
@@ -202,7 +202,7 @@ export function applyRevisions(items: CardItem[], revisions: Revision[], cardCod
       final.push({ id: it.id, part: r.part ?? it.part, text: r.text!.trim(), origin: "you", source: { kind: "human", ref: `${cardCode} 改写` }, was: it.text });
       continue;
     }
-    final.push({ id: it.id, part: it.part, text: it.text, origin: it.source.kind === "agent" ? "ai" : "you", source: it.source });
+    final.push({ id: it.id, part: it.part, text: it.text, origin: it.source.kind === "agent" ? "ai" : "you", source: it.source, ...(it.gist ? { gist: it.gist } : {}) });
   }
   return { final, revised: revisions.length };
 }
@@ -289,7 +289,7 @@ export async function confirmContract(
   }
   const doc = await insertStartDoc(w, deps, task, {
     intent: {
-      statements: items.map((it) => ({ part: it.part, text: it.text, source: docSource(it, o.card.code) })),
+      statements: items.map((it) => ({ part: it.part, text: it.text, source: docSource(it, o.card.code), ...(it.gist ? { gist: it.gist } : {}) })),
       readiness: "ready",
       reason: `${o.card.code} 人确认${revisedN ? `（按修订，改了 ${revisedN} 条）` : ""}`,
       line,

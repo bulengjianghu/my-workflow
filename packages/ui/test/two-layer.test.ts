@@ -1,0 +1,177 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { describe, expect, it } from "vitest";
+import { SRC_DIR } from "../src/build.ts";
+
+/**
+ * gix#10017（L-49 两层信息模型）开始门首屏的上层：
+ * - 「要你拍板的」写了要点（gist）的先显示要点，原条文和出处收在「原文」里；没写的照旧显示原文；
+ * - 三句人话下面可选的逐项列表（每项一行：现在 → 改后），在三句下面、图上面；
+ * - 三句 / 逐项可带指回编号（条文 s3 / 检查项 C2），画成可点的小标，点了跳到那一条（收起的先展开）；对不上的不可点；
+ * - 旧卡、旧约定没有这些字段，首屏和 gix#10014 一样。
+ */
+
+const esc = (s: unknown) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+// 可控的 document：getElementById 按 id 返回测试放进去的元素
+const els: Record<string, { closest: (s: string) => unknown; scrollIntoView: () => void; classList: { add(): void; remove(): void } }> = {};
+const doc = {
+  head: { appendChild() {} },
+  createElement: () => ({}),
+  addEventListener() {},
+  querySelector: (sel: string) => els[sel.replace(/^#/, "")] ?? null,
+  getElementById: (id: string) => els[id] ?? null,
+};
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const G: any = (() => {
+  const ctx = vm.createContext({
+    document: doc,
+    esc,
+    waitTxt: (m: number) => `${m} 分钟`,
+    lvMd: (x: string) => String(x).slice(5, 16).replace("T", " "),
+    lvExplainPath: (u: string | null) => (u ? (/\/explain\/(.+?)(?:[?#].*)?$/.exec(u) || [])[1] ?? null : null),
+    xslot: (file: string, view: string) => `<div class="xslot" data-src="/explain/${file}?view=${view}"></div>`,
+    qBtn: (_t: unknown, anchor: string, label?: string) => `<button class="qbtn" data-anchor="${anchor}">${label || "追问"}</button>`,
+    qThread: () => "",
+    isMobile: () => false,
+    ICON: { back: "←" },
+    tyTag: () => "",
+    S: { offline: false, polDone: {}, startCards: [], pol: {} },
+    CUR: { page: "contract", parts: ["contract", "gix-10017"] },
+    T: () => null,
+    renderWaiting: () => "",
+    intakeCard: () => "",
+    pageHTML: () => "",
+    crumbHTML: () => "",
+    CSS: { escape: (s: string) => s },
+    setTimeout: (f: () => void) => f(),
+  });
+  vm.runInContext(`${readFileSync(path.join(SRC_DIR, "12-start-gate.js"), "utf8")}\n;globalThis.__G={sgCardHTML,sgContractHTML,sgJump,SG};`, ctx);
+  return (ctx as { __G: unknown }).__G;
+})();
+
+const items = [
+  { id: "s1", part: "now", text: "确认时右栏列出全部 25 条条文，你要自己找哪条变了", source: { kind: "code", ref: "packages/ui/src/12-start-gate.js:122-130" } },
+  { id: "s2", part: "goal", text: "确认 / 退回时右栏只列这次确认会改变的条文、所选方向和难撤回的动作，没变的不再列", source: { kind: "inferred" }, gist: "右栏只列会变的" },
+  { id: "s3", part: "goal", text: "已有 issue 的线索混在立项卡里时，直接按 issue 建任务、不再出卡", source: { kind: "agent", why: "已有 issue 说明有人决定要做" }, gist: "已有 issue 的直接建任务" },
+  { id: "s4", part: "done", text: "C1：确认清单只列变化（自动测试）", source: { kind: "inferred" } },
+];
+const plain = {
+  problem: "门上有 3 处会让你误判或白点一下",
+  impact: "你可能同意了没看过的事、漏掉该你做的事",
+  change: "每处都改成看到的就是实际的，逐处见下面",
+  refs: { problem: ["s1"], change: ["条文 2", "C1", "C9"] },
+  each: [
+    { what: "确认 / 退回", now: "右栏列全部条文", after: "只列这次会变的", refs: ["s2"] },
+    { now: "已有 issue 的线索混在立项卡里", after: "直接建任务", refs: ["s3"] },
+  ],
+};
+const card = (o: Record<string, unknown> = {}) => ({
+  code: "K-90", type: "start", waited_minutes: 3, questions: [], explain_url: "http://127.0.0.1:7331/explain/gix/10017/v1",
+  start: { line: "门上写给人的话分两层", items, plain, no_explain: null, cost: { size: "约 1 天", hard: [] }, worth: "高", ...o },
+});
+const cardHTML = (c: Record<string, unknown>, kind = "start") => G.sgCardHTML({ t: { ref: "gix#10017", title: "两层", type: "req" } }, c, kind);
+const between = (h: string, from: string, to: string) => h.slice(h.indexOf(from), to ? h.indexOf(to, h.indexOf(from)) : undefined);
+const count = (h: string, s: string) => h.split(esc(s)).length - 1;
+
+describe("要你拍板的：要点先显示，原文点开看", () => {
+  it("写了要点的先显示要点，原文和出处点开看；没写的照旧", () => {
+    const dec = between(cardHTML(card()), '<section class="card sg-blk sg-dec"', "</section>");
+    // s2：要点加粗在前，原条文收在「原文」里
+    const r2 = between(dec, 'id="sg-K-90-s2"', "</li>");
+    expect(r2).toContain(`<b class="sg-gist">${esc("右栏只列会变的")}</b>`);
+    expect(r2).toMatch(/<details class="sg-more sg-orig"><summary>原文<\/summary><div class="xs">确认 \/ 退回时右栏只列/);
+    expect(r2.indexOf("sg-gist")).toBeLessThan(r2.indexOf(esc(items[1]!.text)));
+    expect(r2).toContain("推断 · 请确认");
+    // 智能体定的：要点在前，理由跟原文一起收起，不再单独一个「理由」
+    const r3 = between(dec, 'id="sg-K-90-s3"', "</li>");
+    expect(r3).toContain(esc("已有 issue 的直接建任务"));
+    expect(r3).toContain("理由：已有 issue 说明有人决定要做");
+    expect(r3).not.toContain("<summary>理由</summary>");
+    // s4 没写要点：照旧显示原文
+    const r4 = between(dec, 'id="sg-K-90-s4"', "</li>");
+    expect(r4).not.toContain("sg-gist");
+    expect(r4).toContain(esc(items[3]!.text));
+  });
+
+  it("人点 ✕ 改写后显示人写的，不再显示原来的要点", () => {
+    const c = card();
+    G.SG["K-90"] = undefined;
+    delete G.SG["K-90"];
+    const h0 = cardHTML(c);
+    expect(h0).toContain("sg-gist");
+    G.SG["K-90"].rev.s2 = { mode: "rep", text: "右栏只列变化，删掉的划掉" };
+    const r2 = between(cardHTML(c), 'id="sg-K-90-s2"', "</li>");
+    expect(r2).toContain(esc("右栏只列变化，删掉的划掉"));
+    expect(r2).not.toContain("sg-gist");
+    delete G.SG["K-90"];
+  });
+
+  it("开工约定页：写了要点的先显示要点；确认后智能体改过的条文显示新文字", () => {
+    const t = {
+      key: "gix-10017", ref: "gix#10017", code: "#10017", repo: "gix", title: "两层", type: "req",
+      _v: { start_contract: { status: "confirmed", status_label: "你确认过的", goal_line: "两层", items: items.map((x, k) => ({ ...x, origin: k === 2 ? "ai" : "you", ...(k === 1 ? { changed: true, was: "旧的" } : {}) })), direction: [], history: [], amended: [], plain, explain_url: null, no_explain: "演示" } },
+    };
+    const h = G.sgContractHTML(t);
+    const r3 = between(h, 'id="sg-ct-gix-10017-s3"', "</li>");
+    expect(r3).toContain(`<b class="sg-gist">${esc("已有 issue 的直接建任务")}</b>`);
+    const r2 = between(h, 'id="sg-ct-gix-10017-s2"', "</li>");
+    expect(r2).not.toContain("sg-gist");
+    expect(r2).toContain("确认后智能体改过");
+    // 逐项和编号在开工约定页也有，编号指向本页的条文
+    expect(h).toContain('data-t="sg-ct-gix-10017-s1"');
+    expect(h).toContain('<ul class="sg-each"');
+  });
+});
+
+describe("逐项列表和指回编号", () => {
+  it("逐项列表在三句人话下面、图上面，指回编号可点", () => {
+    const h = cardHTML(card());
+    const what = between(h, '<section class="card sg-blk sg-what"', "</section>");
+    const iEach = what.indexOf('<ul class="sg-each"');
+    expect(iEach).toBeGreaterThan(what.indexOf(esc(plain.change)));
+    expect(iEach).toBeLessThan(what.indexOf("xslot"));
+    const each = between(what, '<ul class="sg-each"', "</ul>");
+    expect(each).toContain(`<b class="sg-ew">确认 / 退回</b><span class="sg-en">右栏列全部条文</span><span class="sg-ea" aria-hidden="true">→</span><span class="sg-eb">只列这次会变的</span>`);
+    expect(count(each, "→")).toBe(2);
+    // 编号：s1 / 条文 2 → 条文；C1 → 以「C1：」开头的那条（s4）；C9 对不上 → 不可点
+    expect(what).toContain('<button class="sg-ref" data-sg="ref" data-t="sg-K-90-s1" title="跳到这一条">条文 1</button>');
+    expect(what).toContain('data-t="sg-K-90-s2" title="跳到这一条">条文 2</button>');
+    expect(what).toContain('data-t="sg-K-90-s4" title="跳到这一条">C1</button>');
+    expect(what).toContain('<span class="sg-ref off" title="没找到这一条">C9</span>');
+    // 每个可点编号指向的条文都在同一页上
+    for (const m of what.matchAll(/data-t="(sg-K-90-s\d+)"/g)) expect(h).toContain(`id="${m[1]}"`);
+    // 立项卡走同一个组件
+    const ih = cardHTML({ ...card(), code: "K-91", type: "intake", payload: { draft: { kind: "requirement", title: "x" } } }, "intake");
+    expect(ih).toContain('<ul class="sg-each"');
+    expect(ih).toContain('data-t="sg-K-91-s4"');
+  });
+
+  it("点编号：收在「有出处的 N 条」里的先展开，再滚过去", () => {
+    const details = { open: false };
+    let scrolled = 0;
+    els["sg-K-90-s1"] = { closest: (s: string) => (s === "details" ? details : null), scrollIntoView: () => scrolled++, classList: { add() {}, remove() {} } };
+    G.sgJump("sg-K-90-s1");
+    expect(details.open).toBe(true);
+    expect(scrolled).toBe(1);
+    G.sgJump("sg-K-90-nope"); // 找不到就什么也不做
+    expect(scrolled).toBe(1);
+  });
+});
+
+describe("旧卡和旧约定", () => {
+  it("旧卡和旧约定显示不变", () => {
+    const { gist: _a, ...i2 } = items[1]!;
+    const { gist: _b, ...i3 } = items[2]!;
+    const old = card({ items: [items[0], i2, i3, items[3]], plain: { problem: "p", impact: "i", change: "c" } });
+    const h = cardHTML(old);
+    expect(h).not.toContain("sg-gist");
+    expect(h).not.toContain("sg-each");
+    expect(h).not.toContain("sg-ref");
+    expect(h).toContain('<dl class="sg-plain"><dt>出了什么问题</dt><dd>p</dd><dt>对你有什么影响</dt><dd>i</dd><dt>打算怎么改</dt><dd>c</dd></dl>');
+    // 每条条文仍只出现一次
+    for (const it of [items[0]!, i2, i3, items[3]!]) expect(count(h, it.text), it.id).toBe(1);
+    // 没写三句的旧卡：退回一句话
+    expect(cardHTML(card({ plain: null }))).toContain('<p class="sg-line">门上写给人的话分两层</p>');
+  });
+});
