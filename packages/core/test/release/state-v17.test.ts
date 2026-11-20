@@ -156,7 +156,14 @@ describe("放行状态 releaseStateOf（纯函数）", () => {
     expect(runningC2.trust.issues.find((x) => x.kind === "checks")).toMatchObject({ human: true, who: expect.stringContaining("C2 要你看过并勾选") });
     // 流水线取不到、C2 是等 CI 的单测（门判归 GIX）、C1 缺人工证据：C2 写在等 GIX，C1 照样进「等你」
     const c2ci = { code: "C2", name: "CI 单测", when: "pre_merge", state: "missing", head_run: { status: "none", commit: "abc1234ff" } };
-    const gixC2 = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "unknown", reason: "取不到流水线", who: "gix" }, { kind: "check", ref: "C2", state: "missing", who: "gix" }, humanC1] }), checks: [c1, c2ci] });
+    const gixC2 = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "unknown", reason: "取不到流水线", who: "gix" }, { kind: "check", ref: "C2", state: "missing", who: "gix" }, humanC1] }), checks: [c1, c2ci], checksSummary: { passed: 0, total: 2 } });
+    // 放行门「能信吗」的检查那一件也照抄门判：C2 在等 GIX、C1 要你勾
+    expect(gixC2.trust.issues.find((x) => x.kind === "checks")).toMatchObject({ who: "C2 在等 GIX 取到结果；C1 要你看过并勾选", human: true });
+    // 只有 C2（归 GIX）挡门：首屏说在等 GIX，不说智能体在处理
+    const gixOnly = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "check", ref: "C2", state: "missing", who: "gix" }] }), checks: [c2ci], checksSummary: { passed: 0, total: 1 } });
+    expect(gixOnly.blocker).toMatchObject({ who: "gix", text: "C2「CI 单测」没结果，在等 GIX 取到结果" });
+    expect(gixOnly.headline).toContain("检查在等 GIX 取到结果");
+    expect(gixOnly.trust.issues.find((x) => x.kind === "checks")).toMatchObject({ who: "C2 在等 GIX 取到结果，你现在不用做什么" });
     expect(gixC2.blocker!.text).toBe("流水线没通过：取不到流水线；C2「CI 单测」没结果，在等 GIX 取到结果；另外要你看过并勾选：C1");
     expect(gixC2.blocker!.text).not.toContain("在补跑");
     expect(wait0(gixC2)).toHaveLength(1);

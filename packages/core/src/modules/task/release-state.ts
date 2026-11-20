@@ -251,9 +251,16 @@ export function trustStateOf(o: {
       ? `合入时检查只过了 ${f.passed}/${f.total}${bad.length ? `：${bad.slice(0, 3).map(name).join("、")}` : ""}（没等合入门通过就合了）`
       : bad.length ? `${bad.slice(0, 3).map(name).join("、")}${bad.length > 3 ? ` 等 ${bad.length} 项` : ""}` : `检查 ${f.passed}/${f.total} 过了，还有没验到这一版的`;
     // 审核 RV-4ef27485 第 3 条：自动检查没过和要人勾选的并存时，分别交代
+    // gix#10018（审核 RV-f54c65cd）：门判归 GIX 的（取不到证据、等 CI）照抄门判，写在等 GIX，不说成智能体在修 / 补跑，和看板一致
+    const gixOf = (c: CheckLite) => !isHuman(c) && miss.some((m) => m.kind === "check" && m.ref === c.code && m.who === "gix");
+    const gixs = bad.filter(gixOf);
+    const mine = bad.filter((c) => !isHuman(c) && !gixOf(c));
+    const codes = (xs: CheckLite[]) => xs.map((c) => c.code).join("、");
     const who = o.merged
       ? "已经合入了；不放心就追问，要撤回用顶上的「回退怎么做」"
       : humanOnly ? "要你看过并勾选"
+      : gixs.length
+        ? `${[mine.length ? `${o.agent}${mine.some((c) => c.state === "fail") ? "在修" : "在补跑"} ${codes(mine)}` : "", `${codes(gixs)} 在等 GIX 取到结果`, humans.length ? `${codes(humans)} 要你看过并勾选` : ""].filter(Boolean).join("；")}${humans.length ? "" : "，你现在不用做什么"}`
       : humans.length ? `${o.agent}在修没过的；${humans.map((c) => c.code).join("、")} 要你看过并勾选`
       : `${o.agent}${fail ? "在修" : "在补跑"}，你现在不用做什么`;
     issues.push({ kind: "checks", text, who, human: !o.merged && humans.length > 0 });
@@ -463,7 +470,7 @@ export function releaseStateOf(o: {
     const human = b.who === "human" ? { needed: true, text: `要你处理：${b.text}`, act: "gate_human" } : noHuman;
     const sub = `${b.text}${b.who === "human" ? "" : "，你现在不用做什么"}${devLine ? `；另外${devLine}` : ""}`;
     // gix#10019：挡门的是检查 / 审核时，细节在「要你判断的」那一件里说，顶上只说谁在处理、你要不要做什么（同一件事只说一次）
-    const TRUST: Record<string, string> = { check: b.who === "human" ? "有检查要你看过并勾选" : `检查还没全过，${agent}在处理`, running: "这一版的检查还在跑", review_finding: `审核意见还没处理完，${agent}在处理`, review_run: b.who === "human" ? "换模型审核没审成" : "换模型审核还在跑" };
+    const TRUST: Record<string, string> = { check: b.who === "human" ? "有检查要你看过并勾选" : b.who === "gix" ? "检查在等 GIX 取到结果" : `检查还没全过，${agent}在处理`, running: "这一版的检查还在跑", review_finding: `审核意见还没处理完，${agent}在处理`, review_run: b.who === "human" ? "换模型审核没审成" : "换模型审核还在跑" };
     const needHuman = b.who === "human" || trust.issues.some((x) => x.human);
     const headline = `不能合 · ${TRUST[b.kind] ?? b.text}${needHuman ? "，要你处理（见下面）" : "，你现在不用做什么"}`;
     return { ...base, headline, k: "blocked", main: "不能合", sub, can_merge: false, human, blocker: b, line: `不能合 · ${b.text}`, waiting: b.who === "human" };
