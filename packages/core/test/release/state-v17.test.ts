@@ -127,6 +127,19 @@ describe("放行状态 releaseStateOf（纯函数）", () => {
     const named = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "failed", reason: "作业「要你看过并勾选发布清单」失败", who: "agent" }, humanC1] }), checks: [c1] });
     expect(named.blocker!.text).toBe("流水线没通过：作业「要你看过并勾选发布清单」失败；另外要你看过并勾选：C1");
     expect(wait0(named)).toHaveLength(1);
+    // 失效的检查缺项不挡在前面：C1 勾过 / 作废了，同时交叉审核没审成要人定——「等你」里留着审核那件
+    const rvFailed = { kind: "review_run", ref: "RV-1", state: "failed", reason: "最近一次交叉审核没审成：超时", who: "human" };
+    for (const checks of [[{ ...c1, state: "pass" }], []]) {
+      const r = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [humanC1, rvFailed] }), checks });
+      expect(r.blocker).toMatchObject({ kind: "review_run", who: "human" });
+      expect(wait0(r)).toHaveLength(1);
+    }
+    // C1 的类别改成自动检查（门判还是旧的）：不再叫你勾 C1，归智能体；同批另一个人工项 C2 照样喊
+    const c1unit = { ...c1, category: "unit" };
+    const c2manual = { code: "C2", name: "截图", category: "manual", when: "pre_merge", state: "missing", head_run: { status: "none", commit: "x" } };
+    const recat = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [humanC1, { kind: "check", ref: "C2", state: "missing", who: "human" }] }), checks: [c1unit, c2manual] });
+    expect(recat.blocker!.text).toMatch(/^要你看过并勾选：C2；另外 C1「截图对照」这次没跑到，.*在补跑$/);
+    expect(wait0(recat)).toHaveLength(1);
   });
 
   it("审核摘要：都有结论 / 没结论 / 回归后不再写都有结论 / 免了", () => {

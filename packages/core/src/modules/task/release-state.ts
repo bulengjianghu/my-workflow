@@ -58,6 +58,8 @@ export interface GateLite {
 export interface CheckLite {
   code: string;
   name: string;
+  /** 这一版的类别（gix#10018：门判是旧的时，按它核对缺项还是不是要人勾） */
+  category?: string;
   when: string;
   state: string;
   head_run: { status: string; commit: string | null; reason?: string | null } | null;
@@ -274,11 +276,17 @@ export function trustStateOf(o: {
 }
 
 /** 门判缺项里要人勾的检查项（gix#10018：看板按缺项上的 who 说，不按检查项状态猜） */
-//  门判可能是旧头提交上的：只留这一版还没过的（这一版已经过了的不再叫你勾）
+/** 门判可能比这一版旧：检查类缺项只留这一版还在、合入前、还没过的（作废的、已过的不算） */
+const liveCheck = (checks: CheckLite[], ref: string | null | undefined) => {
+  const c = ref ? checks.find((x) => x.code === ref) : undefined;
+  return c && c.when === "pre_merge" && c.state !== "pass" ? c : null;
+};
+const liveMissing = (g: GateLite, checks: CheckLite[]) => g.missing.filter((m) => m.kind !== "check" || !m.ref || !!liveCheck(checks, m.ref));
+//  要你勾的：门判说 who=human，而且这一版还是人工看的类别（类别改成自动的就归智能体）
 const humanCheckRefs = (g: GateLite, checks: CheckLite[]) =>
   g.missing.filter((m) => m.kind === "check" && (m.who ?? "agent") === "human").map((m) => m.ref).filter((r): r is string => {
-    const c = r ? checks.find((x) => x.code === r) : undefined; // 已作废（不在这一版的检查项里）或这一版已过的，都不再叫你勾
-    return !!c && c.when === "pre_merge" && c.state !== "pass";
+    const c = liveCheck(checks, r);
+    return !!c && (!c.category || c.category === "manual");
   });
 
 const MISS_ORDER = ["merge", "stale", "unjudged", "pipeline", "check", "rule", "review_finding", "review_run", "dependency", "env"];
@@ -297,7 +305,8 @@ function blockerOf(g: GateLite, checks: CheckLite[], agent: string): Blocker {
     return { kind: "running", text: `这一版 ${head ?? ""} 的检查还在跑`.replace("  ", " "), who: "gix" };
   }
   if (g.state === "unjudged") return { kind: "unjudged", text: `这一版 ${head ?? ""} 还没判门，${agent}判门后这里更新`, who: "agent" };
-  const ms = [...g.missing].sort((a, b) => MISS_ORDER.indexOf(a.kind) - MISS_ORDER.indexOf(b.kind));
+  // 门判比这一版旧时，已作废 / 已过的检查缺项先剔掉，再挑挡在最前面的（不让失效的缺项挡住后面真要人定的，比如审核没审成）
+  const ms = liveMissing(g, checks).sort((a, b) => MISS_ORDER.indexOf(a.kind) - MISS_ORDER.indexOf(b.kind));
   const first = ms[0];
   const running = checks.filter((c) => c.when === "pre_merge" && c.head_run?.status === "running");
   if (first?.kind === "pipeline" && /running|pending|created/.test(String(first.state ?? ""))) return { kind: "running", text: `这一版 ${head ?? ""} 的检查还在跑`, who: "gix" };
@@ -324,6 +333,7 @@ function blockerOf(g: GateLite, checks: CheckLite[], agent: string): Blocker {
     // 门判里的检查缺项这一版都已有结果（门判是旧的、还没重判）：不按旧缺项喊人
     if (first.kind === "check") return { kind: "unjudged", text: `这一版 ${head ?? ""} 的检查都有结果了，${agent}重新判门后这里更新`, who: "agent" };
   }
+  if (!first && g.missing.length) return { kind: "unjudged", text: `这一版 ${head ?? ""} 的检查都有结果了，${agent}重新判门后这里更新`, who: "agent" };
   if (!first) return { kind: "unknown", text: g.label ?? "还不能合", who: "agent" };
   const who = first.who ?? "agent";
   const txt: Record<string, string> = {

@@ -237,3 +237,39 @@ describe("改写「智能体定的」条文：预览和实际提交一致", () =
     expect(sent[0]).toMatchObject({ decision: "confirm", revisions: [{ id: "s4", mode: "rep", text: "停 2 秒才算卡住" }] });
   });
 });
+
+describe("改写框 → 失焦 → 点提交：一次点击就交上，交的就是预览里的", () => {
+  it("input 后按钮已亮；焦点移到按钮时不整页重画（按钮不被替换），click 直接提交同一条改写", async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const listeners: Record<string, (e: any) => void> = {};
+    const btn = { textContent: "", disabled: true, dataset: { sg: "submit", c: "K-9" }, closest: (sel: string) => (sel === "[data-sg]" ? btn : null) };
+    const go = { innerHTML: "", querySelector: () => null };
+    const sent: unknown[] = [];
+    let renders = 0;
+    const ctx = stub() as ReturnType<typeof stub> & Record<string, unknown>;
+    ctx.document.addEventListener = ((t: string, fn: (e: unknown) => void) => { listeners[t] = fn; }) as never;
+    ctx.document.querySelector = ((sel: string) => (sel.includes('data-sg="submit"') ? btn : sel.includes("sg-go-K-9") ? go : null)) as never;
+    Object.assign(ctx, { render: () => { renders++; }, toast: () => {}, reload: async () => {}, go: () => {}, lvRefKey: () => null, api: async (_n: string, body: unknown) => { sent.push(body); return { data: {}, next: null }; } });
+    const c = card();
+    ctx.S.startCards = [c] as never;
+    const vctx = vm.createContext(ctx);
+    vm.runInContext(`${SRC}\n;globalThis.__G={sgSt};`, vctx);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const g: any = (vctx as { __G: unknown }).__G;
+    const st = g.sgSt(c);
+    st.dec = "go";
+    st.rev.s2 = { mode: "rep", text: "" };
+    const field = { dataset: { sgi: "text", c: "K-9", id: "s2" }, value: "混批照样出卡" };
+    const fieldTarget = { closest: (sel: string) => (sel === "[data-sgi]" ? field : null) };
+    listeners.input!({ target: fieldTarget });
+    expect(btn.disabled).toBe(false);
+    expect(go.innerHTML).toContain("混批照样出卡");
+    listeners.focusout!({ target: fieldTarget, relatedTarget: btn });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(renders).toBe(0); // 没整页重画，按钮还是同一个
+    listeners.click!({ target: btn });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ decision: "confirm", revisions: [{ id: "s2", mode: "rep", text: "混批照样出卡" }] });
+  });
+});
