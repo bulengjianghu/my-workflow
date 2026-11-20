@@ -27,23 +27,23 @@ export const IntentStatement = z.object({
     kind: z
       .enum(SOURCE_KINDS)
       .describe(
-        "来源：issue 原文 / lead 线索 / code 代码事实 / rule 规则 / human 人说的 / inferred 推断（没核实，要人确认）/ agent 智能体定的（有明显答案、可撤回的技术取舍，你定了，人可推翻；必须带 why）",
+        "来源：issue 原文 / lead 线索 / code 代码事实 / rule 规则 / human 人说的 / inferred 推断 / agent 智能体定的（必须带 why）；怎么选见 gix-claim 的 start.md",
       ),
-    ref: z.string().optional().describe("出处：issue 原文引用、规则编号、发问卡号等；code 写仓库内完整相对路径 + 行号（path:line 或 path:a-b），多个用「；」分隔"),
-    why: z.string().optional().describe("kind=agent 必填：为什么这样定（答案为什么明显、以后怎么改回），一两句人话；text 只写定了什么"),
+    ref: z.string().optional().describe("出处；code 写完整相对路径 + 行号（path:line），多个用「；」"),
+    why: z.string().optional().describe("kind=agent 必填：为什么这样定、以后怎么改回"),
   }),
   gist: z
     .string()
     .optional()
-    .describe("要点（gix#10017，上层，可选）：一句人话说这条要你定什么；开始门 / 立项卡先显示要点，原条文和出处点开再看。text 仍写准写全（底层），不写要点就照旧显示 text"),
+    .describe("要点（可选）：一句人话说这条要人定什么，卡上先显示它"),
 });
 export type IntentStatement = z.infer<typeof IntentStatement>;
 
 /** 代价（第 17 版 S3）：大概多大、会不会动难撤回的东西；线索还要写「先放着」「不做」各会怎样 */
 export const StartCost = z.object({
   size: z.string().min(1).describe("大概多大：人话说工作量和规模，如「约 1 天；只动回前台那一处」"),
-  hard: z.array(z.string()).default([]).describe("会动的难撤回的东西（数据库表结构、对外接口、技能分发、发版、删数据……）；不动就给空数组。GIX 另按预计改动路径补一份 hard_auto"),
-  lines: z.number().int().nonnegative().optional().describe("gix#10016：预计改动多少行（去掉测试）；超过约 800 行时 GIX 建议加强审（开始门「怎么审」的预填）"),
+  hard: z.array(z.string()).default([]).describe("会动的难撤回的东西（表结构、对外接口、技能分发……）；不动给空数组"),
+  lines: z.number().int().nonnegative().optional().describe("预计改动行数（去掉测试）"),
   hold: z.string().optional().describe("「先放着」会怎样（一句人话；线索立项时写）"),
   drop: z.string().optional().describe("「不做」会怎样（一句人话；线索立项时写）"),
 });
@@ -63,18 +63,18 @@ export type EachRow = z.infer<typeof EachRow>;
 
 /** 三句人话（gix#10014 A）：开始门首屏先给这三句，再给要你拍板的；gix#10017 起可带逐项列表和指回编号 */
 export const Plain = z.object({
-  problem: z.string().min(1).describe("出了什么问题（人能感受到的现象）；只讲这件事的共同点，一句一个意思"),
+  problem: z.string().min(1).describe("出了什么问题（人能感受到的现象）"),
   impact: z.string().min(1).describe("对你有什么影响"),
   change: z.string().min(1).describe("打算怎么改（一句，不写做法细节；批量任务的逐项改法放 each）"),
   each: z
     .array(EachRow)
     .max(30)
     .optional()
-    .describe("逐项列表（可选）：批量任务（并了几条线索、改几处）逐项一行「现在 → 改后」，显示在三句下面、图上面；三句里就不再逐项重复"),
+    .describe("逐项列表（可选）：每项一行「现在 → 改后」"),
   refs: z
     .object({ problem: Refs.optional(), impact: Refs.optional(), change: Refs.optional() })
     .optional()
-    .describe("三句各指回哪几条条文（s3）或检查项（C2）（可选）；界面上点了跳过去，GIX 只核编号在不在、对不上只提示"),
+    .describe("三句各指回哪几条条文（s3）或检查项（C2）（可选）"),
 });
 export type Plain = z.infer<typeof Plain>;
 
@@ -82,18 +82,18 @@ export const Intent = z.object({
   statements: z.array(IntentStatement).min(1).describe("任务模型：现在 → 做完 → 不做 → 怎么算做到 →（复杂时）大致怎么做"),
   readiness: z
     .enum(["ready", "needs_alignment"])
-    .describe("ready = 任务明确、准确、可验证，且没有待拍板的取舍，直接开工（只记一笔）；needs_alignment = 四条有一条不满足，GIX 出开始门卡把推断和取舍摆给人"),
+    .describe("ready 直接开工 / needs_alignment GIX 出开始门卡；四个条件见 gix-claim 的 start.md"),
   reason: z.string().min(1).describe("为什么这样判断（一句话）"),
   line: z.string().optional().describe("一句话：这是什么事（人话，开始门和放行门首层都用它）；不给取「做完」那条"),
   worth: z.string().optional().describe("值不值得做：轻重缓急与理由（issue 已决定要做时写影响面即可）"),
   cost: StartCost.optional().describe("代价：大概多大、会不会动难撤回的东西；线索还写先放着 / 不做的后果"),
   plain: Plain.optional().describe(
-    "三句人话（gix#10014，开始门首屏最先显示）：problem 出了什么问题 / impact 对你有什么影响 / change 打算怎么改；对着没看过 issue 的人写，不是条文的复述。不给就显示一句话",
+    "三句人话：problem 出了什么问题 / impact 对你有什么影响 / change 打算怎么改（开始门首屏最先显示）",
   ),
   no_explain: z
     .string()
     .optional()
-    .describe("不画任务图解时写一句为什么（开始门在放图的位置显示「智能体判断不需要图解：理由」）；交了图解就不写"),
+    .describe("不画任务图解时写一句为什么；交了图解就不写"),
 });
 export type Intent = z.infer<typeof Intent>;
 
