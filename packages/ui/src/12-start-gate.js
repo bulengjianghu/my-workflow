@@ -45,12 +45,19 @@ function sgPlainHTML(plain,line){
   if(plain&&plain.problem)return `<dl class="sg-plain"><dt>出了什么问题</dt><dd>${esc(plain.problem)}</dd><dt>对你有什么影响</dt><dd>${esc(plain.impact)}</dd><dt>打算怎么改</dt><dd>${esc(plain.change)}</dd></dl>`;
   return `<p class="sg-line">${esc(line)}</p>`;
 }
-/* 三句人话的「打算怎么改」跟着方向走：选了方向就换成那个选项的一句话（没写就在后面注明方向），没选先注明等你定（服务端 confirmContract 同一规则） */
+/* 三句人话的「打算怎么改」跟着方向走（三句本身原样存）：选了方向就换成所选方向的话（选项的一句话，没写就用做法和会怎样；多道题按题拼），
+   还有题没选就注明等你定。确认后读开工约定 direction[].change（服务端 optChange 同一规则） */
+const sgOptChange=o=>{const l=String(o.line||"").trim(), e=String(o.effect||"").trim();return l||`${o.label}${e?"："+e:""}`};
+function sgChangeOf(plain,picked,pending){
+  if(!plain||!plain.problem)return plain||null;
+  const parts=picked.filter(Boolean);
+  const change=parts.length?parts.join("；"):plain.change;
+  return Object.assign({},plain,{change:pending?`${change}（${parts.length?"还有":"从哪个"}方向${parts.length?"题":"做"}，等你在下面定）`:change});
+}
 function sgPlainOf(c,st){
-  const p=c.start&&c.start.plain;if(!p||!p.problem)return p||null;
-  let change=p.change, pending=false;
-  (c.questions||[]).filter(q=>(q.options||[]).length).forEach(q=>{const o=q.options.find(x=>x.id===st.ans[q.id]);if(o)change=o.line||`${o.label}${o.effect?"："+o.effect:""}`;else pending=true});
-  return Object.assign({},p,{change:pending?`${change}（从哪个方向做，等你在下面定）`:change});
+  const qs=(c.questions||[]).filter(q=>(q.options||[]).length);
+  const picked=qs.map(q=>{const o=q.options.find(x=>x.id===st.ans[q.id]);return o?sgOptChange(o):null});
+  return sgChangeOf(c.start&&c.start.plain,picked,picked.some(x=>!x));
 }
 /* 图的位置：图直接显示 / 「智能体判断不需要图解：理由」/ 两样都没有就照实说；下面一排反馈按钮 */
 function sgXHTML(url,noExplain,btns){
@@ -211,7 +218,7 @@ function sgContractHTML(t){
     <section class="card sg-blk"><div class="sg-bh"><b>状态</b></div><p><span class="sg-st ${pill}">${esc(k.status_label)}</span>${who}${k.card&&k.status!=="confirmed"?` · <a href="#/waiting/st-${esc(k.card)}">去开始门卡 ${esc(k.card)} →</a>`:""}</p>
       ${k.status==="confirmed"?'<p class="xs faint">已确认：方向和条文都锁住了；要改先撤销确认，GIX 会按这份出一张新开始门卡。</p>':k.status==="unreviewed"?'<p class="xs faint">任务清楚，智能体直接开工了，开始门只留了这一笔；放行门会写明「你没确认过」并把验收一并摆给你。</p>':""}</section>
     ${rm.length?`<section class="card sg-blk sg-banner"><b>确认后智能体去掉了 ${rm.length} 条你确认过的</b><ul class="sm">${rm.map(x=>`<li><s>${esc(SG_PART[x.part]||x.part)}：${esc(x.text)}</s></li>`).join("")}</ul></section>`:""}
-    <section class="card sg-blk sg-what"><div class="sg-bh"><b>这件事</b></div>${sgPlainHTML(k.plain,k.goal_line)}
+    <section class="card sg-blk sg-what"><div class="sg-bh"><b>这件事</b></div>${sgPlainHTML(sgChangeOf(k.plain,(k.direction||[]).map(d=>d.change||null),false),k.goal_line)}
       ${sgXHTML(k.explain_url,k.no_explain,xbtn)}${qThread(t,"intent:model")}</section>
     ${look.length||ag.length?`<section class="card sg-blk sg-dec"><div class="sg-bh"><b>要你留意的</b><small>推断过的 ${look.length} 条 · 智能体定的 ${ag.length} 条</small></div>
       ${look.length?`<ul class="sg-list">${look.map(row).join("")}</ul>`:""}

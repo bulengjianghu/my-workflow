@@ -56,7 +56,7 @@ export type StartContract = {
   /** 待确认 / 已确认的那张开始门卡（立项卡确认的是立项卡号） */
   card: string | null;
   /** 选定的方向（每题一条） */
-  direction: Array<{ q: string; text: string; option: string; label: string; verify: string | null; check: string | null }>;
+  direction: Array<{ q: string; text: string; option: string; label: string; verify: string | null; check: string | null; /** gix#10014：选了这个方向后「打算怎么改」显示的话（选项的一句话，没写就用做法和会怎样） */ change?: string | null }>;
   /** 人这次按修订确认改了几条 */
   revised: number;
   revoked_by?: string;
@@ -213,7 +213,7 @@ function docSource(it: ContractItem, cardCode: string): Source {
 }
 
 /** 选了方向后「打算怎么改」写什么：选项的一句话；没写就用选项自己的做法和会怎样（不和原来那句拼，免得两个方向写进一句；审核 RV-52406b97 第 3 条） */
-export const optChange = (o: { label: string; line?: string | null; effect?: string | null }) => o.line?.trim() || `${o.label}${o.effect?.trim() ? `：${o.effect.trim()}` : ""}`;
+export const optChange = (o: { label: string; line?: string | null; effect?: string | null }): string => o.line?.trim() || `${o.label}${o.effect?.trim() ? `：${o.effect.trim()}` : ""}`;
 
 const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
@@ -247,7 +247,7 @@ export async function confirmContract(
     const opt = q.options.find((x) => x.id === o.answers[q.id]);
     if (!opt) continue;
     const verify = opt.verify?.trim() || null;
-    direction.push({ q: q.id, text: q.text, option: opt.id, label: opt.label, verify, check: null });
+    direction.push({ q: q.id, text: q.text, option: opt.id, label: opt.label, verify, check: null, change: optChange(opt) });
     if (verify) {
       const id = `dir:${q.id}`;
       items.push({ id, part: "done", text: verify, origin: "you", source: { kind: "human", ref: `${o.card.code} 方向：${opt.label}` } });
@@ -281,12 +281,9 @@ export async function confirmContract(
   const revisedN = o.revisions.length;
   // 一句话随方向定下来：选项写了 line 就用它，否则在原一句话后注明所选方向
   let line = o.line;
-  let plain = o.base?.plain ?? null;
   for (const q of o.card.questions) {
     const opt = q.options.find((x) => x.id === o.answers[q.id]);
     if (opt) line = opt.line?.trim() || `${line}（方向：${opt.label}）`;
-    // gix#10014：三句人话的「打算怎么改」也随所选方向（审核 RV-4cf76af5 第 4 条）；界面 sgPlainOf 同一规则
-    if (opt && plain) plain = { ...plain, change: optChange(opt) };
   }
   const doc = await insertStartDoc(w, deps, task, {
     intent: {
@@ -296,7 +293,8 @@ export async function confirmContract(
       line,
       ...(o.base?.worth ? { worth: o.base.worth } : {}),
       ...(o.base?.cost ? { cost: o.base.cost } : {}),
-      ...(plain ? { plain } : {}),
+      // 三句人话原样存（不随方向改写）；选了方向后「打算怎么改」显示所选方向的那句话（direction[].change），界面合成（14-D10）
+      ...(o.base?.plain ? { plain: o.base.plain } : {}),
       ...(o.base?.no_explain?.trim() && !o.explain ? { no_explain: o.base.no_explain.trim() } : {}),
       // 出处核对结果按条文序号记：没删条文时序号不变（方向验收追加在末尾），带过去，定位不了的仍标「待补到行」
       lint: o.revisions.some((r) => r.mode === "del") ? null : (o.base?.lint ?? null),
@@ -367,9 +365,7 @@ export async function revokeContract(w: WriteScope, deps: ServiceDeps, task0: Ta
   const statements = doc.intent!.statements.filter((s) => !dirIds.has(s.text));
   // 一句话回到选方向之前那句（确认时按所选方向改写过）
   const line0 = (lastCard?.payload.line as string | undefined) ?? doc.intent!.line;
-  // 三句人话同样回到选方向之前（卡上存的是原样），重选方向时不会把上次的方向留在描述里
-  const plain0 = (lastCard?.payload.plain as Plain | null | undefined) ?? doc.intent!.plain;
-  const reopened = PlanDocRow.parse({ ...doc, intent: { ...doc.intent!, statements, readiness: "needs_alignment", ...(line0 ? { line: line0 } : {}), ...(plain0 ? { plain: plain0 } : {}) } });
+  const reopened = PlanDocRow.parse({ ...doc, intent: { ...doc.intent!, statements, readiness: "needs_alignment", ...(line0 ? { line: line0 } : {}) } });
   const prefill: Record<string, unknown> = {};
   for (const d of (last.direction as StartContract["direction"]) ?? []) prefill[d.q] = d.option;
   const card = await openStartCard(w, deps, task, reopened, {

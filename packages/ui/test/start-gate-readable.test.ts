@@ -204,6 +204,24 @@ describe("开始门卡 / 立项卡", () => {
     expect(what(cardHTML(c))).not.toContain(esc(plain.change));
   });
 
+  it("两道方向题：选了的按题拼起来，还有没选的注明等你定；选项的一句话是空白时走缺省（审核 RV-1a34f120 第 3、4 条）", () => {
+    const q1 = { id: "q1", text: "图放哪？", options: [{ id: "A", label: "图放上面", line: "   ", effect: "先看图", verify: "x" }, { id: "B", label: "图放下面", verify: "y" }] };
+    const q2 = { id: "q2", text: "详情默认展开吗？", options: [{ id: "A", label: "默认收起", line: "详情默认收起", verify: "x" }, { id: "B", label: "默认展开", verify: "y" }] };
+    const c = { ...card10013({ plain }), code: "K-78", questions: [q1, q2] };
+    const what = (h: string) => between(h, '<section class="card sg-blk sg-what"', "</section>");
+    G.sgSt(c).ans.q1 = "A";
+    expect(what(cardHTML(c))).toContain("<dd>图放上面：先看图（还有方向题，等你在下面定）</dd>");
+    G.sgSt(c).ans.q2 = "A";
+    expect(what(cardHTML(c))).toContain("<dd>图放上面：先看图；详情默认收起</dd>");
+  });
+
+  it("开工约定页：选过方向就按所选方向显示「打算怎么改」（三句本身原样存）", () => {
+    const h = G.sgContractHTML(task10013({ plain, direction: [{ q: "dir", text: "图放哪？", option: "B", label: "放下面", verify: "y", check: null, change: "图放在要你拍板的下面" }] }));
+    const what = between(h, '<section class="card sg-blk sg-what"', "</section>");
+    expect(what).toContain("<dd>图放在要你拍板的下面</dd>");
+    expect(what).not.toContain(esc(plain.change));
+  });
+
   it("要图追问的预填文字：任务图解 / 方案图解", () => {
     expect(G.sgWantText("intent", false)).toBe("【要图】请补一张图解（任务图解）");
     expect(G.sgWantText("plan", true)).toBe("【要图】请补一张图解（方案图解，画在任务图解的同一副骨架上）：现在这张没讲清，请重画");
