@@ -148,7 +148,9 @@ describe("审核 RV-a5d99be3：编号按真实的条文和检查项核", () => {
     await call(env, "card_decide", { card: s.data.start_card, decision: "confirm", revisions: [{ id: "s1", mode: "del" }], via: "cli" }, HUMAN);
     const k = await contract("h5player#957");
     expect(k.items.map((x: { id: string }) => x.id)).toEqual(["s2", "s3"]);
-    expect(k.plain.refs).toEqual(p.refs);
+    // 约定页上编号指向约定显示的条文 id；指向被删的 s1 去掉
+    expect(k.plain.refs).toEqual({ problem: [], change: ["s2", "s3"] });
+    expect(k.plain.each[0].refs).toEqual(["s3"]);
     // 撤销后重开的卡按剩下的条文重新编号：原 s2 → s1、原 s3 → s2；指向被删的 s1 去掉
     const r = await call(env, "start_revoke", { task: "h5player#957", via: "cli" }, HUMAN);
     const c = await card(r.data.card);
@@ -168,5 +170,44 @@ describe("审核 RV-a5d99be3：编号按真实的条文和检查项核", () => {
     const r = await call(env, "intake_draft", { ...intakeBase, kind: "requirement", title: "编号", leads: [l], intent: intent({ statements: ss, plain: { ...plain, refs: { change: ["C1", "C2", "C3"] }, each: [] } }) }, A);
     expect(r.data.upper_lint.problems.map((p: { ref: string }) => p.ref)).toEqual(["C1", "C2"]);
     expect((await card(r.data.card)).start.checks).toBeNull();
+  });
+});
+
+describe("审核 RV-f98c4e8c：编号按条文位置一一对应，不按文字认", () => {
+  const A0 = { part: "now", text: "A：开始门首屏先摆三句人话", source: { kind: "code", ref: "packages/ui/src/12-start-gate.js:181" } };
+  const B0 = { part: "goal", text: "同一句话", source: { kind: "lead", ref: "L-49" } };
+  const C0 = { part: "goal", text: "同一句话", source: { kind: "lead", ref: "L-56" } };
+  it("同文不同出处的两条：删掉前面一条再撤销，指回 B 的编号仍指 B，不会跑到 C", async () => {
+    seedIssue(env, 958, { title: "同文" });
+    await call(env, "task_open", { task: "#958" });
+    const p = { ...plain, refs: { change: ["s2"] }, each: [{ now: "a", after: "b", refs: ["s3"] }] };
+    const s = await call(env, "plan_submit", { task: "#958", phase: "start", intent: intent({ statements: [A0, B0, C0], plain: p }) }, A);
+    await call(env, "card_decide", { card: s.data.start_card, decision: "confirm", revisions: [{ id: "s1", mode: "del" }], via: "cli" }, HUMAN);
+    const k = await contract("h5player#958");
+    expect(k.plain.refs.change).toEqual(["s2"]);
+    expect(k.plain.each[0].refs).toEqual(["s3"]);
+    const r = await call(env, "start_revoke", { task: "h5player#958", via: "cli" }, HUMAN);
+    const c = await card(r.data.card);
+    expect(c.start.items.map((x: { id: string; source: { ref: string } }) => [x.id, x.source.ref])).toEqual([["s1", "L-49"], ["s2", "L-56"]]);
+    expect(c.start.plain.refs.change).toEqual(["s1"]);
+    expect(c.start.plain.each[0].refs).toEqual(["s2"]);
+  });
+
+  it("删条确认后照抄重交（编号是新档案的提交顺序）：约定页和撤销重开都指到同一条", async () => {
+    seedIssue(env, 959, { title: "重交" });
+    await call(env, "task_open", { task: "#959" });
+    const Bx = { ...B0, text: "B：右栏只列会变的" }, Cx = { ...C0, text: "C：退回就地写意见" };
+    const s = await call(env, "plan_submit", { task: "#959", phase: "start", intent: intent({ statements: [A0, Bx, Cx], plain: { ...plain, refs: {}, each: [] } }) }, A);
+    await call(env, "card_decide", { card: s.data.start_card, decision: "confirm", revisions: [{ id: "s1", mode: "del" }], via: "cli" }, HUMAN);
+    // 约定：s2 = B、s3 = C；照抄重交 B、C 两条，三句人话里写 s2（按这次提交顺序 = C）
+    await call(env, "plan_submit", { task: "#959", phase: "start", intent: intent({ statements: [Bx, Cx], readiness: "ready", reason: "照抄重交", plain: { ...plain, refs: { change: ["s2"] }, each: [] } }) }, A);
+    const k = await contract("h5player#959");
+    expect(k.status).toBe("confirmed");
+    expect(k.items.map((x: { id: string; text: string }) => [x.id, x.text])).toEqual([["s2", Bx.text], ["s3", Cx.text]]);
+    expect(k.plain.refs.change).toEqual(["s3"]);
+    const r = await call(env, "start_revoke", { task: "h5player#959", via: "cli" }, HUMAN);
+    const c = await card(r.data.card);
+    expect(c.start.items.find((x: { id: string }) => x.id === "s2").text).toBe(Cx.text);
+    expect(c.start.plain.refs.change).toEqual(["s2"]);
   });
 });

@@ -11,7 +11,7 @@ import { mergeLeadsIntoTask } from "../lead/merge.ts";
 import { CardRow, lockTask, projectById, type TaskRow } from "../task/repo.ts";
 import { CheckInput, upsertChecks } from "./checks.ts";
 import { startContractOf, type ContractItem, type StartContract } from "./contract.ts";
-import { INTENT_PARTS, insertStartDoc, startDocs } from "./start.ts";
+import { INTENT_PARTS, insertStartDoc, reindexPlainRefs, startDocs } from "./start.ts";
 
 /**
  * 回开始门（第 17 版 M2–M5；落地文档 P2；决策 P2-D*）：中途要动开始门里人看得见的条文时，智能体发一笔「待授权提案」（卡类型 back）。
@@ -202,7 +202,8 @@ export async function authorizeBack(w: WriteScope, deps: ServiceDeps, card: Card
       ...(base?.worth ? { worth: base.worth } : {}),
       ...(base?.cost ? { cost: base.cost } : {}),
       // gix#10014（14-D4）：授权追加的那版开始档案也带着三句人话、不画图的理由和图（撤销后重开的开始门卡、开工约定页都按它显示）
-      ...(c.plain ? { plain: c.plain } : {}),
+      // gix#10017：约定视图里的编号是约定条文 id，写进这版档案时换成条文位置（删掉的去掉）
+      ...(c.plain ? { plain: reindexPlainRefs(c.plain, items.map((it) => it.id))! } : {}),
       ...(c.no_explain ? { no_explain: c.no_explain } : {}),
       lint: null,
     },

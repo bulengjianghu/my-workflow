@@ -181,13 +181,28 @@ describe("旧卡和旧约定", () => {
 describe("审核 RV-a5d99be3：C 编号按真实检查项判能不能点", () => {
   const C = (o: Record<string, unknown>, it: unknown[] = items) => between(cardHTML(card({ items: it, plain: { ...plain, refs: { change: ["C1"] }, each: [] }, ...o })), '<section class="card sg-blk sg-what"', "</section>");
   const noPrefix = items.map((x) => (x.id === "s4" ? { ...x, text: "确认清单只列变化（自动测试）" } : x));
-  it("开始门卡：任务有 C1、本页没有对应条文 → 去任务页看检查项；任务没有 C1、条文写了「C1：」→ 不可点", () => {
-    const c = { ...card({ items: noPrefix, plain: { ...plain, refs: { change: ["C1"] }, each: [] }, checks: ["C1"] }), task: { ref: "gix#10017" }, project: "gix" };
-    const h = between(G.sgCardHTML({ t: null }, c, "start"), '<section class="card sg-blk sg-what"', "</section>");
-    expect(h).toContain('<a class="sg-ref" href="#/tasks/gix-10017" title="去任务页看这条检查项">C1</a>');
+  const withTask = (it: unknown[], checks: string[]) => between(G.sgCardHTML({ t: null }, { ...card({ items: it, plain: { ...plain, refs: { change: ["C1"] }, each: [] }, checks }), task: { ref: "gix#10017" }, project: "gix" }, "start"), '<section class="card sg-blk sg-what"', "</section>");
+  const toCheck = '<button class="sg-ref" data-sg="refck" data-k="gix-10017" data-ck="C1" title="去任务页看这条检查项">C1</button>';
+  it("开始门卡：任务有 C1、本页没有绑定它的条文 → 去任务页定位那条检查项；任务没有 C1、条文写了「C1：」→ 不可点", () => {
+    expect(withTask(noPrefix, ["C1"])).toContain(toCheck);
     expect(C({ checks: [] })).toContain('<span class="sg-ref off" title="没找到这一条">C1</span>');
-    // 任务有 C1、本页也有以「C1：」开头的「怎么算做到」：跳到那条
-    expect(C({ checks: ["C1"] })).toContain('data-t="sg-K-90-s4" title="跳到这一条">C1</button>');
+  });
+  it("任务有 C1：条文里写着「C1：旧验收」但没绑定 C1，不算——仍去任务页定位检查项；条文明确绑着 C1（方向验收）才跳到条文", () => {
+    expect(withTask(items, ["C1"])).toContain(toCheck);
+    expect(withTask(items, ["C1"])).not.toContain('data-t="sg-K-90-s4"');
+    const bound = items.map((x) => (x.id === "s4" ? { ...x, check: "C1" } : x));
+    expect(withTask(bound, ["C1"])).toContain('data-t="sg-K-90-s4" title="跳到这一条">C1</button>');
+  });
+  it("点去任务页的 C 编号：打开任务页、高亮并滚到那条检查项", () => {
+    let went = "";
+    let scrolled = 0;
+    const UI = { hlRow: null as string | null };
+    const ctx = vm.createContext({ document: { ...doc, getElementById: (id: string) => (id === "ck-C1" ? { scrollIntoView: () => scrolled++, classList: { add() {}, remove() {} } } : null) }, UI, go: (h: string) => { went = h; }, setTimeout: (f: () => void, ms?: number) => (ms && ms > 1000 ? 0 : f()), esc, CSS: { escape: (x: string) => x }, renderWaiting: () => "", intakeCard: () => "", pageHTML: () => "", crumbHTML: () => "" });
+    vm.runInContext(`${readFileSync(path.join(SRC_DIR, "12-start-gate.js"), "utf8")}\n;globalThis.__J=sgJumpCheck;`, ctx);
+    (ctx as unknown as { __J: (k: string, c: string) => void }).__J("gix-10017", "C1");
+    expect(went).toBe("#/tasks/gix-10017");
+    expect(UI.hlRow).toBe("gix-10017C1");
+    expect(scrolled).toBe(1);
   });
   it("立项卡（还没有检查项）：只认「怎么算做到」里以「C1：」开头的那条；正文里提到、别的类别开头都不算", () => {
     const odd = [

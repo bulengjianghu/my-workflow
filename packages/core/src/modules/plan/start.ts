@@ -130,25 +130,29 @@ export function doneCodes(ss: ReadonlyArray<Pick<IntentStatement, "part" | "text
   });
 }
 
-/** 改了条文编号（撤销后重开的卡按删减后的条文重新编号）：上层指回的 s 编号按条文身份（类别 + 文字）跟过去，指向的条文已不在就去掉；C 编号不动 */
-export function remapPlainRefs(plain: Plain | null | undefined, from: ReadonlyArray<{ id: string; part: string; text: string }>, to: ReadonlyArray<{ id: string; part: string; text: string }>): Plain | null {
+/**
+ * 上层 s 编号的含义（gix#10017，审核 RV-f98c4e8c）：存在开始档案 / 卡上的，一律是「带着这份三句人话的那版档案里条文的提交顺序」（= 卡上条文 id）；
+ * 开工约定视图里换成约定上显示的条文 id。条文换了编号（确认时删了条、授权改了条、撤销后重开）就按条文位置逐条映射，不按文字认（同文不同出处也分得开）。
+ * f 给出 s 编号的新编号；返回 null = 指向的条文已不在，去掉（免得指到别的条文上）。C 编号不动；编号没变的保留原写法（如「条文 3」）。
+ */
+export function mapPlainRefs(plain: Plain | null | undefined, f: (sid: string) => string | null): Plain | null {
   if (!plain) return plain ?? null;
-  const key = (x: { part: string; text: string }) => `${x.part}\u0000${x.text}`;
-  const toId = new Map(to.map((x) => [key(x), x.id]));
-  const idOf = new Map(from.map((x) => [x.id, toId.get(key(x)) ?? null]));
-  const map = (rs?: string[]) => {
-    if (!rs) return rs;
-    return rs.flatMap((r) => {
+  const map = (rs?: string[]) =>
+    rs?.flatMap((r) => {
       const n = normRef(r);
       if (!n || n.startsWith("C")) return [r];
-      // 原来那条已不在（被删掉，或本来就没有）：去掉，免得指到别的条文上；编号没变的保留原写法
-      const m = idOf.get(n) ?? null;
+      const m = f(n);
       return m ? [m === n ? r : m] : [];
     });
-  };
   const refs = plain.refs ? { ...(plain.refs.problem ? { problem: map(plain.refs.problem) } : {}), ...(plain.refs.impact ? { impact: map(plain.refs.impact) } : {}), ...(plain.refs.change ? { change: map(plain.refs.change) } : {}) } : undefined;
   return { ...plain, ...(refs ? { refs } : {}), ...(plain.each ? { each: plain.each.map((r) => (r.refs ? { ...r, refs: map(r.refs) } : r)) } : {}) };
 }
+
+/** 按条文 id 换成新位置：ids[k] 是新档案第 k+1 条原来的 id；不在 ids 里的去掉 */
+export const reindexPlainRefs = (plain: Plain | null | undefined, ids: readonly string[]): Plain | null => {
+  const pos = new Map(ids.map((id, k) => [id, `s${k + 1}`]));
+  return mapPlainRefs(plain, (sid) => pos.get(sid) ?? null);
+};
 
 export function lintUpper(i: Pick<Intent, "statements" | "plain">, checks: readonly string[] | null): UpperLint {
   const n = i.statements.length;

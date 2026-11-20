@@ -49,21 +49,21 @@ function sgPlainHTML(plain,line,rf){
   return `<dl class="sg-plain"><dt>出了什么问题</dt><dd>${esc(plain.problem)}${R(rs.problem)}</dd><dt>对你有什么影响</dt><dd>${esc(plain.impact)}${R(rs.impact)}</dd><dt>打算怎么改</dt><dd>${esc(plain.change)}${R(rs.change)}</dd></dl>${each}`;
 }
 /* 指回编号 → 点了去哪（和服务端核对同一套规则，审核 RV-a5d99be3 第 1、3 条）：
-   s3 → 本页条文 s3；C2 → 先看任务有没有这条检查项（ck = 任务现有的检查项编号；立项卡还没有任务时为 null，只认「怎么算做到」里以「C2：」开头的那条），
-   有就跳到对应的条文（方向验收带的检查项、或以「C2：」开头的「怎么算做到」），本页没有对应条文就去任务页看检查项；对不上的编号照样显示、不可点 */
+   s3 → 本页条文 s3；C2 → 有任务时（ck = 任务现有的检查项编号）只认真实检查项：条文明确绑着它（方向验收带的检查项）就跳到那条，
+   否则去任务页、定位并高亮那条检查项（条文里写着「C2：」不算绑定，审核 RV-f98c4e8c 第 3 条）；立项卡还没有任务（ck 为 null）时只认「怎么算做到」里以「C2：」开头的那条。
+   对不上的编号照样显示、不可点 */
 function sgRefNorm(r){const t=String(r||"").trim();let m=/^(?:s|条文\s*)(\d+)$/i.exec(t);if(m)return "s"+Number(m[1]);m=/^C(\d+)$/i.exec(t);return m?"C"+Number(m[1]):null}
 const sgDoneCode=x=>{const m=x&&x.part==="done"?/^\s*C(\d+)\s*[：:]/.exec(x.text||""):null;return m?"C"+Number(m[1]):null};
 function sgRefTarget(items,r,ck){
   const n=sgRefNorm(r);if(!n)return null;
   if(n[0]==="s")return items.some(x=>x.id===n)?{id:n}:null;
-  const it=items.find(x=>x.check===n)||items.find(x=>sgDoneCode(x)===n);
-  if(ck)return ck.includes(n)?(it?{id:it.id}:{task:true}):null;
-  return it&&sgDoneCode(it)===n?{id:it.id}:null;
+  if(ck){if(!ck.includes(n))return null;const it=items.find(x=>x.check===n);return it?{id:it.id}:{check:n}}
+  const it=items.find(x=>sgDoneCode(x)===n);return it?{id:it.id}:null;
 }
 function sgRefsFn(prefix,items,ck,taskKey){
   return refs=>(refs||[]).length?`<span class="sg-refs">${refs.map(r=>{const n=sgRefNorm(r), g=sgRefTarget(items,r,ck), lab=n?(n[0]==="s"?"条文 "+n.slice(1):n):r;
     return g&&g.id?`<button class="sg-ref" data-sg="ref" data-t="sg-${esc(prefix)}-${esc(g.id)}" title="跳到这一条">${esc(lab)}</button>`
-      :g&&g.task&&taskKey?`<a class="sg-ref" href="#/tasks/${esc(taskKey)}" title="去任务页看这条检查项">${esc(lab)}</a>`
+      :g&&g.check&&taskKey?`<button class="sg-ref" data-sg="refck" data-k="${esc(taskKey)}" data-ck="${esc(g.check)}" title="去任务页看这条检查项">${esc(lab)}</button>`
       :`<span class="sg-ref off" title="没找到这一条">${esc(lab)}</span>`}).join("")}</span>`:"";
 }
 /* 三句人话的「打算怎么改」跟着方向走（三句本身原样存）：选了方向就换成所选方向的话（选项的一句话，没写就用做法和会怎样；多道题按题拼），
@@ -326,6 +326,8 @@ async function sgWantQ(key,anchor){
 function sgWantText(kind,has){return `${SG_XW}${kind==="plan"?"（方案图解，画在任务图解的同一副骨架上）":"（任务图解）"}${has?"：现在这张没讲清，请重画":""}`}
 /* 指回编号跳到那一条：收在「有出处的 N 条」里的先展开（toggle 事件顺带记住展开状态） */
 function sgJump(id){const el=document.getElementById(id);if(!el)return;const d=el.closest("details");if(d&&!d.open)d.open=true;sgScroll("#"+CSS.escape(id))}
+/* C 编号没有绑定的条文：去任务页，定位并高亮那条检查项（任务页的检查项行 id 是 ck-C2） */
+function sgJumpCheck(key,ck){if(typeof UI==="object"&&UI){UI.hlRow=key+ck;setTimeout(()=>{if(UI.hlRow===key+ck)UI.hlRow=null},1800)}go("#/tasks/"+key);setTimeout(()=>{const el=document.getElementById("ck-"+ck);if(el){el.scrollIntoView({block:"center",behavior:"smooth"});el.classList.add("flash");setTimeout(()=>el.classList.remove("flash"),1600)}},80)}
 function sgScroll(sel){setTimeout(()=>{const el=document.querySelector(sel);if(el){el.scrollIntoView({block:"start",behavior:"smooth"});el.classList.add("sg-pulse");setTimeout(()=>el.classList.remove("sg-pulse"),900)}},40)}
 
 document.addEventListener("click",e=>{
@@ -334,6 +336,7 @@ document.addEventListener("click",e=>{
   if(a==="revoke"){sgRevoke(b.dataset.k);return}
   if(a==="xq"){sgWantQ(b.dataset.k,b.dataset.anchor);return}
   if(a==="ref"){sgJump(b.dataset.t);return}
+  if(a==="refck"){sgJumpCheck(b.dataset.k,b.dataset.ck);return}
   const f=code?sgCardOf(code):null;if(!f)return;const c=f.c, st=sgSt(c), id=b.dataset.id;
   if(a==="ok"){delete st.rev[id];st.ok[id]=!st.ok[id]}
   else if(a==="no"){if(st.rev[id])delete st.rev[id];else{st.rev[id]={mode:"rep",text:""};st.ok[id]=false;const it=(c.start.items||[]).find(x=>x.id===id);if(it&&sgKind(it)==="src")st.srcOpen=true}}
