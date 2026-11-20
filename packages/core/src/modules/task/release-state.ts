@@ -95,6 +95,26 @@ export interface ReleaseState {
   rejects: { whole: RejectLite | null; parts: RejectLite[] };
   /** P2：回开始门的提案——待答的（不挡合入；按原约定合入时自动作废）、授权过几次 */
   back: { pending: Array<{ code: string; title: string }>; authorized: number; text: string | null };
+  /** gix#10019：放行门首屏的一句结论——能不能合、你现在要做什么（顶上只放这一句，检查和偏离不另做标签） */
+  headline: string;
+  /** gix#10019：「能信吗」——都没问题时压成一行；有问题的（检查没过 / 没验到、审核没收尾、免审）各成一件「要你判断的」 */
+  trust: TrustState;
+}
+
+export interface TrustIssue {
+  kind: "checks" | "review";
+  /** 一句人话：哪里有问题 */
+  text: string;
+  /** 谁在处理 / 你要不要做什么 */
+  who: string;
+  /** 这一件要人动手（勾选、定重审还是免审） */
+  human?: boolean;
+}
+export interface TrustState {
+  /** 没问题的那几样压成一句（「2 项检查 GIX 自己跑过、都过了；换模型审了 4 轮，18 条意见都处理了」）；都有问题时为空串 */
+  line: string;
+  ok: boolean;
+  issues: TrustIssue[];
 }
 
 export interface ReviewSummary {
@@ -163,12 +183,94 @@ export function devVerifyOf(card: AttnCard, checks: CheckLite[], head: string | 
   const cs = refs.map((c) => checks.find((x) => x.code === c));
   const missing = refs.filter((_, i) => !cs[i]);
   if (missing.length) return { state: "none", text: `核实引用的 ${missing.join("、")} 不是本任务的检查项`, checks: refs };
-  const st = cs.map((c) => c!.head_run?.status ?? "none");
+  // 审核 RV-bae1c855 第 2 条：头提交上的旧运行通过、但按现在的判据没判通过（判据改过没重取）→ 不算这一版验过
+  // 审核 RV-4ef27485 第 2 条：以门按现在判据、选中流水线算出的有效判定为准；最近一次运行只在没有有效判定时参考
+  const st = cs.map((c) => (c!.state === "pass" ? "pass" : c!.state === "fail" ? "fail" : c!.head_run?.status === "pass" ? "stale" : (c!.head_run?.status ?? "none")));
   const claim = `验「${card.verify.claim}」`;
   if (st.every((x) => x === "pass")) return { state: "verified", text: `${claim}：这一版 ${h ?? "—"} 通过（${refs.join("、")}）`, checks: refs };
   if (st.some((x) => x === "fail")) return { state: "failed", text: `${claim}：这一版 ${h ?? "—"} 没通过（${refs.filter((_, i) => st[i] === "fail").join("、")}）`, checks: refs };
   if (st.some((x) => x === "running")) return { state: "running", text: `${claim}：这一版 ${h ?? "—"} 还在跑`, checks: refs };
   return { state: "unverified", text: `${claim}：这一版 ${h ?? "—"} 还没有验证记录（${refs.join("、")}）`, checks: refs };
+}
+
+/**
+ * 偏离卡上的「建议」（gix#10019 s11）：GIX 按智能体有没有解释、这一版验没验过算，不冒充智能体的话。
+ * 已合入的不给建议（要撤走「回退怎么做」）。
+ */
+export function adviceOf(card: Pick<AttnCard, "explained" | "group" | "why" | "worst" | "impact">, v: Pick<DevVerify, "state"> | null, merged: boolean): string | null {
+  if (merged) return null;
+  if (card.group === "decided") return "知会：不同意就推翻这处";
+  if (!card.explained) return "智能体没说为什么，建议追问：为什么改、会不会出事";
+  // 审核 RV-bae1c855 第 7 条：旧写法只有「影响」不算写了最坏
+  const worst = !!card.worst;
+  const st = v?.state ?? "none";
+  if (st === "failed") return "这一版验证没过，建议打回这处";
+  if (st === "running") return "这一版的验证还在跑，等结果再定";
+  if (st !== "verified") return "这一版没有验证记录，建议追问怎么证明没问题";
+  return worst ? "这一版验过了；上面的最坏情况能接受就合入，不能接受就打回这处" : "这一版验过了；智能体没写最坏会怎样，拿不准就追问";
+}
+
+/**
+ * 「能信吗」（gix#10019 s13）：检查都过、审核意见都有结论时压成一行；有问题的各成一件。
+ * 审核 RV-bae1c855：已合入也按合入前那次的真实结果（绕过门合入的照实写）；不声称是谁跑的；门里审核 / 检查的缺项（谁来补、原因）优先；回归只算在检查那一件。
+ */
+export function trustStateOf(o: {
+  merged: boolean;
+  checks: CheckLite[];
+  checksFact: { passed: number; total: number; tone: string };
+  review: ReviewSummary;
+  agent: string;
+  missing?: GateLite["missing"];
+  regressions?: Regression[];
+}): TrustState {
+  const ok: string[] = [];
+  const issues: TrustIssue[] = [];
+  const f = o.checksFact;
+  const miss = o.missing ?? [];
+  const regs = o.regressions ?? [];
+  const pre = o.checks.filter((c) => c.when === "pre_merge");
+  const isHuman = (c: CheckLite) => c.state !== "fail" && miss.some((m) => m.kind === "check" && m.ref === c.code && m.who === "human");
+  // 审核 RV-4ef27485 第 5 条：回归并进这一项的说法里，不另说一遍
+  const name = (c: CheckLite) =>
+    `${c.code}「${c.name}」${regs.some((r) => r.check === c.code) ? "回归了（之前的版本过了，这一版没过）" : c.state === "fail" ? "没过" : isHuman(c) ? "要你看过并勾选" : c.head_run?.reason === "not_in_run" ? "那次运行时还没有这一项" : "这一版没结果"}`;
+  if (!f.total) issues.push({ kind: "checks", text: "没有合入前检查项：这次改动 GIX 没有可核对的证据", who: "要不要补检查由你定，可以追问" });
+  else if (f.passed === f.total && (o.merged || f.tone === "ok") && !regs.length) ok.push(`${o.merged ? "合入前 " : ""}${f.total} 项检查都过了`);
+  else if (!o.merged && f.tone === "warn") issues.push({ kind: "checks", text: "这一版的检查还在跑", who: "GIX 在跑，你现在不用做什么" });
+  else {
+    const bad = pre.filter((c) => c.state !== "pass");
+    const fail = bad.some((c) => c.state === "fail") || regs.length > 0;
+    const humans = bad.filter(isHuman);
+    const humanOnly = bad.length > 0 && humans.length === bad.length;
+    const text = o.merged
+      ? `合入时检查只过了 ${f.passed}/${f.total}${bad.length ? `：${bad.slice(0, 3).map(name).join("、")}` : ""}（没等合入门通过就合了）`
+      : bad.length ? `${bad.slice(0, 3).map(name).join("、")}${bad.length > 3 ? ` 等 ${bad.length} 项` : ""}` : `检查 ${f.passed}/${f.total} 过了，还有没验到这一版的`;
+    // 审核 RV-4ef27485 第 3 条：自动检查没过和要人勾选的并存时，分别交代
+    const who = o.merged
+      ? "已经合入了；不放心就追问，要撤回用顶上的「回退怎么做」"
+      : humanOnly ? "要你看过并勾选"
+      : humans.length ? `${o.agent}在修没过的；${humans.map((c) => c.code).join("、")} 要你看过并勾选`
+      : `${o.agent}${fail ? "在修" : "在补跑"}，你现在不用做什么`;
+    issues.push({ kind: "checks", text, who, human: !o.merged && humans.length > 0 });
+  }
+  const r = o.review;
+  const rvMiss = o.merged ? undefined : miss.find((m) => m.kind === "review_run" || m.kind === "review_finding");
+  const doneText = r.findings ? `换模型审了 ${r.rounds} 轮，${r.findings} 条意见都处理了` : `换模型审了 ${r.rounds} 轮，没有阻塞问题`;
+  if (rvMiss && (r.state === "done" || r.state === "regressed")) {
+    // 门里还挡着审核（比如后一轮没审成）：以门的缺项为准，先前审完的轮次照样记一句
+    const failed = rvMiss.kind === "review_run" && rvMiss.state !== "running";
+    issues.push({
+      kind: "review",
+      text: rvMiss.kind === "review_finding" ? "换模型审核还有意见没结论" : failed ? `换模型审核没审成${rvMiss.reason ? `：${rvMiss.reason}` : ""}（之前审过 ${r.rounds} 轮）` : "换模型审核还在跑",
+      who: rvMiss.who === "human" ? "要你定：修好环境重审，或决定这次不审" : `${o.agent}在处理，你现在不用做什么`,
+      human: rvMiss.who === "human",
+    });
+  } else if (r.state === "done" || r.state === "regressed") ok.push(doneText); // 回归算在检查那一件，审核这边不重复
+  else if (r.state === "waived") issues.push({ kind: "review", text: `这次没做换模型审核：${r.text}`, who: "免审的事你知道就行；不放心可以追问或打回" });
+  else if (r.state === "none") issues.push({ kind: "review", text: "这次没做换模型审核", who: "不放心可以追问或打回" });
+  else if (r.state === "running") issues.push({ kind: "review", text: "换模型审核还在跑", who: "你现在不用做什么" });
+  else if (r.state === "failed") issues.push({ kind: "review", text: "换模型审核没审成", who: "要你定：修好环境重审，或决定这次不审" });
+  else issues.push({ kind: "review", text: r.text, who: `${o.agent}在处理，你现在不用做什么` });
+  return { line: ok.join("；"), ok: !issues.length, issues };
 }
 
 const MISS_ORDER = ["merge", "stale", "unjudged", "pipeline", "check", "rule", "review_finding", "review_run", "dependency", "env"];
@@ -259,7 +361,8 @@ export function releaseStateOf(o: {
   const merged = o.status === "merged" || o.status === "done" || o.gate.state === "merged" || o.mr?.state === "merged";
   const ck = o.checksSummary;
   const onHead = !!o.gate.head_sha && o.gate.judged_head_sha === o.gate.head_sha;
-  const verified = short(o.gate.judged_head_sha);
+  // 审核 RV-4ef27485 第 1 条：已合入时只认合入那个头提交上的门绿；更早头提交的门绿不算（绕过门合入的照实写）
+  const verified = merged && o.gate.head_sha && o.gate.judged_head_sha && o.gate.judged_head_sha !== o.gate.head_sha ? null : short(o.gate.judged_head_sha);
   const anyRunning = o.checks.some((c) => c.when === "pre_merge" && c.head_run?.status === "running") || o.gate.state === "stale";
   const checksFact = !ck.total
     ? { passed: 0, total: 0, commit: head, on_head: onHead, text: "没有合入前检查项", tone: "idle" as const }
@@ -279,12 +382,16 @@ export function releaseStateOf(o: {
     text: pend.length ? `回开始门 ${pend.map((b) => b.code).join("、")} 待你授权（不挡合入；按原约定合入时自动作废）` : null,
   };
   if (back.text) notes.push(back.text);
-  const base = { notes, deviations, facts, rejects, dev: deviations.n > 0, merged: null as ReleaseState["merged"], back };
+  const trust = trustStateOf({ merged, checks: o.checks, checksFact, review: o.review, agent, missing: o.gate.missing, regressions: o.regressions });
+  const base = { notes, deviations, facts, rejects, dev: deviations.n > 0, merged: null as ReleaseState["merged"], back, trust };
+  // gix#10019：要你判断的件数 = 和约定不一样的 + 智能体自己定的 + 能信吗里有问题的 + 待你授权的回开始门提案
+  // 审核 RV-bae1c855 第 10 条：旧的「先按建议做」待答发问也是一件（和判断区同一份）
+  const judgeN = deviations.n + deviations.decided + o.cards.filter((c) => c.group === "ask").length + trust.issues.length + pend.length;
   const noHuman = { needed: false, text: "你现在不用做什么", act: null };
 
   // R6：没有合入请求
   if (!o.mr && !merged)
-    return { ...base, k: "none", main: "还没到合入", sub: o.now ? `现在：${o.now}` : "智能体还没建合入请求", notes: back.text ? [back.text] : [], can_merge: false, dev: false, human: noHuman, blocker: null, line: `还没到合入${o.now ? ` · ${o.now}` : ""}`, waiting: false };
+    return { ...base, headline: `还没到合入 · ${o.now ? `现在：${o.now}` : "智能体还没建合入请求"}`, k: "none", main: "还没到合入", sub: o.now ? `现在：${o.now}` : "智能体还没建合入请求", notes: back.text ? [back.text] : [], can_merge: false, dev: false, human: noHuman, blocker: null, line: `还没到合入${o.now ? ` · ${o.now}` : ""}`, waiting: false };
   // R7：已合入
   if (merged) {
     const m = {
@@ -292,30 +399,35 @@ export function releaseStateOf(o: {
       deviations_text: deviations.n ? `合入时有 ${deviations.n} 处和约定不一样` : "合入时和约定一致",
       revert: { mr_iid: o.mr?.iid ?? o.gate.mr_iid, commit: o.mr?.merge_commit_sha ?? null },
     };
-    return { ...base, merged: m, k: "merged", main: "已合入", sub: `${m.checks_text} · ${m.deviations_text}`, can_merge: false, human: noHuman, blocker: { kind: "merged", text: "已合入", who: "none" }, line: `已合入 · ${m.deviations_text}`, waiting: false };
+    return { ...base, headline: "已合入 · 你不用做什么", merged: m, k: "merged", main: "已合入", sub: `${m.checks_text} · ${m.deviations_text}`, can_merge: false, human: noHuman, blocker: { kind: "merged", text: "已合入", who: "none" }, line: `已合入 · ${m.deviations_text}`, waiting: false };
   }
   // 已整单打回：本轮结束、任务回到执行中
   if (whole) {
     const sub = `本轮结束，任务回到执行中；你的意见：「${whole.text}」`;
-    return { ...base, k: "rejected", main: "已整单打回", sub, can_merge: false, human: { needed: false, text: `${agent}按你的意见改，改完重新进放行门；你可以撤销整单打回`, act: "reject_undo" }, blocker: { kind: "rejected", text: sub, who: "agent" }, line: `已整单打回 · 等${agent}按你的意见改`, waiting: false };
+    return { ...base, headline: `已整单打回 · ${agent}按你的意见改，你现在不用做什么`, k: "rejected", main: "已整单打回", sub, can_merge: false, human: { needed: false, text: `${agent}按你的意见改，改完重新进放行门；你可以撤销整单打回`, act: "reject_undo" }, blocker: { kind: "rejected", text: sub, who: "agent" }, line: `已整单打回 · 等${agent}按你的意见改`, waiting: false };
   }
   // 打回的那处还没撤出
   if (parts.length) {
     const p = parts[0]!;
     const what = p.anchor?.what ? `「${p.anchor.what}」` : "那处";
     const sub = `等${agent}撤出你打回的${what}${p.consequence ? `（${p.consequence}）` : ""}，撤完重跑检查${parts.length > 1 ? `；共打回 ${parts.length} 处` : ""}`;
-    return { ...base, k: "back", main: "不能合", sub, can_merge: false, human: { needed: false, text: "你现在不用做什么；改主意可以撤销打回", act: "reject_undo" }, blocker: { kind: "back", text: sub, who: "agent" }, line: `不能合 · 打回的${what}还没撤出`, waiting: false };
+    return { ...base, headline: `不能合 · ${sub}，你现在不用做什么`, k: "back", main: "不能合", sub, can_merge: false, human: { needed: false, text: "你现在不用做什么；改主意可以撤销打回", act: "reject_undo" }, blocker: { kind: "back", text: sub, who: "agent" }, line: `不能合 · 打回的${what}还没撤出`, waiting: false };
   }
   // 冲突 / 检查在跑 / 必过检查没过或没结果 / 门的其它缺项
   if (o.gate.state !== "pass" || o.gate.stale) {
     const b = blockerOf(o.gate, o.checks, agent);
     const human = b.who === "human" ? { needed: true, text: `要你处理：${b.text}`, act: "gate_human" } : noHuman;
     const sub = `${b.text}${b.who === "human" ? "" : "，你现在不用做什么"}${devLine ? `；另外${devLine}` : ""}`;
-    return { ...base, k: "blocked", main: "不能合", sub, can_merge: false, human, blocker: b, line: `不能合 · ${b.text}`, waiting: b.who === "human" };
+    // gix#10019：挡门的是检查 / 审核时，细节在「要你判断的」那一件里说，顶上只说谁在处理、你要不要做什么（同一件事只说一次）
+    const TRUST: Record<string, string> = { check: b.who === "human" ? "有检查要你看过并勾选" : `检查还没全过，${agent}在处理`, running: "这一版的检查还在跑", review_finding: `审核意见还没处理完，${agent}在处理`, review_run: b.who === "human" ? "换模型审核没审成" : "换模型审核还在跑" };
+    const needHuman = b.who === "human" || trust.issues.some((x) => x.human);
+    const headline = `不能合 · ${TRUST[b.kind] ?? b.text}${needHuman ? "，要你处理（见下面）" : "，你现在不用做什么"}`;
+    return { ...base, headline, k: "blocked", main: "不能合", sub, can_merge: false, human, blocker: b, line: `不能合 · ${b.text}`, waiting: b.who === "human" };
   }
   const sub = devLine || "和约定一致";
   return {
     ...base, k: "ok", main: "可以合", sub, can_merge: true,
+    headline: judgeN ? `可以合 · 看下面 ${judgeN} 件要你判断的，再决定合入或打回` : "可以合 · 和开始时定的一致，检查和审核都没问题，看懂后去合入",
     human: { needed: true, text: deviations.n ? `看 ${deviations.n} 处和约定不一样的地方，决定合入或打回` : "看懂后去合入", act: "merge" },
     blocker: null, line: `可以合 · ${notes.join("，") || "和约定一致"}`, waiting: true,
   };

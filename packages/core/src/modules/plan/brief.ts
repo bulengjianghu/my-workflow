@@ -6,6 +6,7 @@ import { z } from "zod";
  * - deviations：智能体说明的偏离，四要素「约定 / 实际 / 为什么 / 影响」+ 图解锚点 anchor（图解元素上的 data-anchor）。
  * - areas：动了哪里，一区域一句人话 + 路径 glob；GIX 按合入请求实际改动归文件、算规模、判是否在约定范围 / 是否难撤回。
  * 核对只给提示（brief_lint），不拒收、不挡门，口径同 explain_lint。
+ * gix#10019：缺什么只告诉智能体（这里和判门的 deviation_brief 提醒），放行门页面上不再摆「这一版方案没按新格式写」。
  */
 
 export const ANCHOR_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
@@ -125,12 +126,12 @@ export function lintDeviations(ds: DeviationDecl[]): BriefProblem[] {
     if (d.class === "wording") continue;
     const miss: string[] = [];
     if (!d.reach && !d.impact) miss.push("会波及谁（reach）");
-    if (!d.worst && !d.impact) miss.push("最坏怎样（worst）");
+    if (!d.worst) miss.push(d.impact ? "最坏怎样（worst；只写影响 impact 不算，放行门的建议按最坏给）" : "最坏怎样（worst）");
     if (!d.fallback && !d.impact) miss.push("有没有兜底（fallback）");
     if (d.class !== "decided" && !d.back_cost) miss.push("打回代价（back_cost）");
     if (!d.verify) miss.push("核实（verify：验的是改后哪一句、哪一版、证据引用）");
     else if (!(d.verify.refs ?? []).some((r) => /^check:C\d+$/i.test(r))) miss.push("核实没引用检查项（verify.refs 里写 check:Cn，GIX 才能核对这一版有没有验过）");
-    if (miss.length) out.push({ kind: "deviation", text: `偏离「${d.what}」缺：${miss.join("、")}（只提示，人看不懂会追问或打回）` });
+    if (miss.length) out.push({ kind: "deviation", text: `偏离「${d.what}」缺：${miss.join("、")}（只提示；放行门上人看到的是「改成 → 为什么 → 最坏 → 建议」，GIX 按核实给建议，缺最坏或核实时建议会是「追问」）` });
   }
   return out;
 }

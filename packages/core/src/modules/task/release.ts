@@ -272,7 +272,8 @@ export const isTestPath = (p: string) => /(^|\/)(test|tests|__tests__)\//.test(p
 
 /** 难撤回（按路径判）：合进去以后不是改回代码就能撤的 */
 export { HARD_RULES, hardOf } from "./hard.ts";
-import { hardOf } from "./hard.ts";
+import { HARD_RULES, hardOf } from "./hard.ts";
+const HARD_KINDS = HARD_RULES.map(([, l]) => l);
 
 export interface FileStat {
   path: string;
@@ -292,9 +293,40 @@ export interface Area {
   removed: number | null;
   /** 在约定范围里：in 全在 / out 全不在 / partial 部分 / null 没有方案可比 */
   scope: "in" | "out" | "partial" | null;
+  /** 这一块里不在方案影响范围里的文件数（测试文件不算；和「改到了方案没提的地方」那处同一种数法） */
+  out_n: number;
+  /** 难撤回的种类（数据库表 / 对外接口 / 技能，或智能体写的、对不上种类的说明），一种一条 */
   hard: string[];
+  /** 给人看的：一种一条，智能体的说明跟在括号里（gix#10019：不再「数据库表、数据库表：只加列……」） */
+  hard_text: string[];
+  /** 智能体在这一块写的难撤回说明原文 */
+  hard_notes: string[];
   test: boolean;
 }
+
+/**
+ * 难撤回按种类去重（gix#10019）：按路径判出的种类，和智能体写的说明（「数据库表：只加列，开工约定里写过」）并成一条——
+ * 说明以种类名开头或提到种类名的挂到那个种类后面；对不上任何种类的说明自成一条。
+ */
+export function hardItems(kinds: string[], notes: string[]): Array<{ kind: string; notes: string[] }> {
+  const out = new Map<string, string[]>();
+  const KIND = HARD_KINDS;
+  for (const k of kinds) if (!out.has(k)) out.set(k, []);
+  for (const raw of notes) {
+    const n = raw.trim();
+    if (!n) continue;
+    const k = KIND.find((x) => n.startsWith(x)) ?? KIND.find((x) => n.includes(x)) ?? null;
+    if (!k) {
+      if (!out.has(n)) out.set(n, []);
+      continue;
+    }
+    const rest = n.startsWith(k) ? n.slice(k.length).replace(/^\s*[：:，,、]\s*/, "").trim() : n;
+    if (!out.has(k)) out.set(k, []);
+    if (rest && !out.get(k)!.includes(rest)) out.get(k)!.push(rest);
+  }
+  return [...out.entries()].map(([kind, ns]) => ({ kind, notes: ns }));
+}
+export const hardLabel = (h: { kind: string; notes: string[] }) => (h.notes.length ? `${h.kind}（${h.notes.join("；")}）` : h.kind);
 
 /**
  * 按智能体的 areas 把改动文件归区域（第一个命中的区域）；没写 areas 或没归上的，按方案影响范围的 glob 归，
@@ -331,9 +363,14 @@ export function areasOf(files: FileStat[] | null, decls: AreaDecl[], impact: str
     .filter((g) => g.files.length)
     .map((g) => {
       const fs = g.files.map((f) => ({ ...f, hard: hardOf(f.path) }));
-      const sc = g.test ? null : fs.every((f) => f.in_scope === null) ? null : fs.every((f) => f.in_scope) ? "in" : fs.every((f) => f.in_scope === false) ? "out" : "partial";
-      const hard = [...new Set([...fs.flatMap((f) => f.hard), ...(g.hardNote ? [g.hardNote] : [])])];
-      return { name: g.name, named: g.named, anchor: g.anchor, paths: g.paths, files: fs, n: fs.length, added: sum(fs.map((f) => f.added)), removed: sum(fs.map((f) => f.removed)), scope: sc, hard, test: g.test } as Area;
+      // gix#10019：测试文件不算超出范围（和「改到了方案没提的地方」那处同一种数法，见 classifyScope），一块里只剩测试文件超出时仍算在范围里
+      const judged = fs.filter((f) => !isTestPath(f.path));
+      const sc = g.test ? null : !judged.length ? (fs.every((f) => f.in_scope === null) ? null : "in") : judged.every((f) => f.in_scope === null) ? null : judged.every((f) => f.in_scope !== false) ? "in" : judged.every((f) => f.in_scope === false) ? "out" : "partial";
+      const items = hardItems(fs.flatMap((f) => f.hard), g.hardNote ? [g.hardNote] : []);
+      return {
+        name: g.name, named: g.named, anchor: g.anchor, paths: g.paths, files: fs, n: fs.length, added: sum(fs.map((f) => f.added)), removed: sum(fs.map((f) => f.removed)), scope: sc,
+        out_n: judged.filter((f) => f.in_scope === false).length, hard: items.map((h) => h.kind), hard_text: items.map(hardLabel), hard_notes: g.hardNote ? [g.hardNote] : [], test: g.test,
+      } as Area;
     });
 }
 
@@ -370,22 +407,44 @@ export function trustOf(o: {
   };
 }
 
-/* ───────── 方案有没有按新规范写（第 16 条：退化提示整页只说一次） ───────── */
+/* ───────── 方案缺了什么：只告诉智能体，不摆给人（gix#10019 s12） ───────── */
 
 /**
- * 智能体没按新规范写方案时缺了什么（给人看的短语）：没写结果一句话；偏离说明缺「为什么 / 影响」；
- * 要你看的卡在图上没标位置（智能体说明没给锚点，或 GIX 自动判出的偏离——它们本来就没有锚点）。
- * 没交方案时为 null（另有「智能体还没交方案」）。界面在第一层只显示一次，卡片上不再逐张重复。
+ * 偏离说明缺了什么——给智能体的提醒（plan_submit / gate_check 的返回里），放行门页面上不再出现（以前的灰框「这一版方案没按新格式写」）。
+ * 人在放行门上看到的是：智能体没解释的那处写「智能体没说为什么，建议追问」；写了的按「改成 → 为什么 → 最坏 → 建议」。
+ * 只提示、不挡门。没交方案、没有要补的时为 null。
  */
-export function formatOf(plan: { outcome: string | null; deviations: DeviationDecl[] } | null, cards: AttnCard[]): { ok: boolean; missing: string[]; auto: number } | null {
+export function deviationNudge(plan: { outcome: string | null; deviations: DeviationDecl[] } | null, cards: AttnCard[]): string | null {
   if (!plan) return null;
-  const missing: string[] = [];
-  if (!plan.outcome) missing.push("没写结果一句话");
-  const gix = cards.filter((c) => c.type === "gix");
-  const thin = (d: DeviationDecl) => d.class !== "wording" && (!d.why || (!d.impact && !(d.reach && d.worst && d.fallback)) || (d.class !== "decided" && !d.back_cost) || !d.verify);
-  if (plan.deviations.some(thin) || gix.length) missing.push(gix.length && !plan.deviations.length ? "偏离没写约定 / 实际 / 为什么 / 影响" : "有的偏离没写全（会波及谁、最坏怎样、有没有兜底、打回代价、核实）");
-  if (cards.some((c) => c.type !== "ask" && !c.anchor)) missing.push("图上没标位置");
-  return { ok: missing.length === 0, missing, auto: gix.length };
+  const out: string[] = [];
+  const gix = cards.filter((c) => c.type === "gix" && c.group === "dev");
+  if (gix.length)
+    out.push(
+      `GIX 对照出 ${gix.length} 处和开工约定不一样、你没解释：${gix.map((c) => `「${c.what}」（covers: ${c.gix.map((x) => x.key).join(" ")}）`).join("、")}——放行门上会写「智能体没说为什么，建议追问」；在方案档案 deviations 里补一条（covers 写上这些键），写清为什么（why）、最坏怎样（worst）、核实（verify.refs 写 check:Cn，GIX 据此给人写建议）`,
+    );
+  // 只写了旧的「影响」（impact）也算没写最坏：卡上的建议要按最坏怎样给
+  const thin = plan.deviations.filter((d) => d.class !== "wording" && !d.worst);
+  if (thin.length) out.push(`偏离 ${thin.map((d) => `「${d.what}」`).join("、")} 没写最坏怎样（worst${thin.some((d) => d.impact) ? "；只写影响 impact 不算" : ""}）：放行门上人看不到风险，建议只能是「拿不准就追问」`);
+  const nov = plan.deviations.filter((d) => d.class !== "wording" && d.class !== "decided" && !(d.verify?.refs ?? []).some((r) => /^check:C\d+$/i.test(r)));
+  if (nov.length) out.push(`偏离 ${nov.map((d) => `「${d.what}」`).join("、")} 的核实没引用检查项（verify.refs 写 check:Cn）：GIX 核不了这一版验没验，给人的建议只能是「追问怎么证明没问题」`);
+  if (!plan.outcome) out.push("没写结果一句话（outcome）：放行门退回用旧的一句话结论");
+  return out.length ? `放行门偏离说明（只提示，不挡门）：${out.join("；")}。补完再 plan_submit 一版` : null;
+}
+
+/** 偏离卡分组（releaseBrief 和判门的提醒共用）：任务模型 / 检查项 / 范围三类差异 + 智能体的说明 → 卡片和措辞桶 */
+export function attentionFor(o: {
+  plan: { deviations: DeviationDecl[]; impact_paths: string[] } | null;
+  intentHistory: IntentView[];
+  checksDiff: ChecksDiff | null;
+  checkNames?: Map<string, string>;
+  outside: string[];
+  asks?: Array<{ code: string; question: string }>;
+  answered?: Set<string>;
+}) {
+  const h = o.intentHistory;
+  const intentItems = h.length >= 2 ? classifyIntent(h[0]!, h[h.length - 1]!) : [];
+  const items = [...intentItems, ...classifyChecks(o.checksDiff, o.checkNames), ...classifyScope(o.outside, o.plan?.impact_paths ?? [])];
+  return attentionOf(items, o.plan?.deviations ?? [], o.asks ?? [], o.answered ?? new Set());
 }
 
 /* ───────── 汇总 ───────── */
@@ -407,9 +466,7 @@ export function releaseBrief(o: {
   trust: ReturnType<typeof trustOf>;
 }) {
   const h = o.intentHistory;
-  const intentItems = h.length >= 2 ? classifyIntent(h[0]!, h[h.length - 1]!) : [];
-  const items = [...intentItems, ...classifyChecks(o.checksDiff, o.checkNames), ...classifyScope(o.outside, o.plan?.impact_paths ?? [])];
-  const att = attentionOf(items, o.plan?.deviations ?? [], o.asks, o.answered ?? new Set());
+  const att = attentionFor(o);
   // P2：授权过的提案（智能体没在偏离说明里引用的）也进对照的「你已授权」一句话
   (o.backs ?? []).forEach((b, k) => {
     if (att.cards.some((c) => c.asked === b.code.toUpperCase())) return;
@@ -420,10 +477,10 @@ export function releaseBrief(o: {
   });
   const outcome = o.plan?.outcome ? { text: o.plan.outcome, source: "outcome" as const, trimmed: false } : fallbackOutcome(o.plan?.summary);
   const areas = areasOf(o.files, o.plan?.areas ?? [], o.plan?.impact_paths ?? []);
-  const hard = areas ? [...new Set(areas.flatMap((a) => a.hard))] : [];
+  // gix#10019：难撤回按种类去重，一种一条，智能体的说明跟在括号里
+  const hard = areas ? hardItems(areas.flatMap((a) => a.hard), areas.flatMap((a) => (a.hard_notes ?? []))).map(hardLabel) : [];
   return {
     outcome,
-    format: formatOf(o.plan, att.cards),
     regressions: o.regressions ?? [],
     plan_version: o.plan?.version ?? null,
     trust: o.trust,
@@ -434,6 +491,8 @@ export function releaseBrief(o: {
     },
     areas,
     hard,
+    /** gix#10019：不在方案影响范围里的文件数（测试不算）——「动了哪里」和那张偏离卡同一种数法 */
+    scope_files: areas ? areas.reduce((x, a) => x + a.out_n, 0) : 0,
   };
 }
 export type ReleaseBrief = ReturnType<typeof releaseBrief>;

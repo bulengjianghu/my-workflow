@@ -32,7 +32,7 @@ describe("放行状态 releaseStateOf（纯函数）", () => {
     expect(s).toMatchObject({ k: "ok", main: "可以合", can_merge: true, dev: true, sub: "有 1 处和约定不一样（没回开始门问你）", deviations: { n: 1, unverified: 0 } });
     expect(s.notes).toEqual(["有 1 处和约定不一样（没回开始门问你）"]);
     expect(s.line).toBe("可以合 · 有 1 处和约定不一样（没回开始门问你）");
-    const u = releaseStateOf({ ...base, checks: [{ ...base.checks[0]!, head_run: { status: "none", commit: "abc1234ff" } }] });
+    const u = releaseStateOf({ ...base, checks: [{ ...base.checks[0]!, state: "missing", head_run: { status: "none", commit: "abc1234ff" } }] });
     expect(u.notes).toEqual(["有 1 处和约定不一样（没回开始门问你）", "其中 1 处这一版还没验证"]);
     // 授权过的、智能体自己定的不算「和约定不一样」
     const a = releaseStateOf({ ...base, cards: [card({ group: "authorized", asked: "K-3" }), card({ id: "d2", group: "decided" })] });

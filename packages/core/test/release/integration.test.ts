@@ -39,7 +39,7 @@ describe("放行门四层", () => {
       impact_paths: ["src/lead/**", "migrations/**"],
       summary: "线索入口；交叉审核 5 轮",
       outcome: "记线索前先查重，智能体自己建的任务会出现在你的「等你」里",
-      deviations: [{ what: "不硬拦自建，改成标出来", agreed: "智能体不能自建", actual: "能建，但标出来进等你", why: "你在 K-20 选的", impact: "你多一张卡", back_cost: "约 30 分钟", verify: { claim: "能建，但标出来", refs: ["check:C1"] }, anchor: "self-made", covers: ["intent:goal"] }],
+      deviations: [{ what: "不硬拦自建，改成标出来", agreed: "智能体不能自建", actual: "能建，但标出来进等你", why: "你在 K-20 选的", impact: "你多一张卡", worst: "自建任务没人看就一直挂着", back_cost: "约 30 分钟", verify: { claim: "能建，但标出来", refs: ["check:C1"] }, anchor: "self-made", covers: ["intent:goal"] }],
       areas: [{ name: "记线索时先查重", paths: ["src/lead/**"], anchor: "self-made" }],
       explain_html: html,
     }, A);
