@@ -114,14 +114,15 @@ export async function executorFamily(q: Queryable, taskId: string, callerSession
         );
     return r.rows[0] as { executor: string | null; model: string | null; session_id: string } | undefined;
   };
+  /** 领取记录里的执行端：取最近一条认得出的（认不出的名字不遮蔽先前认得出的，审核第 2 轮意见）；都认不出时给最近一条供报错 */
   const claimed = async (session: string | null) => {
     const r = await q.query<{ client: string; actor: string }>(
       `select payload->>'client' as client, actor from event e where action in ('round.claim', 'round.client') and payload->>'task_id' = $1 and payload->>'client' is not null
          and ($2::text is null or actor = $2) and not exists (select 1 from review_run v where 'agent:' || v.session_id = e.actor)
-       order by id desc limit 1`,
+       order by id desc limit 50`,
       [taskId, session ? `agent:${session}` : null],
     );
-    return r.rows[0];
+    return r.rows.find((x) => clientExecutor(x.client)) ?? r.rows[0];
   };
   if (callerSession) {
     const t = await trail(callerSession);

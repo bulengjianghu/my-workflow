@@ -466,4 +466,13 @@ describe("执行记录还没报上来时，按领任务时记下的执行端判�
     env.deps.ports.reviewer.script(reviewer("B-418", []));
     expect((await run("B-418", "cx-418")).data).toMatchObject({ status: "done", reviewer: "claude", executor_family: "codex" });
   });
+
+  it("认得出的客户端之后又经认不出的入口接着领：仍按认得出的判，同类审核照样拒（审核意见 · 第 2 轮）", async () => {
+    await claimVia("B-419", "cx-419", "codex-mcp-client/0.169.0");
+    await ok(taskClaim, { project: "h5player", task: "B-419", sessionId: "cx-419", session_id: "cx-419" }, { ...env.ctx(mcpAgent), client: "node" });
+    const same = await callRaw(reviewRun, { project: "h5player", task: "B-419", reviewer: "codex", sessionId: "cx-419" }, mcpAgent);
+    expect(same).toMatchObject({ ok: false, code: "bad_input", message: expect.stringContaining("同一种模型") });
+    env.deps.ports.reviewer.script(reviewer("B-419", []));
+    expect((await run("B-419", "cx-419")).data).toMatchObject({ status: "done", reviewer: "claude", executor_family: "codex" });
+  });
 });
