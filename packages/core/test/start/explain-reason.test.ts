@@ -80,6 +80,50 @@ describe("图直接挂在开始门卡和开工约定上", () => {
   });
 });
 
+describe("回开始门授权、撤销后图和三句人话不丢；三句人话随所选方向（审核 RV-4cf76af5 第 3、4 条）", () => {
+  it("带图 + 三句人话确认 → 回开始门授权 → 约定仍带图和三句 → 撤销确认后重开的开始门卡也带图和三句", async () => {
+    seedIssue(env, 907, { title: "授权后不丢图" });
+    await call(env, "task_claim", { task: "#907", sessionId: "s907" }, agent("s907"));
+    const s = await call(env, "plan_submit", { task: "#907", sessionId: "s907", phase: "start", intent: intent(), explain_html: minimalExplainHtml() }, agent("s907"));
+    await call(env, "card_decide", { card: s.data.start_card, decision: "confirm", via: "cli" }, HUMAN);
+    const b = await call(env, "start_back", {
+      task: "#907", sessionId: "s907", case: "scope", title: "加一条", situation: "多验一处",
+      options: [
+        { id: "A", label: "加", effect: "多验", cons: "多半天", after: "加一条", edits: [{ mode: "add", part: "done", text: "立项卡带图时也嵌着显示" }] },
+        { id: "B", label: "不加", effect: "照旧", cons: "少验", after: "（不变）" },
+      ],
+      wrong_cost: "能撤回", suggestion: { option: "A", reason: "一起验" },
+    }, agent("s907"));
+    await call(env, "card_decide", { card: b.data.card, decision: "confirm", answers: { q: "A" }, via: "cli" }, HUMAN);
+    const k = await contract("h5player#907");
+    expect(k).toMatchObject({ status: "confirmed", plain });
+    expect(k.explain_version).toBe(k.doc_version);
+    expect(k.explain_url).toBeTruthy();
+    const r = await call(env, "start_revoke", { task: "h5player#907", via: "cli" }, HUMAN);
+    const c = await card(r.data.card);
+    expect(c.explain_url).toBeTruthy();
+    expect(c.start).toMatchObject({ plain });
+  });
+
+  it("选了和建议不同的方向：确认后三句人话的「打算怎么改」换成那个选项的一句话", async () => {
+    seedIssue(env, 908, { title: "方向" });
+    await call(env, "task_open", { task: "#908" });
+    const direction = {
+      id: "dir", text: "任务图解放在要你拍板的上面，还是下面？", situation: "图很高时会把要你拍板的挤到一屏以外；放下面则先看到要定的，但一开始看不到整体是怎么回事",
+      options: [
+        { id: "A", label: "放上面", line: "图放在三句人话下面", effect: "先看图", pros: "直观", cons: "拍板的往下挪", verify: "图在三句下面" },
+        { id: "B", label: "放下面", line: "图放在要你拍板的下面", effect: "先拍板", pros: "拍板醒目", cons: "图靠后", verify: "图在拍板下面" },
+      ],
+      wrong_cost: "能改", suggestion: { option: "A", reason: "先建立印象" },
+    };
+    const s = await call(env, "plan_submit", { task: "#908", phase: "start", intent: intent(), direction }, A);
+    await call(env, "card_decide", { card: s.data.start_card, decision: "confirm", answers: { dir: "B" }, via: "cli" }, HUMAN);
+    const k = await contract("h5player#908");
+    expect(k.plain).toEqual({ ...plain, change: "图放在要你拍板的下面" });
+    expect(k.goal_line).toBe("图放在要你拍板的下面");
+  });
+});
+
 describe("放行门：方案档案不画图的理由（K-31 选 A：方案档案表加一列）", () => {
   it("方案档案没交图、写了 no_explain：任务视图 plan.no_explain 是理由；交了图的那一版为 null；旧版本为 null", async () => {
     seedIssue(env, 905, { title: "改接入文档" });

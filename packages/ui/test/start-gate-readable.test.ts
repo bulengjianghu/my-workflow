@@ -191,6 +191,17 @@ describe("开始门卡 / 立项卡", () => {
     expect(h).toContain('data-sg="submit"');
   });
 
+  it("三句人话的「打算怎么改」跟着方向：没选注明等你定，选了换成那个选项的一句话（审核 RV-4cf76af5 第 4 条）", () => {
+    const q = { id: "dir", text: "图放哪？", options: [{ id: "A", label: "放上面", line: "图放在三句下面", verify: "x" }, { id: "B", label: "放下面", verify: "y" }] };
+    const c = { ...card10013({ plain }), code: "K-77", questions: [q] };
+    const what = (h: string) => between(h, '<section class="card sg-blk sg-what"', "</section>");
+    expect(what(cardHTML(c))).toContain(`${esc(plain.change)}（从哪个方向做，等你在下面定）`);
+    G.sgSt(c).ans.dir = "A";
+    expect(what(cardHTML(c))).toContain("<dd>图放在三句下面</dd>");
+    G.sgSt(c).ans.dir = "B";
+    expect(what(cardHTML(c))).toContain(`${esc(plain.change)}（方向：放下面）`);
+  });
+
   it("要图追问的预填文字：任务图解 / 方案图解", () => {
     expect(G.sgWantText("intent", false)).toBe("【要图】请补一张图解（任务图解）");
     expect(G.sgWantText("plan", true)).toBe("【要图】请补一张图解（方案图解，画在任务图解的同一副骨架上）：现在这张没讲清，请重画");

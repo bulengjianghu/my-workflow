@@ -256,9 +256,9 @@ type GateCount = { tasks: number; questions: number; rejects: number; want_image
 async function explainSplit(q: Queryable, w: StatsWindow) {
   const r = await q.query<{ start_img: boolean; plan_img: boolean; q_start: number; q_rel: number; w_start_q: number; w_rel: number; rv_start: number; w_start_rv: number; rj_rel: number }>(
     `select
-       (exists (select 1 from plan_doc d where d.task_id = t.id and d.phase = 'start' and d.explain_path is not null)
-         or exists (select 1 from card c where c.task_id = t.id and c.type = 'intake' and c.explain_url is not null)) as start_img,
-       exists (select 1 from plan_doc d where d.task_id = t.id and d.phase = 'plan' and d.explain_path is not null) as plan_img,
+       (exists (select 1 from plan_doc d where d.task_id = t.id and d.phase = 'start' and d.explain_path is not null and d.created_at < $3)
+         or exists (select 1 from card c where c.task_id = t.id and c.type = 'intake' and c.explain_url is not null and c.created_at < $3)) as start_img,
+       exists (select 1 from plan_doc d where d.task_id = t.id and d.phase = 'plan' and d.explain_path is not null and d.created_at < $3) as plan_img,
        (select count(*)::int from feedback_question f where f.task_id = t.id and f.created_at >= $2 and f.created_at < $3 and f.anchor->>'kind' = 'intent') as q_start,
        (select count(*)::int from feedback_question f where f.task_id = t.id and f.created_at >= $2 and f.created_at < $3 and coalesce(f.anchor->>'kind', '') <> 'intent') as q_rel,
        (select count(*)::int from feedback_question f where f.task_id = t.id and f.created_at >= $2 and f.created_at < $3 and f.anchor->>'kind' = 'intent' and f.text like $4 || '%') as w_start_q,
@@ -283,7 +283,7 @@ async function explainSplit(q: Queryable, w: StatsWindow) {
   }
   return {
     ...out,
-    note: "分母 = 窗口内交过开始档案或方案档案的任务；开始门按开始档案 / 立项卡有没有任务图解分组，放行门按方案档案有没有图解分组；要图 = 以「【要图】」开头的追问或退回理由；不记人在页面上停留多久",
+    note: "分母 = 窗口内交过开始档案或方案档案的任务；开始门按开始档案 / 立项卡有没有任务图解分组，放行门按方案档案有没有图解分组（有没有图按窗口结束前交的算，之后补图不改写这个窗口）；要图 = 以「【要图】」开头的追问或退回理由；不记人在页面上停留多久",
   };
 }
 

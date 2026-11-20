@@ -191,6 +191,7 @@ export async function authorizeBack(w: WriteScope, deps: ServiceDeps, card: Card
   const by = actorText(w.actor);
   const docs = await startDocs(w.tx, task.id);
   const base = docs.find((d) => d.version === c.doc_version)?.intent ?? docs[docs.length - 1]?.intent ?? null;
+  const ex = c.explain_version ? docs.find((d) => d.version === c.explain_version) ?? null : null;
   const doc = await insertStartDoc(w, deps, task, {
     intent: {
       statements: items.map((it) => ({ part: it.part, text: it.text, source: it.source ?? { kind: "human", ref: card.code } })),
@@ -199,9 +200,14 @@ export async function authorizeBack(w: WriteScope, deps: ServiceDeps, card: Card
       line: c.goal_line,
       ...(base?.worth ? { worth: base.worth } : {}),
       ...(base?.cost ? { cost: base.cost } : {}),
+      // gix#10014（14-D4）：授权追加的那版开始档案也带着三句人话、不画图的理由和图（撤销后重开的开始门卡、开工约定页都按它显示）
+      ...(c.plain ? { plain: c.plain } : {}),
+      ...(c.no_explain ? { no_explain: c.no_explain } : {}),
       lint: null,
     },
     asks: [card.code],
+    explain_path: ex?.explain_path ?? null,
+    explain_sha256: ex?.explain_sha256 ?? null,
     created_by: by,
   });
   const seq = ((await w.tx.query<{ n: number }>("select coalesce(max(seq), 0)::int as n from start_confirm where task_id = $1", [task.id])).rows[0]!.n) + 1;

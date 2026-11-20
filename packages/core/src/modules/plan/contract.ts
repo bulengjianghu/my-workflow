@@ -278,9 +278,12 @@ export async function confirmContract(
   const revisedN = o.revisions.length;
   // 一句话随方向定下来：选项写了 line 就用它，否则在原一句话后注明所选方向
   let line = o.line;
+  let plain = o.base?.plain ?? null;
   for (const q of o.card.questions) {
     const opt = q.options.find((x) => x.id === o.answers[q.id]);
     if (opt) line = opt.line?.trim() || `${line}（方向：${opt.label}）`;
+    // gix#10014：三句人话的「打算怎么改」也随所选方向（审核 RV-4cf76af5 第 4 条）；界面 sgPlainOf 同一规则
+    if (opt && plain) plain = { ...plain, change: opt.line?.trim() || `${plain.change}（方向：${opt.label}）` };
   }
   const doc = await insertStartDoc(w, deps, task, {
     intent: {
@@ -290,7 +293,7 @@ export async function confirmContract(
       line,
       ...(o.base?.worth ? { worth: o.base.worth } : {}),
       ...(o.base?.cost ? { cost: o.base.cost } : {}),
-      ...(o.base?.plain ? { plain: o.base.plain } : {}),
+      ...(plain ? { plain } : {}),
       ...(o.base?.no_explain?.trim() && !o.explain ? { no_explain: o.base.no_explain.trim() } : {}),
       // 出处核对结果按条文序号记：没删条文时序号不变（方向验收追加在末尾），带过去，定位不了的仍标「待补到行」
       lint: o.revisions.some((r) => r.mode === "del") ? null : (o.base?.lint ?? null),
@@ -487,13 +490,14 @@ function sameItems(d: PlanDocRow, bound: ContractItem[]): boolean {
 
 /**
  * 确认之后改了的条文：新加或改写的（id；同一类里有确认过却不见了的，就当是它改写来的，原文记进 was）、
- * 确认过却不见了、也没被改写的（原文）。
+ * 确认过却不见了、也没被改写的（原文）。「确认过」= 人确认或授权过（origin=you）。
  */
 function changedAfter(items: ContractItem[], bound: ContractItem[]): { changed: string[]; removed: Array<{ part: Part; text: string }>; was: Record<string, string> } | null {
-  const was = new Set(bound.filter((x) => x.origin !== "ai").map(itemKey));
+  // 只认人确认或授权过的（origin=you）：开工时没人看过的（agent）被改掉、删掉不算「你确认过的被改了」（审核 RV-4cf76af5 第 1 条）
+  const seen = new Set(bound.filter((x) => x.origin !== "ai").map(itemKey));
   const now = new Set(items.filter((x) => x.origin !== "ai").map(itemKey));
-  const fresh = items.filter((x) => x.origin !== "ai" && !was.has(itemKey(x)));
-  const gone = bound.filter((x) => x.origin !== "ai" && !now.has(itemKey(x)));
+  const fresh = items.filter((x) => x.origin !== "ai" && !seen.has(itemKey(x)));
+  const gone = bound.filter((x) => x.origin === "you" && !now.has(itemKey(x)));
   const before: Record<string, string> = {};
   for (const x of fresh) {
     const k = gone.findIndex((g) => g.part === x.part);

@@ -72,3 +72,29 @@ describe("确认后再交开始档案", () => {
     expect(c.changed_after_confirm).toEqual({ changed: [done.id], removed: [{ part: "now", text: intent.statements[0]!.text }], was: { [done.id]: intent.statements[2]!.text } });
   });
 });
+
+describe("只授权过部分条文（审核 RV-4cf76af5 第 1 条）", () => {
+  it("ready 直接开工 → 回开始门只授权加一条 → 再交一版删掉一条没人看过的：不算「你确认过的被改了」", async () => {
+    seedIssue(env, 803, { title: "只授权一条" });
+    await call(env, "task_claim", { task: "#803", sessionId: "s803" }, agent("s803"));
+    await call(env, "plan_submit", { task: "#803", sessionId: "s803", phase: "start", intent: { ...intent, readiness: "ready", reason: "清楚" } }, agent("s803"));
+    const b = await call(env, "start_back", {
+      task: "#803", sessionId: "s803", case: "scope", title: "加一条验收", situation: "要多验一种情况",
+      options: [
+        { id: "A", label: "加一条", effect: "多验 Codex", cons: "多半天", after: "加：Codex 也自动拉起 claude", edits: [{ mode: "add", part: "done", text: "Codex 会话没执行记录时自动拉起 claude 审核" }] },
+        { id: "B", label: "不加", effect: "照旧", cons: "少验一种", after: "（不变）" },
+      ],
+      wrong_cost: "能撤回", suggestion: { option: "A", reason: "两种都验" },
+    }, agent("s803"));
+    await call(env, "card_decide", { card: b.data.card, decision: "confirm", answers: { q: "A" }, via: "cli" }, HUMAN);
+    const before = await contract("h5player#803");
+    expect(before.items.find((x: { part: string }) => x.part === "goal")).toMatchObject({ origin: "agent" });
+
+    await resubmit("h5player#803", (ss) => ss.filter((x) => x.part !== "goal"));
+    const c = await contract("h5player#803");
+    // 删掉的是开工时没人看过的那条：不进「确认后去掉了」，也不算改了你确认过的
+    expect(c.changed_after_confirm).toBeNull();
+    expect(c.status_label).toBe("开工时智能体的理解，你没确认过");
+    expect(c.items.find((x: { text: string }) => x.text === "Codex 会话没执行记录时自动拉起 claude 审核")).toMatchObject({ origin: "you" });
+  });
+});

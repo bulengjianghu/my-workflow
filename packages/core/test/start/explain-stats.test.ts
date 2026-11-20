@@ -57,5 +57,16 @@ describe("explain_split", () => {
       without_image: { tasks: 1, questions: 1, rejects: 1, want_image: 1 },
     });
     expect(st.explain_split.note).toContain("不记人在页面上停留多久");
+
+    // 窗口结束后才补图：同一窗口的统计不变（审核 RV-4cf76af5 第 2 条）
+    // 方案档案的时间走服务时钟（env.clock），追问 / 打回走库时间：窗口结束取两者较晚的，补图前把服务时钟拨到窗口之后
+    const end = Math.max(Date.now(), env.clock.now.getTime()) + 1000;
+    const until = new Date(end).toISOString();
+    const before = await computeStats(env.db, { projectId: pid, since, until });
+    env.clock.now = new Date(end + 60000);
+    await call(env, "plan_submit", { task: "#1002", body: "补了图", impact_paths: ["src/b.ts"], explain_html: minimalExplainHtml() }, A);
+    const after = await computeStats(env.db, { projectId: pid, since, until });
+    expect(after.explain_split).toEqual(before.explain_split);
+    expect(after.explain_split.release_gate.without_image.want_image).toBe(1);
   });
 });

@@ -45,6 +45,13 @@ function sgPlainHTML(plain,line){
   if(plain&&plain.problem)return `<dl class="sg-plain"><dt>出了什么问题</dt><dd>${esc(plain.problem)}</dd><dt>对你有什么影响</dt><dd>${esc(plain.impact)}</dd><dt>打算怎么改</dt><dd>${esc(plain.change)}</dd></dl>`;
   return `<p class="sg-line">${esc(line)}</p>`;
 }
+/* 三句人话的「打算怎么改」跟着方向走：选了方向就换成那个选项的一句话（没写就在后面注明方向），没选先注明等你定（服务端 confirmContract 同一规则） */
+function sgPlainOf(c,st){
+  const p=c.start&&c.start.plain;if(!p||!p.problem)return p||null;
+  let change=p.change, pending=false;
+  (c.questions||[]).filter(q=>(q.options||[]).length).forEach(q=>{const o=q.options.find(x=>x.id===st.ans[q.id]);if(o)change=o.line||`${change}（方向：${o.label}）`;else pending=true});
+  return Object.assign({},p,{change:pending?`${change}（从哪个方向做，等你在下面定）`:change});
+}
 /* 图的位置：图直接显示 / 「智能体判断不需要图解：理由」/ 两样都没有就照实说；下面一排反馈按钮 */
 function sgXHTML(url,noExplain,btns){
   const p=url?lvExplainPath(url):null;
@@ -164,7 +171,7 @@ function sgMainHTML(c,st,kind){
   const dirs=sgDirItems(c,st), nDec=inf.length+ag.length+(c.questions||[]).filter(q=>(q.options||[]).length).length;
   const xbtn=`<button class="btn sm" data-sg="xwant" data-c="${esc(c.code)}" title="退回给智能体，理由预填「请补一张图解」">要图</button><button class="btn sm" data-sg="xhuh" data-c="${esc(c.code)}" title="退回给智能体，写一句哪里看不懂">看不懂</button><span class="xs faint">点了就退回重写，理由预填好，你再确认</span>`;
   return `${banner}
-    <section class="card sg-blk sg-what"><div class="sg-bh"><b>这件事</b><small>智能体的理解</small>${nDec?`<button class="tlink sp" data-sg="jumpdec" data-c="${esc(c.code)}">要你拍板的 ${nDec} 条 ↓</button>`:""}</div>${sgPlainHTML(s.plain,sgLine(c,st))}${rc.n?`<div class="sm">你改了 ${rc.n} 条，下面都按将生效的文本显示。</div>`:""}
+    <section class="card sg-blk sg-what"><div class="sg-bh"><b>这件事</b><small>智能体的理解</small>${nDec?`<button class="tlink sp" data-sg="jumpdec" data-c="${esc(c.code)}">要你拍板的 ${nDec} 条 ↓</button>`:""}</div>${sgPlainHTML(sgPlainOf(c,st),sgLine(c,st))}${rc.n?`<div class="sm">你改了 ${rc.n} 条，下面都按将生效的文本显示。</div>`:""}
       ${sgXHTML(c.explain_url,s.no_explain,xbtn)}</section>
     <section class="card sg-blk sg-dec" id="sg-dec-${esc(c.code)}"><div class="sg-bh"><b>要你拍板的</b><small>推断 ${inf.length} 条 · 智能体定的 ${ag.length} 条${(c.questions||[]).length?" · 方向题":""}；对的点 ✓，不对点 ✕ 就地改</small></div>
       ${inf.length?`<ul class="sg-list">${inf.map(it=>sgRowHTML(c,st,it)).join("")}</ul>`:'<p class="sm faint">没有推断项。</p>'}
