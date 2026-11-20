@@ -312,3 +312,41 @@ describe("Safari：按住提交按钮时改写框先失焦（relatedTarget 是 n
     expect(renders).toBeGreaterThan(0);
   });
 });
+
+describe("退回：改写条文时逐条预览跟着变，一次点击交的就是预览里的", () => {
+  it("input → pointerdown → focusout(null) → pointerup → click：预览显示新改写，请求里同一条", async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const listeners: Record<string, Array<(e: any) => void>> = {};
+    const btn = { textContent: "", disabled: true, dataset: { sg: "submit", c: "K-9" }, closest: (sel: string) => (sel === "[data-sg]" ? btn : null) };
+    const back = { innerHTML: "" };
+    const sent: unknown[] = [];
+    const ctx = stub() as ReturnType<typeof stub> & Record<string, unknown>;
+    ctx.document.addEventListener = ((t: string, fn: (e: unknown) => void) => { (listeners[t] ??= []).push(fn); }) as never;
+    ctx.document.querySelector = ((sel: string) => (sel.includes('data-sg="submit"') ? btn : sel.includes("sg-back-K-9") ? back : null)) as never;
+    Object.assign(ctx.document, { activeElement: null });
+    Object.assign(ctx, { render: () => {}, toast: () => {}, reload: async () => {}, go: () => {}, lvRefKey: () => null, api: async (_n: string, body: unknown) => { sent.push(body); return { data: {}, next: null }; } });
+    const c = card();
+    ctx.S.startCards = [c] as never;
+    const vctx = vm.createContext(ctx);
+    vm.runInContext(`${SRC}\n;globalThis.__G={sgSt};`, vctx);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const g: any = (vctx as { __G: unknown }).__G;
+    const fire = (t: string, e: unknown) => (listeners[t] ?? []).forEach((fn) => fn(e));
+    const st = g.sgSt(c);
+    st.dec = "back";
+    st.rev.s2 = { mode: "rep", text: "" };
+    const field = { dataset: { sgi: "text", c: "K-9", id: "s2" }, value: "只对没决定的出卡" };
+    const fieldTarget = { closest: (sel: string) => (sel === "[data-sgi]" ? field : null) };
+    fire("input", { target: fieldTarget });
+    expect(back.innerHTML).toContain("「只对没决定的出卡」");
+    expect(back.innerHTML).not.toContain("没写清");
+    expect(btn.disabled).toBe(false);
+    fire("pointerdown", { target: btn });
+    fire("focusout", { target: fieldTarget, relatedTarget: null });
+    fire("pointerup", { target: btn });
+    fire("click", { target: btn });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ decision: "revise", revisions: [{ id: "s2", mode: "rep", text: "只对没决定的出卡" }] });
+  });
+});

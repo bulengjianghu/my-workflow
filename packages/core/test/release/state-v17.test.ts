@@ -142,15 +142,11 @@ describe("放行状态 releaseStateOf（纯函数）", () => {
     const manualC1 = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [humanC1] }), checks: [c1], checksSummary: { passed: 0, total: 1 } });
     expect(manualC1.blocker!.text).toBe("要你看过并勾选：C1");
     expect(manualC1.trust.issues.find((x) => x.kind === "checks")).toMatchObject({ who: "要你看过并勾选", human: true });
-    // 审核没审成、后来人免了审（还没重判）：不再补审核那件
+    // 看板只按门判缺项补「要你勾」的检查项，不另外补审核这类事（那边以放行门为准）：C2 没过 + 审核没审成，挡门那件是 C2、只说智能体在修
     const cFail = { code: "C2", name: "单测", when: "pre_merge", state: "fail", head_run: { status: "fail", commit: "x" } };
     const waived = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "check", ref: "C2", state: "fail", who: "agent" }, rvFailed] }), checks: [cFail], review: { ...review, state: "waived", text: "换模型审核免了" } });
     expect(waived.blocker!.text).not.toContain("审核没审成");
     expect(wait0(waived)).toEqual([]);
-    // 审核还是没审成：补上
-    const stillFailed = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "check", ref: "C2", state: "fail", who: "agent" }, rvFailed] }), checks: [cFail], review: { ...review, state: "failed", text: "换模型审核没审成" } });
-    expect(stillFailed.blocker!.text).toContain("另外换模型审核没审成");
-    expect(wait0(stillFailed)).toHaveLength(1);
     // 换了头提交还没重判：旧流水线上要人点的手动作业不补进「等你」
     const moved = releaseStateOf({ ...base, gate: gate({ state: "stale", judged_head_sha: "old0000", head_sha: "new1111", missing: [{ kind: "pipeline", ref: "#11", state: "manual", reason: "手动作业 deploy 没点", who: "human" }] }), checks: [] });
     expect(moved.waiting).toBe(false);

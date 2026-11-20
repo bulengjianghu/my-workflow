@@ -304,7 +304,7 @@ function missText(m: GateLite["missing"][number], agent: string): string {
 const MISS_ORDER = ["merge", "stale", "unjudged", "pipeline", "check", "rule", "review_finding", "review_run", "dependency", "env"];
 
 /** humanRefs：这句里已经说了要你勾的检查项编号（gix#10018：追加待办按编号去重，不按显示文字） */
-type Blocker = { kind: string; text: string; who: string; humanRefs?: string[]; first?: GateLite["missing"][number] };
+type Blocker = { kind: string; text: string; who: string; humanRefs?: string[] };
 function blockerOf(g: GateLite, checks: CheckLite[], agent: string): Blocker {
   const mc = g.merge_check;
   if (mc?.state === "conflict" || g.missing.some((m) => m.kind === "merge" && m.state === "conflict"))
@@ -347,7 +347,7 @@ function blockerOf(g: GateLite, checks: CheckLite[], agent: string): Blocker {
   }
   if (!first && g.missing.length) return { kind: "unjudged", text: `这一版 ${head ?? ""} 的检查都有结果了，${agent}重新判门后这里更新`, who: "agent" };
   if (!first) return { kind: "unknown", text: g.label ?? "还不能合", who: "agent" };
-  return { kind: first.kind, text: missText(first, agent), who: first.who ?? "agent", first: first };
+  return { kind: first.kind, text: missText(first, agent), who: first.who ?? "agent" };
 }
 
 export function releaseStateOf(o: {
@@ -444,13 +444,8 @@ export function releaseStateOf(o: {
     const b0 = blockerOf(o.gate, o.checks, agent);
     // gix#10018（审核 RV-b2cb251c）：挡在前面的是别的（流水线等）、同时还有要你勾的检查项——补一句并进「等你」，不说「你现在不用做什么」
     const hr = humanCheckRefs(o.gate, o.checks).filter((r) => !(b0.humanRefs ?? []).includes(r));
-    // 别的要你定的缺项（审核没审成、流水线要人放行……）不在挡门那件里时也补上，各说一次；只补眼下还成立的：
-    // 审核按现在的审核状态（免了、重审了就不补），其余要门判就是这一版头提交上的（换了头提交还没重判的不补）
-    const gateOnHead = !o.gate.stale && o.gate.state !== "stale" && (!o.gate.judged_head_sha || o.gate.judged_head_sha === o.gate.head_sha);
-    const stillHuman = (m: GateLite["missing"][number]) => (m.kind === "review_run" ? o.review.state === "failed" : gateOnHead);
-    const hx = liveMissing(o.gate, o.checks).filter((m) => m.kind !== "check" && (m.who ?? "agent") === "human" && m !== b0.first && stillHuman(m)).map((m) => missText(m, agent));
-    const extra = [...hx, ...(hr.length ? [`要你看过并勾选：${hr.join("、")}`] : [])];
-    const { humanRefs: _hr, first: _f, ...b1 } = b0;
+    const extra = hr.length ? [`要你看过并勾选：${hr.join("、")}`] : [];
+    const { humanRefs: _hr, ...b1 } = b0;
     const b = extra.length ? { ...b1, text: `${b0.text}；另外${extra.join("；")}`, who: "human" } : b1;
     const human = b.who === "human" ? { needed: true, text: `要你处理：${b.text}`, act: "gate_human" } : noHuman;
     const sub = `${b.text}${b.who === "human" ? "" : "，你现在不用做什么"}${devLine ? `；另外${devLine}` : ""}`;

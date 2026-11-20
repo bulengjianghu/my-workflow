@@ -237,6 +237,8 @@ function sgBtnSync(code){
   el.textContent=b.label;el.disabled=!(b.ok&&!st.busy);
   const go=document.querySelector(`#sg-go-${CSS.escape(code)}`);
   if(go&&st.dec==="go"){const d=go.querySelector("details.sg-all");go.innerHTML=sgGoHTML(f.c,st,!!(d&&d.open))}
+  const bk=document.querySelector(`#sg-back-${CSS.escape(code)}`);
+  if(bk&&st.dec==="back")bk.innerHTML=sgBackHTML(f.c,st);
 }
 
 /* 确认这一路按钮上方那块：变化几行 + 「查看全部条文」折叠。打字改条文时也就地重画这一块（不整页重画，免得丢焦点），点之前看到的就是要交的 */
@@ -250,6 +252,12 @@ function sgGoHTML(c,st,open){
       ${sgRvBlk(c)?`<div class="sm">怎么审：${esc(sgRvText(sgRvPlan(c,st)))}（随确认生效）</div>`:""}</details>`;
 }
 
+/* 退回这一路的逐条改写预览（打字改条文时也就地重画，点「确认退回」之前看到的就是要交的） */
+function sgBackHTML(c,st){
+  const s=c.start||{}, rs=sgRevs(st);
+  return rs.length?`<ol class="sm">${rs.map(r=>{const it=((s.items||[]).find(x=>x.id===r.id))||{text:r.id};return `<li>${esc(it.text)} → ${r.mode==="del"?"删掉":String(r.text||"").trim()?"「"+esc(r.text.trim())+"」":"没写清"}</li>`}).join("")}</ol>`:'<div class="sm">没有标错的条目，写一句哪里不对</div>';
+}
+
 function sgSideHTML(c,st,kind){
   const s=c.start||{}, cost=s.cost||{}, rc=sgCounts(st), un=sgUnanswered(c,st);
   const hard=[...(cost.hard||[]),...(cost.hard_auto||[]).filter(h=>!(cost.hard||[]).includes(h))];
@@ -261,7 +269,7 @@ function sgSideHTML(c,st,kind){
   const qs=(c.questions||[]).filter(q=>(q.options||[]).length);
   let panel="";
   if(st.dec==="go")panel=`<div class="sg-golive" id="sg-go-${esc(c.code)}">${sgGoHTML(c,st)}</div>`;
-  else if(st.dec==="back"){const rs=sgRevs(st);panel=`<div class="sg-k">退回重写</div>${rs.length?`<ol class="sm">${rs.map(r=>{const it=((s.items||[]).find(x=>x.id===r.id))||{text:r.id};return `<li>${esc(it.text)} → ${r.mode==="del"?"删掉":String(r.text||"").trim()?"「"+esc(r.text.trim())+"」":"没写清"}</li>`}).join("")}</ol>`:'<div class="sm">没有标错的条目，写一句哪里不对</div>'}
+  else if(st.dec==="back"){const rs=sgRevs(st);panel=`<div class="sg-k">退回重写</div><div id="sg-back-${esc(c.code)}">${sgBackHTML(c,st)}</div>
       <textarea class="ta" rows="2" data-sgi="why" data-c="${esc(c.code)}" placeholder="${rs.length?"补一句（可不写）":"退回的理由（必填）"}">${esc(st.why)}</textarea>
       <div class="xs faint">退回后这张卡作废；智能体重写回来的新卡只露出相对这张改了什么。</div>`}
   const decide=`<div class="sg-k">决定</div><div class="sg-opts">${opts.map(([k,l])=>`<label class="opt ${st.dec===k?"on":""}"><input type="radio" name="dec-${esc(c.code)}" data-sgc="dec" data-c="${esc(c.code)}" value="${k}" ${st.dec===k?"checked":""}> ${l}</label>`).join("")}</div>
