@@ -235,7 +235,13 @@ export function trustStateOf(o: {
     `${c.code}「${c.name}」${regs.some((r) => r.check === c.code) ? "回归了（之前的版本过了，这一版没过）" : c.state === "fail" ? "没过" : isHuman(c) ? "要你看过并勾选" : c.head_run?.reason === "not_in_run" ? "那次运行时还没有这一项" : "这一版没结果"}`;
   if (!f.total) issues.push({ kind: "checks", text: "没有合入前检查项：这次改动 GIX 没有可核对的证据", who: "要不要补检查由你定，可以追问" });
   else if (f.passed === f.total && (o.merged || f.tone === "ok") && !regs.length) ok.push(`${o.merged ? "合入前 " : ""}${f.total} 项检查都过了`);
-  else if (!o.merged && f.tone === "warn") issues.push({ kind: "checks", text: "这一版的检查还在跑", who: "GIX 在跑，你现在不用做什么" });
+  else if (!o.merged && f.tone === "warn") {
+    // gix#10018（审核 RV-88366b5a）：自动检查还在跑时，要你勾的人工项照样列出来，和看板「等你」说的一致
+    const hs = pre.filter((c) => c.state !== "pass" && isHuman(c)).map((c) => c.code);
+    issues.push(hs.length
+      ? { kind: "checks", text: `这一版的检查还在跑；${hs.join("、")} 要你看过并勾选`, who: `GIX 在跑自动的；${hs.join("、")} 要你看过并勾选`, human: true }
+      : { kind: "checks", text: "这一版的检查还在跑", who: "GIX 在跑，你现在不用做什么" });
+  }
   else {
     const bad = pre.filter((c) => c.state !== "pass");
     const fail = bad.some((c) => c.state === "fail") || regs.length > 0;

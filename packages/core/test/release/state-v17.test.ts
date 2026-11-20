@@ -147,6 +147,13 @@ describe("放行状态 releaseStateOf（纯函数）", () => {
     const waived = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "check", ref: "C2", state: "fail", who: "agent" }, rvFailed] }), checks: [cFail], review: { ...review, state: "waived", text: "换模型审核免了" } });
     expect(waived.blocker!.text).not.toContain("审核没审成");
     expect(wait0(waived)).toEqual([]);
+    // 流水线在跑、C1 自动检查在跑、C2 缺人工证据：看板「等你」和「能信吗」的检查那一件都列 C2
+    const c1run = { code: "C1", name: "单测", when: "pre_merge", state: "missing", head_run: { status: "running", commit: "abc1234ff" } };
+    const c2man = { code: "C2", name: "截图", when: "pre_merge", state: "missing", head_run: { status: "none", commit: "abc1234ff" } };
+    const runningC2 = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "running", who: "gix" }, { kind: "check", ref: "C1", state: "missing", who: "agent" }, { kind: "check", ref: "C2", state: "missing", who: "human" }] }), checks: [c1run, c2man], checksSummary: { passed: 0, total: 2 } });
+    expect(runningC2.blocker!.text).toContain("要你看过并勾选：C2");
+    expect(wait0(runningC2)).toHaveLength(1);
+    expect(runningC2.trust.issues.find((x) => x.kind === "checks")).toMatchObject({ human: true, who: expect.stringContaining("C2 要你看过并勾选") });
     // 换了头提交还没重判：旧流水线上要人点的手动作业不补进「等你」
     const moved = releaseStateOf({ ...base, gate: gate({ state: "stale", judged_head_sha: "old0000", head_sha: "new1111", missing: [{ kind: "pipeline", ref: "#11", state: "manual", reason: "手动作业 deploy 没点", who: "human" }] }), checks: [] });
     expect(moved.waiting).toBe(false);
