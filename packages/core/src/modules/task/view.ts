@@ -16,7 +16,7 @@ import { claimCommand, computeNext } from "./next.ts";
 import { dependencies, issuesOf, projectById, taskRef, type TaskRow } from "./repo.ts";
 import { taskStateOf } from "./state.ts";
 import { releaseBrief, trustOf } from "./release.ts";
-import { devVerifyOf, releaseStateOf, reviewSummaryOf } from "./release-state.ts";
+import { adviceOf, devVerifyOf, releaseStateOf, reviewSummaryOf } from "./release-state.ts";
 import { BY_LABEL, effortText, planText, REVIEWER_LABEL, type ReviewBy } from "../review/plan.ts";
 import { missingReasonOf, runScopesOf } from "./run-scope.ts";
 import { startContractOf as releaseContractOf } from "./contract.ts";
@@ -644,6 +644,8 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   const liveRejects = feedback.rejects.filter((r) => !r.withdrawn && r.scope === "part");
   for (const c of brief.attention.cards as Array<Record<string, unknown> & (typeof brief.attention.cards)[number]>) {
     if (c.group !== "ask") c.verified = devVerifyOf(c, checkLite, gate.head_sha);
+    // gix#10019：卡上的「建议」由 GIX 按有没有解释、这一版验没验算（已合入不给）
+    if (c.group === "dev" || c.group === "decided") c.advice = adviceOf(c, c.verified as never, releaseState.k === "merged");
     const rj = liveRejects.find((r) => r.anchor?.ref === c.id);
     c.back = rj ? { id: rj.id, state: rj.finding?.conclusion === "open" ? "open" : "done", consequence: rj.consequence, at: rj.at, text: rj.text } : null;
   }
