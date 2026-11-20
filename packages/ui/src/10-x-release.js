@@ -55,8 +55,8 @@ function rgTopHTML(t,from){
 const rgS=x=>x?String(x).slice(0,7):"";
 function rgRegressHTML(t,b){
   const rs=(b&&b.regressions)||[]; if(!rs.length||t.merged)return "";
-  /* gix#10019：回归挂在「要你判断的」检查那一件下面，不再单独放顶上 */
-  return rs.map(r=>`<p class="rgrisk bad rgreg"><b>回归：${esc(r.name)}</b>${r.passed_commit?`<span class="mono">${esc(rgS(r.passed_commit))}</span> 上通过过`:"审核时修过"}${r.fixed&&r.fixed.commit&&r.passed_commit?`（审核时修于 <span class="mono">${esc(rgS(r.fixed.commit))}</span>）`:""}，当前提交 <span class="mono">${esc(rgS(r.head))}</span> 未通过
+  /* gix#10019：回归挂在「要你判断的」检查那一件下面；提交号和失败报告在证据里（点进去看） */
+  return rs.map(r=>`<p class="rgrisk bad rgreg"><b>回归：${esc(r.name)}</b>${r.passed_commit?"之前的版本通过过":"审核时修过"}，这一版没过
     <button class="tlink" data-act="ev" data-key="${t.key}" data-id="${esc(r.check)}">失败报告 ›</button><button class="tlink" data-act="rg-regdiff" data-key="${t.key}" data-id="${esc(r.check)}">相关改动 ›</button></p>`).join("");
 }
 function rgOpenRegDiff(t,id){
@@ -207,7 +207,9 @@ function rgReviewPlanHTML(t){
 const RG_ORDER={没结论:0,不改:1,范围外:2,改了:3,已撤销:4};
 function rgReviewHTML(t){
   const cm=(t.comments||[]).map((c,i)=>Object.assign({i},c)), b=rgB(t), r=b&&b.trust.review;
-  if(!cm.length)return t.mr?rgFold(t,"review","审核","没有审核意见",`<p class="sm muted">${r&&r.rounds?"审过，没有意见":"没做交叉审核"}</p>`,false):"";
+  // 审核 RV-bae1c855 第 9 条：没意见时按审核摘要（含 GIX 拉起审完的轮次）写，不按意见批次判「没审」
+  const rsum=(t._v&&t._v.review_summary)||null;
+  if(!cm.length)return t.mr?rgFold(t,"review","审核",esc(rsum&&rsum.text||"没有审核意见"),`<p class="sm muted">${esc(rsum&&rsum.text||(r&&r.rounds?"审过，没有意见":"没做交叉审核"))}${rgReviewPlanHTML(t)}</p>`,false):"";
   const open=cm.filter(c=>c.c==="没结论").length;
   const regOf=c=>((b&&b.regressions)||[]).find(r=>r.fixed&&r.fixed.finding===c.id);
   const rk=c=>regOf(c)?-1:(RG_ORDER[c.c]??9);
@@ -324,7 +326,7 @@ function rgOpenRevert(t){
     :`<p class="sm">在 GitLab 合入请求页点 <b>Revert</b>${m.commit?`（合入提交 <span class="mono">${esc(m.commit)}</span>）`:""}，GitLab 会建一个回退的合入请求，照常过合入门再合入。${t.mrUrl?` ${extA("打开合入请求",t.mrUrl)}`:""}</p>`;
   const hard=(b&&b.areas||[]).filter(a=>a.hard.length);
   const H={"数据库表":"回退代码不会撤掉已经执行的迁移：要另写一个回退迁移，或确认旧代码能读新表结构","对外接口":"调用方可能已经按新接口改了：先确认没人在用新字段 / 新工具再回退","技能":"已经装到智能体上的技能要重装：回退后跑一次技能同步，正在跑的智能体重连"};
-  const hardHTML=hard.length?`<h4 class="rgdh">难撤回的部分</h4>${hard.map(a=>`<div class="blk"><b>${esc(a.name)}</b>${a.hard.map(h=>`<p class="sm">${esc(h)}：${esc(H[h]||"回退前先确认影响")}</p>`).join("")}</div>`).join("")}`:`<p class="sm muted">这次没有动数据库、对外接口或技能，整批回退只是代码回退。</p>`;
+  const hardHTML=hard.length?`<h4 class="rgdh">难撤回的部分</h4>${hard.map(a=>`<div class="blk"><b>${esc(a.name)}</b>${a.hard.map(h=>{const own=(a.hard_text||[]).find(x=>x!==h&&x.startsWith(h+"（"));return `<p class="sm">${esc(own||h)}：${esc(H[h]||"回退前先确认影响")}</p>`}).join("")}</div>`).join("")}`:`<p class="sm muted">这次没有动数据库、对外接口或技能，整批回退只是代码回退。</p>`;
   const n=b?b.attention.cards.filter(c=>c.group==="dev").length:0;
   openDrawer(rgDrawerHead("回退怎么做",`已合入 ${esc(m.at||"")} · ${esc(t.mr||"")}`)+`<div class="dr-b">${how}${hardHTML}${n?`<p class="sm muted">合入时有 ${n} 处和开工约定不一样，回退会把它们一起撤掉。</p>`:""}</div>`,"rg");
 }

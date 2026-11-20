@@ -126,7 +126,7 @@ export function lintDeviations(ds: DeviationDecl[]): BriefProblem[] {
     if (d.class === "wording") continue;
     const miss: string[] = [];
     if (!d.reach && !d.impact) miss.push("会波及谁（reach）");
-    if (!d.worst && !d.impact) miss.push("最坏怎样（worst）");
+    if (!d.worst) miss.push(d.impact ? "最坏怎样（worst；只写影响 impact 不算，放行门的建议按最坏给）" : "最坏怎样（worst）");
     if (!d.fallback && !d.impact) miss.push("有没有兜底（fallback）");
     if (d.class !== "decided" && !d.back_cost) miss.push("打回代价（back_cost）");
     if (!d.verify) miss.push("核实（verify：验的是改后哪一句、哪一版、证据引用）");

@@ -422,8 +422,9 @@ export function deviationNudge(plan: { outcome: string | null; deviations: Devia
     out.push(
       `GIX 对照出 ${gix.length} 处和开工约定不一样、你没解释：${gix.map((c) => `「${c.what}」（covers: ${c.gix.map((x) => x.key).join(" ")}）`).join("、")}——放行门上会写「智能体没说为什么，建议追问」；在方案档案 deviations 里补一条（covers 写上这些键），写清为什么（why）、最坏怎样（worst）、核实（verify.refs 写 check:Cn，GIX 据此给人写建议）`,
     );
-  const thin = plan.deviations.filter((d) => d.class !== "wording" && (!d.worst && !d.impact));
-  if (thin.length) out.push(`偏离 ${thin.map((d) => `「${d.what}」`).join("、")} 没写最坏怎样（worst）：放行门上人只看到为什么、看不到风险`);
+  // 只写了旧的「影响」（impact）也算没写最坏：卡上的建议要按最坏怎样给
+  const thin = plan.deviations.filter((d) => d.class !== "wording" && !d.worst);
+  if (thin.length) out.push(`偏离 ${thin.map((d) => `「${d.what}」`).join("、")} 没写最坏怎样（worst${thin.some((d) => d.impact) ? "；只写影响 impact 不算" : ""}）：放行门上人看不到风险，建议只能是「拿不准就追问」`);
   const nov = plan.deviations.filter((d) => d.class !== "wording" && d.class !== "decided" && !(d.verify?.refs ?? []).some((r) => /^check:C\d+$/i.test(r)));
   if (nov.length) out.push(`偏离 ${nov.map((d) => `「${d.what}」`).join("、")} 的核实没引用检查项（verify.refs 写 check:Cn）：GIX 核不了这一版验没验，给人的建议只能是「追问怎么证明没问题」`);
   if (!plan.outcome) out.push("没写结果一句话（outcome）：放行门退回用旧的一句话结论");

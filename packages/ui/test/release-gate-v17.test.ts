@@ -63,7 +63,7 @@ const rs = (o: Record<string, unknown> = {}) => ({
   deviations: { n: 1, unverified: 0, authorized: 0, decided: 0 }, human: { needed: true, text: "看 1 处", act: "merge" }, blocker: null,
   facts: { checks: { passed: 1, total: 1, commit: "52ef697", on_head: true, text: "检查 1/1 · 验的是这一版 52ef697", tone: "ok" }, review: { text: "换模型审过 · 2 条都有结论", tone: "ok", state: "done" }, merge: { text: "与 main 无冲突", tone: "ok" } },
   merged: null, line: "可以合 · 有 1 处和约定不一样（没回开始门问你）", waiting: true, rejects: { whole: null, parts: [] },
-  headline: "可以合 · 看下面 1 件要你判断的，再决定合入或打回", trust: { line: "1 项检查 GIX 自己跑过、都过了；换模型审了 1 轮，2 条意见都处理了", ok: true, issues: [] }, back: { pending: [], authorized: 0, text: null }, ...o,
+  headline: "可以合 · 看下面 1 件要你判断的，再决定合入或打回", trust: { line: "1 项检查都过了；换模型审了 1 轮，2 条意见都处理了", ok: true, issues: [] }, back: { pending: [], authorized: 0, text: null }, ...o,
 });
 const contract = { status: "unreviewed", goal_line: "把线索到任务这条路上的断点补上", from: "intent", version: 1, at: "2026-11-18T02:00:00Z", items: [{ id: "s1", part: "goal", text: "把线索到任务这条路上的断点补上", origin: "agent" }, { id: "s2", part: "done", text: "两人同时立项只建一个任务", origin: "agent" }] };
 const task = (r = rs(), b = brief()) => ({ key: "gix-10011", ref: "gix#10011", repo: "gix", code: "10011", title: "线索入口", mr: "!10007", x: { file: "gix/10011/v3", version: 3 }, checks: [{ id: "C1", kind: "并入", headRun: { status: "pass" } }], comments: [], _v: { brief: b, release_state: r, start_contract: contract, run_scopes: [] } });
@@ -207,7 +207,7 @@ describe("⑤ 能信吗一行（gix#10019）", () => {
   it("全绿：压成一行，不复述检查项名、偏离、提交号；带回退要不要另做", () => {
     const b = { ...brief(), hard: ["数据库表（只加列，开工约定里写过）", "技能（开工约定里写过）"] };
     const tr = X.rgTrustHTML(task(rs(), b), b);
-    expect(tr).toContain("1 项检查 GIX 自己跑过、都过了；换模型审了 1 轮，2 条意见都处理了");
+    expect(tr).toContain("1 项检查都过了；换模型审了 1 轮，2 条意见都处理了");
     expect(tr).toContain("回退时要另处理：数据库表（只加列，开工约定里写过）、技能（开工约定里写过）");
     expect(tr).not.toContain("数据库表、数据库表");
     for (const x of ["52ef697", "偏离那处", "C1"]) expect(tr).not.toContain(x);
@@ -267,5 +267,28 @@ describe("证据折叠：检查项、审核、动了哪里、逐条对照；运�
   it("lvCheck：这一版缺结果按服务端给的原因写", () => {
     const c = X.lvCheck({ code: "C2", name: "补扫", category: "manual", when: "pre_merge", source: "agent", state: "missing", reason: "", evidence_ids: [], head_run: { commit: "3".repeat(40), status: "none", reason: "not_in_run", reason_text: "那次运行时还没有这一项" }, runs: [] }, [], false);
     expect(c.why).toBe("当前提交 3333333 那次运行时还没有这一项");
+  });
+});
+
+describe("审核 RV-bae1c855 第 1 轮意见（界面）", () => {
+  it("第 1 条：回退抽屉按种类去重后仍带方案里写的恢复说明", () => {
+    const area = { name: "库", named: true, anchor: null, paths: [], files: [], n: 1, added: 1, removed: 0, scope: "in", out_n: 0, hard: ["数据库表"], hard_text: ["数据库表（回退前必须停写并恢复原字段的值）"], test: false };
+    const t = { ...task(rs(), { ...brief(), areas: [area] }), forge: "local", merged: { at: "x", commit: "7f7c5881", target: "main" } };
+    X.rgOpenRevert(t);
+    const d = X.drawers[X.drawers.length - 1];
+    expect(d).toContain("数据库表（回退前必须停写并恢复原字段的值）：回退代码不会撤掉已经执行的迁移");
+  });
+  it("第 8 条：回归那行不摆提交号", () => {
+    const b = { ...brief([]), regressions: [{ check: "C1", name: "并入", head: "9".repeat(40), passed_commit: "8".repeat(40), fixed: null }] };
+    const h = X.rgRegressHTML(task(rs(), b), b);
+    expect(h).toContain("回归：并入");
+    expect(h).not.toMatch(/9999999|8888888/);
+  });
+  it("第 9 条：审完一轮、没有意见 → 证据里按审核摘要写审过几轮，不写「没做交叉审核」", () => {
+    const t = task();
+    (t._v as Record<string, unknown>).review_summary = { text: "换模型审过 1 轮，没有阻塞问题", plan_text: "审 2 轮" };
+    const h = X.rgReviewHTML(t);
+    expect(h).toContain("换模型审过 1 轮，没有阻塞问题");
+    expect(h).not.toContain("没做交叉审核");
   });
 });

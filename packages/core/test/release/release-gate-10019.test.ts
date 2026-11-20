@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { lintDeviations } from "../../src/modules/plan/brief.ts";
 import { adviceOf, releaseStateOf, reviewSummaryOf, trustStateOf, type GateLite } from "../../src/modules/task/release-state.ts";
+import { deviationNudge } from "../../src/modules/task/release.ts";
 import type { AttnCard } from "../../src/modules/task/release.ts";
 
 /**
@@ -44,8 +46,8 @@ describe("一句结论 headline：能不能合、你现在要做什么", () => {
 describe("能信吗 trust：全绿压成一行，有问题的各成一件", () => {
   it("全绿：一行，不写提交号", () => {
     const t = releaseStateOf(base).trust;
-    expect(t).toEqual({ line: "1 项检查 GIX 自己跑过、都过了；换模型审了 2 轮，2 条意见都处理了", ok: true, issues: [] });
-    expect(releaseStateOf({ ...base, status: "merged", mr: { iid: 1, state: "merged" } }).trust.line).toContain("合入前 1 项检查 GIX 自己跑过、都过了");
+    expect(t).toEqual({ line: "1 项检查都过了；换模型审了 2 轮，2 条意见都处理了", ok: true, issues: [] });
+    expect(releaseStateOf({ ...base, status: "merged", mr: { iid: 1, state: "merged" } }).trust.line).toContain("合入前 1 项检查都过了");
   });
   it("没检查项、检查在跑、免审、没审、审核意见没结论：各成一件", () => {
     const fact = (o = {}) => ({ passed: 1, total: 1, tone: "ok", ...o });
@@ -53,7 +55,7 @@ describe("能信吗 trust：全绿压成一行，有问题的各成一件", () =
     expect(trustStateOf({ merged: false, checks: [], checksFact: fact({ tone: "warn" }), review: done, agent: "codex" }).issues[0]!.text).toBe("这一版的检查还在跑");
     const waived = reviewSummaryOf({ rounds: 0, findings: [], regressions: [], lastRun: null, plan: { mode: "skip", by: "human", text: "免审", confirmed: true } });
     const w = trustStateOf({ merged: false, checks: [ck()], checksFact: fact(), review: waived, agent: "codex" });
-    expect(w).toMatchObject({ ok: false, line: "1 项检查 GIX 自己跑过、都过了" });
+    expect(w).toMatchObject({ ok: false, line: "1 项检查都过了" });
     expect(w.issues[0]).toMatchObject({ kind: "review", text: "这次没做换模型审核：你在开始门选了免审、自己把关" });
     const open = reviewSummaryOf({ rounds: 1, findings: [{ conclusion: "open" }], regressions: [], lastRun: { status: "done", waive_reason: null } });
     expect(trustStateOf({ merged: false, checks: [ck()], checksFact: fact(), review: open, agent: "codex" }).issues[0]).toMatchObject({ kind: "review", text: "换模型审核 1 条，1 条没结论" });
@@ -72,5 +74,46 @@ describe("偏离卡的建议 adviceOf", () => {
     expect(adviceOf(card({}), { state: "running" }, false)).toContain("还在跑");
     expect(adviceOf(card({ group: "decided" }), null, false)).toBe("知会：不同意就推翻这处");
     expect(adviceOf(card({ explained: false }), null, true)).toBeNull();
+  });
+});
+
+describe("审核 RV-bae1c855 第 1 轮意见", () => {
+  const fact = (o = {}) => ({ passed: 1, total: 1, tone: "ok", ...o });
+  it("第 2 条：判据改过、头提交上只有旧判据的通过 → 不算这一版验过，建议追问", () => {
+    const s = releaseStateOf({ ...base, checks: [ck({ state: "missing", head_run: { status: "pass", commit: "abc1234ff" } })], checksSummary: { passed: 0, total: 1 }, gate: gate({ state: "fail", missing: [{ kind: "check", ref: "C1", who: "agent" }] }) });
+    expect(s.deviations.unverified).toBe(1);
+  });
+  it("第 3 条：绕过合入门合入、检查没过 → 能信吗照实写，不说都过了", () => {
+    const m = releaseStateOf({ ...base, status: "merged", mr: { iid: 1, state: "merged" }, gate: gate({ state: "merged", judged_head_sha: null }), checks: [ck({ state: "fail", head_run: { status: "fail", commit: "x" } })], checksSummary: { passed: 0, total: 1 } });
+    expect(m.trust.line).not.toContain("检查都过了");
+    expect(m.trust.issues[0]).toMatchObject({ kind: "checks", text: expect.stringContaining("合入时检查只过了 0/1") });
+  });
+  it("第 4 条：前一轮审完、后一轮没审成要人定 → 以门的缺项为准成一件，不说审核没问题", () => {
+    const s = releaseStateOf({ ...base, cards: [], gate: gate({ state: "fail", missing: [{ kind: "review_run", state: "failed", reason: "审核者起不来", who: "human" }] }) });
+    expect(s.headline).toContain("要你处理");
+    expect(s.trust.issues).toEqual([expect.objectContaining({ kind: "review", text: "换模型审核没审成：审核者起不来（之前审过 2 轮）", who: "要你定：修好环境重审，或决定这次不审" })]);
+    expect(s.trust.line).not.toContain("换模型审了");
+  });
+  it("第 5 条：只差人工勾选 → 结论和那一件都写「要你看过并勾选」", () => {
+    const s = releaseStateOf({ ...base, cards: [], checks: [ck({ code: "C2", name: "截图对照", state: "missing", head_run: null })], checksSummary: { passed: 0, total: 1 }, gate: gate({ state: "fail", missing: [{ kind: "check", ref: "C2", who: "human" }] }) });
+    expect(s.blocker).toMatchObject({ who: "human" });
+    expect(s.headline).toBe("不能合 · 有检查要你看过并勾选，要你处理（见下面）");
+    expect(s.trust.issues[0]).toMatchObject({ who: "要你看过并勾选" });
+  });
+  it("第 7 条：只写旧的「影响」不算写了最坏：建议追问；两个提醒都说", () => {
+    expect(adviceOf(card({ worst: null, impact: "验证更全" }), { state: "verified" }, false)).toContain("没写最坏会怎样");
+    expect(deviationNudge({ outcome: "x", deviations: [{ what: "x", agreed: "a", actual: "b", why: "c", impact: "验证更全", back_cost: "1 小时", verify: { claim: "x", refs: ["check:C1"] }, class: "substantive" }] }, [])).toContain("只写影响 impact 不算");
+    expect(lintDeviations([{ what: "x", agreed: "a", actual: "b", why: "c", impact: "验证更全", back_cost: "1 小时", verify: { claim: "x", refs: ["check:C1"] }, class: "substantive" }]).map((p) => p.text).join("")).toContain("最坏怎样（worst；只写影响 impact 不算");
+  });
+  it("第 8 条：回归只算检查那一件，审核这边照常算审完", () => {
+    const reg = { check: "C1", name: "并入", head: "b".repeat(40), passed_commit: "a".repeat(40), fixed: null } as never;
+    const regressed = reviewSummaryOf({ rounds: 0, runs: ["第 1 轮"], findings: [{ conclusion: "fixed" }], regressions: [reg], lastRun: { status: "done", waive_reason: null } });
+    const t = trustStateOf({ merged: false, checks: [ck({ state: "fail" })], checksFact: fact({ passed: 0, tone: "bad" }), review: regressed, agent: "codex ", regressions: [reg] });
+    expect(t.issues.map((x) => x.kind)).toEqual(["checks"]);
+    expect(t.line).toContain("换模型审了 1 轮");
+  });
+  it("第 10 条：旧的「先按建议做」待答发问也算一件，顶上不说看懂后去合入", () => {
+    const s = releaseStateOf({ ...base, cards: [card({ id: "a1", type: "ask", group: "ask" })] });
+    expect(s.headline).toBe("可以合 · 看下面 1 件要你判断的，再决定合入或打回");
   });
 });

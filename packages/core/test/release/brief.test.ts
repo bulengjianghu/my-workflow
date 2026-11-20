@@ -121,7 +121,7 @@ describe("结果一句话核对", () => {
   });
   it("锚点要在同一版图解里找得到", () => {
     const html = `<div class="wrap"><g data-anchor="self-made"></g></div>`;
-    const full = { back_cost: "约 30 分钟", verify: { claim: "c", refs: ["check:C1"] } };
+    const full = { worst: "w", back_cost: "约 30 分钟", verify: { claim: "c", refs: ["check:C1"] } };
     const r = lintBrief({ outcome: "记线索前先查重", deviations: [{ what: "a", agreed: "b", actual: "c", why: "d", impact: "e", ...full, anchor: "self-made", class: "substantive" }, { what: "x", agreed: "b", actual: "c", why: "d", impact: "e", ...full, anchor: "nope", class: "substantive" }], areas: [{ name: "lead_merge 并入", paths: ["a/**"] }], explainHtml: html });
     expect(r.ok).toBe(false);
     expect(r.problems.map((p) => p.kind)).toEqual(["anchor", "area"]);
