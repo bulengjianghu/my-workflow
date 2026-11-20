@@ -1,4 +1,4 @@
-import type { ReviewerPort, ReviewerRecord, ReviewerRequest } from "../reviewer.ts";
+import { DEFAULT_REVIEWER_OPTIONS, type ReviewerOptions, type ReviewerPort, type ReviewerRecord, type ReviewerRequest } from "../reviewer.ts";
 
 /**
  * 假审核者：不起进程。`script(fn)` 决定这次审核做什么（可在里面经工具记意见，模拟审核者经 MCP 落账）、返回什么。
@@ -7,6 +7,12 @@ import type { ReviewerPort, ReviewerRecord, ReviewerRequest } from "../reviewer.
 export class FakeReviewer implements ReviewerPort {
   readonly calls: ReviewerRequest[] = [];
   private fn: (req: ReviewerRequest) => Promise<Partial<ReviewerRecord>> | Partial<ReviewerRecord> = () => ({ output: "没有阻塞问题" });
+
+  /** gix#10016：假的本机可选项（测试可改） */
+  opts: ReviewerOptions = { ...DEFAULT_REVIEWER_OPTIONS, glm: { models: ["glm-5.3"], efforts: [], default_model: "glm-5.3" } };
+  options(): ReviewerOptions {
+    return this.opts;
+  }
 
   script(fn: (req: ReviewerRequest) => Promise<Partial<ReviewerRecord>> | Partial<ReviewerRecord>): this {
     this.fn = fn;

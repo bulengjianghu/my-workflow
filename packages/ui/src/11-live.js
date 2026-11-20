@@ -660,7 +660,7 @@ function ruleSugg(repo){return Object.values(S.pol).filter(p=>p.kind==="rule"&&!
 function renderRules(){
   const q=CUR.qs, view=q.get("view")||"paths", repo=q.get("repo")||LV.main||"";
   const sugg=ruleSugg(repo);
-  const seg=`<div class="seg">${[["paths","路径规则"],["scenarios","回归场景"],["explain","图解标准"]].map(([k,l])=>`<a class="${view===k?"on":""}" href="#/rules?view=${k}&repo=${encodeURIComponent(repo)}">${l}</a>`).join("")}</div>
+  const seg=`<div class="seg">${[["paths","路径规则"],["scenarios","回归场景"],["explain","图解标准"],["review","默认审法"]].map(([k,l])=>`<a class="${view===k?"on":""}" href="#/rules?view=${k}&repo=${encodeURIComponent(repo)}">${l}</a>`).join("")}</div>
     <select class="sel" data-act="rule-repo" aria-label="仓库">${repoOpts(repo)}</select>`;
   let body="";
   if(view==="paths"){
@@ -675,6 +675,8 @@ function renderRules(){
     body=`<div class="card"><table class="tbl"><thead class="sthead"><tr><th>场景</th><th>来源缺陷</th><th>平台</th><th>判据</th><th>最近一次</th><th>挂在哪</th></tr></thead><tbody>
       ${ss.map(s=>`<tr class="click" data-act="scen" data-id="${esc(s.id)}" tabindex="0"><td><span class="scn">${esc(s.name)}</span></td><td>${esc(s.bug)}</td><td>${esc(s.plat)}</td><td class="sm">${esc(s.crit)}</td><td class="sm">${esc(s.last)}</td><td class="sm">${esc(s.on)}</td></tr>`).join("")||'<tr><td colspan="6" class="muted">还没有回归场景</td></tr>'}</tbody></table></div>
       <p class="xs faint" style="margin-top:12px">回归场景可以挂在规则上合入前跑，也可以只在发版候选包上跑。</p>`;
+  }else if(view==="review"){
+    body=rpHTML(repo); /* gix#10016：项目默认审法（15-review-policy.js） */
   }else{
     /* S5：只给原则和要看什么，不限字数和格式；GIX 只核「引用真实存在」和「页面能打开」，名词表只作建议 */
     body=`<div class="card pad"><h3>图解是给人建立心智模型的</h3><p class="sm" style="margin-top:4px">目标只有一个：看的人很快搞清楚状况。篇幅随事情走——事情复杂，图解就长；简单的一句话就够，不用图。</p></div>

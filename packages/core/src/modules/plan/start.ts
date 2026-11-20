@@ -7,6 +7,7 @@ import { stableJson } from "../evidence/hash.ts";
 import { codeRefWellFormed, normalizeStatement, unlocatedIdx } from "./intent-lint.ts";
 import type { WriteScope } from "../../write/run-write.ts";
 import type { TaskRow } from "../task/repo.ts";
+import { ConfiguredReview, defaultReview, projectPolicy, suggestReview } from "../review/plan.ts";
 
 /**
  * 开始档案（开始门 S1 / S2 / S4，计划「接口约定」第 1–3 条）：plan_submit phase=start 写的那一版 plan_doc。
@@ -94,6 +95,8 @@ export const IntentLintProblem = z.object({
 });
 export const StoredIntent = Intent.extend({
   lint: z.object({ ok: z.boolean(), problems: z.array(IntentLintProblem), repo_checked: z.boolean() }).nullable().optional(),
+  /** gix#10016：这一版带的审法（GIX 写：智能体交的开始档案是预填；人确认 / 授权的那版是人定的）。智能体入参 Intent 没有这个字段 */
+  review: ConfiguredReview.nullable().optional(),
 });
 export type StoredIntent = z.infer<typeof StoredIntent>;
 
@@ -171,6 +174,8 @@ export async function insertStartDoc(
 ): Promise<PlanDocRow> {
   const n = o.version ?? (await nextDocVersion(w.tx, task.id));
   const baseline = await snapshotChecks(w.tx, task.id);
+  // gix#10016：调用方没给审法（智能体交的开始档案、立项直接建的）→ GIX 预填：项目默认优先，没设用按风险算的建议
+  if (o.intent.review === undefined) o = { ...o, intent: { ...o.intent, review: await prefillReview(w.tx, task, { impact_paths: o.impact_paths, hard: o.intent.cost?.hard }) } };
   const goal = o.intent.statements.find((s) => s.part === "goal")?.text ?? null;
   const r = await w.tx.query(
     `insert into plan_doc(task_id, version, phase, intent, checks_baseline, body, summary, explain_path, explain_sha256, impact_paths, rejected, ask_codes, created_by, created_at)
@@ -190,6 +195,13 @@ export async function insertStartDoc(
   });
   await w.tx.query("update task set updated_at = now() where id = $1", [task.id]);
   return doc;
+}
+
+/** 按任务影响范围 + 这一版预计改动路径 + 约定里写的难撤回动作，算预填的审法 */
+export async function prefillReview(q: Queryable, task: Pick<TaskRow, "id" | "project_id">, o: { impact_paths?: string[]; hard?: string[] }): Promise<ConfiguredReview> {
+  const t = await q.query<{ impact_paths: string[] | null }>("select impact_paths from task where id = $1", [task.id]);
+  const paths = [...new Set([...(t.rows[0]?.impact_paths ?? []), ...(o.impact_paths ?? [])])];
+  return defaultReview(await projectPolicy(q, task.project_id), suggestReview({ paths, hard: o.hard ?? [] }));
 }
 
 export async function nextDocVersion(q: Queryable, taskId: string): Promise<number> {

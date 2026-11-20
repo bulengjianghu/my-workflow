@@ -17,6 +17,7 @@ import { dependencies, issuesOf, projectById, taskRef, type TaskRow } from "./re
 import { taskStateOf } from "./state.ts";
 import { releaseBrief, trustOf } from "./release.ts";
 import { devVerifyOf, releaseStateOf, reviewSummaryOf } from "./release-state.ts";
+import { BY_LABEL, effortText, planText, REVIEWER_LABEL, type ReviewBy } from "../review/plan.ts";
 import { missingReasonOf, runScopesOf } from "./run-scope.ts";
 import { startContractOf as releaseContractOf } from "./contract.ts";
 import { headRunOf, regressionOf, runningOf, runsOf, type RunRec } from "./runs.ts";
@@ -194,11 +195,18 @@ export async function milestonesOf(q: Queryable, taskId: string) {
 }
 
 /** 审核轮次：同一批（batch）的意见算一轮，按第一条的时间排 */
+/** 一次 GIX 拉起的审核一句话：「第 1 轮 codex · gpt-6.2-sol · 强度 max（你配的）」 */
+export function runText(r: { n: number | null; reviewer: string; model: string | null; effort: string | null; configured_by: string | null }): string {
+  const conf = [REVIEWER_LABEL[r.reviewer] ?? r.reviewer, r.model, effortText(r.effort)].filter(Boolean).join(" · ");
+  return `第 ${r.n ?? "?"} 轮 ${conf}${r.configured_by ? `（${BY_LABEL[r.configured_by as ReviewBy] ?? r.configured_by}）` : ""}`;
+}
+
 export async function reviewRounds(q: Queryable, taskId: string) {
   const r = await q.query(
     `select f.id, f.batch, f.text, f.by_kind, f.by, f.conclusion, f.conclusion_detail, f.fix_commit, l.code as lead, f.created_at, f.concluded_at,
-            b.reviewer_session_id, b.reviewer_executor, (b.prompt is not null) as has_prompt, coalesce(length(b.raw_output), 0) as raw_output_length, b.same_as_executor, b.identity_verified, b.finalized_at, b.finalized_by, b.protocol_note
-       from review_finding f left join lead l on l.id = f.lead_id left join review_batch b on b.id = f.batch where f.task_id = $1 order by f.created_at, f.id`,
+            b.reviewer_session_id, b.reviewer_executor, (b.prompt is not null) as has_prompt, coalesce(length(b.raw_output), 0) as raw_output_length, b.same_as_executor, b.identity_verified, b.finalized_at, b.finalized_by, b.protocol_note,
+            v.n as run_n, v.reviewer as run_reviewer, v.model as run_model, v.effort as run_effort, v.configured_by as run_configured_by, v.plan_rounds as run_plan_rounds
+       from review_finding f left join lead l on l.id = f.lead_id left join review_batch b on b.id = f.batch left join review_run v on v.id = b.review_run_id where f.task_id = $1 order by f.created_at, f.id`,
     [taskId],
   );
   const rounds: Array<{ n: number; batch: string; by_kind: string; by: string; at: string; findings: Array<Record<string, unknown>>; open: number; reviewer: Record<string, unknown> }> = [];
@@ -208,7 +216,9 @@ export async function reviewRounds(q: Queryable, taskId: string) {
       n: rounds.length + 1, batch: f.batch, by_kind: f.by_kind, by: f.by, at: f.created_at, findings: [], open: 0,
       reviewer: { session_id: f.reviewer_session_id, executor: f.reviewer_executor, has_prompt: f.has_prompt, raw_output_length: f.raw_output_length, same_as_executor: f.same_as_executor, identity_verified: f.identity_verified,
         identity: f.identity_verified ? "GIX 拉起的审核者" : f.reviewer_session_id ? "已登记（审核者自报会话号）" : null,
-        finalized_at: f.finalized_at, finalized_by: f.finalized_by, protocol_note: f.protocol_note, read_tool: "review_batch_get" },
+        finalized_at: f.finalized_at, finalized_by: f.finalized_by, protocol_note: f.protocol_note, read_tool: "review_batch_get",
+        // gix#10016：GIX 拉起的这一轮按谁配的审法、第几轮、什么模型和推理强度
+        run: f.run_n != null ? { n: f.run_n, reviewer: f.run_reviewer, model: f.run_model, effort: f.run_effort, configured_by: f.run_configured_by, plan_rounds: f.run_plan_rounds } : null },
     }));
     cur.findings.push({ id: f.id, text: f.text, conclusion: f.conclusion, detail: f.conclusion_detail, fix_commit: f.fix_commit, lead: f.lead, at: f.created_at, concluded_at: f.concluded_at });
     if (f.conclusion === "open") cur.open++;
@@ -591,7 +601,16 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     }),
   });
   const lastReviewRun = (await q.query<{ status: string; waive_reason: string | null }>("select status, waive_reason from review_run where task_id = $1 order by created_at desc limit 1", [t.id])).rows[0] ?? null;
+  // gix#10016：每次 GIX 拉起的审核（第几轮、审核者、模型、推理强度、谁配的），任务页和放行门都看得到
+  const reviewRuns = (
+    await q.query(
+      `select n, reviewer, model, effort, configured_by, plan_rounds, status, commit_sha, created_at, finished_at, findings from review_run where task_id = $1 order by created_at`,
+      [t.id],
+    )
+  ).rows.map((r) => ({ ...r, run_text: runText(r) }));
   const reviewSummary = reviewSummaryOf({
+    plan: start.contract?.review ? { mode: start.contract.review.mode, by: start.contract.review.by, text: start.contract.review_text ?? planText(start.contract.review), confirmed: start.contract.status === "confirmed" } : null,
+    runs: reviewRuns.filter((r) => r.status === "done").map((r) => r.run_text),
     rounds: review.rounds.filter((r) => r.by_kind !== "human").length, findings: review.findings, regressions: groups.regressions, lastRun: lastReviewRun,
     skip: skip ? { reason: skip.reason, at: new Date(String(skip.at instanceof Date ? skip.at.toISOString() : skip.at)).toISOString() } : null,
   });
@@ -661,6 +680,8 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     /** P4 看板记录（task/board.ts）：stage 任务阶段 / gate 门结论 / todo 当前待办（按两道门分组）/ row 任务列表一行；「等你」、任务列表、角标都读它 */
     board,
     review_summary: reviewSummary,
+    /** gix#10016：每次 GIX 拉起的交叉审核：第几轮、审核者、模型、推理强度、谁配的（人 / 项目默认 / GIX 建议） */
+    review_runs: reviewRuns,
     /** P2（第 17 版 M1）：停在对话里等你回答 · 等了多久 · 去哪里答；history 是每次等人 */
     chat_wait: chatWait,
     /** P2（第 17 版 M2–M5）：回开始门的提案（待答 / 已授权 · 选了什么 / 已作废） */
@@ -744,7 +765,7 @@ export function taskSummary(v: Awaited<ReturnType<typeof taskView>>) {
     /** P2：停在对话里等你回答（没在等为 null）；回开始门待答的提案；审核摘要（含免审） */
     chat_wait: v.chat_wait.waiting ? { text: v.chat_wait.text, where_text: v.chat_wait.where_text, since: v.chat_wait.since, waited_minutes: v.chat_wait.waited_minutes } : null,
     back_pending: v.back_to_start.filter((b) => b.status === "pending").map((b) => ({ code: b.code, case_label: b.case_label, title: b.title, waited_minutes: b.waited_minutes })),
-    review_summary: { state: v.review_summary.state, text: v.review_summary.text, waive_reason: v.review_summary.waive_reason },
+    review_summary: { state: v.review_summary.state, text: v.review_summary.text, waive_reason: v.review_summary.waive_reason, plan_text: v.review_summary.plan_text ?? null },
     /** P4：任务阶段 / 门结论 / 当前待办（同 detail=full） */
     board: v.board,
     attention: v.attention.map((a) => ({ kind: a.kind, text: cut(a.text, 200) })),

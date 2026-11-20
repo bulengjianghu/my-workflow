@@ -1,0 +1,42 @@
+[
+ {
+  "path": "packages/core/src/context.ts",
+  "added": 2,
+  "removed": 0
+ },
+ {
+  "path": "packages/core/src/modules/review/index.ts",
+  "added": 1,
+  "removed": 1
+ },
+ {
+  "path": "packages/core/src/modules/review/run.ts",
+  "added": 89,
+  "removed": 15
+ },
+ {
+  "path": "packages/core/src/modules/round/index.ts",
+  "added": 1,
+  "removed": 1
+ },
+ {
+  "path": "packages/core/src/modules/round/service.ts",
+  "added": 16,
+  "removed": 3
+ },
+ {
+  "path": "packages/core/test/w2/review-run.test.ts",
+  "added": 108,
+  "removed": 2
+ },
+ {
+  "path": "packages/server/src/routes/mcp.ts",
+  "added": 12,
+  "removed": 3
+ },
+ {
+  "path": "packages/server/test/mcp-client-name.test.ts",
+  "added": 55,
+  "removed": 0
+ }
+]

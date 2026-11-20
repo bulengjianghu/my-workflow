@@ -18,7 +18,8 @@ import { saveExplain } from "../plan/explain.ts";
 import { lockLeads, mergeLeadsIntoTask, type MergeResult } from "../lead/merge.ts";
 import { mergeNeedsProposal, proposeLeadMerge } from "../lead/propose.ts";
 import { actorText } from "../../domain/actor.ts";
-import { applyRevisions, confirmContract, costBlock, itemsOfScope, itemsOfStatements, rewriteOf, type CardItem, type Revision } from "../plan/contract.ts";
+import { applyRevisions, confirmContract, confirmedReview, costBlock, itemsOfScope, itemsOfStatements, reviewBlock, rewriteOf, type CardItem, type Revision } from "../plan/contract.ts";
+import { defaultReview, projectPolicy, suggestReview, type ReviewPlan } from "../review/plan.ts";
 import type { DecideVia } from "../../domain/enums.ts";
 import { similarLeads, type SimilarLead } from "../lead/similar.ts";
 
@@ -396,6 +397,8 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i0: IntakeIn
       worth: `${{ high: "高", medium: "中", low: "低" }[i.priority.level]} · ${i.priority.reason}`,
       cost: costBlock(i.intent?.cost, i.paths),
       rewrite: old ? rewriteOf(old, items, { title: old.title === `立项 · ${i.title}` ? null : { from: old.title.replace(/^立项 · /, ""), to: i.title } }) : null,
+      // gix#10016：「怎么审」预填（项目默认优先，没设用 GIX 按预计改动路径和难撤回动作算的建议）
+      review: await reviewBlock(tx, deps, null, defaultReview(await projectPolicy(tx, project.id), suggestReview({ paths: i.paths ?? [], hard: i.intent?.cost?.hard ?? [] }))),
     },
   });
   if (explainHtml) {
@@ -415,7 +418,7 @@ export async function confirmIntake(
   w: WriteScope,
   deps: ServiceDeps,
   card: CardRow,
-  c: { answers: Record<string, string>; revisions: Revision[]; via: DecideVia; quote: string | null } = { answers: {}, revisions: [], via: "ui", quote: null },
+  c: { answers: Record<string, string>; revisions: Revision[]; via: DecideVia; quote: string | null; review?: ReviewPlan | null } = { answers: {}, revisions: [], via: "ui", quote: null },
 ): Promise<{ task_id: string; task: string; issue: { iid: number; url: string | null }; start_version: number | null }> {
   const project = (await w.tx.query("select * from project where id = $1", [card.project_id])).rows[0] as Project;
   const d = card.payload.draft as Draft;
@@ -441,6 +444,7 @@ export async function confirmIntake(
         card, final, revisions: c.revisions, answers: c.answers, line: String(card.payload.line ?? d.summary),
         base: pi ? { worth: pi.worth, cost: pi.cost, lint: pi.lint ?? null, plain: pi.plain, no_explain: pi.no_explain } : null,
         explain: typeof card.payload.explain_path === "string" ? { path: card.payload.explain_path, sha256: null } : null,
+        review: await confirmedReview(w.tx, deps, task.id, card, c.review),
         via: c.via, quote: c.quote,
       })
     ).doc_version;

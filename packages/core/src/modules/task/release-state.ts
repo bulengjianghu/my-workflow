@@ -104,8 +104,12 @@ export interface ReviewSummary {
   open: number;
   text: string;
   waive_reason: string | null;
-  /** 谁免的：human（没审成、人决定不审）/ agent（智能体判断任务很简单，第 17 版 M7）；没免为 null */
+  /** 谁免的：human（没审成、人决定不审，或开始门定了免审）/ agent（智能体判断任务很简单，第 17 版 M7）；没免为 null */
   waived_by?: "human" | "agent" | null;
+  /** gix#10016：开工约定里的审法一句话（旧任务没有为 null） */
+  plan_text?: string | null;
+  /** gix#10016：GIX 拉起过的每一轮（第几轮、审核者、模型、推理强度、谁配的） */
+  runs?: string[];
 }
 
 /** 审核摘要（验收项 c）：审过几条、是否都有结论；或免了（理由）；后来出现回归时不再写「都有结论」 */
@@ -116,21 +120,31 @@ export function reviewSummaryOf(o: {
   lastRun: { status: string; waive_reason: string | null } | null;
   /** P2：智能体记的「免审 + 理由」（最近一条）；之后真跑了审核就按审核结果 */
   skip?: { reason: string; at: string } | null;
+  /** gix#10016：开工约定里的审法（谁配的、审不审）；旧任务没有 */
+  plan?: { mode: "skip" | "review"; by: "human" | "project" | "gix"; text: string; confirmed: boolean } | null;
+  runs?: string[];
 }): ReviewSummary {
   const fs = o.findings.filter((f) => f.by_kind !== "human" && f.conclusion !== "withdrawn");
   const open = fs.filter((f) => f.conclusion === "open").length;
-  const base = { rounds: o.rounds, findings: fs.length, open, waive_reason: null as string | null };
+  // gix#10016：轮数以 GIX 拉起并审完的次数为准（没提意见的一轮也算审过；以前只按意见的批次数，审完没意见会显示成「没做」）
+  const rounds = Math.max(o.rounds, o.runs?.length ?? 0);
+  const base = { rounds, findings: fs.length, open, waive_reason: null as string | null, plan_text: o.plan?.text ?? null, runs: o.runs ?? [] };
+  // gix#10016：开始门定了免审、也没跑过审核 → 写明是开始门上谁免的（人确认的不是智能体判断的）
+  if (o.plan?.mode === "skip" && !rounds && !o.lastRun) {
+    const who = o.plan.by === "human" ? "你在开始门选了免审、自己把关" : o.plan.confirmed ? `你在开始门确认了${o.plan.by === "project" ? "项目默认的" : " GIX 建议的"}免审、自己把关` : `开工约定预填免审（${o.plan.by === "project" ? "项目默认" : "GIX 建议"}，你没确认过）`;
+    return { ...base, state: "waived", waived_by: "human", waive_reason: o.plan.text, text: who };
+  }
   if (o.lastRun?.status === "waived") return { ...base, state: "waived", waived_by: "human", waive_reason: o.lastRun.waive_reason, text: `换模型审核免了${o.lastRun.waive_reason ? `（${o.lastRun.waive_reason}）` : ""}` };
-  if (o.skip && !o.rounds && !o.lastRun) return { ...base, state: "waived", waived_by: "agent", waive_reason: o.skip.reason, text: "智能体判断任务很简单，免了" };
+  if (o.skip && !rounds && !o.lastRun) return { ...base, state: "waived", waived_by: "agent", waive_reason: o.skip.reason, text: "智能体判断任务很简单，免了" };
   if (o.lastRun?.status === "running") return { ...base, state: "running", text: "换模型审核在跑" };
-  if (!o.rounds && (o.lastRun?.status === "failed" || o.lastRun?.status === "aborted")) return { ...base, state: "failed", text: "换模型审核没审成" };
-  if (!o.rounds) return { ...base, state: "none", text: "没做换模型审核" };
+  if (!rounds && (o.lastRun?.status === "failed" || o.lastRun?.status === "aborted")) return { ...base, state: "failed", text: "换模型审核没审成" };
+  if (!rounds) return { ...base, state: "none", text: "没做换模型审核" };
   if (open) return { ...base, state: "open", text: `换模型审核 ${fs.length} 条，${open} 条没结论` };
   if (o.regressions.length) {
     const r = o.regressions[0]!;
     return { ...base, state: "regressed", text: `换模型审过 ${fs.length} 条，之后 ${r.check}「${r.name}」在这一版回归${o.regressions.length > 1 ? ` 等 ${o.regressions.length} 条` : ""}` };
   }
-  return { ...base, state: "done", text: fs.length === 1 ? "换模型审过 · 1 条意见，有结论" : `换模型审过 · ${fs.length} 条都有结论` };
+  return { ...base, state: "done", text: !fs.length ? `换模型审过 ${rounds} 轮，没有阻塞问题` : fs.length === 1 ? "换模型审过 · 1 条意见，有结论" : `换模型审过 · ${fs.length} 条都有结论` };
 }
 
 const short = (s: string | null | undefined) => (s ? s.slice(0, 7) : null);

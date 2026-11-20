@@ -17,7 +17,14 @@ export interface ReviewerRequest {
   prompt: string;
   /** 临时副本与输出文件的父目录（数据目录下） */
   workRoot: string;
+  /** gix#10016：这一轮按开工约定的审法用的模型（不给 = 服务配置里的默认） */
+  model?: string | null;
+  /** gix#10016：这一轮的推理强度（low / medium / high / xhigh / max；不给 = 命令行自己的默认值） */
+  effort?: string | null;
 }
+
+/** gix#10016：本机能选的审核者、模型和推理强度（开始门「怎么审」只列这些）；efforts 为空 = 这一种设不了强度 */
+export type ReviewerOptions = Partial<Record<ReviewerKind, { models: string[]; efforts: string[]; default_model: string | null }>>;
 
 export interface ReviewerRecord {
   started_at: string;
@@ -37,4 +44,15 @@ export interface ReviewerRecord {
 
 export interface ReviewerPort {
   review(req: ReviewerRequest): Promise<ReviewerRecord>;
+  /** gix#10016：本机配了哪几种审核者、各能选什么模型和推理强度（不实现 = 用 DEFAULT_REVIEWER_OPTIONS） */
+  options?(): ReviewerOptions;
 }
+
+/** 推理强度（Claude Code --effort / Codex model_reasoning_effort 都认这五档，11-20 按本机 claude 2.1.316、codex 0.169 核实） */
+export const REVIEW_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+
+/** 没配时的默认可选项：codex / claude 能设强度；glm 走 Claude Code 改地址，智谱后端认不认 --effort 没核实，不给配强度 */
+export const DEFAULT_REVIEWER_OPTIONS: ReviewerOptions = {
+  codex: { models: [], efforts: [...REVIEW_EFFORTS], default_model: null },
+  claude: { models: ["opus", "sonnet"], efforts: [...REVIEW_EFFORTS], default_model: "opus" },
+};

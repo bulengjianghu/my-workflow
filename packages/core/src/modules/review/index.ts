@@ -7,6 +7,8 @@ import { actorText } from "../../domain/actor.ts";
 import { GixError } from "../../tools/result.ts";
 import { projectById, resolveTask, taskRef } from "../task/repo.ts";
 import { roundActor } from "../round/service.ts";
+import { startContractOf } from "../plan/contract.ts";
+import { BY_LABEL, checkPlan, effortText, planText, ReviewPlan, reviewerOptions } from "./plan.ts";
 import { allowReview, awaitReview, listReviews, MAX_REVIEW_ROUNDS, recordReceipt, setReviewDefaults, startReview, waiveReview, type ReviewRunView } from "./run.ts";
 
 /** 审核意见：review_finding_add / review_finding_conclude（W2）。 */
@@ -76,10 +78,20 @@ export const reviewFindingConclude = defineTool({
 const Reviewer = z.enum(["codex", "claude", "glm"]);
 const WAIT_MAX = 900;
 
+/** 到 / 超出建议轮数的提示：人配的写「你设的」，项目默认 / GIX 建议照实写 */
+const limitText = (v: ReviewRunView) => {
+  const whose = v.configured_by === "human" ? "你设的" : v.configured_by === "project" ? "项目默认的" : "建议的";
+  return v.over_limit ? `超出${whose} ${v.limit} 轮` : `已到${whose} ${v.limit} 轮`;
+};
+const runConf = (v: ReviewRunView) => [v.model, effortText(v.effort)].filter(Boolean).join(" · ");
+
 const reviewNext = (v: ReviewRunView): Next => {
   switch (v.status) {
     case "running":
-      return { text: `${v.run}：GIX 已拉起 ${v.reviewer} 审第 ${v.n} 轮（提交 ${v.commit.slice(0, 8)}）；用 review_run_status run=${v.run} wait_seconds=… 等它结束`, waiting_on: "evidence" };
+      return {
+        text: `${v.run}：GIX 已拉起 ${v.reviewer}${runConf(v) ? `（${runConf(v)}）` : ""} 审第 ${v.n} 轮（提交 ${v.commit.slice(0, 8)}${v.configured_label ? `；按开工约定的审法，${v.configured_label}` : ""}${v.over_limit ? `；${limitText(v)}，只是提示` : ""}）；用 review_run_status run=${v.run} wait_seconds=… 等它结束`,
+        waiting_on: "evidence",
+      };
     case "waived":
       return { text: `${v.run} 没审成（${v.error ?? "原因未记"}），人已决定这次不审${v.waived ? `（${v.waived.by}：${v.waived.reason}）` : ""}；合入门不再因它拦`, waiting_on: "none" };
     case "failed":
@@ -87,7 +99,7 @@ const reviewNext = (v: ReviewRunView): Next => {
       return { text: `${v.run} 没审成（${v.error ?? v.status}）；不算一轮，修好环境后重调 review_run`, waiting_on: "agent" };
     case "done":
       // G12：轮数只作提示，不转等人；以前出过的「到上限」卡（v.card）只在数据里展示，不左右下一步
-      if (v.open) return { text: `${v.run} 第 ${v.n} 轮：${v.findings} 条阻塞意见，逐条修、用 review_finding_conclude 下结论；需要时修完再调 review_run 审第 ${(v.n ?? 0) + 1} 轮${(v.n ?? 0) >= v.limit ? `（已${v.over_limit ? "过" : "到"}建议的 ${v.limit} 轮，只是提示）` : ""}`, waiting_on: "agent" };
+      if (v.open) return { text: `${v.run} 第 ${v.n} 轮：${v.findings} 条阻塞意见，逐条修、用 review_finding_conclude 下结论；需要时修完再调 review_run 审第 ${(v.n ?? 0) + 1} 轮${(v.n ?? 0) >= v.limit ? `（${limitText(v)}，只是提示，不拦）` : ""}`, waiting_on: "agent" };
       return { text: `${v.run} 第 ${v.n} 轮：${v.findings ? "意见都已下结论" : "没有阻塞问题"}；可以 gate_check`, waiting_on: "agent" };
   }
 };
@@ -96,7 +108,8 @@ export const reviewRun = defineTool({
   name: "review_run",
   description: [
     "门前交叉审核（L-25）：GIX 自己拉起和执行者不同的模型做只读审核，你不用手动拉起、也不转述。",
-    "GIX 按调用方会话的执行记录判执行者是哪种模型（执行记录还没报上来时用领任务时记下的执行端；Claude 执行→Codex 审，Codex 执行→Opus 审，GLM 执行→Codex 审；项目可改），在合入请求头提交的临时副本里无界面拉起审核者，带好审核会话号和只抓阻塞问题的提示词；",
+    "gix#10016：按开工约定里的审法审——人在开始门配的（或项目默认 / GIX 建议）：免审就不拉起（报 review_skipped，合入门不报审核缺项）；要审时第 n 轮按第 n 行的审核者、模型、推理强度拉起，超出沿用最后一行、只提示不拦；提示词自动带上人写的提示和开工约定里的重点。约定确认过的审法智能体不能自己换（要改走 start_back）。",
+    "没配审法的旧任务：GIX 按调用方会话的执行记录判执行者是哪种模型（执行记录还没报上来时用领任务时记下的执行端；Claude 执行→Codex 审，Codex 执行→Opus 审，GLM 执行→Codex 审；项目可改），在合入请求头提交的临时副本里无界面拉起审核者，带好审核会话号和只抓阻塞问题的提示词；",
     `审核者经 gix3 自己记意见（按审核会话号归到这次审核），结束后 GIX 补原话。只算审完的；建议 ${MAX_REVIEW_ROUNDS} 轮内收敛，到或超过建议轮数只提示（over_limit），不出卡、不转等人，接着做什么看没结论的意见。合入门只要求：不在审、最近一次审成了、意见都有结论。`,
     "默认立即返回审核号（后台在审）；给 wait_seconds 等结果。带 sessionId（执行者自己的会话号）。",
   ].join("\n"),
@@ -159,6 +172,35 @@ export const reviewConfig = defineTool({
   },
 });
 
+export const reviewPolicy = defineTool({
+  name: "review_policy",
+  description:
+    "gix#10016：人设项目的默认审法（开始门「怎么审」先预填它，单个任务在开始门覆盖）。policy = { mode: skip 免审、你自己把关 | review 要审, rounds: [{ reviewer?, model?, effort? }], note? }；policy = null 清掉（回到用 GIX 按风险算的建议）。不带 policy 只读：当前默认和本机可选的审核者 / 模型 / 推理强度。只给人。",
+  input: z.object({ project: z.string(), policy: ReviewPlan.nullable().optional() }).strict(),
+  actors: ["human"],
+  expose: { mcp: false },
+  http: { method: "POST", path: "/api/review/policy" },
+  async handler(ctx, i) {
+    const p = await ctx.deps.db.query<{ id: string; review_policy: unknown }>("select id, review_policy from project where key = $1", [i.project]);
+    if (!p.rows[0]) throw new GixError("not_found", `项目 ${i.project} 不存在`, "project_list 看已登记项目");
+    const options = reviewerOptions(ctx.deps);
+    if (i.policy === undefined) {
+      const cur = ReviewPlan.safeParse(p.rows[0].review_policy);
+      const policy = cur.success ? cur.data : null;
+      return { data: { project: i.project, policy, text: policy ? planText(policy) : null, options }, next: { text: policy ? `项目默认审法：${planText(policy)}` : "项目没设默认审法：开始门预填 GIX 按风险算的建议", waiting_on: "none" } };
+    }
+    const policy = i.policy ? checkPlan(i.policy, options, { where: "项目默认审法" }) : null;
+    await runWrite(ctx.deps.db, ctx.actor, { action: "review.policy", projectId: p.rows[0].id, requestId: ctx.requestId }, async (w) => {
+      await w.tx.query("update project set review_policy = $2 where id = $1", [p.rows[0]!.id, policy ? JSON.stringify(policy) : null]);
+      w.emit({ action: "review.policy", projectId: p.rows[0]!.id, subjectType: "project", subjectId: p.rows[0]!.id, payload: { project: i.project, policy, was: p.rows[0]!.review_policy ?? null } });
+    });
+    return {
+      data: { project: i.project, policy, text: policy ? planText(policy) : null, options },
+      next: { text: policy ? `已设项目默认审法：${planText(policy)}；之后新出的开始门卡按它预填，已确认的任务不变` : "已清掉项目默认审法：开始门预填 GIX 按风险算的建议", waiting_on: "none" },
+    };
+  },
+});
+
 export const reviewAllow = defineTool({
   name: "review_allow",
   description: `人放行本任务再审一轮交叉审核（建议轮数默认 ${MAX_REVIEW_ROUNDS}，每放行一次多一轮；精简改造 B2 后超出只提示，放行不再是再审的必要条件，只留痕）；必填原因。只给人（gix#10010 / L-35）。`,
@@ -185,8 +227,8 @@ export const reviewWaive = defineTool({
   },
 });
 
-/** 只改文档（不算代码改动）的路径：Markdown / 纯文本 / docs 目录 */
-export const isDocPath = (p: string) => /\.(md|mdx|txt|rst|adoc)$/i.test(p) || /(^|\/)docs?\//.test(p);
+export { isDocPath } from "./plan.ts";
+import { isDocPath } from "./plan.ts";
 
 export const reviewSkip = defineTool({
   name: "review_skip",
@@ -205,6 +247,10 @@ export const reviewSkip = defineTool({
     const t = await resolveTask(ctx.deps.db, i.task, i.project);
     if (["merged", "done", "dropped"].includes(t.status)) throw new GixError("task_closed", `${t.code} 已是「${t.status}」`, "合入 / 关了的任务不用再记免审");
     const actor = roundActor(ctx.actor, i.sessionId);
+    // gix#10016：开工约定里人确认过「要审」，智能体不能自己免掉（要改走回开始门）
+    const c = await startContractOf(ctx.deps.db, t.id);
+    if (c?.review?.mode === "review" && (c.status === "confirmed" || c.review.by === "human"))
+      throw new GixError("bad_input", `${t.code} 的开工约定里定了要审（${BY_LABEL[c.review.by]}：${planText(c.review)}），智能体不能自己免掉`, "按约定调 review_run；真要免审，回开始门改审法（start_back，选项带 review: { mode: \"skip\" }）");
     // 只提示不拦：方案影响范围或合入请求改动里有不是文档的文件 → 提醒常规任务要审
     const paths = (
       await ctx.deps.db.query<{ p: string }>(
@@ -226,4 +272,4 @@ export const reviewSkip = defineTool({
   },
 });
 
-export const module = defineModule({ name: "review", owner: "W2", tools: [reviewFindingAdd, reviewFindingConclude, reviewBatchFinalize, reviewBatchGet, reviewRun, reviewRunStatus, reviewDone, reviewConfig, reviewAllow, reviewWaive, reviewSkip] });
+export const module = defineModule({ name: "review", owner: "W2", tools: [reviewFindingAdd, reviewFindingConclude, reviewBatchFinalize, reviewBatchGet, reviewRun, reviewRunStatus, reviewDone, reviewConfig, reviewPolicy, reviewAllow, reviewWaive, reviewSkip] });

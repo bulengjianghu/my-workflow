@@ -12,6 +12,8 @@ import { CardRow, lockTask, projectById, type TaskRow } from "../task/repo.ts";
 import { CheckInput, upsertChecks } from "./checks.ts";
 import { startContractOf, type ContractItem, type StartContract } from "./contract.ts";
 import { INTENT_PARTS, insertStartDoc, startDocs } from "./start.ts";
+import { checkPlan, normalizePlan, ReviewPlan, reviewerOptions, type ConfiguredReview } from "../review/plan.ts";
+import { executorFamily } from "../review/run.ts";
 
 /**
  * 回开始门（第 17 版 M2–M5；落地文档 P2；决策 P2-D*）：中途要动开始门里人看得见的条文时，智能体发一笔「待授权提案」（卡类型 back）。
@@ -57,6 +59,7 @@ export const BackOption = z.object({
     })
     .optional(),
   merge_lead: z.boolean().optional().describe("（线索并入发起的提案）选这个就把线索并进本任务"),
+  review: ReviewPlan.optional().describe("gix#10016：选这个就把约定里的审法改成这样（审不审、每轮审核者 / 模型 / 推理强度、给审核者的提示）；不改审法不给"),
 });
 export type BackOption = z.infer<typeof BackOption>;
 
@@ -103,6 +106,11 @@ export async function openBack(w: WriteScope, deps: ServiceDeps, task0: TaskRow,
   if (c.status === "pending" || c.status === "revoked")
     throw new GixError("start_pending", `${task.code} 的开工约定现在是「${c.status_label}」`, `开始门还没确认完：直接在开始门卡 ${c.card ?? ""} 上改，不用另发提案`);
   checkOptions(i, c);
+  // gix#10016：改审法的选项先按本机可选项和执行者种类校验
+  if (i.options.some((o) => o.review)) {
+    const ex = await executorFamily(w.tx, task.id, null);
+    for (const o of i.options) if (o.review) o.review = checkPlan(o.review, reviewerOptions(deps), { executor: ex.family, maybe: ex.maybe, where: `选项 ${o.id} 的审法` });
+  }
   // 检查项：只认本任务的（upsert 带 code 的、remove 的）
   const active = new Set((await w.tx.query<{ code: string }>(`select code from "check" where task_id = $1 and status = 'active'`, [task.id])).rows.map((r) => r.code));
   for (const op of i.options)
@@ -131,7 +139,7 @@ export async function openBack(w: WriteScope, deps: ServiceDeps, task0: TaskRow,
       case: i.case,
       case_label: BACK_CASE_LABEL[i.case],
       before,
-      after: Object.fromEntries(i.options.map((x) => [x.id, { text: x.after, edits: x.edits, checks: x.checks ?? null, merge_lead: x.merge_lead ?? false }])),
+      after: Object.fromEntries(i.options.map((x) => [x.id, { text: x.after, edits: x.edits, checks: x.checks ?? null, merge_lead: x.merge_lead ?? false, review: x.review ?? null }])),
       contract_version: c.doc_version,
       contract_status: c.status,
       asked_by: o.askedBy,
@@ -172,7 +180,7 @@ export async function authorizeBack(w: WriteScope, deps: ServiceDeps, card: Card
   const c = await startContractOf(w.tx, task.id);
   if (!c || c.status === "pending" || c.status === "revoked")
     throw new GixError("start_pending", `${task.code} 的开工约定现在是「${c?.status_label ?? "还没有"}」`, "开始门还没确认完，先在开始门卡上确认");
-  const after = (card.payload.after as Record<string, { text: string; edits: BackEdit[]; checks: BackOption["checks"] | null; merge_lead: boolean }>)[i.option]!;
+  const after = (card.payload.after as Record<string, { text: string; edits: BackEdit[]; checks: BackOption["checks"] | null; merge_lead: boolean; review?: ReviewPlan | null }>)[i.option]!;
   const ids = new Set(c.items.map((x) => x.id));
   const gone = after.edits.filter((e) => e.mode !== "add" && !ids.has(e.id!)).map((e) => e.id);
   if (gone.length)
@@ -204,6 +212,8 @@ export async function authorizeBack(w: WriteScope, deps: ServiceDeps, card: Card
       ...(c.plain ? { plain: c.plain } : {}),
       ...(c.no_explain ? { no_explain: c.no_explain } : {}),
       lint: null,
+      // gix#10016：审法跟着约定走；这个选项改了审法就按它（来历「你配的」，人授权的）；旧任务没有审法存 null（按今天的规则审）
+      review: after.review ? reviewOfBack(after.review, c.review ?? null) : (c.review ?? null),
     },
     asks: [card.code],
     explain_path: ex?.explain_path ?? null,
@@ -234,6 +244,10 @@ export async function authorizeBack(w: WriteScope, deps: ServiceDeps, card: Card
     payload: { task_id: task.id, task: task.code, card: card.code, option: i.option, label: opt?.label ?? null, case: card.payload.case, seq, doc_version: doc.version, checks: r, leads: merged, via: i.via, by, at },
   });
   return { doc_version: doc.version, seq, option: i.option, checks: { added: r.added, updated: r.updated, removed: r.removed }, leads: merged };
+}
+
+function reviewOfBack(plan: ReviewPlan, was: ConfiguredReview | null): ConfiguredReview {
+  return { ...normalizePlan(plan), by: "human", suggestion: was?.suggestion ?? null, project_default: was?.project_default ?? null };
 }
 
 export type BackView = {

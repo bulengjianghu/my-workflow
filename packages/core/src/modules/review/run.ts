@@ -14,6 +14,10 @@ import { lockTask } from "../task/repo.ts";
 import { latestTaskMr } from "../verdict/service.ts";
 import { finalizeInTx } from "./service.ts";
 import { requireLiveReviewSession } from "./session.ts";
+import { startContractOf } from "../plan/contract.ts";
+import { latestStartDoc } from "../plan/start.ts";
+import { hardOf } from "../task/hard.ts";
+import { BY_LABEL, focusLines, planText, roundOf, type ConfiguredReview, type ReviewBy } from "./plan.ts";
 
 /**
  * gix#10006 / L-25：GIX 自己拉起交叉审核。
@@ -28,10 +32,10 @@ import { requireLiveReviewSession } from "./session.ts";
 export const REVIEW_RUN_ACTOR: Actor = { kind: "system", id: "review-run" };
 export const MAX_REVIEW_ROUNDS = 2;
 
-/** 本任务交叉审核轮数上限 = 2 + 人放行次数（gix#10010 / L-35） */
-export async function roundLimit(q: Queryable, taskId: string): Promise<number> {
+/** 本任务交叉审核建议轮数 = 2（gix#10016 起：开工约定里配了审法就是配的轮数）+ 人放行次数（gix#10010 / L-35） */
+export async function roundLimit(q: Queryable, taskId: string, planRounds?: number | null): Promise<number> {
   const r = await q.query<{ n: number }>("select count(*)::int as n from review_allowance where task_id = $1", [taskId]);
-  return MAX_REVIEW_ROUNDS + (r.rows[0]?.n ?? 0);
+  return (planRounds ?? MAX_REVIEW_ROUNDS) + (r.rows[0]?.n ?? 0);
 }
 export const reviewRunCode = (id: string): string => `RV-${id.slice(0, 8)}`;
 
@@ -65,6 +69,11 @@ export interface ReviewRunRow {
   waived_by: string | null;
   waive_reason: string | null;
   waived_at: string | null;
+  /** gix#10016：谁配的这一轮（旧记录为 null = 按今天的规则）、模型、推理强度、当时计划审几轮 */
+  configured_by: ReviewBy | null;
+  model: string | null;
+  effort: string | null;
+  plan_rounds: number | null;
 }
 
 /** 执行端 + 模型 → 模型种类；认不出返回 null */
@@ -156,7 +165,7 @@ async function previousFindings(q: Queryable, taskId: string): Promise<string> {
     .join("\n");
 }
 
-export function buildPrompt(o: { project: Project; task: Task; n: number; sessionId: string; mrIid: number; commit: string; previous: string; max?: number }): string {
+export function buildPrompt(o: { project: Project; task: Task; n: number; sessionId: string; mrIid: number; commit: string; previous: string; max?: number; focus?: string[] }): string {
   const ref = `${o.project.key}${o.task.code.startsWith("#") ? o.task.code : `#${o.task.code}`}`;
   return [
     `你是 GIX 拉起的交叉审核者（第 ${o.n} 轮，建议 ${o.max ?? MAX_REVIEW_ROUNDS} 轮内收敛）。只读审核：不改任何文件、不提交、不推送。`,
@@ -165,6 +174,8 @@ export function buildPrompt(o: { project: Project; task: Task; n: number; sessio
     `当前目录是合入请求 !${o.mrIid} 头提交 ${o.commit} 的临时副本。改动：git diff ${o.project.default_branch}...HEAD（本机没有这个分支时用 origin/${o.project.default_branch}）。`,
     `方案与检查项：gix3 的 task_get { project: "${o.project.key}", task: "${o.task.code}", detail: "full", sessionId: "${o.sessionId}" }（只读）。`,
     "只报阻塞问题：会导致错误结果、数据丢失、安全问题、违反已写明的契约或约束，或测试证明不了它声称的事。风格、命名、可选优化不报。",
+    // gix#10016：这个任务该重点看哪里（人写的提示 + 开工约定里的重点）
+    o.focus?.length ? `这个任务重点看：\n${o.focus.join("\n")}` : "",
     `每条阻塞问题调一次 gix3 的 review_finding_add { project: "${o.project.key}", task: "${o.task.code}", text: "[严重度·类别] 现象、位置（文件:行）、怎么复现、建议", by_kind: "model", by: "<你的模型名>", sessionId: "${o.sessionId}" }；第一条返回 batch 后，后面每条都带上这个 batch。`,
     o.previous
       ? `上一轮的意见与执行者结论如下。这一轮只核对：这些问题是否真的解决（结论「不改」的理由是否站得住），以及修复带来的新阻塞问题。\n${o.previous}`
@@ -180,8 +191,14 @@ export interface ReviewRunView {
   run: string;
   run_id: string;
   n: number | null;
-  /** 本任务建议轮数（2 + 人放行次数）；只作提示，不拦再审 */
+  /** 本任务建议轮数（人配的轮数，没配是 2；+ 人放行次数）；只作提示，不拦再审 */
   limit: number;
+  /** gix#10016：谁配的（human / project / gix；旧记录 null）、这一轮的模型、推理强度、计划审几轮 */
+  configured_by: ReviewBy | null;
+  configured_label: string | null;
+  model: string | null;
+  effort: string | null;
+  plan_rounds: number | null;
   /** 这一轮已超出建议轮数（只提示） */
   over_limit: boolean;
   reviewer: ReviewerKind;
@@ -211,7 +228,7 @@ async function viewOf(q: Queryable, row: ReviewRunRow): Promise<ReviewRunView> {
       where b.task_id = $1 and b.review_run_id = $2 group by b.id order by min(b.created_at)`,
     [row.task_id, row.id],
   );
-  const limit = await roundLimit(q, row.task_id);
+  const limit = await roundLimit(q, row.task_id, row.plan_rounds);
   const card = row.card_id ? (await q.query<{ code: string }>("select code from card where id = $1", [row.card_id])).rows[0]?.code ?? null : null;
   return {
     run: reviewRunCode(row.id),
@@ -219,6 +236,11 @@ async function viewOf(q: Queryable, row: ReviewRunRow): Promise<ReviewRunView> {
     n: row.n,
     limit,
     over_limit: (row.n ?? 0) > limit,
+    configured_by: row.configured_by ?? null,
+    configured_label: row.configured_by ? BY_LABEL[row.configured_by] : null,
+    model: row.model ?? null,
+    effort: row.effort ?? null,
+    plan_rounds: row.plan_rounds ?? null,
     reviewer: row.reviewer,
     executor_family: row.executor_family,
     session_id: row.session_id,
@@ -279,6 +301,24 @@ export async function startReview(ctx: ToolCtx, i: StartReviewInput): Promise<Re
   }
 
   await reapStale(ctx, task.id);
+  // gix#10016：按开工约定里的审法审。免审 → 不拉起；要审 → 第 n 轮按第 n 行（超出沿用最后一行）；约定确认过的审法智能体改不了
+  const contract = await startContractOf(ctx.deps.db, task.id);
+  const cfg: ConfiguredReview | null = contract?.review ?? null;
+  if (cfg?.mode === "skip")
+    throw new GixError(
+      "review_skipped",
+      `${task.code} 的开工约定定了免审（${BY_LABEL[cfg.by]}：${planText(cfg)}），合入前不拉起审核者`,
+      "合入门不会报审核缺项，放行门写明是开始门定的免审；真要审，先回开始门改审法（start_back，选项带 review）",
+    );
+  const locked = !!cfg && (contract?.status === "confirmed" || cfg.by === "human");
+  const n0 = (await ctx.deps.db.query<{ n: number }>(`select count(*)::int as n from review_run where task_id = $1 and status = 'done'`, [task.id])).rows[0]!.n + 1;
+  const planned = cfg ? roundOf(cfg, n0) : null;
+  if (locked && planned?.reviewer && i.reviewer && i.reviewer !== planned.reviewer)
+    throw new GixError(
+      "bad_input",
+      `开工约定里第 ${n0} 轮配的审核者是 ${planned.reviewer}（${BY_LABEL[cfg!.by]}），不能自己换成 ${i.reviewer}`,
+      "不带 reviewer 按约定审；真要换，回开始门改审法（start_back，选项带 review）",
+    );
   const callerSession = ctx.actor.kind === "agent" && ctx.actor.id !== "anonymous" ? ctx.actor.id : null;
   const ex = await executorFamily(ctx.deps.db, task.id, callerSession);
   const pd = await ctx.deps.db.query<{ review_defaults: Partial<Record<ReviewerKind, ReviewerKind>> | null }>("select review_defaults from project where id = $1", [project.id]);
@@ -287,13 +327,13 @@ export async function startReview(ctx: ToolCtx, i: StartReviewInput): Promise<Re
   const possible = ex.family ? [ex.family, ...ex.maybe] : [];
   const amb = ex.maybe.length ? `；只凭客户端名字分不清是 ${possible.join(" 还是 ")}` : "";
   const auto = ex.family ? defaults[ex.family] : null;
-  if (!i.reviewer && auto && possible.some((f) => defaults[f] !== auto))
+  if (!i.reviewer && !planned?.reviewer && auto && possible.some((f) => defaults[f] !== auto))
     throw new GixError(
       "bad_input",
       `执行者可能是 ${possible.join(" / ")}，项目默认审核者对它们不一样（依据：${ex.source}${amb}）`,
       `带 reviewer 指定审核者，不能是 ${possible.join(" / ")}`,
     );
-  const reviewer = i.reviewer ?? auto;
+  const reviewer = planned?.reviewer ?? i.reviewer ?? auto;
   if (!reviewer)
     throw new GixError(
       "bad_input",
@@ -304,8 +344,14 @@ export async function startReview(ctx: ToolCtx, i: StartReviewInput): Promise<Re
     throw new GixError(
       "bad_input",
       `审核者（${reviewer}）和执行者${ex.maybe.length ? "可能" : ""}是同一种模型（依据：${ex.source}${amb}）`,
-      `换一种：默认 ${defaults[ex.family]}${ex.maybe.length ? `，不能是 ${possible.join(" / ")}` : ""}；交叉审核要求审核者与执行者的会话和模型都不同`,
+      planned?.reviewer
+        ? `开工约定里第 ${n0} 轮配的就是 ${reviewer}：回开始门把这一轮换成别的种类（start_back，选项带 review）`
+        : `换一种：默认 ${defaults[ex.family]}${ex.maybe.length ? `，不能是 ${possible.join(" / ")}` : ""}；交叉审核要求审核者与执行者的会话和模型都不同`,
     );
+  // 模型只在这一轮配的审核者就是实际拉起的种类时生效（配的是「默认审核者」时，模型跟不上种类，不带）
+  const model = planned?.model && planned.reviewer === reviewer ? planned.model : null;
+  const effort = planned?.effort ?? null;
+  const focus = cfg ? await reviewFocus(ctx.deps.db, task.id, contract!, cfg) : [];
 
   const head = (await resolveMrHead(ctx.deps, project, mrIid)).sha;
   const now = ctx.deps.now().toISOString();
@@ -316,18 +362,22 @@ export async function startReview(ctx: ToolCtx, i: StartReviewInput): Promise<Re
     if (busy.rows[0]) throw new GixError("review_busy", `${reviewRunCode(busy.rows[0].id)} 还在审`, `等它结束：review_run_status run=${reviewRunCode(busy.rows[0].id)} wait_seconds=…`);
     const done = await w.tx.query<{ n: number }>(`select count(*)::int as n from review_run where task_id = $1 and status = 'done'`, [task.id]);
     const rounds = done.rows[0]!.n;
-    // B2：轮数上限只作提示（view.over_limit），不拦
-    const limit = await roundLimit(w.tx, task.id);
+    // B2：轮数上限只作提示（view.over_limit），不拦；gix#10016：配了审法按配的轮数提示「超出你设的 N 轮」
+    const limit = await roundLimit(w.tx, task.id, cfg ? cfg.rounds.length : null);
     const n = rounds + 1;
+    if (cfg && n !== n0) throw new GixError("review_busy", "刚有一轮审完，轮次变了", "再调一次 review_run");
     const id = (await w.tx.query<{ id: string }>("select gen_random_uuid() as id")).rows[0]!.id;
     const sessionId = `review-${id.slice(0, 8)}`;
-    const prompt = buildPrompt({ project, task, n, sessionId, mrIid, commit: head, previous: n > 1 ? await previousFindings(w.tx, task.id) : "", max: limit });
+    const prompt = buildPrompt({ project, task, n, sessionId, mrIid, commit: head, previous: n > 1 ? await previousFindings(w.tx, task.id) : "", max: limit, focus });
     const r = await w.tx.query<ReviewRunRow>(
-      `insert into review_run(id, project_id, task_id, n, reviewer, executor_family, session_id, mr_iid, commit_sha, prompt, status, requested_by, created_at)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'running',$11,$12) returning *`,
-      [id, project.id, task.id, n, reviewer, ex.family, sessionId, mrIid, head, prompt, actorText(ctx.actor), now],
+      `insert into review_run(id, project_id, task_id, n, reviewer, executor_family, session_id, mr_iid, commit_sha, prompt, status, requested_by, created_at, configured_by, model, effort, plan_rounds)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'running',$11,$12,$13,$14,$15,$16) returning *`,
+      [id, project.id, task.id, n, reviewer, ex.family, sessionId, mrIid, head, prompt, actorText(ctx.actor), now, cfg?.by ?? null, model, effort, cfg ? cfg.rounds.length : null],
     );
-    w.emit({ action: "review.run_start", projectId: project.id, subjectType: "task", subjectId: task.id, payload: { task_id: task.id, run: reviewRunCode(id), n, reviewer, executor_family: ex.family, executor_source: ex.source, commit: head, mr_iid: mrIid } });
+    w.emit({
+      action: "review.run_start", projectId: project.id, subjectType: "task", subjectId: task.id,
+      payload: { task_id: task.id, run: reviewRunCode(id), n, reviewer, executor_family: ex.family, executor_source: ex.source, commit: head, mr_iid: mrIid, configured_by: cfg?.by ?? null, model, effort, plan_rounds: cfg ? cfg.rounds.length : null },
+    });
     return r.rows[0]!;
   });
 
@@ -348,6 +398,8 @@ async function execute(ctx0: ToolCtx, project: Project, task: Task, row: ReviewR
       commit: row.commit_sha,
       prompt: row.prompt,
       workRoot: path.join(ctx.deps.config.dataDir, "review"),
+      model: row.model,
+      effort: row.effort,
     });
   } catch (e) {
     const at = ctx.deps.now().toISOString();
@@ -412,6 +464,20 @@ export async function recordReceipt(ctx: ToolCtx, i: { project: string; task: st
     if (!r.rows[0]) throw new GixError("conflict", "这次审核不在进行中、不是这个任务的，或已经交过回执", "回执只交一次");
     w.emit({ action: "review.done", projectId: project.id, subjectType: "task", subjectId: task.id, payload: { task_id: task.id, run: reviewRunCode(rr.id), findings: i.findings } });
     return { run: reviewRunCode(rr.id), findings: i.findings };
+  });
+}
+
+/** 审核提示词里的重点：人写的提示 + 开工约定里的难撤回动作（智能体写的 + 按预计改动路径补的）、智能体定的取舍、选定的方向 */
+async function reviewFocus(q: Queryable, taskId: string, c: NonNullable<Awaited<ReturnType<typeof startContractOf>>>, cfg: ConfiguredReview): Promise<string[]> {
+  const doc = await latestStartDoc(q, taskId);
+  const t = await q.query<{ impact_paths: string[] | null }>("select impact_paths from task where id = $1", [taskId]);
+  const auto = [...(t.rows[0]?.impact_paths ?? []), ...(doc?.impact_paths ?? [])].flatMap((p) => hardOf(p));
+  const hard = [...new Set([...(doc?.intent?.cost?.hard ?? []), ...auto])];
+  return focusLines({
+    note: cfg.note ?? null,
+    hard,
+    decided: c.items.filter((x) => x.origin === "ai").map((x) => x.text),
+    direction: c.direction.map((d) => `${d.text} → ${d.label}`),
   });
 }
 
