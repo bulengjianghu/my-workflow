@@ -206,3 +206,34 @@ describe("混批立项卡：先放着 / 不做 只管没决定的线索", () => 
     expect(G.sgSideHTML(c, st, "intake")).toContain("已决定做的 1 条留在待立项");
   });
 });
+
+describe("改写「智能体定的」条文：预览和实际提交一致", () => {
+  it("input → 预览把它列进你确认的条文（不再说不在你确认的条文里）→ 点提交，card_decide 收到同一条改写", async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const listeners: Record<string, (e: any) => void> = {};
+    const btn = { textContent: "", disabled: true };
+    const go = { innerHTML: "", querySelector: () => ({ open: true }) };
+    const sent: unknown[] = [];
+    const ctx = stub() as ReturnType<typeof stub> & Record<string, unknown>;
+    ctx.document.addEventListener = ((t: string, fn: (e: unknown) => void) => { listeners[t] = fn; }) as never;
+    ctx.document.querySelector = ((sel: string) => (sel.includes('data-sg="submit"') ? btn : sel.includes("sg-go-K-9") ? go : null)) as never;
+    Object.assign(ctx, { render: () => {}, toast: () => {}, reload: async () => {}, go: () => {}, lvRefKey: () => null, api: async (_n: string, body: unknown) => { sent.push(body); return { data: {}, next: null }; } });
+    const c = card({ start: { ...card().start, items: [...card().start.items, { id: "s4", part: "how", text: "停 1 秒算卡住", source: { kind: "agent", why: "常见做法" } }] } });
+    ctx.S.startCards = [c] as never;
+    const vctx = vm.createContext(ctx);
+    vm.runInContext(`${SRC}\n;globalThis.__G={sgSt,sgSubmit};`, vctx);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const g: any = (vctx as { __G: unknown }).__G;
+    const st = g.sgSt(c);
+    st.dec = "go";
+    st.rev.s4 = { mode: "rep", text: "" };
+    listeners.input!({ target: { closest: () => ({ dataset: { sgi: "text", c: "K-9", id: "s4" }, value: "停 2 秒才算卡住" }) } });
+    const [mine, agentPart = ""] = go.innerHTML.split("智能体自己定的");
+    expect(mine).toContain("停 2 秒才算卡住");
+    expect(agentPart).not.toContain("停 2 秒才算卡住");
+    expect(go.innerHTML).toContain("查看全部条文 · 4 条");
+    await g.sgSubmit("K-9");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ decision: "confirm", revisions: [{ id: "s4", mode: "rep", text: "停 2 秒才算卡住" }] });
+  });
+});

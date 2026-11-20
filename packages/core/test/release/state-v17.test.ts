@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { lintBrief } from "../../src/modules/plan/brief.ts";
 import { releaseStateOf, reviewSummaryOf, type GateLite } from "../../src/modules/task/release-state.ts";
+import { boardOf } from "../../src/modules/task/board.ts";
 import type { AttnCard } from "../../src/modules/task/release.ts";
 import { createTestEnv, minimalExplainHtml, type TestEnv } from "../../src/testing/index.ts";
 import { agent, call, HUMAN, raw, seedIssue, seedProject } from "../w1/helpers.ts";
@@ -94,11 +95,24 @@ describe("放行状态 releaseStateOf（纯函数）", () => {
     expect(running.blocker!.text).toContain("另外要你看过并勾选：C1");
     expect(running.waiting).toBe(true);
     const both = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "failed", reason: "单测没过", who: "agent" }, { kind: "check", ref: "C2", state: "fail", who: "agent" }, humanC1] }), checks: [c1, c2] });
-    expect(both.blocker!.text).toMatch(/^C2「单测」没过，.*在修；另外要你看过并勾选：C1$/);
+    expect(both.blocker!.text).toMatch(/^流水线没通过：单测没过；C2「单测」没过，.*在修；另外要你看过并勾选：C1$/);
     expect(both.waiting).toBe(true);
     // 流水线本身要人定（who=human）：按流水线原样说，不改说检查项
     const pipeHuman = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "blocked", reason: "要你手动放行", who: "human" }, { kind: "check", ref: "C2", state: "fail", who: "agent" }] }), checks: [c2] });
     expect(pipeHuman.blocker).toMatchObject({ kind: "pipeline", who: "human", text: "流水线没通过：要你手动放行" });
+    // 流水线要人定 + 人工检查也缺：两件都说
+    const pipeHumanC1 = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "blocked", reason: "手动作业 deploy 没点", who: "human" }, humanC1] }), checks: [c1] });
+    expect(pipeHumanC1.blocker!.text).toBe("流水线没通过：手动作业 deploy 没点；另外要你看过并勾选：C1");
+    // 看板「等你」里那一件也两件都说
+    const todo = boardOf({ ref: "gix#1", title: "t", status: "open", status_reason: null, updated_at: "2026-11-20T08:00:00Z", release_since: null, has_open_mr: true, release: pipeHumanC1,
+      start: { pending: null, rewriting: null }, contract: null, backs: [], chat: { waiting: false, text: null, where_text: null, since: null, waited_minutes: null }, self: null, now: null }, new Date("2026-11-20T09:00:00Z")).todo;
+    expect(todo).toHaveLength(1);
+    expect(todo[0]!.sub).toContain("手动作业 deploy 没点");
+    expect(todo[0]!.sub).toContain("要你看过并勾选：C1");
+    // 门判还是旧头提交上的（C1 缺证据），这一版 C1 已经过了：不再叫你勾
+    const stale = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "failed", reason: "lint 没过", who: "agent" }, humanC1] }), checks: [{ ...c1, state: "pass" }] });
+    expect(stale.blocker!.text).not.toContain("要你看过并勾选");
+    expect(stale.waiting).toBe(false);
   });
 
   it("审核摘要：都有结论 / 没结论 / 回归后不再写都有结论 / 免了", () => {

@@ -197,10 +197,10 @@ function sgRvHTML(c,st){
 function sgFinalHTML(c,st){
   const eff=sgEff(c,st).concat(sgDirItems(c,st));
   let n=0;
-  const by=SG_ORDER.map(p=>{const xs=eff.filter(x=>x.part===p&&sgKind(x)!=="agent");if(!xs.length)return "";
+  const by=SG_ORDER.map(p=>{const xs=eff.filter(x=>x.part===p&&(sgKind(x)!=="agent"||x.mine));if(!xs.length)return "";
     return `<div class="xs faint sg-gh">${SG_PART[p]}</div><ul class="sg-fl">${xs.map(x=>{if(!x.del)n++;
       return `<li>${x.del?`<s>${esc(x.text)}</s> <span class="pill k">你删掉了</span>`:x.mine?`<b>${esc(x.text)}</b> <span class="pill k">你改过</span>`:x.dir?`<b>${esc(x.text)}</b> <span class="pill k">所选方向 ${esc(x.dir)}</span>`:esc(x.text)} <span class="sg-src ${x.mine?"":sgKind(x)}">${esc(x.dir?"随方向生效":x.mine?"按你写的":sgKind(x)==="inf"?"推断 → 你确认":sgSrcTxt(x.source))}</span></li>`}).join("")}</ul>`}).join("");
-  const ag=eff.filter(x=>sgKind(x)==="agent"&&!x.del);
+  const ag=eff.filter(x=>sgKind(x)==="agent"&&!x.del&&!x.mine); // 你改写过的「智能体定的」按你写的进你确认的条文（和服务端一致）
   return {n,html:by+(ag.length?`<div class="xs faint sg-gh">智能体自己定的（不在你确认的条文里，可推翻）</div><ul class="sg-fl">${ag.map(x=>`<li class="faint">${esc(x.text)}</li>`).join("")}</ul>`:"")};
 }
 
