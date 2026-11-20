@@ -49,7 +49,7 @@ function sgPlainHTML(plain,line){
 function sgPlainOf(c,st){
   const p=c.start&&c.start.plain;if(!p||!p.problem)return p||null;
   let change=p.change, pending=false;
-  (c.questions||[]).filter(q=>(q.options||[]).length).forEach(q=>{const o=q.options.find(x=>x.id===st.ans[q.id]);if(o)change=o.line||`${change}（方向：${o.label}）`;else pending=true});
+  (c.questions||[]).filter(q=>(q.options||[]).length).forEach(q=>{const o=q.options.find(x=>x.id===st.ans[q.id]);if(o)change=o.line||`${o.label}${o.effect?"："+o.effect:""}`;else pending=true});
   return Object.assign({},p,{change:pending?`${change}（从哪个方向做，等你在下面定）`:change});
 }
 /* 图的位置：图直接显示 / 「智能体判断不需要图解：理由」/ 两样都没有就照实说；下面一排反馈按钮 */
@@ -200,7 +200,7 @@ function sgContractHTML(t){
   const pill={confirmed:"ok",unreviewed:"warn",pending:"hum",revoked:"bad"}[k.status]||"";
   const who=k.status==="confirmed"?` · ${esc(String(k.confirmed_by||"").replace(/^human:/,""))} ${esc(lvMd?lvMd(k.confirmed_at):k.confirmed_at)}`:k.status==="revoked"?` · ${esc(String(k.revoked_by||"").replace(/^(human|agent):/,""))} ${esc(lvMd?lvMd(k.revoked_at):k.revoked_at)}`:"";
   // gix#10014：每条只出现一次——推断过的（含你确认了的推断）和确认后改过的放「要你留意」展开；智能体定的单列；其余有出处的收进三栏图
-  const row=x=>`<li class="sg-row ${x.changed?"rev":""}"><span class="sg-part">${SG_PART[x.part]||x.part}</span><div class="grow">${x.id.startsWith("dir:")?"<b>":""}${esc(x.text)}${x.id.startsWith("dir:")?"</b>":""}${x.changed?' <span class="pill k">确认后智能体改过 · 你没确认过</span>':""}${x.was?`<div class="xs faint">原来：${esc(x.was)}</div>`:""}${x.auth?`<div class="xs faint">来自回开始门授权 <a href="#/back/${esc(t.key)}/${esc(x.auth)}">${esc(x.auth)}</a></div>`:""}${sgMoreHTML(x)}</div><span class="sg-org ${x.origin}">${esc(SG_ORIGIN[x.origin])}</span>${x.check?`<span class="sg-src">检查项 ${esc(x.check)}</span>`:""}</li>`;
+  const row=x=>`<li class="sg-row ${x.changed?"rev":""}"><span class="sg-part">${SG_PART[x.part]||x.part}</span><div class="grow">${x.id.startsWith("dir:")?"<b>":""}${esc(x.text)}${x.id.startsWith("dir:")?"</b>":""}${x.changed?` <span class="pill k">${x.was?"确认后智能体改过":"确认后智能体改过或新加"} · 你没确认过</span>`:""}${x.was?`<div class="xs faint">原来：${esc(x.was)}</div>`:""}${x.auth?`<div class="xs faint">来自回开始门授权 <a href="#/back/${esc(t.key)}/${esc(x.auth)}">${esc(x.auth)}</a></div>`:""}${sgMoreHTML(x)}</div><span class="sg-org ${x.origin}">${esc(SG_ORIGIN[x.origin])}</span>${x.check?`<span class="sg-src">检查项 ${esc(x.check)}</span>`:""}</li>`;
   const ag=k.items.filter(x=>x.origin==="ai"), look=k.items.filter(x=>x.origin!=="ai"&&(sgWasInf(x)||x.changed)), srcd=k.items.filter(x=>x.origin!=="ai"&&!sgWasInf(x)&&!x.changed);
   const ch=k.changed_after_confirm, rm=(ch&&ch.removed)||[];
   const xbtn=`<button class="btn sm" data-sg="xq" data-k="${esc(t.key)}" data-anchor="intent:model" title="记成一条追问，推给领这个任务的智能体">要图</button>${qBtn(t,"intent:model","看不懂？追问")}`;

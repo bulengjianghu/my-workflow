@@ -124,6 +124,51 @@ describe("回开始门授权、撤销后图和三句人话不丢；三句人话�
   });
 });
 
+describe("审核 RV-52406b97 第 2、3 条", () => {
+  it("带图确认后，照抄重交但改成不画图（写了理由）：约定显示理由、不带旧图；授权、撤销后重开的卡也只有理由", async () => {
+    seedIssue(env, 909, { title: "有图转没图" });
+    await call(env, "task_claim", { task: "#909", sessionId: "s909" }, agent("s909"));
+    const s = await call(env, "plan_submit", { task: "#909", sessionId: "s909", phase: "start", intent: intent(), explain_html: minimalExplainHtml() }, agent("s909"));
+    await call(env, "card_decide", { card: s.data.start_card, decision: "confirm", via: "cli" }, HUMAN);
+    const k0 = await contract("h5player#909");
+    const ss = k0.items.map((x: { part: string; text: string; source: unknown }) => ({ part: x.part, text: x.text, source: x.source }));
+    await call(env, "plan_submit", { task: "#909", sessionId: "s909", phase: "start", intent: { ...intent(), statements: ss, readiness: "ready", reason: "照抄", no_explain: "改成单点了，不用图" } }, agent("s909"));
+    expect(await contract("h5player#909")).toMatchObject({ status: "confirmed", explain_url: null, no_explain: "改成单点了，不用图" });
+    const b = await call(env, "start_back", {
+      task: "#909", sessionId: "s909", case: "scope", title: "加一条", situation: "多验一处",
+      options: [
+        { id: "A", label: "加", effect: "多验", cons: "多半天", after: "加一条", edits: [{ mode: "add", part: "done", text: "放行门没图时也显示理由" }] },
+        { id: "B", label: "不加", effect: "照旧", cons: "少验", after: "（不变）" },
+      ],
+      wrong_cost: "能撤回", suggestion: { option: "A", reason: "一起验" },
+    }, agent("s909"));
+    await call(env, "card_decide", { card: b.data.card, decision: "confirm", answers: { q: "A" }, via: "cli" }, HUMAN);
+    expect(await contract("h5player#909")).toMatchObject({ explain_url: null, no_explain: "改成单点了，不用图" });
+    const r = await call(env, "start_revoke", { task: "h5player#909", via: "cli" }, HUMAN);
+    const c = await card(r.data.card);
+    expect(c.explain_url).toBeNull();
+    expect(c.start.no_explain).toBe("改成单点了，不用图");
+  });
+
+  it("选项没写一句话：「打算怎么改」用选项自己的做法和会怎样，不和原句拼；撤销后重开的卡回到原来的三句", async () => {
+    seedIssue(env, 910, { title: "方向没 line" });
+    await call(env, "task_open", { task: "#910" });
+    const direction = {
+      id: "dir", text: "任务图解放在要你拍板的上面，还是下面？", situation: "图很高时会把要你拍板的挤到一屏以外；放下面则先看到要定的，但一开始看不到整体是怎么回事",
+      options: [
+        { id: "A", label: "放在拍板区上面", effect: "先看图建立印象", pros: "直观", cons: "拍板的往下挪", verify: "图在三句下面" },
+        { id: "B", label: "放在拍板区下面", effect: "先看到要你定的", pros: "拍板醒目", cons: "图靠后", verify: "图在拍板下面" },
+      ],
+      wrong_cost: "能改", suggestion: { option: "A", reason: "先建立印象" },
+    };
+    const s = await call(env, "plan_submit", { task: "#910", phase: "start", intent: intent({ plain: { ...plain, change: "图放在拍板区上面" } }), direction }, A);
+    await call(env, "card_decide", { card: s.data.start_card, decision: "confirm", answers: { dir: "B" }, via: "cli" }, HUMAN);
+    expect((await contract("h5player#910")).plain.change).toBe("放在拍板区下面：先看到要你定的");
+    const r = await call(env, "start_revoke", { task: "h5player#910", via: "cli" }, HUMAN);
+    expect((await card(r.data.card)).start.plain.change).toBe("图放在拍板区上面");
+  });
+});
+
 describe("放行门：方案档案不画图的理由（K-31 选 A：方案档案表加一列）", () => {
   it("方案档案没交图、写了 no_explain：任务视图 plan.no_explain 是理由；交了图的那一版为 null；旧版本为 null", async () => {
     seedIssue(env, 905, { title: "改接入文档" });

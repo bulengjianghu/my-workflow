@@ -199,7 +199,9 @@ describe("开始门卡 / 立项卡", () => {
     G.sgSt(c).ans.dir = "A";
     expect(what(cardHTML(c))).toContain("<dd>图放在三句下面</dd>");
     G.sgSt(c).ans.dir = "B";
-    expect(what(cardHTML(c))).toContain(`${esc(plain.change)}（方向：放下面）`);
+    // 选项没写一句话：用选项自己的做法（和会怎样），不和原句拼在一起
+    expect(what(cardHTML(c))).toContain("<dd>放下面</dd>");
+    expect(what(cardHTML(c))).not.toContain(esc(plain.change));
   });
 
   it("要图追问的预填文字：任务图解 / 方案图解", () => {

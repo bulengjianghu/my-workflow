@@ -69,7 +69,7 @@ describe("确认后再交开始档案", () => {
     expect(done).toMatchObject({ origin: "agent", changed: true, was: intent.statements[2]!.text });
     expect(c.items.find((x: { part: string }) => x.part === "goal")).toMatchObject({ origin: "you" });
     expect(c.items.find((x: { part: string }) => x.part === "goal").changed).toBeUndefined();
-    expect(c.changed_after_confirm).toEqual({ changed: [done.id], removed: [{ part: "now", text: intent.statements[0]!.text }], was: { [done.id]: intent.statements[2]!.text } });
+    expect(c.changed_after_confirm).toEqual({ changed: [done.id], rewritten: [done.id], removed: [{ part: "now", text: intent.statements[0]!.text }], was: { [done.id]: intent.statements[2]!.text } });
   });
 });
 
@@ -96,5 +96,13 @@ describe("只授权过部分条文（审核 RV-4cf76af5 第 1 条）", () => {
     expect(c.changed_after_confirm).toBeNull();
     expect(c.status_label).toBe("开工时智能体的理解，你没确认过");
     expect(c.items.find((x: { text: string }) => x.text === "Codex 会话没执行记录时自动拉起 claude 审核")).toMatchObject({ origin: "you" });
+  });
+
+  it("改写一条没人看过的（同一类换个说法）：不说「你确认过的条文里……」，只注明又改了几条（审核 RV-52406b97 第 1 条）", async () => {
+    await resubmit("h5player#803", (ss) => [...ss, { part: "goal", text: "执行记录没报上来也能判出执行者（换个说法）", source: { kind: "inferred" } }]);
+    const c = await contract("h5player#803");
+    expect(c.changed_after_confirm).toMatchObject({ rewritten: [], removed: [] });
+    expect(c.status_label).toBe("开工时智能体的理解，你没确认过（确认 / 授权之后智能体又改或新加了 1 条）");
+    expect(c.items.find((x: { part: string }) => x.part === "goal")).toMatchObject({ changed: true });
   });
 });

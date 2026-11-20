@@ -72,7 +72,7 @@ export type StartContract = {
   /** gix#10014：没画图时智能体写的理由（画了图为 null） */
   no_explain?: string | null;
   /** gix#10014（C4）：确认 / 授权之后智能体又交了内容不同的一版：改了哪几条（条文 id）、哪几条不见了；没改为 null */
-  changed_after_confirm?: { changed: string[]; removed: Array<{ part: Part; text: string }>; was: Record<string, string> } | null;
+  changed_after_confirm?: { changed: string[]; rewritten: string[]; removed: Array<{ part: Part; text: string }>; was: Record<string, string> } | null;
 };
 
 /** 任务模型 → 卡上条文（id 按顺序 s1..） */
@@ -212,6 +212,9 @@ function docSource(it: ContractItem, cardCode: string): Source {
   return it.source;
 }
 
+/** 选了方向后「打算怎么改」写什么：选项的一句话；没写就用选项自己的做法和会怎样（不和原来那句拼，免得两个方向写进一句；审核 RV-52406b97 第 3 条） */
+export const optChange = (o: { label: string; line?: string | null; effect?: string | null }) => o.line?.trim() || `${o.label}${o.effect?.trim() ? `：${o.effect.trim()}` : ""}`;
+
 const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
 /**
@@ -283,7 +286,7 @@ export async function confirmContract(
     const opt = q.options.find((x) => x.id === o.answers[q.id]);
     if (opt) line = opt.line?.trim() || `${line}（方向：${opt.label}）`;
     // gix#10014：三句人话的「打算怎么改」也随所选方向（审核 RV-4cf76af5 第 4 条）；界面 sgPlainOf 同一规则
-    if (opt && plain) plain = { ...plain, change: opt.line?.trim() || `${plain.change}（方向：${opt.label}）` };
+    if (opt && plain) plain = { ...plain, change: optChange(opt) };
   }
   const doc = await insertStartDoc(w, deps, task, {
     intent: {
@@ -364,7 +367,9 @@ export async function revokeContract(w: WriteScope, deps: ServiceDeps, task0: Ta
   const statements = doc.intent!.statements.filter((s) => !dirIds.has(s.text));
   // 一句话回到选方向之前那句（确认时按所选方向改写过）
   const line0 = (lastCard?.payload.line as string | undefined) ?? doc.intent!.line;
-  const reopened = PlanDocRow.parse({ ...doc, intent: { ...doc.intent!, statements, readiness: "needs_alignment", ...(line0 ? { line: line0 } : {}) } });
+  // 三句人话同样回到选方向之前（卡上存的是原样），重选方向时不会把上次的方向留在描述里
+  const plain0 = (lastCard?.payload.plain as Plain | null | undefined) ?? doc.intent!.plain;
+  const reopened = PlanDocRow.parse({ ...doc, intent: { ...doc.intent!, statements, readiness: "needs_alignment", ...(line0 ? { line: line0 } : {}), ...(plain0 ? { plain: plain0 } : {}) } });
   const prefill: Record<string, unknown> = {};
   for (const d of (last.direction as StartContract["direction"]) ?? []) prefill[d.q] = d.option;
   const card = await openStartCard(w, deps, task, reopened, {
@@ -465,7 +470,11 @@ export async function startContractOf(q: Queryable, taskId: string): Promise<Sta
   const changed = lastBind && !pending ? changedAfter(items, lastBind.items) : null;
   return {
     status,
-    status_label: changed ? `你确认过的条文里，确认后智能体改了 ${changed.changed.length + changed.removed.length} 条（这几条你没确认过）` : STATUS_LABEL[status],
+    // 改的是你确认过的（改写或去掉）才说「你确认过的条文里……」；只动了没人看过的、或新加的，状态照实写并注明又改了几条（审核 RV-52406b97 第 1 条）
+    status_label: !changed ? STATUS_LABEL[status]
+      : changed.rewritten.length + changed.removed.length
+        ? `你确认过的条文里，确认后智能体改了 ${changed.rewritten.length + changed.removed.length} 条（这几条你没确认过）`
+        : `${STATUS_LABEL[status]}（确认 / 授权之后智能体又改或新加了 ${changed.changed.length} 条）`,
     goal_line: d.intent!.line?.trim() || d.intent!.statements.find((s) => s.part === "goal")?.text || d.summary || "",
     items: changed ? items.map((x) => (changed.changed.includes(x.id) ? { ...x, changed: true, ...(changed.was[x.id] ? { was: changed.was[x.id] } : {}) } : x)) : items,
     doc_version: d.version,
@@ -492,7 +501,7 @@ function sameItems(d: PlanDocRow, bound: ContractItem[]): boolean {
  * 确认之后改了的条文：新加或改写的（id；同一类里有确认过却不见了的，就当是它改写来的，原文记进 was）、
  * 确认过却不见了、也没被改写的（原文）。「确认过」= 人确认或授权过（origin=you）。
  */
-function changedAfter(items: ContractItem[], bound: ContractItem[]): { changed: string[]; removed: Array<{ part: Part; text: string }>; was: Record<string, string> } | null {
+function changedAfter(items: ContractItem[], bound: ContractItem[]): { changed: string[]; rewritten: string[]; removed: Array<{ part: Part; text: string }>; was: Record<string, string> } | null {
   // 只认人确认或授权过的（origin=you）：开工时没人看过的（agent）被改掉、删掉不算「你确认过的被改了」（审核 RV-4cf76af5 第 1 条）
   const seen = new Set(bound.filter((x) => x.origin !== "ai").map(itemKey));
   const now = new Set(items.filter((x) => x.origin !== "ai").map(itemKey));
@@ -505,7 +514,7 @@ function changedAfter(items: ContractItem[], bound: ContractItem[]): { changed: 
   }
   const changed = fresh.map((x) => x.id);
   const removed = gone.map((x) => ({ part: x.part, text: x.text }));
-  return changed.length || removed.length ? { changed, removed, was: before } : null;
+  return changed.length || removed.length ? { changed, rewritten: Object.keys(before), removed, was: before } : null;
 }
 
 /**
@@ -514,11 +523,11 @@ function changedAfter(items: ContractItem[], bound: ContractItem[]): { changed: 
  */
 function presentation(docs: PlanDocRow[], upTo: number | null): { plain: Plain | null; explain_version: number | null; no_explain: string | null } {
   const ds = docs.filter((d) => upTo === null || d.version <= upTo).reverse();
-  const ex = ds.find((d) => d.explain_path) ?? null;
   const plain = ds.find((d) => d.intent?.plain)?.intent?.plain ?? null;
-  // 理由只在比最近一张图还新的档案里才算（后来补了图，旧理由就不显示）
-  const reason = ds.find((d) => d.intent?.no_explain?.trim() && (!ex || d.version > ex.version))?.intent?.no_explain?.trim() ?? null;
-  return { plain, explain_version: ex?.version ?? null, no_explain: ex ? null : reason };
+  // 图和理由以最近一版「做了决定」的档案为准：带了图就显示图；写了不画图的理由就显示理由、不再带出更早的图（审核 RV-52406b97 第 2 条）；
+  // 两样都没写的版本（照抄重交、旧数据）不改变前面的决定
+  const last = ds.find((d) => d.explain_path || d.intent?.no_explain?.trim()) ?? null;
+  return { plain, explain_version: last?.explain_path ? last.version : null, no_explain: last && !last.explain_path ? last.intent!.no_explain!.trim() : null };
 }
 
 /** 最近一次确认对应的开始档案版本（放行门对照的基线从它开始；没确认过为 null） */
