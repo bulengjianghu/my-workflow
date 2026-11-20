@@ -120,19 +120,20 @@ function rgCardHTML(t,c,i,nAnchor){
   const scope=!c.explained&&(c.gix||[]).some(x=>x.key==="scope");
   const changed=scope?"":c.actual?row("改成",esc(c.actual))+(!c.explained&&c.agreed?row("原来",esc(c.agreed)):""):c.agreed?row("去掉了",esc(c.agreed)):"";
   const why=c.why?esc(c.why):c.explained?"":'<span class="warnt">智能体没说为什么</span>';
-  const worst=c.worst||c.impact;
+  // 旧写法只有「影响」总述，不冒充「最坏」
+  const worst=c.worst?row("最坏",esc(c.worst)):c.impact?row("影响",esc(c.impact)):"";
   const done=(rgRS(t)||{}).k==="merged";
   const advice=c.advice||(done?"":!c.explained?"智能体没说为什么，建议追问：为什么改、会不会出事":"");
   const back=c.back, label=decided?"推翻":"打回这处";
   const consequence=c.back_cost||"智能体撤出这处改动、重跑检查，大概多久看这处改动大小；其余改动不动";
-  const act=done?`<div class="rgc-a">${c.anchor?`<button class="tlink xs" data-act="rg-card" data-key="${t.key}" data-id="${c.id}" data-anchor="${esc(c.anchor)}">⌖ 在图上看</button>`:""}${qBtn(t,anc)}<span class="xs faint">已合入，要撤回走「回退怎么做」</span></div>`
+  const act=done?`<div class="rgc-a">${c.anchor?`<button class="tlink xs" data-act="rg-card" data-key="${t.key}" data-id="${c.id}" data-anchor="${esc(c.anchor)}">⌖ 在图上看</button>`:""}${qBtn(t,anc)}</div>`
     :back&&back.state==="open"?`<div class="state">已${label}：${esc(back.consequence||consequence)} · 撤出之前不能合 · <button class="link" data-act="rg-undo" data-key="${t.key}" data-id="${esc(back.id)}">撤销</button></div>`
     :RG.back[t.key]===c.id?`<div class="rgconfirm" role="group" aria-label="${label}"><b>${label}</b><p class="sm">${esc(consequence)}。其余改动不动；撤出之前不能合；之后能撤销。</p><textarea class="ta" id="rg-back-in-${c.id}" placeholder="为什么打回（可不写）"></textarea><div class="row"><button class="btn primary sm" data-act="rg-backyes" data-key="${t.key}" data-id="${c.id}" ${RG.busy[t.key]?"disabled":""}>确认${label}</button><button class="btn sm" data-act="rg-backno" data-key="${t.key}">取消</button></div></div>`
     :`<div class="rgc-a">${c.anchor?`<button class="tlink xs" data-act="rg-card" data-key="${t.key}" data-id="${c.id}" data-anchor="${esc(c.anchor)}">⌖ 在图上看</button>`:""}${qBtn(t,anc)}<button class="btn sm" data-act="rg-back" data-key="${t.key}" data-id="${c.id}">${label}…</button></div>`;
   return `<div class="rgc ${hl?"on":""} ${c.explained?"":"gix"} ${decided?"dec":""}" id="rgc-${c.id}" data-anchor="${esc(c.anchor||"")}">
     <div class="rgc-t">${tag}</div>
     <div class="rgc-h">${c.anchor?`<span class="rgn">${nAnchor}</span>`:`<span class="rgn none">·</span>`}<b>${esc(c.what)}</b></div>
-    <dl class="rgdl">${changed}${row("为什么",why)}${row("最坏",worst?esc(worst):"")}${row("建议",advice?esc(advice):"","rgadv")}</dl>
+    <dl class="rgdl">${changed}${row("为什么",why)}${worst}${row("建议",advice?esc(advice):"","rgadv")}</dl>
     ${act}</div>${qThread(t,anc)}`;
 }
 /* 能信吗里有问题的（检查没过 / 没验到、审核没收尾 / 免审）各成一件；回归挂在检查那一件下面 */
@@ -151,7 +152,7 @@ function rgJudgeHTML(t,b){
   const regs=rgRegressHTML(t,b);
   const ckIss=issues.some(x=>x.kind==="checks");
   const n=dev.length+dec.length+issues.length+pend.length;
-  const head=merged?`<h2>合入时留下的 · ${n} 件</h2><span class="xs faint">已合入，能追问；要撤回走「回退怎么做」</span>`:`<h2>要你判断的 · ${n} 件</h2><span class="xs faint">偏离只提示、不拦合入；合不合由你定</span>`;
+  const head=merged?`<h2>合入时留下的 · ${n} 件</h2><span class="xs faint">已合入，能追问；要撤回用顶上的「回退怎么做」</span>`:`<h2>要你判断的 · ${n} 件</h2><span class="xs faint">偏离只提示、不拦合入；合不合由你定</span>`;
   const body=n?[
     ...pend.map(p=>`<div class="rgc"><div class="rgc-t"><span class="tg warn">回开始门 · 待你授权</span></div><div class="rgc-h"><span class="rgn none">?</span><b>${esc(p.title)}</b></div><p class="sm muted">不挡合入；按原约定合入时自动作废</p><a class="golink" href="#/back/${esc(t.key)}/${esc(p.code)}">去授权 →</a></div>`),
     ...dev.map(c=>rgCardHTML(t,c,0,nums.get(c.id))),
@@ -226,7 +227,7 @@ function rgTrustHTML(t,b){
   const risk=b&&b.trust&&b.trust.review&&b.trust.review.risk;
   const said=[tr.line,(tr.issues||[]).length?`另有 ${tr.issues.length} 件见上面「要你判断的」`:""].filter(Boolean).join("；")||"—";
   const back=hard.length?`回退时要另处理：${hard.join("、")}`:"回退只是代码回退";
-  return `<section class="card rgtrust" id="rg-trust"><p><b>能信吗</b>　${esc(said)}${risk?`；<span title="${esc(risk)}">审核修过：${esc(cutT(risk,48))}</span>`:""}　·　${esc(back)} <button class="tlink" data-act="rg-revert" data-key="${t.key}">回退怎么做 ›</button> <button class="tlink" data-act="rg-ev" data-key="${t.key}">证据 ›</button></p></section>`;
+  return `<section class="card rgtrust" id="rg-trust"><p><b>能信吗</b>　${esc(said)}${risk?`；<span title="${esc(risk)}">审核修过：${esc(cutT(risk,48))}</span>`:""}　·　${esc(back)}${rs.k==="merged"?"":` <button class="tlink" data-act="rg-revert" data-key="${t.key}">回退怎么做 ›</button>`} <button class="tlink" data-act="rg-ev" data-key="${t.key}">证据 ›</button></p></section>`;
 }
 
 /* ── 证据折叠（第二层）：检查项、审核意见、动了哪里、和约定逐条对照（含路径范围、核实的提交号）、过程与花费 ── */

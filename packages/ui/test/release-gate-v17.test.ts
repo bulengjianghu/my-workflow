@@ -168,6 +168,10 @@ describe("④ 要你判断的：改成 → 为什么 → 最坏 → 建议（gix
     expect(h).not.toContain("智能体没写");
     // 服务端没给建议（旧数据）时界面也写建议追问
     expect(X.rgCardHTML(task(), card({ explained: false, why: null, advice: null }), 0, 0)).toContain("建议追问");
+    // 旧写法只有「影响」：标「影响」，不冒充「最坏」
+    const old = X.rgCardHTML(task(), card({ worst: null, impact: "验证更全" }), 0, 0);
+    expect(old).toContain("<dt>影响</dt><dd class=\"\">验证更全");
+    expect(old).not.toContain("<dt>最坏</dt>");
   });
   it("点打回这处：就地确认，写清后果；已打回：显示后果和撤销", () => {
     X.RG.back["gix-10011"] = "d1";
@@ -209,6 +213,8 @@ describe("⑤ 能信吗一行（gix#10019）", () => {
     for (const x of ["52ef697", "偏离那处", "C1"]) expect(tr).not.toContain(x);
     expect((tr.match(/<p>/g) ?? []).length).toBe(1);
     expect(X.rgTrustHTML(task(), brief())).toContain("回退只是代码回退");
+    // 已合入：回退入口只在顶上，能信吗一行不再放第二个
+    expect(X.rgTrustHTML(task(rs({ k: "merged" })), brief())).not.toContain('data-act="rg-revert"');
   });
   it("检查没过：变成「要你判断的」一件（回归挂在下面），能信吗一行只说「另有 1 件见上」", () => {
     const r = rs({ k: "blocked", main: "不能合", headline: "不能合 · 检查还没全过，codex 在处理，你现在不用做什么", trust: { line: "换模型审了 1 轮，2 条意见都处理了", ok: false, issues: [{ kind: "checks", text: "C1「并入」没过", who: "codex 在修，你现在不用做什么" }] } });
