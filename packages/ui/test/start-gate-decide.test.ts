@@ -141,3 +141,33 @@ describe("混批立项卡：已决定的线索标出来", () => {
     expect(side).toContain("已决定的 1 条不用再拍要不要做");
   });
 });
+
+describe("退回 / 不做：打字时提交按钮就地变可点（不用先点别处，一下就能交）", () => {
+  it("意见框打字触发 input：按钮立刻可点、字跟着变；删空了又灰回去", () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const listeners: Record<string, (e: any) => void> = {};
+    const btn = { textContent: "", disabled: true };
+    const ctx = stub();
+    ctx.document.addEventListener = ((t: string, fn: (e: unknown) => void) => { listeners[t] = fn; }) as never;
+    ctx.document.querySelector = ((sel: string) => (sel.includes('data-sg="submit"') && sel.includes("K-9") ? btn : null)) as never;
+    const c = card();
+    ctx.S.startCards = [c] as never;
+    const vctx = vm.createContext(ctx);
+    vm.runInContext(`${SRC}\n;globalThis.__G={sgSt};`, vctx);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const g: any = (vctx as { __G: unknown }).__G;
+    const st = g.sgSt(c);
+    const type = (value: string) => {
+      const el = { dataset: { sgi: "why", c: "K-9" }, value };
+      listeners.input!({ target: { closest: () => el } });
+    };
+    st.dec = "back";
+    type("恢复后从哪播再想想");
+    expect(btn).toEqual({ textContent: "确认退回", disabled: false });
+    type("  ");
+    expect(btn.disabled).toBe(true);
+    st.dec = "drop";
+    type("不值得做");
+    expect(btn).toEqual({ textContent: "不做", disabled: false });
+  });
+});

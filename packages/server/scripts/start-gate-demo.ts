@@ -132,6 +132,7 @@ await ok("intake_draft", {
     cost: { size: "约 2 天", hard: [] },
     statements: [
       { part: "now", text: "直播只能在手机 / 电脑上看，投不了电视", source: { kind: "lead", ref: ld.code } },
+      { part: "now", text: "播放器只认手机和电脑两种输出，没有投屏这一路（长代码路径出处，用来看右栏会不会被撑开）", source: { kind: "code", ref: "packages/media-sdk-kits/packages/media-player/src/output/screen-cast/adapters/airplay-and-dlna-bridge.ts:120-188；packages/media-sdk-kits/packages/media-player/src/output/registry.ts:12-40" } },
       { part: "goal", text: "直播能投屏到电视上看", source: { kind: "lead", ref: ld.code } },
       { part: "goal", text: "投屏时能选清晰度", source: { kind: "lead", ref: lu.code } },
       { part: "done", text: "投屏后电视上画面继续动、声音正常 ×5", source: { kind: "inferred" } },

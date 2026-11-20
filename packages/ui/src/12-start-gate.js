@@ -222,6 +222,21 @@ function sgChangeHTML(c,st,hard,rvMine){
   return `<ul class="sg-chg">${lines.map(x=>`<li>${esc(x)}</li>`).join("")}</ul>`;
 }
 
+/* 决定栏提交按钮的字和能不能点（渲染和打字时共用：打字不重画，免得丢焦点，只就地改这个按钮——不然写完意见按钮还灰着，要点两下） */
+function sgBtn(c,st,kind){
+  const rc=sgCounts(st), un=sgUnanswered(c,st), nm=kind==="intake"?(rc.n?"按修订立项":"立项"):(rc.n?"按修订确认":"确认");
+  if(st.dec==="go")return un.length?{label:`${nm}（方向题还没答）`,ok:false}:rc.bad?{label:`${nm}（${rc.bad} 条没写清）`,ok:false}:{label:nm,ok:true};
+  if(st.dec==="back")return {label:"确认退回",ok:!!(sgRevs(st).length||st.why.trim())};
+  if(st.dec==="hold")return {label:"先放着",ok:true};
+  if(st.dec==="drop")return st.why.trim()?{label:"不做",ok:true}:{label:"不做（先写理由）",ok:false};
+  return {label:"先选决定",ok:false};
+}
+function sgBtnSync(code){
+  const f=sgCardOf(code);if(!f)return;const st=sgSt(f.c), b=sgBtn(f.c,st,f.kind);
+  const el=document.querySelector(`#sg-decide-${CSS.escape(code)} button[data-sg="submit"]`);if(!el)return;
+  el.textContent=b.label;el.disabled=!(b.ok&&!st.busy);
+}
+
 function sgSideHTML(c,st,kind){
   const s=c.start||{}, cost=s.cost||{}, rc=sgCounts(st), un=sgUnanswered(c,st), fl=sgFinalHTML(c,st);
   const hard=[...(cost.hard||[]),...(cost.hard_auto||[]).filter(h=>!(cost.hard||[]).includes(h))];
@@ -229,11 +244,7 @@ function sgSideHTML(c,st,kind){
   const opts=intake?[["go",rc.n?"按修订立项":"立项"],["back","退回重写"],["hold","先放着"],["drop","不做"]]:[["go",rc.n?"按修订确认":"确认"],["back","退回重写"]];
   // gix#10018（L-47 / L-54）：选了哪个决定就在下面就地出对应内容和一个提交按钮——确认上方只列「这次确认会改变什么」，
   // 退回就地出意见框（意见空着、也没逐条改，提交点不了），全部条文和出处收进「查看全部条文」折叠；不再另弹一层
-  let btn={label:"先选决定",ok:false};
-  if(st.dec==="go"){const nm=opts[0][1];btn=un.length?{label:`${nm}（方向题还没答）`,ok:false}:rc.bad?{label:`${nm}（${rc.bad} 条没写清）`,ok:false}:{label:nm,ok:true}}
-  else if(st.dec==="back")btn={label:"确认退回",ok:!!(sgRevs(st).length||st.why.trim())};
-  else if(st.dec==="hold")btn={label:"先放着",ok:true};
-  else if(st.dec==="drop")btn=st.why.trim()?{label:"不做",ok:true}:{label:"不做（先写理由）",ok:false};
+  const btn=sgBtn(c,st,kind);
   const qs=(c.questions||[]).filter(q=>(q.options||[]).length);
   const rvMine=!!st.rv&&sgRvBlk(c)&&JSON.stringify(sgRvBody(st.rv))!==JSON.stringify(sgRvBody(Object.assign({note:""},(sgRvBlk(c)||{}).prefill)));
   let panel="";
@@ -248,7 +259,7 @@ function sgSideHTML(c,st,kind){
     ${st.dec==="drop"||st.dec==="hold"?`<textarea class="ta" rows="2" data-sgi="why" data-c="${esc(c.code)}" placeholder="${st.dec==="drop"?"不做的理由（必填）":"补一句（可不写）"}">${esc(st.why)}</textarea>`:""}
     ${panel}
     <button class="btn human block" data-sg="submit" data-c="${esc(c.code)}" ${btn.ok&&!st.busy?"":"disabled"}>${esc(btn.label)}</button>
-    ${st.dec?`<div class="xs faint">${intake?"立项":"确认"}后成为开工约定，来历标「你确认过的」；要改得先撤销确认。</div>`:`<div class="xs faint">条文 ${(s.items||[]).length} 条${qs.length?" · 方向":""}${rc.n?` · 你改了 ${rc.n} 条`:""}；全部条文在「查看全部条文」里</div>`}${st.hint?`<div class="errtxt">${esc(st.hint)}</div>`:""}`;
+    ${st.dec==="go"?`<div class="xs faint">${intake?"立项":"确认"}后成为开工约定，来历标「你确认过的」；要改得先撤销确认。</div>`:st.dec?"":`<div class="xs faint">条文 ${(s.items||[]).length} 条${qs.length?" · 方向":""}${rc.n?` · 你改了 ${rc.n} 条`:""}；全部条文在「查看全部条文」里</div>`}${st.hint?`<div class="errtxt">${esc(st.hint)}</div>`:""}`;
   const nDecided=p&&(p.leads||[]).filter(l=>l.decided).length;
   return `<div class="sg-rail" id="sg-decide-${esc(c.code)}">
     ${p?`<div class="sg-k">要不要做 · 值不值得做</div><div class="sm">${esc(({high:"高",medium:"中",low:"低"})[(p.priority||{}).level]||"—")} · ${esc((p.priority||{}).reason||"")}${(p.depends_on||[]).length?` · 依赖 ${esc(p.depends_on.join("、"))}`:" · 无依赖"}</div>${nDecided?`<div class="sm">已决定的 ${nDecided} 条不用再拍要不要做；只看没决定的那几条和下面的任务理解。</div>`:""}`:""}
@@ -454,6 +465,7 @@ document.addEventListener("input",e=>{
   if(el.dataset.sgi==="text"){const r=st.rev[el.dataset.id]||(st.rev[el.dataset.id]={mode:"rep"});r.text=el.value}
   else if(el.dataset.sgi==="rv-note"){sgRvEdit(sgCardOf(code).c,st).note=el.value}
   else st.why=el.value;
+  if(!code.startsWith("ct-"))sgBtnSync(code);
 });
 /* 改写框失焦再重画（打字时不重画，免得丢焦点）；按钮状态、清单跟着更新 */
 document.addEventListener("focusout",e=>{const el=e.target.closest&&e.target.closest("[data-sgi]");if(el&&!e.relatedTarget?.closest?.("[data-sg]"))setTimeout(()=>{if(!document.activeElement||!document.activeElement.closest("[data-sgi]"))render()},0)});
