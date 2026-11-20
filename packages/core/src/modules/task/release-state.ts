@@ -194,16 +194,19 @@ function blockerOf(g: GateLite, checks: CheckLite[], agent: string): { kind: str
     if (running.length && running.length === bad.length) return { kind: "running", text: `这一版 ${head ?? ""} 的检查还在跑`, who: "gix" };
     // gix#10018（L-51）：检查类缺项归谁补，直接用门判缺项上已经写好的 who（不按检查项状态猜）：
     // 要人勾的（人工检查项缺证据）写「要你看过并勾选」并进「等你」；不再说「智能体在补跑、你现在不用做什么」
-    if (first.kind === "check" && (first.who ?? "agent") === "human") {
-      const humanRefs = [...g.missing].filter((m) => m.kind === "check" && (m.who ?? "agent") === "human").map((m) => m.ref).filter(Boolean);
-      return { kind: "check", text: `要你看过并勾选：${humanRefs.join("、")}`, who: "human" };
-    }
-    const fail = bad.filter((c) => c.state === "fail");
-    const names = bad.slice(0, 3).map((c) => {
-      const why = c.state === "fail" ? "没过" : c.head_run?.reason === "not_in_run" ? "那次运行时还没有这一项" : c.head_run?.reason === "not_run" ? "这次没跑到" : "没结果";
-      return `${c.code}「${c.name}」${why}`;
-    });
-    return { kind: "check", text: `${names.join("、")}${bad.length > 3 ? ` 等 ${bad.length} 项` : ""}，${agent}${fail.length ? "在修" : "在补跑"}`, who: "agent" };
+    // 人和智能体的缺项混在一起时（不论哪条排在前面）：先说要你勾的，再带一句智能体在补的，照样进「等你」——你那几项现在就能做
+    const humanRefs = g.missing.filter((m) => m.kind === "check" && (m.who ?? "agent") === "human").map((m) => m.ref).filter((r): r is string => !!r);
+    const agentBad = bad.filter((c) => !humanRefs.includes(c.code));
+    const agentText = (list: CheckLite[]) => {
+      const names = list.slice(0, 3).map((c) => {
+        const why = c.state === "fail" ? "没过" : c.head_run?.reason === "not_in_run" ? "那次运行时还没有这一项" : c.head_run?.reason === "not_run" ? "这次没跑到" : "没结果";
+        return `${c.code}「${c.name}」${why}`;
+      });
+      return `${names.join("、")}${list.length > 3 ? ` 等 ${list.length} 项` : ""}，${agent}${list.some((c) => c.state === "fail") ? "在修" : "在补跑"}`;
+    };
+    if (first.kind === "check" && humanRefs.length)
+      return { kind: "check", text: `要你看过并勾选：${humanRefs.join("、")}${agentBad.length ? `；另外 ${agentText(agentBad)}` : ""}`, who: "human" };
+    return { kind: "check", text: agentText(bad), who: "agent" };
   }
   if (!first) return { kind: "unknown", text: g.label ?? "还不能合", who: "agent" };
   const who = first.who ?? "agent";

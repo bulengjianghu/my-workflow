@@ -76,6 +76,11 @@ describe("放行状态 releaseStateOf（纯函数）", () => {
     expect(auto.blocker).toMatchObject({ kind: "check", who: "agent", text: expect.stringContaining("在补跑") });
     expect(auto.human.needed).toBe(false);
     expect(auto.waiting).toBe(false);
+    // 混着缺（智能体的排在前面也一样）：先说要你勾的，再带一句智能体在补的，照样进「等你」
+    const mixed = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "check", ref: "C6", state: "missing", reason: "缺证据", who: "agent" }, { kind: "check", ref: "C7", state: "missing", reason: "缺证据", who: "human" }] }), checks: [...checks, ...base.checks] });
+    expect(mixed.blocker).toMatchObject({ kind: "check", who: "human" });
+    expect(mixed.blocker!.text).toMatch(/^要你看过并勾选：C7；另外 C6「人工看 C6」这次没跑到，.*在补跑$/);
+    expect(mixed.waiting).toBe(true);
   });
 
   it("审核摘要：都有结论 / 没结论 / 回归后不再写都有结论 / 免了", () => {
