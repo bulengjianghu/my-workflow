@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { assertQuestions } from "./question-lint.ts";
 import type { ServiceDeps } from "../../context.ts";
@@ -12,9 +13,9 @@ import { createTaskFromIssue } from "../task/create.ts";
 import { CardRow, lockTask, resolveCard, resolveLead, resolveProject, resolveTask, taskRef, TaskRow } from "../task/repo.ts";
 import { forgeOf } from "../../forge/index.ts";
 import { ensureRuleChecks } from "../plan/checks.ts";
-import { insertStartDoc, Intent, intentCounts, intentHint, StoredIntent } from "../plan/start.ts";
+import { insertStartDoc, Intent, intentCounts, intentHint, nextDocVersion, StoredIntent } from "../plan/start.ts";
 import { lintText, normalizeIntent, type IntentLint } from "../plan/intent-lint.ts";
-import { saveExplain } from "../plan/explain.ts";
+import { saveExplain, taskSlug } from "../plan/explain.ts";
 import { lockLeads, mergeLeadsIntoTask, type MergeResult } from "../lead/merge.ts";
 import { mergeNeedsProposal, proposeLeadMerge } from "../lead/propose.ts";
 import { actorText } from "../../domain/actor.ts";
@@ -27,7 +28,7 @@ import { similarLeads, type SimilarLead } from "../lead/similar.ts";
  * 立项（K1，X2 / X9）：只给还没有 issue 的线索用。
  * - issue.mode = link（线索其实有 issue）：直接按那个 issue 建任务、并入线索，不出卡；
  * - issue.mode = create：出立项卡；人确认后 GIX 建 issue、再按 issue 建任务。
- *   线索已决定做 / 人在对话里明说就做 / 严重或线上回归缺陷：不出卡，直接建 issue + 任务。
+ *   一批线索全部已决定做 / 人在对话里明说就做 / 严重或线上回归缺陷：不出卡，直接建 issue + 任务（gix#10018：混批里只要有一条没决定做，照样出卡）。
  * 立项卡不挂任务（还没有 issue 就没有任务），草稿全部放在卡的 payload 里；「要改」后带 card 重写。
  * 开始门（S3）：草稿可带 intent（任务模型，结构同 plan_submit phase=start）。立项卡 payload 分两块：authorize（要不要做、轻重缓急）和 intent；
  * 建成任务后（卡确认，或不出卡直接建）这份任务模型自动写成任务的第一版开始档案（created_by = system:intake），领取后信息齐备就不再重复对齐。
@@ -88,16 +89,39 @@ export interface IntakeResult {
   back?: { task: string; card: string } | null;
   /** issue 指向已有任务时：线索并入了它（不再静默无效） */
   merged_into: { task: string; added: string[] } | null;
+  /** gix#10018（L-45）：带的说明图没存下来的原因（存进卡 / 存进任务为 null）——不出卡又没建成新任务时，图没处放也要明说 */
+  explain_note: string | null;
 }
 
 /** 一批超过这么多条线索就提醒「别大到难审难回退」 */
 export const BATCH_WARN = 6;
 
-/** 建成任务后把立项时的任务模型写成第一版开始档案（先补规则要求项，再快照基线） */
-async function intakeStartDoc(w: WriteScope, deps: ServiceDeps, task: TaskRow, intent: StoredIntent | null | undefined): Promise<number | null> {
-  if (!intent) return null;
+/** gix#10018（L-45）：带了说明图、但这次没建成新任务（并入已有任务 / 发回开始门），图没处放时的说明 */
+const DROPPED_EXPLAIN_NOTE = "草稿带的说明图没存进任务（这次没建新任务，图没处放）；要人看图就在那个任务上补交一版图解";
+
+/**
+ * 建成任务后把立项时的任务模型写成第一版开始档案（先补规则要求项，再快照基线）。
+ * gix#10018（L-45）：不出卡直接建任务时，草稿带的说明图存为这版开始档案的任务图解（开工约定页能看到），不再悄悄丢掉；
+ * 存不下来（写文件失败）不挡建任务，explain_note 里明说。
+ */
+async function intakeStartDoc(w: WriteScope, deps: ServiceDeps, project: Project, task: TaskRow, intent: StoredIntent | null | undefined, explainHtml: string | null): Promise<{ version: number | null; explain_note: string | null }> {
+  if (!intent) return { version: null, explain_note: explainHtml ? DROPPED_EXPLAIN_NOTE : null };
   await ensureRuleChecks(w, task);
-  return (await insertStartDoc(w, deps, task, { intent, created_by: INTAKE_ACTOR })).version;
+  const version = await nextDocVersion(w.tx, task.id);
+  let file: string | null = null;
+  let note: string | null = null;
+  if (explainHtml) {
+    try {
+      file = await saveExplain(deps.config, project.key, taskSlug(task), version, explainHtml);
+    } catch {
+      note = "草稿带的说明图没存进任务（图解文件写入失败）；要人看图就在这版开始档案里补交一版图解";
+    }
+  }
+  const doc = await insertStartDoc(w, deps, task, {
+    intent, created_by: INTAKE_ACTOR,
+    ...(file && explainHtml ? { version, explain_path: file, explain_sha256: createHash("sha256").update(explainHtml).digest("hex") } : {}),
+  });
+  return { version: doc.version, explain_note: note };
 }
 
 /** 立项卡上存的草稿（确认时据此建 issue + 任务） */
@@ -228,11 +252,12 @@ async function finishRaced(w: WriteScope, project: Project, task0: TaskRow, d: D
   return { ...m, task: await lockTask(w.tx, t.id) };
 }
 
-/** 任务还没有开始档案（被抢建的任务一般没有）时才写立项的任务模型；已有的不覆盖 */
-async function startDocIfNone(w: WriteScope, deps: ServiceDeps, task: TaskRow, intent: StoredIntent | null | undefined): Promise<number | null> {
-  if (!intent) return null;
+/** 任务还没有开始档案（被抢建的任务一般没有）时才写立项的任务模型（说明图跟着存）；已有的不覆盖 */
+async function startDocIfNone(w: WriteScope, deps: ServiceDeps, project: Project, task: TaskRow, intent: StoredIntent | null | undefined, explainHtml: string | null): Promise<{ version: number | null; explain_note: string | null }> {
+  if (!intent) return { version: null, explain_note: explainHtml ? DROPPED_EXPLAIN_NOTE : null };
   const ex = await w.tx.query("select 1 from plan_doc where task_id = $1 and phase = 'start' limit 1", [task.id]);
-  return ex.rowCount ? null : intakeStartDoc(w, deps, task, intent);
+  if (ex.rowCount) return { version: null, explain_note: explainHtml ? `草稿带的说明图没存进任务（${taskRef(project.key, task)} 已有开始档案，不覆盖）` : null };
+  return intakeStartDoc(w, deps, project, task, intent, explainHtml);
 }
 
 /** 重写成功（出新卡 / 直接建任务 / 并入已有任务）：旧卡作废（status=void + replaced_by / rewritten_by），不再占着线索、不再进「等你」 */
@@ -301,6 +326,7 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i0: IntakeIn
         return {
           task: t0, card: null, skipped_reason: `#${i.issue.main} 已有任务 ${ref} 且已开工：并入会扩大它的范围，已在它上面发回开始门 ${back.code} 等人授权；授权「并入」前线索不并、${ref} 照原约定做`, split_leads: split,
           issue: { iid: i.issue.main, url: t0.issue_url ?? null }, start_version: null, intent_hint: null, ...extra, back: { task: ref, card: back.code },
+          explain_note: explainHtml ? DROPPED_EXPLAIN_NOTE : null,
         };
       }
       const m = await mergeLeadsIntoTask(w, project, t0, leads, i.scope.do, old?.code ?? null);
@@ -308,6 +334,7 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i0: IntakeIn
       return {
         task: m.task, card: null, skipped_reason: `#${i.issue.main} 已有任务 ${m.ref}：线索 ${m.leads.join("、")} 并入它，范围追加 ${m.added.length} 条`, split_leads: split,
         issue: { iid: i.issue.main, url: m.task.issue_url ?? null }, start_version: null, intent_hint: null, ...extra, merged_into: { task: m.ref, added: m.added },
+        explain_note: explainHtml ? DROPPED_EXPLAIN_NOTE : null,
       };
     }
     const iss = await forgeOf(deps, project).getIssue(project.gitlab_path, i.issue.main).catch((e) => {
@@ -322,6 +349,7 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i0: IntakeIn
       return {
         task: b.task, card: null, skipped_reason: `#${iss.iid} 已有任务 ${ref} 且已开工：并入会扩大它的范围，已在它上面发回开始门 ${b.back.code} 等人授权；授权「并入」前线索不并、${ref} 照原约定做`, split_leads: split,
         issue: { iid: iss.iid, url: iss.web_url || null }, start_version: null, intent_hint: null, ...extra, back: { task: ref, card: b.back.code },
+        explain_note: explainHtml ? DROPPED_EXPLAIN_NOTE : null,
       };
     }
     if (b.merged) {
@@ -330,17 +358,20 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i0: IntakeIn
       return {
         task: m.task, card: null, skipped_reason: `#${iss.iid} 已有任务 ${m.ref}：线索 ${m.leads.join("、")} 并入它，范围追加 ${m.added.length} 条`, split_leads: split,
         issue: { iid: iss.iid, url: iss.web_url || null }, start_version: null, intent_hint: null, ...extra, merged_into: { task: m.ref, added: m.added },
+        explain_note: explainHtml ? DROPPED_EXPLAIN_NOTE : null,
       };
     }
     const task = b.task;
-    const start_version = await intakeStartDoc(w, deps, task, i.intent);
+    const start = await intakeStartDoc(w, deps, project, task, i.intent, explainHtml);
     await voidOld(w, project, old, taskRef(project.key, task));
-    return { task, card: null, skipped_reason: `已有 issue #${iss.iid}，直接成任务`, split_leads: split, issue: { iid: iss.iid, url: iss.web_url || null }, start_version, intent_hint: i.intent ? hintOf(i.intent) : null, ...extra };
+    return { task, card: null, skipped_reason: `已有 issue #${iss.iid}，直接成任务`, split_leads: split, issue: { iid: iss.iid, url: iss.web_url || null }, start_version: start.version, explain_note: start.explain_note, intent_hint: i.intent ? hintOf(i.intent) : null, ...extra };
   }
 
   const skip: string[] = [];
   const decidedLeads = leads.filter((l) => l.decided).map((l) => l.code);
-  if (decidedLeads.length) skip.push(`线索 ${decidedLeads.join("、")} 已决定做`);
+  // gix#10018（L-45）：混批里只要有一条线索没决定做，照样出立项卡——没决定的那几条要人拍「要不要做」，任务理解整份给人看（卡上已决定的标「已决定做」）；
+  // 全部线索都决定过，才因「已决定做」不出卡直接建
+  if (leads.length && decidedLeads.length === leads.length) skip.push(`线索 ${decidedLeads.join("、")} 已决定做`);
   if (i.decided_reason) skip.push(`人已明说就做：「${i.decided_reason}」`);
   if (i.kind === "defect" && i.severity === "severe") skip.push("严重缺陷");
   if (i.kind === "defect" && i.severity === "online_regression") skip.push("线上回归缺陷");
@@ -349,15 +380,16 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i0: IntakeIn
     const b = await buildTask(w, deps, project, draft, iss, i.issue, "intake", old?.code ?? null);
     if (b.merged) {
       await voidOld(w, project, old, b.merged.ref);
+      const ms = await startDocIfNone(w, deps, project, b.task, i.intent, explainHtml);
       return {
         task: b.task, card: null, skipped_reason: `新 issue #${iss.iid} 被别处抢先建了任务 ${b.merged.ref}：立项内容落到它上面`, split_leads: split,
-        issue: { iid: iss.iid, url: iss.web_url || null }, start_version: await startDocIfNone(w, deps, b.task, i.intent), intent_hint: i.intent ? hintOf(i.intent) : null, ...extra, merged_into: { task: b.merged.ref, added: b.merged.added },
+        issue: { iid: iss.iid, url: iss.web_url || null }, start_version: ms.version, explain_note: ms.explain_note, intent_hint: i.intent ? hintOf(i.intent) : null, ...extra, merged_into: { task: b.merged.ref, added: b.merged.added },
       };
     }
     const task = b.task;
-    const start_version = await intakeStartDoc(w, deps, task, i.intent);
+    const start = await intakeStartDoc(w, deps, project, task, i.intent, explainHtml);
     await voidOld(w, project, old, taskRef(project.key, task));
-    return { task, card: null, skipped_reason: skip.join("；"), split_leads: split, issue: { iid: iss.iid, url: iss.web_url || null }, start_version, intent_hint: i.intent ? hintOf(i.intent) : null, ...extra };
+    return { task, card: null, skipped_reason: skip.join("；"), split_leads: split, issue: { iid: iss.iid, url: iss.web_url || null }, start_version: start.version, explain_note: start.explain_note, intent_hint: i.intent ? hintOf(i.intent) : null, ...extra };
   }
   const items = i.intent ? itemsOfStatements(i.intent.statements) : itemsOfScope(draft.scope);
   const card = await createCard(w, {
@@ -406,7 +438,7 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i0: IntakeIn
   }
   // 重写成功：旧卡作废（与发问卡 replaces 同一约定：status=void + replaced_by），不再占着线索、不再进「等你」
   await voidOld(w, project, old, card.code);
-  return { task: null, card, skipped_reason: null, split_leads: split, issue: null, start_version: null, intent_hint: i.intent ? hintOf(i.intent) : null, ...extra };
+  return { task: null, card, skipped_reason: null, split_leads: split, issue: null, start_version: null, explain_note: null, intent_hint: i.intent ? hintOf(i.intent) : null, ...extra };
 }
 
 /** 立项卡确认：建 issue → 按 issue 建任务（并入线索、依赖）。返回 effects（含 task_id）。 */
@@ -454,7 +486,8 @@ export async function confirmIntake(
 export async function closeIntake(w: WriteScope, card: CardRow, decision: "shelve" | "reject", reason: string | null): Promise<void> {
   const d = card.payload.draft as Draft | undefined;
   if (!d?.lead_codes.length) return;
-  await w.tx.query(`update lead set status = $3, withdraw_reason = coalesce($4, withdraw_reason), updated_at = now() where project_id = $1 and code = any($2) and status = 'pending'`, [
+  // gix#10018（审核 RV-b2cb251c）：混批立项卡上「先放着 / 不做」只管没决定的线索——已决定做的是人早先拍过的，留在待立项，不跟着搁置或驳回
+  await w.tx.query(`update lead set status = $3, withdraw_reason = coalesce($4, withdraw_reason), updated_at = now() where project_id = $1 and code = any($2) and status = 'pending' and not decided`, [
     card.project_id, d.lead_codes, decision === "shelve" ? "parked" : "rejected", reason,
   ]);
 }

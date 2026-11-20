@@ -12,7 +12,7 @@ export const intakeDraftTool = defineTool({
   name: "intake_draft",
   description:
     "给还没有 issue 的线索写立项草稿：合并 / 拆分线索、整合结论、范围、轻重缓急、依赖，可带任务模型 intent（同 plan_submit phase=start）和任务说明图（explain_html / explain_path 二选一）；生成立项卡等人确认，确认后 GIX 建 issue 和任务，任务模型成为第一版开始档案。" +
-    "不出卡直接建的情形（已决定做 / 人明说就做 / 严重或线上回归）、指向已有 issue（issue.mode=link，已在做就并入）、重写被退回的卡（带 card）、攒批（返回 batch_candidates）、画不画图，见技能 gix-intake。",
+    "不出卡直接建的情形（一批线索全部已决定做——混批里有一条没决定照样出卡 / 人明说就做 / 严重或线上回归）、指向已有 issue（issue.mode=link，已在做就并入）、重写被退回的卡（带 card）、攒批（返回 batch_candidates）、画不画图，见技能 gix-intake。",
   input: IntakeInput,
   http: { method: "POST", path: "/api/intake" },
   async handler(ctx, i) {
@@ -36,26 +36,30 @@ export const intakeDraftTool = defineTool({
           card: out.card.code as string | null, task: null as string | null, skipped_reason: null as string | null, split_leads: out.split_leads, issue: null as { iid: number; url: string | null } | null,
           start_version: null as number | null, intent_hint: out.intent_hint, intent_lint, upper_lint, explain_url: (out.card.explain_url as string | null) ?? null,
           batch_candidates: out.batch_candidates, batch_note: out.batch_note, merged_into: null as { task: string; added: string[] } | null, back: null as { task: string; card: string } | null,
+          explain_note: null as string | null,
         },
         next: { text: `已出立项卡 ${out.card.code}，等人确认；确认后 GIX 建 issue 并建任务${i.intent ? "，任务模型写成第一版开始档案" : ""}${out.intent_hint ? `。提示：${out.intent_hint}` : ""}${batchText(out)}`, waiting_on: "human", command: `gix3 card ${out.card.code}` },
       };
     const p = await projectById(ctx.deps.db, out.task!.project_id);
     const ref = taskRef(p.key, out.task!);
+    // gix#10018（L-45）：带的说明图没存下来时明说，不让图悄悄丢掉
+    const explainText = out.explain_note ? `。注意：${out.explain_note}` : "";
     return {
       data: {
         card: null, task: ref, skipped_reason: out.skipped_reason, split_leads: out.split_leads, issue: out.issue, start_version: out.start_version, intent_hint: out.intent_hint, intent_lint, upper_lint, explain_url: null as string | null,
         batch_candidates: out.batch_candidates, batch_note: out.batch_note, merged_into: out.merged_into,
         /** P4：指向的任务已开工 → 没并，在它上面发了回开始门提案（等人授权） */
         back: out.back ?? null,
+        explain_note: out.explain_note,
       },
       next: {
         ...(await computeNext(ctx.deps.db, out.task!)),
         ...(out.back ? { waiting_on: "human" as const, command: `gix3 card ${out.back.card}` } : {}),
         text: out.back
-          ? `${out.skipped_reason}${batchText(out)}`
+          ? `${out.skipped_reason}${explainText}${batchText(out)}`
           : out.merged_into
-          ? `${out.skipped_reason}；正在做的智能体会在新动静里收到${batchText(out)}`
-          : `已建任务 ${ref}（${out.skipped_reason}）${out.start_version ? `；任务模型已写成开始档案 v${out.start_version}` : ""}${out.intent_hint ? `。提示：${out.intent_hint}` : ""}${batchText(out)}`,
+          ? `${out.skipped_reason}；正在做的智能体会在新动静里收到${explainText}${batchText(out)}`
+          : `已建任务 ${ref}（${out.skipped_reason}）${out.start_version ? `；任务模型已写成开始档案 v${out.start_version}` : ""}${explainText}${out.intent_hint ? `。提示：${out.intent_hint}` : ""}${batchText(out)}`,
       },
     };
   },

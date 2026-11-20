@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { lintBrief } from "../../src/modules/plan/brief.ts";
 import { releaseStateOf, reviewSummaryOf, type GateLite } from "../../src/modules/task/release-state.ts";
+import { boardOf } from "../../src/modules/task/board.ts";
 import type { AttnCard } from "../../src/modules/task/release.ts";
 import { createTestEnv, minimalExplainHtml, type TestEnv } from "../../src/testing/index.ts";
 import { agent, call, HUMAN, raw, seedIssue, seedProject } from "../w1/helpers.ts";
@@ -59,6 +60,138 @@ describe("放行状态 releaseStateOf（纯函数）", () => {
     const human = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "review_run", state: "failed", reason: "审核者挂了", who: "human" }] }) });
     expect(human.human).toMatchObject({ needed: true });
     expect(human.waiting).toBe(true);
+  });
+
+  it("gix#10018：检查类缺项按门判缺项上的 who 说人话——要人勾的写「要你看过并勾选」并进「等你」，智能体能补的照旧", () => {
+    const miss = (who: string) => gate({ state: "fail", missing: [{ kind: "check", ref: "C6", state: "missing", reason: "缺证据", who }, { kind: "check", ref: "C7", state: "missing", reason: "缺证据", who }] });
+    const checks = ["C6", "C7"].map((code) => ({ code, name: `人工看 ${code}`, when: "pre_merge", state: "missing", head_run: { status: "none", commit: "x", reason: "not_run" } }));
+    // 人工检查项缺证据（who=human）：写「要你看过并勾选：C6、C7」，进「等你」，不说「你现在不用做什么」
+    const manual = releaseStateOf({ ...base, gate: miss("human"), checks: [...checks, ...base.checks] });
+    expect(manual.blocker).toMatchObject({ kind: "check", who: "human", text: "要你看过并勾选：C6、C7" });
+    expect(manual.human).toMatchObject({ needed: true });
+    expect(manual.waiting).toBe(true);
+    expect(manual.sub).not.toContain("你现在不用做什么");
+    expect(manual.sub).not.toContain("智能体在补跑");
+    // 智能体能补的（who=agent）照旧写「智能体在补跑」，不进「等你」
+    const auto = releaseStateOf({ ...base, gate: miss("agent"), checks: [...checks, ...base.checks] });
+    expect(auto.blocker).toMatchObject({ kind: "check", who: "agent", text: expect.stringContaining("在补跑") });
+    expect(auto.human.needed).toBe(false);
+    expect(auto.waiting).toBe(false);
+    // 混着缺（智能体的排在前面也一样）：先说要你勾的，再带一句智能体在补的，照样进「等你」
+    const mixed = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "check", ref: "C6", state: "missing", reason: "缺证据", who: "agent" }, { kind: "check", ref: "C7", state: "missing", reason: "缺证据", who: "human" }] }), checks: [...checks, ...base.checks] });
+    expect(mixed.blocker).toMatchObject({ kind: "check", who: "human" });
+    expect(mixed.blocker!.text).toMatch(/^要你看过并勾选：C7；另外 C6「人工看 C6」这次没跑到，.*在补跑$/);
+    expect(mixed.waiting).toBe(true);
+    // 流水线挡在前面（没过 / 在跑），同时有要人勾的：照样喊人、进「等你」，人工项不说成智能体在补跑
+    const c1 = { code: "C1", name: "截图对照", when: "pre_merge", state: "missing", head_run: { status: "none", commit: "x", reason: "not_run" } };
+    const c2 = { code: "C2", name: "单测", when: "pre_merge", state: "fail", head_run: { status: "fail", commit: "x" } };
+    const humanC1 = { kind: "check", ref: "C1", state: "missing", reason: "缺证据", who: "human" };
+    const failed = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "failed", reason: "lint 没过", who: "agent" }, humanC1] }), checks: [c1] });
+    expect(failed.blocker).toMatchObject({ kind: "pipeline", who: "human" });
+    expect(failed.blocker!.text).toBe("流水线没通过：lint 没过；另外要你看过并勾选：C1");
+    expect(failed.waiting).toBe(true);
+    expect(failed.sub).not.toContain("你现在不用做什么");
+    const running = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "running", who: "gix" }, humanC1] }), checks: [c1] });
+    expect(running.blocker!.text).toContain("另外要你看过并勾选：C1");
+    expect(running.waiting).toBe(true);
+    const both = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "failed", reason: "单测没过", who: "agent" }, { kind: "check", ref: "C2", state: "fail", who: "agent" }, humanC1] }), checks: [c1, c2] });
+    expect(both.blocker!.text).toMatch(/^流水线没通过：单测没过；C2「单测」没过，.*在修；另外要你看过并勾选：C1$/);
+    expect(both.waiting).toBe(true);
+    // 流水线本身要人定（who=human）：按流水线原样说，不改说检查项
+    const pipeHuman = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "blocked", reason: "要你手动放行", who: "human" }, { kind: "check", ref: "C2", state: "fail", who: "agent" }] }), checks: [c2] });
+    expect(pipeHuman.blocker).toMatchObject({ kind: "pipeline", who: "human", text: "流水线没通过：要你手动放行" });
+    // 流水线要人定 + 人工检查也缺：两件都说
+    const pipeHumanC1 = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "blocked", reason: "手动作业 deploy 没点", who: "human" }, humanC1] }), checks: [c1] });
+    expect(pipeHumanC1.blocker!.text).toBe("流水线没通过：手动作业 deploy 没点；另外要你看过并勾选：C1");
+    // 看板「等你」里那一件也两件都说
+    const todo = boardOf({ ref: "gix#1", title: "t", status: "open", status_reason: null, updated_at: "2026-11-20T08:00:00Z", release_since: null, has_open_mr: true, release: pipeHumanC1,
+      start: { pending: null, rewriting: null }, contract: null, backs: [], chat: { waiting: false, text: null, where_text: null, since: null, waited_minutes: null }, self: null, now: null }, new Date("2026-11-20T09:00:00Z")).todo;
+    expect(todo).toHaveLength(1);
+    expect(todo[0]!.sub).toContain("手动作业 deploy 没点");
+    expect(todo[0]!.sub).toContain("要你看过并勾选：C1");
+    // 门判还是旧头提交上的（C1 缺证据），这一版 C1 已经过了：不再叫你勾
+    const stale = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "failed", reason: "lint 没过", who: "agent" }, humanC1] }), checks: [{ ...c1, state: "pass" }] });
+    expect(stale.blocker!.text).not.toContain("要你看过并勾选");
+    expect(stale.waiting).toBe(false);
+    const wait0 = (r: ReturnType<typeof releaseStateOf>) => boardOf({ ref: "gix#1", title: "t", status: "open", status_reason: null, updated_at: "2026-11-20T08:00:00Z", release_since: null, has_open_mr: true, release: r,
+      start: { pending: null, rewriting: null }, contract: null, backs: [], chat: { waiting: false, text: null, where_text: null, since: null, waited_minutes: null }, self: null, now: null }, new Date("2026-11-20T09:00:00Z")).todo;
+    // 旧门判缺 C1，C1 后来作废了（不在这一版的检查项里）：不叫你勾
+    const voided = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [humanC1] }), checks: base.checks.filter((c) => c.code !== "C1") });
+    expect(voided.waiting).toBe(false);
+    expect(wait0(voided)).toEqual([]);
+    // C1 是门判唯一缺项，后来同一头提交上勾过了、还没重判：不按旧缺项喊人
+    const ticked = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [humanC1] }), checks: [{ ...c1, state: "pass" }] });
+    expect(ticked.blocker).toMatchObject({ kind: "unjudged", who: "agent" });
+    expect(wait0(ticked)).toEqual([]);
+    // 流水线作业名里碰巧有「要你看过并勾选」：按检查项编号去重，C1 照样喊
+    const named = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "failed", reason: "作业「要你看过并勾选发布清单」失败", who: "agent" }, humanC1] }), checks: [c1] });
+    expect(named.blocker!.text).toBe("流水线没通过：作业「要你看过并勾选发布清单」失败；另外要你看过并勾选：C1");
+    expect(wait0(named)).toHaveLength(1);
+    // 失效的检查缺项不挡在前面：C1 勾过 / 作废了，同时交叉审核没审成要人定——「等你」里留着审核那件
+    const rvFailed = { kind: "review_run", ref: "RV-1", state: "failed", reason: "最近一次交叉审核没审成：超时", who: "human" };
+    for (const checks of [[{ ...c1, state: "pass" }], []]) {
+      const r = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [humanC1, rvFailed] }), checks });
+      expect(r.blocker).toMatchObject({ kind: "review_run", who: "human" });
+      expect(wait0(r)).toHaveLength(1);
+    }
+    // 看板和放行门「能信吗」同一条规矩：照抄门判的 who；人判过没过的（门判 who=agent）归智能体修，不叫你勾
+    const failedManual = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "check", ref: "C1", state: "fail", reason: "人判没过", who: "agent" }] }), checks: [{ ...c1, state: "fail" }] });
+    expect(failedManual.blocker).toMatchObject({ who: "agent" });
+    expect(failedManual.blocker!.text).not.toContain("要你看过并勾选");
+    expect(wait0(failedManual)).toEqual([]);
+    const manualC1 = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [humanC1] }), checks: [c1], checksSummary: { passed: 0, total: 1 } });
+    expect(manualC1.blocker!.text).toBe("要你看过并勾选：C1");
+    expect(manualC1.trust.issues.find((x) => x.kind === "checks")).toMatchObject({ who: "要你看过并勾选", human: true });
+    // 看板只按门判缺项补「要你勾」的检查项，不另外补审核这类事（那边以放行门为准）：C2 没过 + 审核没审成，挡门那件是 C2、只说智能体在修
+    const cFail = { code: "C2", name: "单测", when: "pre_merge", state: "fail", head_run: { status: "fail", commit: "x" } };
+    const waived = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "check", ref: "C2", state: "fail", who: "agent" }, rvFailed] }), checks: [cFail], review: { ...review, state: "waived", text: "换模型审核免了" } });
+    expect(waived.blocker!.text).not.toContain("审核没审成");
+    expect(wait0(waived)).toEqual([]);
+    // 流水线在跑、C1 自动检查在跑、C2 缺人工证据：看板「等你」和「能信吗」的检查那一件都列 C2
+    const c1run = { code: "C1", name: "单测", when: "pre_merge", state: "missing", head_run: { status: "running", commit: "abc1234ff" } };
+    const c2man = { code: "C2", name: "截图", when: "pre_merge", state: "missing", head_run: { status: "none", commit: "abc1234ff" } };
+    const runningC2 = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "running", who: "gix" }, { kind: "check", ref: "C1", state: "missing", who: "agent" }, { kind: "check", ref: "C2", state: "missing", who: "human" }] }), checks: [c1run, c2man], checksSummary: { passed: 0, total: 2 } });
+    expect(runningC2.blocker!.text).toContain("要你看过并勾选：C2");
+    expect(wait0(runningC2)).toHaveLength(1);
+    expect(runningC2.trust.issues.find((x) => x.kind === "checks")).toMatchObject({ human: true, who: expect.stringContaining("C2 要你看过并勾选") });
+    // 流水线取不到、C2 是等 CI 的单测（门判归 GIX）、C1 缺人工证据：C2 写在等 GIX，C1 照样进「等你」
+    const c2ci = { code: "C2", name: "CI 单测", when: "pre_merge", state: "missing", head_run: { status: "none", commit: "abc1234ff" } };
+    const gixC2 = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "unknown", reason: "取不到流水线", who: "gix" }, { kind: "check", ref: "C2", state: "missing", who: "gix" }, humanC1] }), checks: [c1, c2ci], checksSummary: { passed: 0, total: 2 } });
+    // 放行门「能信吗」的检查那一件也照抄门判：C2 在等 GIX、C1 要你勾
+    expect(gixC2.trust.issues.find((x) => x.kind === "checks")).toMatchObject({ who: "C2 在等 GIX 取到结果；C1 要你看过并勾选", human: true });
+    // 再加一个这一版正在跑的本地检查 C3：检查卡把运行提示和归属分开说，C2、C1 都在
+    const c3run = { code: "C3", name: "本地单测", when: "pre_merge", state: "missing", head_run: { status: "running", commit: "abc1234ff" } };
+    const withRun = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "unknown", reason: "取不到流水线", who: "gix" }, { kind: "check", ref: "C2", state: "missing", who: "gix" }, humanC1, { kind: "check", ref: "C3", state: "missing", who: "agent" }] }), checks: [c1, c2ci, c3run], checksSummary: { passed: 0, total: 3 } });
+    expect(wait0(withRun)).toHaveLength(1);
+    expect(withRun.blocker!.text).toContain("C2「CI 单测」没结果，在等 GIX 取到结果");
+    expect(withRun.trust.issues.find((x) => x.kind === "checks")).toMatchObject({ who: "GIX 在跑自动的；C2 在等 GIX 取到结果；C1 要你看过并勾选", human: true });
+    // 流水线 lint 失败（归智能体）+ 唯一检查 C2 归 GIX：挡门那件按流水线说，首屏先说流水线没过
+    const lintGix = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "failed", reason: "lint 作业失败", who: "agent" }, { kind: "check", ref: "C2", state: "env_error", who: "gix" }] }), checks: [c2ci], checksSummary: { passed: 0, total: 1 } });
+    expect(lintGix.blocker).toMatchObject({ kind: "pipeline", who: "agent", text: "流水线没通过：lint 作业失败；C2「CI 单测」没结果，在等 GIX 取到结果" });
+    expect(lintGix.headline).toContain("流水线没通过：lint 作业失败");
+    // 流水线 lint 失败 + 唯一没过的本地检查正在跑：首屏照样先说 lint 失败，不只说检查在跑
+    const lintRun = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "failed", reason: "lint 作业失败", who: "agent" }, { kind: "check", ref: "C3", state: "missing", who: "agent" }] }), checks: [c3run], checksSummary: { passed: 0, total: 1 } });
+    expect(lintRun.blocker).toMatchObject({ kind: "pipeline", who: "agent" });
+    expect(lintRun.blocker!.text).toMatch(/^流水线没通过：lint 作业失败；这一版 .* 的检查还在跑$/);
+    expect(lintRun.headline).toContain("lint 作业失败");
+    // 再加 C1 缺人工证据：C3 在三处都说「GIX 在跑」，不说成智能体在补跑；lint 失败原因和 C1 待勾选都在
+    const lintRunC1 = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "failed", reason: "lint 作业失败", who: "agent" }, { kind: "check", ref: "C3", state: "missing", who: "agent" }, humanC1] }), checks: [c3run, c1], checksSummary: { passed: 0, total: 2 } });
+    expect(lintRunC1.blocker!.text).toBe("流水线没通过：lint 作业失败；C3「本地单测」 GIX 在跑；另外要你看过并勾选：C1");
+    expect(lintRunC1.blocker!.text).not.toContain("在补跑");
+    expect(wait0(lintRunC1)[0]!.sub).toContain("C3「本地单测」 GIX 在跑");
+    expect(lintRunC1.trust.issues.find((x) => x.kind === "checks")!.who).toContain("GIX 在跑");
+    // 只有 C2（归 GIX）挡门：首屏说在等 GIX，不说智能体在处理
+    const gixOnly = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "check", ref: "C2", state: "missing", who: "gix" }] }), checks: [c2ci], checksSummary: { passed: 0, total: 1 } });
+    expect(gixOnly.blocker).toMatchObject({ who: "gix", text: "C2「CI 单测」没结果，在等 GIX 取到结果" });
+    expect(gixOnly.headline).toContain("检查在等 GIX 取到结果");
+    expect(gixOnly.trust.issues.find((x) => x.kind === "checks")).toMatchObject({ who: "C2 在等 GIX 取到结果，你现在不用做什么" });
+    expect(gixC2.blocker!.text).toBe("流水线没通过：取不到流水线；C2「CI 单测」没结果，在等 GIX 取到结果；另外要你看过并勾选：C1");
+    expect(gixC2.blocker!.text).not.toContain("在补跑");
+    expect(wait0(gixC2)).toHaveLength(1);
+    // 换了头提交还没重判：旧流水线上要人点的手动作业不补进「等你」
+    const moved = releaseStateOf({ ...base, gate: gate({ state: "stale", judged_head_sha: "old0000", head_sha: "new1111", missing: [{ kind: "pipeline", ref: "#11", state: "manual", reason: "手动作业 deploy 没点", who: "human" }] }), checks: [] });
+    expect(moved.waiting).toBe(false);
+    expect(wait0(moved)).toEqual([]);
   });
 
   it("审核摘要：都有结论 / 没结论 / 回归后不再写都有结论 / 免了", () => {
@@ -134,7 +267,8 @@ describe("放行门端到端：偏离只提示、打回某一处 / 整单打回�
     const c1 = v.checks.agent.find((c: { code: string }) => c.code === "C1");
     expect(c1.head_run).toMatchObject({ status: "none", reason: "not_run", reason_text: "这次没跑到" });
     expect(v.release_state).toMatchObject({ k: "blocked", main: "不能合", blocker: { kind: "check" } });
-    expect(v.release_state.sub).toContain("C1「并入后范围更新」这次没跑到");
+    // gix#10018（L-51）：C1 是人工检查项（缺证据 who=human）——看板按缺项上的 who 说「要你看过并勾选」，不再说「智能体在补跑」
+    expect(v.release_state.sub).toContain("要你看过并勾选：C1");
     expect(v.release_state.notes).toEqual(["有 1 处和约定不一样（没回开始门问你）", "其中 1 处这一版还没验证"]);
     // 已经发生的运行不能改写
     const up = await env.db.query("update check_run_scope set checks = '[]'::jsonb").catch((e: Error) => e);
@@ -199,6 +333,6 @@ describe("放行门端到端：偏离只提示、打回某一处 / 整单打回�
     expect(v.run_scopes[0].later).toEqual([{ code: "C2", text: "那次运行时还没有这一项" }]);
     const c2 = v.checks.agent.find((c: { code: string }) => c.code === "C2");
     expect(c2.head_run).toMatchObject({ status: "none", reason: "not_in_run", reason_text: "那次运行时还没有这一项" });
-    expect(v.release_state.blocker.text).toContain("C2「旧线索补扫」那次运行时还没有这一项");
+    expect(v.release_state.blocker.text).toContain("要你看过并勾选：C2");
   });
 });

@@ -235,7 +235,16 @@ export function trustStateOf(o: {
     `${c.code}「${c.name}」${regs.some((r) => r.check === c.code) ? "回归了（之前的版本过了，这一版没过）" : c.state === "fail" ? "没过" : isHuman(c) ? "要你看过并勾选" : c.head_run?.reason === "not_in_run" ? "那次运行时还没有这一项" : "这一版没结果"}`;
   if (!f.total) issues.push({ kind: "checks", text: "没有合入前检查项：这次改动 GIX 没有可核对的证据", who: "要不要补检查由你定，可以追问" });
   else if (f.passed === f.total && (o.merged || f.tone === "ok") && !regs.length) ok.push(`${o.merged ? "合入前 " : ""}${f.total} 项检查都过了`);
-  else if (!o.merged && f.tone === "warn") issues.push({ kind: "checks", text: "这一版的检查还在跑", who: "GIX 在跑，你现在不用做什么" });
+  else if (!o.merged && f.tone === "warn") {
+    // gix#10018（审核 RV-88366b5a）：自动检查还在跑时，要你勾的人工项照样列出来，和看板「等你」说的一致
+    const hs = pre.filter((c) => c.state !== "pass" && isHuman(c)).map((c) => c.code);
+    // 运行提示和门判归属分开说：归 GIX 等取证的（不是这次在跑的）也列出来
+    const gs = pre.filter((c) => c.state !== "pass" && c.head_run?.status !== "running" && !isHuman(c) && miss.some((m) => m.kind === "check" && m.ref === c.code && m.who === "gix")).map((c) => c.code);
+    const tail = [gs.length ? `${gs.join("、")} 在等 GIX 取到结果` : "", hs.length ? `${hs.join("、")} 要你看过并勾选` : ""].filter(Boolean);
+    issues.push(tail.length
+      ? { kind: "checks", text: `这一版的检查还在跑；${tail.join("；")}`, who: `GIX 在跑自动的；${tail.join("；")}${hs.length ? "" : "，你现在不用做什么"}`, ...(hs.length ? { human: true } : {}) }
+      : { kind: "checks", text: "这一版的检查还在跑", who: "GIX 在跑，你现在不用做什么" });
+  }
   else {
     const bad = pre.filter((c) => c.state !== "pass");
     const fail = bad.some((c) => c.state === "fail") || regs.length > 0;
@@ -245,9 +254,16 @@ export function trustStateOf(o: {
       ? `合入时检查只过了 ${f.passed}/${f.total}${bad.length ? `：${bad.slice(0, 3).map(name).join("、")}` : ""}（没等合入门通过就合了）`
       : bad.length ? `${bad.slice(0, 3).map(name).join("、")}${bad.length > 3 ? ` 等 ${bad.length} 项` : ""}` : `检查 ${f.passed}/${f.total} 过了，还有没验到这一版的`;
     // 审核 RV-4ef27485 第 3 条：自动检查没过和要人勾选的并存时，分别交代
+    // gix#10018（审核 RV-f54c65cd）：门判归 GIX 的（取不到证据、等 CI）照抄门判，写在等 GIX，不说成智能体在修 / 补跑，和看板一致
+    const gixOf = (c: CheckLite) => !isHuman(c) && miss.some((m) => m.kind === "check" && m.ref === c.code && m.who === "gix");
+    const gixs = bad.filter(gixOf);
+    const mine = bad.filter((c) => !isHuman(c) && !gixOf(c));
+    const codes = (xs: CheckLite[]) => xs.map((c) => c.code).join("、");
     const who = o.merged
       ? "已经合入了；不放心就追问，要撤回用顶上的「回退怎么做」"
       : humanOnly ? "要你看过并勾选"
+      : gixs.length
+        ? `${[mine.length ? `${o.agent}${mine.some((c) => c.state === "fail") ? "在修" : "在补跑"} ${codes(mine)}` : "", `${codes(gixs)} 在等 GIX 取到结果`, humans.length ? `${codes(humans)} 要你看过并勾选` : ""].filter(Boolean).join("；")}${humans.length ? "" : "，你现在不用做什么"}`
       : humans.length ? `${o.agent}在修没过的；${humans.map((c) => c.code).join("、")} 要你看过并勾选`
       : `${o.agent}${fail ? "在修" : "在补跑"}，你现在不用做什么`;
     issues.push({ kind: "checks", text, who, human: !o.merged && humans.length > 0 });
@@ -273,9 +289,39 @@ export function trustStateOf(o: {
   return { line: ok.join("；"), ok: !issues.length, issues };
 }
 
+/** 门判可能比这一版旧：检查类缺项只留这一版还在、合入前、还没过的（作废的、已过的不算） */
+const liveCheck = (checks: CheckLite[], ref: string | null | undefined) => {
+  const c = ref ? checks.find((x) => x.code === ref) : undefined;
+  return c && c.when === "pre_merge" && c.state !== "pass" ? c : null;
+};
+const liveMissing = (g: GateLite, checks: CheckLite[]) => g.missing.filter((m) => m.kind !== "check" || !m.ref || !!liveCheck(checks, m.ref));
+/** 门判缺项里要你勾的检查项（gix#10018，约定 s19：照抄门判缺项上的「谁来补」，和放行门「能信吗」那一行同一条规矩）：
+ *  门判写 who=human、这一版还在、合入前、还没结果（已有人判没过的归智能体修，不再叫你勾）。类别改过但还没重判的，以重判后为准 */
+const humanCheckRefs = (g: GateLite, checks: CheckLite[]) =>
+  g.missing.filter((m) => m.kind === "check" && (m.who ?? "agent") === "human").map((m) => {
+    const c = liveCheck(checks, m.ref);
+    return c && c.state !== "fail" ? c.code : null;
+  }).filter((r): r is string => !!r);
+
+/** 门判缺项一句人话（挡门那件和「另外要你…」共用） */
+function missText(m: GateLite["missing"][number], agent: string): string {
+  const txt: Record<string, string> = {
+    pipeline: `流水线没通过：${m.reason ?? ""}`,
+    rule: `规则要求的检查没有：${m.reason ?? ""}`,
+    review_finding: `换模型审核还有意见没结论，${agent}在处理`,
+    review_run: m.state === "running" ? "换模型审核还在跑" : `换模型审核没审成：${m.reason ?? ""}`,
+    dependency: `依赖 ${m.ref ?? ""} 还没合入`,
+    env: `环境异常：${m.reason ?? ""}`,
+    merge: m.reason ?? "能不能干净合入还没核对完",
+  };
+  return txt[m.kind] ?? m.reason ?? m.kind;
+}
+
 const MISS_ORDER = ["merge", "stale", "unjudged", "pipeline", "check", "rule", "review_finding", "review_run", "dependency", "env"];
 
-function blockerOf(g: GateLite, checks: CheckLite[], agent: string): { kind: string; text: string; who: string } {
+/** humanRefs：这句里已经说了要你勾的检查项编号（gix#10018：追加待办按编号去重，不按显示文字） */
+type Blocker = { kind: string; text: string; who: string; humanRefs?: string[] };
+function blockerOf(g: GateLite, checks: CheckLite[], agent: string): Blocker {
   const mc = g.merge_check;
   if (mc?.state === "conflict" || g.missing.some((m) => m.kind === "merge" && m.state === "conflict"))
     return { kind: "conflict", text: `和 ${mc?.target_branch ?? "主干"} 冲突${mc?.files?.length ? ` ${mc.files.length} 个文件` : ""}，${agent}在同步`, who: "agent" };
@@ -287,35 +333,55 @@ function blockerOf(g: GateLite, checks: CheckLite[], agent: string): { kind: str
     return { kind: "running", text: `这一版 ${head ?? ""} 的检查还在跑`.replace("  ", " "), who: "gix" };
   }
   if (g.state === "unjudged") return { kind: "unjudged", text: `这一版 ${head ?? ""} 还没判门，${agent}判门后这里更新`, who: "agent" };
-  const ms = [...g.missing].sort((a, b) => MISS_ORDER.indexOf(a.kind) - MISS_ORDER.indexOf(b.kind));
+  // 门判比这一版旧时，已作废 / 已过的检查缺项先剔掉，再挑挡在最前面的（不让失效的缺项挡住后面真要人定的，比如审核没审成）
+  const ms = liveMissing(g, checks).sort((a, b) => MISS_ORDER.indexOf(a.kind) - MISS_ORDER.indexOf(b.kind));
   const first = ms[0];
   const running = checks.filter((c) => c.when === "pre_merge" && c.head_run?.status === "running");
   if (first?.kind === "pipeline" && /running|pending|created/.test(String(first.state ?? ""))) return { kind: "running", text: `这一版 ${head ?? ""} 的检查还在跑`, who: "gix" };
   const bad = checks.filter((c) => c.when === "pre_merge" && c.state !== "pass");
-  if (first?.kind === "check" || (first?.kind === "pipeline" && bad.length)) {
-    if (running.length && running.length === bad.length) return { kind: "running", text: `这一版 ${head ?? ""} 的检查还在跑`, who: "gix" };
-    const fail = bad.filter((c) => c.state === "fail");
-    const names = bad.slice(0, 3).map((c) => {
+  // 流水线本身要人定（who=human）时不按检查项说，走下面按缺项原样说
+  if (first?.kind === "check" || (first?.kind === "pipeline" && bad.length && (first.who ?? "agent") !== "human")) {
+    if (running.length && running.length === bad.length)
+      // gix#10018（审核 RV-3b000651）：流水线没过排在前面时，先说流水线没过（照抄它的谁来补），再说检查还在跑
+      return first.kind === "pipeline"
+        ? { kind: "pipeline", text: `流水线没通过：${first.reason ?? ""}；这一版 ${head ?? ""} 的检查还在跑`, who: first.who ?? "agent" }
+        : { kind: "running", text: `这一版 ${head ?? ""} 的检查还在跑`, who: "gix" };
+    // gix#10018（L-51）：检查类缺项归谁补，直接用门判缺项上已经写好的 who（不按检查项状态猜）：
+    // 要人勾的（人工检查项缺证据）写「要你看过并勾选」并进「等你」；不再说「智能体在补跑、你现在不用做什么」
+    // 人和智能体的缺项混在一起时（不论哪条排在前面）：先说要你勾的，再带一句智能体在补的，照样进「等你」——你那几项现在就能做
+    const humanRefs = humanCheckRefs(g, checks);
+    const agentBad = bad.filter((c) => !humanRefs.includes(c.code));
+    // 照抄门判的 who 分组说：门判归 GIX 的（取不到证据、等 CI）写在等 GIX，不说成智能体在补跑
+    const gixOf = (c: CheckLite) => g.missing.some((m) => m.kind === "check" && m.ref === c.code && m.who === "gix");
+    const names = (list: CheckLite[]) => `${list.slice(0, 3).map((c) => {
       const why = c.state === "fail" ? "没过" : c.head_run?.reason === "not_in_run" ? "那次运行时还没有这一项" : c.head_run?.reason === "not_run" ? "这次没跑到" : "没结果";
       return `${c.code}「${c.name}」${why}`;
-    });
-    // 审核 RV-bae1c855 第 5 条：缺的全是要人看的检查（门的缺项 who=human，如人工勾选）→ 写「要你看过并勾选」，不是智能体在补
-    const humanOnly = !fail.length && bad.every((c) => g.missing.some((m) => m.kind === "check" && m.ref === c.code && m.who === "human"));
-    if (humanOnly) return { kind: "check", text: `${names.join("、")}${bad.length > 3 ? ` 等 ${bad.length} 项` : ""}，要你看过并勾选`, who: "human" };
-    return { kind: "check", text: `${names.join("、")}${bad.length > 3 ? ` 等 ${bad.length} 项` : ""}，${agent}${fail.length ? "在修" : "在补跑"}`, who: "agent" };
+    }).join("、")}${list.length > 3 ? ` 等 ${list.length} 项` : ""}`;
+    // 逐项分：这一版正在跑的（GIX 在跑）、门判归 GIX 等取证的、智能体要修 / 补跑的——和放行门检查卡同一套说法
+    const isRun = (c: CheckLite) => c.head_run?.status === "running";
+    const agentText = (list: CheckLite[]) => {
+      const run = list.filter(isRun), gix = list.filter((c) => !isRun(c) && gixOf(c)), mine = list.filter((c) => !isRun(c) && !gixOf(c));
+      return [
+        mine.length ? `${names(mine)}，${agent}${mine.some((c) => c.state === "fail") ? "在修" : "在补跑"}` : "",
+        gix.length ? `${names(gix)}，在等 GIX 取到结果` : "",
+        run.length ? `${run.map((c) => `${c.code}「${c.name}」`).join("、")} GIX 在跑` : "",
+      ].filter(Boolean).join("；");
+    };
+    const whoOf = (list: CheckLite[]) => (list.every((c) => isRun(c) || gixOf(c)) ? "gix" : "agent");
+    if (first.kind === "check" && humanRefs.length)
+      return { kind: "check", text: `要你看过并勾选：${humanRefs.join("、")}${agentBad.length ? `；另外 ${agentText(agentBad)}` : ""}`, who: "human", humanRefs };
+    // 流水线排在前面：先说流水线没过的原因，再带智能体能补的检查；只剩要人勾的就按流水线说（要你勾的由 releaseStateOf 另外补一句，不说成智能体在补跑）
+    // 流水线排在前面时挡门那件按流水线算（种类、谁来补都照抄流水线缺项），检查原因跟在后面；首屏据此先说流水线没过
+    if (agentBad.length)
+      return first.kind === "pipeline"
+        ? { kind: "pipeline", text: `流水线没通过：${first.reason ?? ""}；${agentText(agentBad)}`, who: first.who ?? "agent" }
+        : { kind: "check", text: agentText(agentBad), who: whoOf(agentBad) };
+    // 门判里的检查缺项这一版都已有结果（门判是旧的、还没重判）：不按旧缺项喊人
+    if (first.kind === "check") return { kind: "unjudged", text: `这一版 ${head ?? ""} 的检查都有结果了，${agent}重新判门后这里更新`, who: "agent" };
   }
+  if (!first && g.missing.length) return { kind: "unjudged", text: `这一版 ${head ?? ""} 的检查都有结果了，${agent}重新判门后这里更新`, who: "agent" };
   if (!first) return { kind: "unknown", text: g.label ?? "还不能合", who: "agent" };
-  const who = first.who ?? "agent";
-  const txt: Record<string, string> = {
-    pipeline: `流水线没通过：${first.reason ?? ""}`,
-    rule: `规则要求的检查没有：${first.reason ?? ""}`,
-    review_finding: `换模型审核还有意见没结论，${agent}在处理`,
-    review_run: first.state === "running" ? "换模型审核还在跑" : `换模型审核没审成：${first.reason ?? ""}`,
-    dependency: `依赖 ${first.ref ?? ""} 还没合入`,
-    env: `环境异常：${first.reason ?? ""}`,
-    merge: first.reason ?? "能不能干净合入还没核对完",
-  };
-  return { kind: first.kind, text: txt[first.kind] ?? first.reason ?? first.kind, who };
+  return { kind: first.kind, text: missText(first, agent), who: first.who ?? "agent" };
 }
 
 export function releaseStateOf(o: {
@@ -409,11 +475,16 @@ export function releaseStateOf(o: {
   }
   // 冲突 / 检查在跑 / 必过检查没过或没结果 / 门的其它缺项
   if (o.gate.state !== "pass" || o.gate.stale) {
-    const b = blockerOf(o.gate, o.checks, agent);
+    const b0 = blockerOf(o.gate, o.checks, agent);
+    // gix#10018（审核 RV-b2cb251c）：挡在前面的是别的（流水线等）、同时还有要你勾的检查项——补一句并进「等你」，不说「你现在不用做什么」
+    const hr = humanCheckRefs(o.gate, o.checks).filter((r) => !(b0.humanRefs ?? []).includes(r));
+    const extra = hr.length ? [`要你看过并勾选：${hr.join("、")}`] : [];
+    const { humanRefs: _hr, ...b1 } = b0;
+    const b = extra.length ? { ...b1, text: `${b0.text}；另外${extra.join("；")}`, who: "human" } : b1;
     const human = b.who === "human" ? { needed: true, text: `要你处理：${b.text}`, act: "gate_human" } : noHuman;
     const sub = `${b.text}${b.who === "human" ? "" : "，你现在不用做什么"}${devLine ? `；另外${devLine}` : ""}`;
     // gix#10019：挡门的是检查 / 审核时，细节在「要你判断的」那一件里说，顶上只说谁在处理、你要不要做什么（同一件事只说一次）
-    const TRUST: Record<string, string> = { check: b.who === "human" ? "有检查要你看过并勾选" : `检查还没全过，${agent}在处理`, running: "这一版的检查还在跑", review_finding: `审核意见还没处理完，${agent}在处理`, review_run: b.who === "human" ? "换模型审核没审成" : "换模型审核还在跑" };
+    const TRUST: Record<string, string> = { check: b.who === "human" ? "有检查要你看过并勾选" : b.who === "gix" ? "检查在等 GIX 取到结果" : `检查还没全过，${agent}在处理`, running: "这一版的检查还在跑", review_finding: `审核意见还没处理完，${agent}在处理`, review_run: b.who === "human" ? "换模型审核没审成" : "换模型审核还在跑" };
     const needHuman = b.who === "human" || trust.issues.some((x) => x.human);
     const headline = `不能合 · ${TRUST[b.kind] ?? b.text}${needHuman ? "，要你处理（见下面）" : "，你现在不用做什么"}`;
     return { ...base, headline, k: "blocked", main: "不能合", sub, can_merge: false, human, blocker: b, line: `不能合 · ${b.text}`, waiting: b.who === "human" };

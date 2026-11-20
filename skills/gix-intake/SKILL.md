@@ -1,7 +1,7 @@
 ---
 name: gix-intake
 description: 把事情变成 GIX 任务（任务 = GitLab issue）：已有 issue 直接 task_open 建任务（不出立项卡）；只有还没 issue 的线索才先看代码、写立项草稿（合并 / 拆分线索、任务模型、范围、轻重缓急、依赖），出立项卡请人确认要不要做、任务理解对不对，确认后 GIX 建 issue 并建任务。用户说「立项 / 给线索 L-n 立项 / 把这几条线索立成任务 / 把 media-platform#104 建成 GIX 任务」，或立项卡被「退回重写」需要重写时使用。
-version: 4.9.1
+version: 4.10.0
 ---
 
 # gix-intake：已有 issue 直接建任务；没 issue 的线索才出立项卡
@@ -16,7 +16,7 @@ version: 4.9.1
 
 ## 1. 已有 issue：直接建任务（不出卡）
 
-- **只在人要求时建任务**：人说了「把 #104 建成任务 / 做 #104」才建。你在执行别的任务时发现的问题（哪怕已有 issue、哪怕很小），录线索（`gix-lead`）或在汇报里提，等人决定，**不要自己 `task_open` 再自己领**。GIX 不硬拦，但智能体建的任务（`task_open` / `task_claim` 顺手建 / 不出卡的 `intake_draft`）都标「智能体自建」，进人的「等你」等人留着或不做。
+- **只在人要求时建任务**：人说了「把 #104 建成任务 / 做 #104」才建。你在执行别的任务时发现的问题（哪怕已有 issue、哪怕很小），录线索（`gix-lead`）或在汇报里提，等人决定，**不要自己 `task_open` 再自己领**。GIX 不硬拦，但智能体建的任务（`task_open` / `task_claim` 顺手建 / 不出卡的 `intake_draft`）都标「智能体自建」，进人的「等你」等人留着或不做（人在开始门确认过开工约定就算「留着」，提示随之消掉）。
 - 人给了 issue（`media-platform#104` / `#104` / issue 链接）：`task_open { project, task: "media-platform#104", kind?, depends_on? }`。`kind` 不给按标签判（bug / defect / 缺陷 / 故障 → 缺陷）。已建过就返回原任务；GitLab 上会留一条评论（GIX 任务页链接 + 状态）。
 - 线索其实对应一个已有 issue：`intake_draft` 带 `issue: { mode: "link", main: <iid>, related?: [...], parent?: <iid> }`，不出卡：那个 issue 还没任务就按它建任务并并入线索；**已经有任务（在做）就把线索并入它**（同 `lead_merge`：线索已并入、`scope.do` 追加到任务范围、时间线留痕、领任务的智能体收到通知；返回 `merged_into`）。只想并线索、不写草稿时直接 `lead_merge`（见 `gix-lead`）。已合入 / 不做 / 先放着的任务并不进（`task_closed`）。
 - 失败：`not_found`（GitLab 没有 / 已关闭）→ 核对编号；`port_error`（GitLab 不通）→ 告诉人切内网后再试。
@@ -85,7 +85,7 @@ version: 4.9.1
 GIX 收到范围题会核对：缺情境、情境只有工具名没有人话、括号外出现工具名、某个选项缺 `effect` / `pros` / `cons` / `verify`、缺 `wrong_cost` → `bad_input`，`hint` 写清哪题哪个字段缺什么、怎么补。立项卡上范围题在左栏整块显示（情境 → 对比图 → 选项对齐 → 建议 → 选错的代价），右栏只留选择。
 
 **立项卡确认 = 开工约定的确认**：GIX 建 issue、建任务，并按人确认的最终条文写第一版开始档案和一条确认记录——人看过的条文来历变成「你确认过的」（推断改成「人确认」，人改写的按人的原话），选定方向的「怎么验」进约定、建检查项、进基线。领取的智能体读 `start_contract`（`confirmed`）直接开工，不再重复对齐。草稿没带 `intent` 时，范围「做什么 / 不做什么」当条文确认。
-**不出卡直接建任务时**（人明说就做、严重或线上回归、已有 issue 的 `link`），带了 `intent` 就**原样**写成第一版开始档案（记录人 `system:intake`），没人看过，约定标「开工时智能体的理解，你没确认过」。
+**不出卡直接建任务时**（一批线索全部已决定做、人明说就做、严重或线上回归、已有 issue 的 `link`；混批里有一条没决定做照样出卡），带了 `intent` 就**原样**写成第一版开始档案（记录人 `system:intake`），没人看过，约定标「开工时智能体的理解，你没确认过」；草稿带的任务说明图存为这版开始档案的任务图解。
 
 ### 2.4 写草稿：`intake_draft`
 
@@ -205,12 +205,12 @@ parent.postMessage({type:"gix-height",h:document.body.scrollHeight},"*");
 
 ### 2.5 看返回
 - `data.card = "K-n"`：出了立项卡，**接着按 `gix-decide` 把卡原样摆给人**，人明确回答后才 `card_decide`。人不在 → 只把 `next`（`gix3 card K-n`）告诉人，结束。
-- `data.task` 不空、`card = null`：没出卡直接建了 issue + 任务（`skipped_reason` 写原因：线索已决定做 / 人明说就做 / 严重或线上回归 / 已有 issue），把 `task` 与 `next` 告诉人；`start_version` = 任务模型写成的开始档案版本（没带 `intent` 为 null）。`merged_into` 不空 = issue 已有任务、线索并入了它（没建新任务，不写开始档案）。
+- `data.task` 不空、`card = null`：没出卡直接建了 issue + 任务（`skipped_reason` 写原因：一批线索**全部**已决定做 / 人明说就做 / 严重或线上回归 / 已有 issue；混批里只要有一条线索没决定做，照样出立项卡，已决定的在卡上标「已决定做」），把 `task` 与 `next` 告诉人；`start_version` = 任务模型写成的开始档案版本（没带 `intent` 为 null）；带了任务说明图时图存为这个任务的任务图解（开工约定页能看到），`explain_note` 不空 = 图没存下来、写了原因，要告诉人。`merged_into` 不空 = issue 已有任务、线索并入了它（没建新任务，不写开始档案）。
 - `batch_candidates` 不空：按 2.1.1 看要不要并进这一批；`batch_note` 不空：这一批太大，考虑拆。
 - `intent_hint` 不空（判了 `ready` 却有推断；或 `intent_lint` 有问题：代码出处定位不了、术语没人话）：按 `intent_lint.problems[].detail` 补到行、补人话，或改判 `needs_alignment`；出了卡的带 `card` 重写一张（不重写，卡上那几条就标「待补到行」按推断给人看）。
 - 立项卡确认后 `next.command` 是「做 <项目#iid>」——由人决定何时做。
 - 立项卡被「退回重写」（状态 `revise`）：人的理由在 `answers._reason`，逐条修订在 `answers._revisions`（`[{ id, mode: del | rep, text }]`，`id` 对应卡上 `payload.items`）。按人的原话改草稿（任务模型也一起改，人说过的改成 `human` 来源），`intake_draft` **带 `card: "K-n"`**（被退回的那张）重写，出新卡再摆给人；新卡 `payload.rewrite` 只列相对旧卡删了 / 加了哪些条文，人不用从头再看。旧卡自动作废（`void`，记 `replaced_by` 新卡号），不再占着线索；还要再改就带新卡号重写。说明图要随草稿一起重交。
-- 不出卡直接建任务时（人明说就做、严重或线上回归、已有 issue），`intent` 也照写，同样会写成开始档案；推断项和取舍没经人看过，领取的智能体会在开始门按 `gix-claim` 的 `start.md`处理（需要时出开始门卡对齐）。
+- 不出卡直接建任务时（一批线索全部已决定做、人明说就做、严重或线上回归、已有 issue），`intent` 也照写，同样会写成开始档案、说明图跟着存；推断项和取舍没经人看过，领取的智能体会在开始门按 `gix-claim` 的 `start.md`处理（需要时出开始门卡对齐）。
 
 ## 失败码
 
