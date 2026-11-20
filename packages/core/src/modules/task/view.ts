@@ -639,6 +639,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     ref, release: releaseState, contract: start.contract ? { status: start.contract.status, status_label: start.contract.status_label } : null, backs, chat: chatWait,
     hasOpenMr: mrs.some((m) => m.state === "opened"), now: milestones.length ? milestones[milestones.length - 1]!.name : null,
     releaseSince: [...gates].reverse().find((g) => g.result === "pass")?.created_at ?? null, statusReason: statusEvents.length ? String(statusEvents[statusEvents.length - 1]!.payload.reason ?? "") || null : null,
+    mergedMr: [...mrs].reverse().find((m) => m.state === "merged") ?? null,
   });
   // 每张对照卡：这一版有没有验证、打回状态（放行门直接渲染，不在界面另算）
   const liveRejects = feedback.rejects.filter((r) => !r.withdrawn && r.scope === "part");
@@ -786,7 +787,7 @@ export async function boardFor(
   q: Queryable,
   deps: ServiceDeps,
   t: TaskRow,
-  o: { ref: string; release: Parameters<typeof boardOf>[0]["release"]; contract: Parameters<typeof boardOf>[0]["contract"]; backs: BackView[]; chat: Awaited<ReturnType<typeof chatWaitOf>>; hasOpenMr: boolean; now: string | null; releaseSince: string | Date | null; statusReason: string | null },
+  o: { ref: string; release: Parameters<typeof boardOf>[0]["release"]; contract: Parameters<typeof boardOf>[0]["contract"]; backs: BackView[]; chat: Awaited<ReturnType<typeof chatWaitOf>>; hasOpenMr: boolean; now: string | null; releaseSince: string | Date | null; statusReason: string | null; mergedMr?: { mr_iid: number; merged_at: string | Date | null } | null },
 ) {
   const now = deps.now();
   const sc = (
@@ -809,6 +810,7 @@ export async function boardFor(
       chat: { waiting: o.chat.waiting, text: o.chat.text, where_text: o.chat.where_text, since: o.chat.since, waited_minutes: o.chat.waited_minutes },
       self: self ? { by: self.by, at: (self as { at?: string | null }).at ?? null, ack: self.ack, via_label: (self as { via_label?: string | null }).via_label ?? null } : null,
       now: o.now,
+      merged_mr: o.mergedMr ? { iid: Number(o.mergedMr.mr_iid), at: iso(o.mergedMr.merged_at) } : null,
     },
     now,
   );

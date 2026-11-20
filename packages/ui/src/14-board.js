@@ -77,33 +77,54 @@ renderWaiting=function(){
   return waitingPage(x.id,html);
 };
 
-/* ── 任务列表：一行读看板记录 board.row（状态词 + 为什么 + 并存的事） ── */
+/* ── 任务列表：一行读看板记录 board.row（状态词 + 为什么 + 并存的事） ──
+   gix#10020：顶上按状态分标签页（进行中 默认 / 已合入 / 关了 / 全部，各写数）；进行中页里「要你出手 / 不能合」做二次筛选；
+   「全部」里结束的行置灰；需求 / 缺陷是和仓库并排的下拉框。标签页和筛选都写在地址里（?st= / ?f= / ?type= / ?repo=）。 */
 const BD_ROW_CLS={hum:"hum",bad:"bad",doing:"agent",merged:"okl",closed:"no"};
+const BD_ST={open:["hum","bad","doing"],merged:["merged"],closed:["closed"],all:["hum","bad","doing","merged","closed"]};
+const BD_ST_EMPTY={open:"没有进行中的任务",merged:"还没有已合入的任务",closed:"没有关了的任务",all:"没有符合条件的任务"};
 function bdRow(t){const b=t._v&&t._v.board;return b&&b.row?b:null}
+/* 地址里的标签页：没写 = 进行中；旧链接 ?f=doing|merged|closed 换成对应标签页 */
+function bdTab(q){
+  const st=q.get("st"), f=q.get("f")||"";
+  if(BD_ST[st])return {st,f:st==="open"&&(f==="hum"||f==="bad")?f:""};
+  if(f==="merged"||f==="closed")return {st:f,f:""};
+  return {st:"open",f:f==="hum"||f==="bad"?f:""};
+}
+/* 在当前地址上改几个参数，生成链接（null / "" = 去掉） */
+function bdHref(ch){
+  const q=new URLSearchParams(CUR.qs);
+  Object.entries(ch).forEach(([k,v])=>{if(v==null||v==="")q.delete(k);else q.set(k,v)});
+  const s=q.toString();return "#/tasks"+(s?"?"+s:"");
+}
 function renderTasks(){
-  const q=CUR.qs, ty=q.get("type")||"", f=q.get("f")||"", repo=q.get("repo")||"";
+  const q=CUR.qs, ty=q.get("type")||"", repo=q.get("repo")||"", {st,f}=bdTab(q);
   const all=S.tasks.map(t=>({t,b:bdRow(t)})).filter(r=>r.b);
-  const cnt=g=>all.filter(r=>r.b.row.g===g).length, lab=re=>all.filter(r=>re.test(r.b.row.label)).length;
-  let list=all.slice();
-  if(ty)list=list.filter(r=>r.t.type===ty); if(f)list=list.filter(r=>r.b.row.g===f); if(repo)list=list.filter(r=>r.t.repo===repo);
-  if(TQ.trim()){const k=TQ.trim().toLowerCase();list=list.filter(r=>(r.t.ref+" "+r.t.title+" "+(r.t.mr||"")).toLowerCase().includes(k))}
+  // 标签页上的数跟着需求 / 缺陷、仓库、搜索走（和 GitLab 一样），不跟二次筛选走
+  let base=all.slice();
+  if(ty)base=base.filter(r=>r.t.type===ty); if(repo)base=base.filter(r=>r.t.repo===repo);
+  if(TQ.trim()){const k=TQ.trim().toLowerCase();base=base.filter(r=>(r.t.ref+" "+r.t.title+" "+(r.t.mr||"")).toLowerCase().includes(k))}
+  const inSt=(r,s)=>BD_ST[s].includes(r.b.row.g), nSt=s=>base.filter(r=>inSt(r,s)).length, nG=g=>base.filter(r=>r.b.row.g===g).length;
+  let list=base.filter(r=>inSt(r,st));
+  if(f)list=list.filter(r=>r.b.row.g===f);
   const ord={hum:0,bad:1,doing:2,merged:3,closed:4};
   list.sort((a,b)=>ord[a.b.row.g]-ord[b.b.row.g]||(b.b.count-a.b.count));
-  const tab=(v,l,n)=>`<a class="${ty===v?"on":""}" href="#/tasks${v?"?type="+v:""}">${l} <span class="n">${n}</span></a>`;
-  const ch=(v,l)=>`<a class="chip ${f===v?"on":""}" href="#/tasks${f===v?"":"?f="+v}">${l} ${cnt(v)}</a>`;
-  const rows=list.map(({t,b})=>{const r=b.row;
+  const stab=(v,l)=>`<a class="${st===v?"on":""}" href="${esc(bdHref({st:v==="open"?null:v,f:null}))}" data-st="${v}">${l} <span class="n">${nSt(v)}</span></a>`;
+  const ch=(v,l)=>`<a class="chip ${f===v?"on":""}" href="${esc(bdHref({st:null,f:f===v?null:v}))}" data-f="${v}">${l} ${nG(v)}</a>`;
+  const tyN=v=>all.filter(r=>!v||r.t.type===v).length;
+  const tySel=`<select class="sel" data-act="tfilter" data-k="type" aria-label="类型">${[["","需求和缺陷"],["req","需求"],["bug","缺陷"]].map(([v,l])=>`<option value="${v}" ${ty===v?"selected":""}>${l} ${tyN(v)}</option>`).join("")}</select>`;
+  const rows=list.map(({t,b})=>{const r=b.row, end=r.g==="merged"||r.g==="closed";
     const flags=(r.flags||[]).map(x=>`<span class="bdflag f-${x.k}">${esc(x.text)}</span>`).join("");
     const todo=b.todo.length?`<a class="golink" href="${esc(bdTodoHref(t,b.todo[0]))}">${esc(b.todo[0].act)} →</a>`:"";
-    return `<tr class="click ${r.g==="hum"?"bdhum":""}" tabindex="0" data-href="#/tasks/${t.key}" data-key="${t.key}"><td>${tyTag(t.type)}</td><td class="t"><div class="row wrap"><span class="tid">${esc(t.ref)}</span><span class="tt">${esc(t.title)}</span></div><small class="faint">${esc(t.repo)}${t.mr?" · "+esc(t.mr):""}</small></td>
-      <td class="stc"><span class="tst ${BD_ROW_CLS[r.g]||""}">${esc(r.label)}</span>${todo}</td><td class="sm">${esc(r.line||"")}${flags?`<div class="bdflags">${flags}</div>`:""}</td><td class="num nw">${esc(ckSum(t))}</td><td class="faint nw c-upd">${esc(lvAgo(t._v.updated_at||(t._v.now&&t._v.now.at)))}</td></tr>`}).join("");
-  return `<div class="page lp"><div class="page-h"><div><h1>任务</h1><p class="concl-line">按任务数（不随下面的筛选变）：<b>${all.length}</b> 个任务 · 等你合入 <b>${lab(/^等你合入/)}</b> · 停在对话里等你回答 <b>${lab(/对话/)}</b> · 开始门等你确认 <b>${lab(/^开始门 ·.*等你/)}</b> · 回开始门待答 <b>${all.filter(r=>(r.b.row.flags||[]).some(x=>x.k==="back")).length}</b> · 不能合 <b>${cnt("bad")}</b> · 进行中 <b>${cnt("doing")}</b> · 已合入 <b>${cnt("merged")}</b>${cnt("closed")?` · 关了 <b>${cnt("closed")}</b>`:""}</p></div></div>
-    <div class="stk">${segHTML("tasks")}<div class="seg">${tab("","全部",S.tasks.length)}${tab("req","需求",S.tasks.filter(t=>t.type==="req").length)}${tab("bug","缺陷",S.tasks.filter(t=>t.type==="bug").length)}</div>
-      ${ch("hum","要你出手")}${ch("bad","不能合")}${ch("doing","进行中")}${ch("merged","已合入")}${cnt("closed")?ch("closed","叫停 / 不做 / 先放着"):""}
-      <select class="sel" data-act="tfilter" data-k="repo" aria-label="仓库">${repoOpts(repo,"全部仓库")}</select>
+    return `<tr class="click ${r.g==="hum"?"bdhum":""} ${st==="all"&&end?"bdend":""}" tabindex="0" data-href="#/tasks/${t.key}" data-key="${t.key}"><td>${tyTag(t.type)}</td><td class="t"><div class="row wrap"><span class="tid">${esc(t.ref)}</span><span class="tt">${esc(t.title)}</span></div><small class="faint">${esc(t.repo)}${t.mr?" · "+esc(t.mr):""}</small></td>
+      <td class="stc"><span class="tst ${BD_ROW_CLS[r.g]||""}">${esc(r.label)}</span>${todo}</td><td class="sm ${r.g==="merged"?"nw":""}">${esc(r.line||"")}${flags?`<div class="bdflags">${flags}</div>`:""}</td><td class="num nw">${esc(ckSum(t))}</td><td class="faint nw c-upd">${esc(lvAgo(t._v.updated_at||(t._v.now&&t._v.now.at)))}</td></tr>`}).join("");
+  return `<div class="page lp"><div class="page-h"><div><h1>任务</h1></div></div>
+    <div class="stk">${segHTML("tasks")}<div class="seg bdst" role="tablist" aria-label="按状态">${stab("open","进行中")}${stab("merged","已合入")}${stab("closed","关了")}${stab("all","全部")}</div>
+      ${tySel}<select class="sel" data-act="tfilter" data-k="repo" aria-label="仓库">${repoOpts(repo,"全部仓库")}</select>
       <input class="inp" id="tsearch" data-act="tsearch" placeholder="搜 issue 号、标题、合入请求" value="${esc(TQ)}"></div>
-    ${f||ty?`<p class="xs faint">筛选后显示 ${list.length} 个任务</p>`:""}
-    <div class="card"><table class="tbl tasks bdt"><thead class="sthead"><tr><th style="width:64px">类型</th><th>任务</th><th style="width:190px">状态</th><th>为什么</th><th style="width:120px">检查项</th><th class="c-upd" style="width:96px">更新</th></tr></thead><tbody>${rows||'<tr><td colspan="6" class="muted">没有符合条件的任务</td></tr>'}</tbody></table></div>
-    <p class="xs faint" style="margin-top:12px">状态来自服务端同一份记录（任务阶段、门结论、当前待办分开存）：放行门的结论按这一版的运行记录判；和约定不一样只提示，不拦合入。「停在对话里等你回答」只是状态，回答在智能体自己的对话里。侧栏「等你」按件数算（还包括立项卡、绕过等不挂任务的），所以和这里按任务数的不一样。</p></div>`;
+    ${st==="open"?`<div class="bdsub">${ch("hum","要你出手")}${ch("bad","不能合")}${f?`<span class="xs faint">只看${f==="hum"?"要你出手":"不能合"}的 ${list.length} 个 · 再点一下取消</span>`:""}</div>`:""}
+    <div class="card"><table class="tbl tasks bdt"><thead class="sthead"><tr><th style="width:64px">类型</th><th>任务</th><th style="width:190px">状态</th><th>${st==="merged"?"何时合入":st==="closed"?"为什么关":"为什么"}</th><th style="width:120px">检查项</th><th class="c-upd" style="width:96px">更新</th></tr></thead><tbody>${rows||`<tr><td colspan="6" class="muted">${BD_ST_EMPTY[st]}</td></tr>`}</tbody></table></div>
+    <p class="xs faint" style="margin-top:12px">进行中 = 要你出手 + 不能合 + 进行中；关了 = 叫停、不做、先放着。状态来自服务端同一份记录（任务阶段、门结论、当前待办分开存）：放行门的结论按这一版的运行记录判；和约定不一样只提示，不拦合入。「停在对话里等你回答」只是状态，回答在智能体自己的对话里。侧栏「等你」按件数算（还包括立项卡、绕过等不挂任务的），所以和这里按任务数的不一样。</p></div>`;
 }
 function bdTodoHref(t,x){
   if(x.kind==="start")return "#/waiting/st-"+x.card;
@@ -142,6 +163,10 @@ document.head.insertAdjacentHTML("beforeend",`<style id="bd-css">
 .bdflag.f-reject{background:var(--danger-soft);color:var(--danger)}
 tr.bdhum td:first-child{box-shadow:inset 3px 0 0 var(--human,#6b4fd8)}
 .tst.no{background:var(--surface-2);color:var(--fg-3)}
+.bdsub{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:-6px 0 12px}
+tr.bdend td{color:var(--fg-3)}
+tr.bdend .tt,tr.bdend .tid{color:var(--fg-3)}
+tr.bdend .tst{opacity:.6}
 .rgc.flash{box-shadow:0 0 0 2px var(--warn)}
 @media (max-width:760px){
   .tw{overflow-x:visible!important}

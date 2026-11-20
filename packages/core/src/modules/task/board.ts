@@ -76,6 +76,8 @@ export interface BoardInput {
   chat: { waiting: boolean; text: string | null; where_text: string | null; since: string | null; waited_minutes: number | null };
   self: { by: string; at: string | null; ack: unknown; via_label?: string | null } | null;
   now: string | null;
+  /** gix#10020：最近一次合入的合入请求（已合入行的「为什么」写何时合入、哪个合入请求）；没有为 null */
+  merged_mr?: { iid: number; at: string | null } | null;
 }
 
 const minsOf = (since: string | null, now: Date) => (since ? Math.max(0, Math.round((now.getTime() - Date.parse(since)) / 60000)) : 0);
@@ -170,7 +172,7 @@ function stopped(o: BoardInput) {
 
 function rowOf(o: BoardInput, stage: TaskBoard["stage"], rs: ReleaseState | null, chat: BoardInput["chat"] | null, backPending: boolean): { g: RowG; label: string; line: string } {
   if (stage.k === "closed") return { g: "closed", label: stage.label, line: o.status_reason ?? "" };
-  if (stage.k === "merged") return { g: "merged", label: o.status === "done" ? "已合入 · 完成" : "已合入", line: rs?.merged ? `${rs.merged.checks_text} · ${rs.merged.deviations_text}` : (rs?.sub ?? "") };
+  if (stage.k === "merged") return { g: "merged", label: o.status === "done" ? "已合入 · 完成" : "已合入", line: mergedLine(o.merged_mr ?? null) };
   if (stage.k === "start") {
     const sp = o.start.pending!;
     return { g: "hum", label: sp.revoked ? "开始门 · 撤销后等你重新确认" : "开始门 · 等你确认", line: sp.line ?? sp.title };
@@ -188,4 +190,12 @@ function rowOf(o: BoardInput, stage: TaskBoard["stage"], rs: ReleaseState | null
   if (chat) return { g: "hum", label: "停在对话里等你回答", line: `${chat.text ?? ""}${chat.where_text ? ` · ${chat.where_text}` : ""}` };
   if (backPending) return { g: "hum", label: "进行中 · 回开始门待答", line: o.backs.filter((b) => b.status === "pending").map((b) => `${b.code} ${b.title}`).join("；") };
   return { g: "doing", label: "进行中", line: rs?.sub ?? (o.now ? `现在：${o.now}` : "") };
+}
+
+const pad2 = (n: number) => String(n).padStart(2, "0");
+/** gix#10020：已合入行的「为什么」只写何时合入、哪个合入请求（「11-18 合入 · !10008」）；日期按服务所在机器的本地时间 */
+export function mergedLine(m: { iid: number; at: string | null } | null): string {
+  if (!m) return "合入请求没记下";
+  const d = m.at ? new Date(m.at) : null;
+  return d && !Number.isNaN(d.getTime()) ? `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} 合入 · !${m.iid}` : `已合入 · !${m.iid}（合入时间没记下）`;
 }

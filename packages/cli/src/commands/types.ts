@@ -7,6 +7,8 @@ export interface CommandEnv {
   err?(line: string): void;
   /** 命令行配置（baseUrl / token / actor）：缺省由 call / queue 自己按环境加载；测试注入用 */
   config?: ClientConfig;
+  /** 时钟（gix3 wait 用）：缺省真实时间；测试注入 */
+  clock?: { now(): number; sleep(ms: number): Promise<void> };
 }
 
 export interface Command {
