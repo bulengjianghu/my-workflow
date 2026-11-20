@@ -120,3 +120,53 @@ describe("GIX 只核指回的编号在不在，对不上只提示", () => {
     expect(c.start.items.find((x: { id: string }) => x.id === "s2")).toMatchObject({ gist: "右栏只列会变的" });
   });
 });
+
+describe("审核 RV-a5d99be3：编号按真实的条文和检查项核", () => {
+  it("开始档案的 C 编号按任务现有检查项核：有 C1 但没有条文以「C1：」开头也算对；没有 C1 时条文里写了「C1：」也提示", async () => {
+    seedIssue(env, 955, { title: "C 编号" });
+    await call(env, "task_open", { task: "#955" });
+    await call(env, "checks_upsert", { task: "#955", checks: [{ name: "右栏只列变化", category: "unit", criteria: { text: "只列变化" } }] }, A);
+    const ss = intent().statements.map((x: Record<string, unknown>) => (x.part === "done" ? { ...x, text: "确认清单只列变化（自动测试）" } : x));
+    const ok = await call(env, "plan_submit", { task: "#955", phase: "start", intent: intent({ statements: ss, plain: { ...plain, refs: { change: ["C1"] }, each: [] } }) }, A);
+    expect(ok.data.upper_lint).toEqual({ ok: true, problems: [] });
+    // 卡上带着任务现有的检查项编号，界面按它判 C1 能不能点
+    expect((await card(ok.data.start_card)).start.checks).toEqual(["C1"]);
+
+    seedIssue(env, 956, { title: "C 编号 2" });
+    await call(env, "task_open", { task: "#956" });
+    const bad = await call(env, "plan_submit", { task: "#956", phase: "start", intent: intent({ plain: { ...plain, refs: { change: ["C1"] }, each: [] } }) }, A);
+    expect(bad.data.upper_lint.problems.map((p: { ref: string }) => p.ref)).toEqual(["C1"]);
+    expect((await card(bad.data.start_card)).start.checks).toEqual([]);
+  });
+
+  it("撤销后重开：删过条文再撤销，指回的 s 编号跟着条文走，指向被删的那条去掉", async () => {
+    seedIssue(env, 957, { title: "撤销重开" });
+    await call(env, "task_open", { task: "#957" });
+    const p = { ...plain, refs: { problem: ["s1"], change: ["s2", "s3"] }, each: [{ now: "a", after: "b", refs: ["s3"] }] };
+    const s = await call(env, "plan_submit", { task: "#957", phase: "start", intent: intent({ plain: p }) }, A);
+    // 删掉 s1 再确认：约定里还是 s2、s3（编号不变）
+    await call(env, "card_decide", { card: s.data.start_card, decision: "confirm", revisions: [{ id: "s1", mode: "del" }], via: "cli" }, HUMAN);
+    const k = await contract("h5player#957");
+    expect(k.items.map((x: { id: string }) => x.id)).toEqual(["s2", "s3"]);
+    expect(k.plain.refs).toEqual(p.refs);
+    // 撤销后重开的卡按剩下的条文重新编号：原 s2 → s1、原 s3 → s2；指向被删的 s1 去掉
+    const r = await call(env, "start_revoke", { task: "h5player#957", via: "cli" }, HUMAN);
+    const c = await card(r.data.card);
+    const ss = intent().statements as Array<{ text: string }>;
+    expect(c.start.items.map((x: { id: string; text: string }) => [x.id, x.text])).toEqual([["s1", ss[1]!.text], ["s2", ss[2]!.text]]);
+    expect(c.start.plain.refs).toEqual({ problem: [], change: ["s1", "s2"] });
+    expect(c.start.plain.each[0].refs).toEqual(["s2"]);
+  });
+
+  it("立项时 C 编号只认「怎么算做到」里以「Cn：」开头的条文：正文里提到、非「怎么算做到」开头都不算", async () => {
+    const l = (await call(env, "lead_record", { kind: "requirement", text: "编号只认验收", source_type: "conversation" })).data.code;
+    const ss = [
+      { part: "goal", text: "C1：目标里写成这样也不算", source: { kind: "inferred" } },
+      { part: "done", text: "验收里提到 C2：中间提到也不算", source: { kind: "inferred" } },
+      { part: "done", text: "C3：确认清单只列变化", source: { kind: "inferred" } },
+    ];
+    const r = await call(env, "intake_draft", { ...intakeBase, kind: "requirement", title: "编号", leads: [l], intent: intent({ statements: ss, plain: { ...plain, refs: { change: ["C1", "C2", "C3"] }, each: [] } }) }, A);
+    expect(r.data.upper_lint.problems.map((p: { ref: string }) => p.ref)).toEqual(["C1", "C2"]);
+    expect((await card(r.data.card)).start.checks).toBeNull();
+  });
+});

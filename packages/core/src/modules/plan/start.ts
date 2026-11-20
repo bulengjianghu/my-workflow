@@ -122,10 +122,38 @@ export function upperRefs(plain: Plain | null | undefined): Array<{ at: string; 
  * 条文 sN 要在 1..条文数之内；检查项 Cn 要是任务现有的检查项。checks 为 null（立项时还没有检查项）时，
  * Cn 认「有一条条文以 Cn：开头」（「怎么算做到」的写法），否则提示建任务后才有。
  */
+/** 「怎么算做到」条文开头写的检查项编号（「C2：…」）；立项时还没有检查项，C 编号只认这些（界面同一规则） */
+export function doneCodes(ss: ReadonlyArray<Pick<IntentStatement, "part" | "text">>): string[] {
+  return ss.flatMap((s) => {
+    const m = s.part === "done" ? /^\s*C(\d+)\s*[：:]/.exec(s.text) : null;
+    return m ? [`C${Number(m[1])}`] : [];
+  });
+}
+
+/** 改了条文编号（撤销后重开的卡按删减后的条文重新编号）：上层指回的 s 编号按条文身份（类别 + 文字）跟过去，指向的条文已不在就去掉；C 编号不动 */
+export function remapPlainRefs(plain: Plain | null | undefined, from: ReadonlyArray<{ id: string; part: string; text: string }>, to: ReadonlyArray<{ id: string; part: string; text: string }>): Plain | null {
+  if (!plain) return plain ?? null;
+  const key = (x: { part: string; text: string }) => `${x.part}\u0000${x.text}`;
+  const toId = new Map(to.map((x) => [key(x), x.id]));
+  const idOf = new Map(from.map((x) => [x.id, toId.get(key(x)) ?? null]));
+  const map = (rs?: string[]) => {
+    if (!rs) return rs;
+    return rs.flatMap((r) => {
+      const n = normRef(r);
+      if (!n || n.startsWith("C")) return [r];
+      // 原来那条已不在（被删掉，或本来就没有）：去掉，免得指到别的条文上；编号没变的保留原写法
+      const m = idOf.get(n) ?? null;
+      return m ? [m === n ? r : m] : [];
+    });
+  };
+  const refs = plain.refs ? { ...(plain.refs.problem ? { problem: map(plain.refs.problem) } : {}), ...(plain.refs.impact ? { impact: map(plain.refs.impact) } : {}), ...(plain.refs.change ? { change: map(plain.refs.change) } : {}) } : undefined;
+  return { ...plain, ...(refs ? { refs } : {}), ...(plain.each ? { each: plain.each.map((r) => (r.refs ? { ...r, refs: map(r.refs) } : r)) } : {}) };
+}
+
 export function lintUpper(i: Pick<Intent, "statements" | "plain">, checks: readonly string[] | null): UpperLint {
   const n = i.statements.length;
   const cs = new Set(checks ?? []);
-  const named = new Set(i.statements.flatMap((s) => [...s.text.matchAll(/(?:^|[^A-Za-z0-9])C(\d+)\s*[：:]/g)].map((m) => `C${Number(m[1])}`)));
+  const named = new Set(doneCodes(i.statements));
   const problems: UpperLint["problems"] = [];
   for (const { at, ref } of upperRefs(i.plain)) {
     const r = normRef(ref);

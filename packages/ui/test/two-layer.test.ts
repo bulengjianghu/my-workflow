@@ -44,6 +44,8 @@ const G: any = (() => {
     pageHTML: () => "",
     crumbHTML: () => "",
     CSS: { escape: (s: string) => s },
+    // 10-map.js 里的同名函数：项目#号 → 界面 key
+    lvRefKey: (ref: string, project: string) => { const m = /^(?:([\w.-]+)#|#)?(\S+)$/.exec(ref); return m ? `${m[1] || project}-${m[2]}` : null; },
     setTimeout: (f: () => void) => f(),
   });
   vm.runInContext(`${readFileSync(path.join(SRC_DIR, "12-start-gate.js"), "utf8")}\n;globalThis.__G={sgCardHTML,sgContractHTML,sgJump,SG};`, ctx);
@@ -175,3 +177,25 @@ describe("旧卡和旧约定", () => {
     expect(cardHTML(card({ plain: null }))).toContain('<p class="sg-line">门上写给人的话分两层</p>');
   });
 });
+
+describe("审核 RV-a5d99be3：C 编号按真实检查项判能不能点", () => {
+  const C = (o: Record<string, unknown>, it: unknown[] = items) => between(cardHTML(card({ items: it, plain: { ...plain, refs: { change: ["C1"] }, each: [] }, ...o })), '<section class="card sg-blk sg-what"', "</section>");
+  const noPrefix = items.map((x) => (x.id === "s4" ? { ...x, text: "确认清单只列变化（自动测试）" } : x));
+  it("开始门卡：任务有 C1、本页没有对应条文 → 去任务页看检查项；任务没有 C1、条文写了「C1：」→ 不可点", () => {
+    const c = { ...card({ items: noPrefix, plain: { ...plain, refs: { change: ["C1"] }, each: [] }, checks: ["C1"] }), task: { ref: "gix#10017" }, project: "gix" };
+    const h = between(G.sgCardHTML({ t: null }, c, "start"), '<section class="card sg-blk sg-what"', "</section>");
+    expect(h).toContain('<a class="sg-ref" href="#/tasks/gix-10017" title="去任务页看这条检查项">C1</a>');
+    expect(C({ checks: [] })).toContain('<span class="sg-ref off" title="没找到这一条">C1</span>');
+    // 任务有 C1、本页也有以「C1：」开头的「怎么算做到」：跳到那条
+    expect(C({ checks: ["C1"] })).toContain('data-t="sg-K-90-s4" title="跳到这一条">C1</button>');
+  });
+  it("立项卡（还没有检查项）：只认「怎么算做到」里以「C1：」开头的那条；正文里提到、别的类别开头都不算", () => {
+    const odd = [
+      { id: "s1", part: "goal", text: "C1：目标里写成这样也不算", source: { kind: "inferred" } },
+      { id: "s2", part: "done", text: "验收里提到 C1：中间提到也不算", source: { kind: "inferred" } },
+    ];
+    expect(C({ checks: null }, odd)).toContain('<span class="sg-ref off" title="没找到这一条">C1</span>');
+    expect(C({ checks: null })).toContain('data-t="sg-K-90-s4" title="跳到这一条">C1</button>');
+  });
+});
+

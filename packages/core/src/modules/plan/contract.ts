@@ -12,7 +12,7 @@ import { CardRow, lockTask, projectById, type TaskRow } from "../task/repo.ts";
 import { explainUrl, taskSlug } from "./explain.ts";
 import { upsertChecks } from "./checks.ts";
 import { normalizeStatement } from "./intent-lint.ts";
-import { INTENT_PARTS, insertStartDoc, PlanDocRow, startDocs, type IntentStatement, type Plain, type StartCost, type StoredIntent } from "./start.ts";
+import { INTENT_PARTS, insertStartDoc, PlanDocRow, remapPlainRefs, startDocs, type IntentStatement, type Plain, type StartCost, type StoredIntent } from "./start.ts";
 
 /**
  * 开工约定（P1，第 17 版 S5–S8）：开始门的确认、按修订确认、撤销确认都是**追加**——
@@ -375,9 +375,11 @@ export async function revokeContract(w: WriteScope, deps: ServiceDeps, task0: Ta
   const line0 = (lastCard?.payload.line as string | undefined) ?? doc.intent!.line;
   // gix#10014：三句人话、图和不画图的理由按撤销前约定实际显示的那份（可能来自确认后照抄重交的新版；审核 RV-c66bd78b 第 1 条）
   const { plain: _p0, no_explain: _n0, ...rest0 } = doc.intent!;
+  // gix#10017：新卡按删减后的条文重新编号 s1..，三句人话 / 逐项里指回的 s 编号跟着条文走（审核 RV-a5d99be3 第 2 条）
+  const plain = remapPlainRefs(c.plain, c.items.filter((x) => !x.id.startsWith("dir:")), itemsOfStatements(statements));
   const reopened = PlanDocRow.parse({
     ...doc,
-    intent: { ...rest0, statements, readiness: "needs_alignment", ...(line0 ? { line: line0 } : {}), ...(c.plain ? { plain: c.plain } : {}), ...(c.no_explain ? { no_explain: c.no_explain } : {}) },
+    intent: { ...rest0, statements, readiness: "needs_alignment", ...(line0 ? { line: line0 } : {}), ...(plain ? { plain } : {}), ...(c.no_explain ? { no_explain: c.no_explain } : {}) },
   });
   const prefill: Record<string, unknown> = {};
   for (const d of (last.direction as StartContract["direction"]) ?? []) prefill[d.q] = d.option;

@@ -48,18 +48,23 @@ function sgPlainHTML(plain,line,rf){
   const each=(plain.each||[]).length?`<ul class="sg-each" aria-label="逐项">${plain.each.map(r=>`<li>${r.what?`<b class="sg-ew">${esc(r.what)}</b>`:""}<span class="sg-en">${esc(r.now)}</span><span class="sg-ea" aria-hidden="true">→</span><span class="sg-eb">${esc(r.after)}</span>${R(r.refs)}</li>`).join("")}</ul>`:"";
   return `<dl class="sg-plain"><dt>出了什么问题</dt><dd>${esc(plain.problem)}${R(rs.problem)}</dd><dt>对你有什么影响</dt><dd>${esc(plain.impact)}${R(rs.impact)}</dd><dt>打算怎么改</dt><dd>${esc(plain.change)}${R(rs.change)}</dd></dl>${each}`;
 }
-/* 指回编号 → 页面上那一条的元素 id（前缀 = 卡号或 ct-任务）：s3 找条文 s3；C2 找带检查项 C2、或以「C2：」开头的那条。对不上的编号照样显示、不可点 */
+/* 指回编号 → 点了去哪（和服务端核对同一套规则，审核 RV-a5d99be3 第 1、3 条）：
+   s3 → 本页条文 s3；C2 → 先看任务有没有这条检查项（ck = 任务现有的检查项编号；立项卡还没有任务时为 null，只认「怎么算做到」里以「C2：」开头的那条），
+   有就跳到对应的条文（方向验收带的检查项、或以「C2：」开头的「怎么算做到」），本页没有对应条文就去任务页看检查项；对不上的编号照样显示、不可点 */
 function sgRefNorm(r){const t=String(r||"").trim();let m=/^(?:s|条文\s*)(\d+)$/i.exec(t);if(m)return "s"+Number(m[1]);m=/^C(\d+)$/i.exec(t);return m?"C"+Number(m[1]):null}
-function sgRefTarget(items,r){
+const sgDoneCode=x=>{const m=x&&x.part==="done"?/^\s*C(\d+)\s*[：:]/.exec(x.text||""):null;return m?"C"+Number(m[1]):null};
+function sgRefTarget(items,r,ck){
   const n=sgRefNorm(r);if(!n)return null;
-  if(n[0]==="s")return items.some(x=>x.id===n)?n:null;
-  const re=new RegExp("(^|[^A-Za-z0-9])"+n+"\\s*[：:]");
-  const it=items.find(x=>x.check===n)||items.find(x=>re.test(x.text||""));
-  return it?it.id:null;
+  if(n[0]==="s")return items.some(x=>x.id===n)?{id:n}:null;
+  const it=items.find(x=>x.check===n)||items.find(x=>sgDoneCode(x)===n);
+  if(ck)return ck.includes(n)?(it?{id:it.id}:{task:true}):null;
+  return it&&sgDoneCode(it)===n?{id:it.id}:null;
 }
-function sgRefsFn(prefix,items){
-  return refs=>(refs||[]).length?`<span class="sg-refs">${refs.map(r=>{const n=sgRefNorm(r), id=sgRefTarget(items,r), lab=n?(n[0]==="s"?"条文 "+n.slice(1):n):r;
-    return id?`<button class="sg-ref" data-sg="ref" data-t="sg-${esc(prefix)}-${esc(id)}" title="跳到这一条">${esc(lab)}</button>`:`<span class="sg-ref off" title="没找到这一条">${esc(lab)}</span>`}).join("")}</span>`:"";
+function sgRefsFn(prefix,items,ck,taskKey){
+  return refs=>(refs||[]).length?`<span class="sg-refs">${refs.map(r=>{const n=sgRefNorm(r), g=sgRefTarget(items,r,ck), lab=n?(n[0]==="s"?"条文 "+n.slice(1):n):r;
+    return g&&g.id?`<button class="sg-ref" data-sg="ref" data-t="sg-${esc(prefix)}-${esc(g.id)}" title="跳到这一条">${esc(lab)}</button>`
+      :g&&g.task&&taskKey?`<a class="sg-ref" href="#/tasks/${esc(taskKey)}" title="去任务页看这条检查项">${esc(lab)}</a>`
+      :`<span class="sg-ref off" title="没找到这一条">${esc(lab)}</span>`}).join("")}</span>`:"";
 }
 /* 三句人话的「打算怎么改」跟着方向走（三句本身原样存）：选了方向就换成所选方向的话（选项的一句话，没写就用做法和会怎样；多道题按题拼），
    还有题没选就注明等你定。确认后读开工约定 direction[].change（服务端 optChange 同一规则） */
@@ -94,6 +99,8 @@ function sgMoreHTML(it){
   if(!src&&!why)return "";
   return `<details class="sg-more"><summary>${why?"理由":"出处"}</summary><div class="xs faint">${esc(why||src)}</div></details>`;
 }
+/* 卡所属任务在界面上的 key（立项卡还没建任务时为 null） */
+function sgTaskKey(c){const r=c.task&&c.task.ref;return r&&typeof lvRefKey==="function"?lvRefKey(r,c.project):null}
 /* 三栏任务图（有出处的条文区）：现在 → 做完 → 怎么算做到，不做 / 大致怎么做放底下；每条只在这里出现一次 */
 function sgTreeHTML(c,st,items,ro,row){
   const col=part=>{const xs=items.filter(x=>x.part===part);return xs.length?`<ul class="sg-list">${xs.map(x=>row(x)).join("")}</ul>`:`<div class="sg-node empty">—</div>`};
@@ -201,7 +208,7 @@ function sgMainHTML(c,st,kind){
   const dirs=sgDirItems(c,st), nDec=inf.length+ag.length+(c.questions||[]).filter(q=>(q.options||[]).length).length;
   const xbtn=`<button class="btn sm" data-sg="xwant" data-c="${esc(c.code)}" title="退回给智能体，理由预填「请补一张图解」">要图</button><button class="btn sm" data-sg="xhuh" data-c="${esc(c.code)}" title="退回给智能体，写一句哪里看不懂">看不懂</button><span class="xs faint">点了就退回重写，理由预填好，你再确认</span>`;
   return `${banner}
-    <section class="card sg-blk sg-what"><div class="sg-bh"><b>这件事</b><small>智能体的理解</small>${nDec?`<button class="tlink sp" data-sg="jumpdec" data-c="${esc(c.code)}">要你拍板的 ${nDec} 条 ↓</button>`:""}</div>${sgPlainHTML(sgPlainOf(c,st),sgLine(c,st),sgRefsFn(c.code,items))}${rc.n?`<div class="sm">你改了 ${rc.n} 条，下面都按将生效的文本显示。</div>`:""}
+    <section class="card sg-blk sg-what"><div class="sg-bh"><b>这件事</b><small>智能体的理解</small>${nDec?`<button class="tlink sp" data-sg="jumpdec" data-c="${esc(c.code)}">要你拍板的 ${nDec} 条 ↓</button>`:""}</div>${sgPlainHTML(sgPlainOf(c,st),sgLine(c,st),sgRefsFn(c.code,items,s.checks||null,sgTaskKey(c)))}${rc.n?`<div class="sm">你改了 ${rc.n} 条，下面都按将生效的文本显示。</div>`:""}
       ${sgXHTML(c.explain_url,s.no_explain,xbtn)}</section>
     <section class="card sg-blk sg-dec" id="sg-dec-${esc(c.code)}"><div class="sg-bh"><b>要你拍板的</b><small>推断 ${inf.length} 条 · 智能体定的 ${ag.length} 条${(c.questions||[]).length?" · 方向题":""}；对的点 ✓，不对点 ✕ 就地改</small></div>
       ${inf.length?`<ul class="sg-list">${inf.map(it=>sgRowHTML(c,st,it)).join("")}</ul>`:'<p class="sm faint">没有推断项。</p>'}
@@ -242,7 +249,7 @@ function sgContractHTML(t){
     <section class="card sg-blk"><div class="sg-bh"><b>状态</b></div><p><span class="sg-st ${pill}">${esc(k.status_label)}</span>${who}${k.card&&k.status!=="confirmed"?` · <a href="#/waiting/st-${esc(k.card)}">去开始门卡 ${esc(k.card)} →</a>`:""}</p>
       ${k.status==="confirmed"?'<p class="xs faint">已确认：方向和条文都锁住了；要改先撤销确认，GIX 会按这份出一张新开始门卡。</p>':k.status==="unreviewed"?'<p class="xs faint">任务清楚，智能体直接开工了，开始门只留了这一笔；放行门会写明「你没确认过」并把验收一并摆给你。</p>':""}</section>
     ${rm.length?`<section class="card sg-blk sg-banner"><b>确认后智能体去掉了 ${rm.length} 条你确认过的</b><ul class="sm">${rm.map(x=>`<li><s>${esc(SG_PART[x.part]||x.part)}：${esc(x.text)}</s></li>`).join("")}</ul></section>`:""}
-    <section class="card sg-blk sg-what"><div class="sg-bh"><b>这件事</b></div>${sgPlainHTML(sgChangeOf(k.plain,(k.direction||[]).map(d=>d.change||null),false),k.goal_line,sgRefsFn("ct-"+t.key,k.items))}
+    <section class="card sg-blk sg-what"><div class="sg-bh"><b>这件事</b></div>${sgPlainHTML(sgChangeOf(k.plain,(k.direction||[]).map(d=>d.change||null),false),k.goal_line,sgRefsFn("ct-"+t.key,k.items,(t.checks||[]).map(x=>x.id),t.key))}
       ${sgXHTML(k.explain_url,k.no_explain,xbtn)}${qThread(t,"intent:model")}</section>
     ${look.length||ag.length?`<section class="card sg-blk sg-dec"><div class="sg-bh"><b>要你留意的</b><small>推断过的 ${look.length} 条 · 智能体定的 ${ag.length} 条</small></div>
       ${look.length?`<ul class="sg-list">${look.map(row).join("")}</ul>`:""}
