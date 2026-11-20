@@ -121,7 +121,7 @@ export async function submitPlan(
     const lint = i.explain_html ? await backfillLint(w, task, doc, i) : null;
     const hint = [intentHint(i.intent!), i.intent!.lint ? lintText(i.intent!.lint) : null].filter(Boolean).join(" ") || null;
     // P1：需要对齐 → 出开始门卡（推断 + 方向题 + 全部条文的确认清单），不再用普通发问卡；ready → 直接开工，约定标「开工时智能体的理解，你没确认过」
-    const card = i.intent!.readiness === "needs_alignment" ? (await openStartCard(w, deps, task, doc, { direction: i.direction ?? null, explainUrl: explainPath ? explainUrl(deps.config, project.key, taskSlug(task), n) : null })).code : null;
+    const card = i.intent!.readiness === "needs_alignment" ? (await openStartCard(w, deps, task, doc, { direction: i.direction ?? null, explainUrl: explainPath ? explainUrl(deps.config, project.key, taskSlug(task), n) : null, explainVersion: explainPath ? n : null })).code : null;
     return { doc, rule_added, lint, hint, card };
   }
   const r = await w.tx.query(

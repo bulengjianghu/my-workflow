@@ -194,6 +194,25 @@ describe("审核 RV-c66bd78b：撤销后重开的卡", () => {
     const c = await card(r.data.card);
     expect(c.explain_url).toBeNull();
     expect(c.start).toMatchObject({ plain: plain2, no_explain: "不用图" });
+    // 原样再确认：约定保持卡上显示的那份（审核 RV-0ebb4dd0）
+    await call(env, "card_decide", { card: r.data.card, decision: "confirm", via: "cli" }, HUMAN);
+    expect(await contract("h5player#911")).toMatchObject({ status: "confirmed", plain: plain2, no_explain: "不用图", explain_url: null });
+  });
+
+  it("确认后照抄重交换了一张新图，直接撤销再原样确认：约定用新图", async () => {
+    seedIssue(env, 912, { title: "换图后撤销" });
+    await call(env, "task_claim", { task: "#912", sessionId: "s912" }, agent("s912"));
+    const s = await call(env, "plan_submit", { task: "#912", sessionId: "s912", phase: "start", intent: intent(), explain_html: minimalExplainHtml({ summary: "旧图" }) }, agent("s912"));
+    await call(env, "card_decide", { card: s.data.start_card, decision: "confirm", via: "cli" }, HUMAN);
+    const k0 = await contract("h5player#912");
+    const ss = k0.items.map((x: { part: string; text: string; source: unknown }) => ({ part: x.part, text: x.text, source: x.source }));
+    const s2 = await call(env, "plan_submit", { task: "#912", sessionId: "s912", phase: "start", intent: { ...intent(), statements: ss, readiness: "ready", reason: "照抄换图" }, explain_html: minimalExplainHtml({ summary: "新图" }) }, agent("s912"));
+    const r = await call(env, "start_revoke", { task: "h5player#912", via: "cli" }, HUMAN);
+    expect((await card(r.data.card)).explain_url).toBe(s2.data.explain_url);
+    await call(env, "card_decide", { card: r.data.card, decision: "confirm", via: "cli" }, HUMAN);
+    const k = await contract("h5player#912");
+    const html = await env.db.query<{ explain_sha256: string | null }>("select d.explain_sha256 from plan_doc d join task t on t.id = d.task_id where t.issue_iid = 912 and d.version = $1", [k.explain_version]);
+    expect(html.rows[0]!.explain_sha256).toBe(s2.data.explain_sha256);
   });
 
   it("立项卡两道方向题确认 → 撤销：重开的卡带齐两道题和预填；原样再确认，两条方向验收和检查项都还在", async () => {

@@ -142,7 +142,7 @@ export async function openStartCard(
   deps: ServiceDeps,
   task: TaskRow,
   doc: PlanDocRow,
-  o: { direction?: CardQuestion | null; questions?: CardQuestion[]; revokedFrom?: { card: string | null; seq: number } | null; prefill?: Record<string, unknown> | null; explainUrl?: string | null },
+  o: { direction?: CardQuestion | null; questions?: CardQuestion[]; revokedFrom?: { card: string | null; seq: number } | null; prefill?: Record<string, unknown> | null; explainUrl?: string | null; explainVersion?: number | null },
 ): Promise<CardRow> {
   const intent = doc.intent!;
   const items = itemsOfStatements(intent.statements);
@@ -167,6 +167,8 @@ export async function openStartCard(
       line: intent.line?.trim() || intent.statements.find((s) => s.part === "goal")?.text || task.title,
       plain: intent.plain ?? null,
       no_explain: intent.no_explain?.trim() || null,
+      // 卡上那张图所在的开始档案版本：确认时按它把图带进约定（撤销重开的卡条文来自旧版本，图可能来自更新的版本；审核 RV-0ebb4dd0）
+      explain_version: o.explainVersion ?? null,
       worth: intent.worth ?? (task.priority_reason ? `${task.priority ?? ""} · ${task.priority_reason}` : null),
       cost: costBlock(intent.cost, [...(task.impact_paths ?? []), ...doc.impact_paths]),
       readiness: intent.readiness,
@@ -333,11 +335,17 @@ export async function confirmStartCard(w: WriteScope, deps: ServiceDeps, card: C
   const { final } = applyRevisions(items, i.revisions, card.code);
   if (!final.some((x) => x.origin === "you") && !card.questions.length)
     throw new GixError("bad_input", `${card.code} 的条文都删掉了`, "全都不对就整张退回重写（decision=revise）");
-  const doc = (await startDocs(w.tx, task.id)).find((d) => d.version === card.payload.doc_version) ?? null;
+  const docs = await startDocs(w.tx, task.id);
+  const doc = docs.find((d) => d.version === card.payload.doc_version) ?? null;
+  // 三句人话、理由、图按卡上显示的那份确认（卡上没记的旧卡退回条文所在的那版档案）
+  const p = card.payload as { plain?: StoredIntent["plain"] | null; no_explain?: string | null; explain_version?: number | null };
+  const shown = "explain_version" in p ? (p.explain_version ? docs.find((d) => d.version === p.explain_version) ?? null : null) : doc;
   return confirmContract(w, deps, task, {
     card, final, revisions: i.revisions, answers: i.answers, line: String(card.payload.line ?? task.title),
-    base: doc?.intent ? { worth: doc.intent.worth, cost: doc.intent.cost, lint: doc.intent.lint, plain: doc.intent.plain, no_explain: doc.intent.no_explain } : null,
-    explain: doc?.explain_path ? { path: doc.explain_path, sha256: doc.explain_sha256 } : null,
+    base: doc?.intent
+      ? { worth: doc.intent.worth, cost: doc.intent.cost, lint: doc.intent.lint, plain: "plain" in p ? p.plain ?? undefined : doc.intent.plain, no_explain: "no_explain" in p ? p.no_explain ?? undefined : doc.intent.no_explain }
+      : null,
+    explain: shown?.explain_path ? { path: shown.explain_path, sha256: shown.explain_sha256 } : null,
     via: i.via, quote: i.quote,
   });
 }
@@ -377,6 +385,7 @@ export async function revokeContract(w: WriteScope, deps: ServiceDeps, task0: Ta
     // 原卡的方向题全部带上（立项卡最多两道；审核 RV-c66bd78b 第 2 条），预填撤销前选的
     questions: lastCard?.questions ?? [], revokedFrom: { card: lastCard?.code ?? null, seq: last.seq }, prefill,
     explainUrl: c.explain_version ? explainUrl(deps.config, (await projectById(w.tx, task.project_id)).key, taskSlug(task), c.explain_version) : null,
+    explainVersion: c.explain_version ?? null,
   });
   w.emit({ action: "start.revoke", projectId: task.project_id, subjectType: "task", subjectId: task.id, payload: { task_id: task.id, task: task.code, seq, of_seq: last.seq, card: lastCard?.code ?? null, new_card: card.code, reason: i.reason, via: i.via, at } });
   return { seq, card: card.code };
