@@ -120,6 +120,27 @@ await ok("intake_draft", {
     reason: "线索没说直播要不要、声音变不变调",
   },
 });
+
+/* ── gix#10018（L-45）：混批立项——一条已决定、一条没决定，照样出卡（已决定的在卡上标出来） ── */
+const ld = await ok("lead_record", { kind: "requirement", text: "投屏到电视上能看，人已经在群里拍板要做这个", source_type: "conversation", decided: true });
+const lu = await ok("lead_record", { kind: "requirement", text: "投屏时最好能选清晰度", source_type: "customer_feedback" });
+await ok("intake_draft", {
+  kind: "requirement", title: "投屏看直播", leads: [ld.code, lu.code], summary: "一条人已拍板、一条还没定的线索合成一批立项", scope: { do: ["直播能投屏到电视", "投屏时能选清晰度"], not: ["电视端不做互动"] },
+  priority: { level: "high", reason: "人已拍板要做投屏" }, paths: ["src/cast/index.ts"], issue: { mode: "create" },
+  intent: {
+    line: "手机上看直播没法投到电视；改成能投屏看，投屏时还能选清晰度",
+    cost: { size: "约 2 天", hard: [] },
+    statements: [
+      { part: "now", text: "直播只能在手机 / 电脑上看，投不了电视", source: { kind: "lead", ref: ld.code } },
+      { part: "goal", text: "直播能投屏到电视上看", source: { kind: "lead", ref: ld.code } },
+      { part: "goal", text: "投屏时能选清晰度", source: { kind: "lead", ref: lu.code } },
+      { part: "done", text: "投屏后电视上画面继续动、声音正常 ×5", source: { kind: "inferred" } },
+      { part: "out", text: "电视端不做互动", source: { kind: "inferred" } },
+    ],
+    readiness: "needs_alignment",
+    reason: "「能不能投屏」人已拍板；清晰度那条还没定要不要这期做",
+  },
+});
 const count = (await db.query("select (select count(*) from task) t, (select count(*) from card where status='pending') k")).rows[0];
 console.log(`演示数据：任务 ${count.t} · 等你 ${count.k} · schema ${schema}`);
 const app = await createApp({ deps, token: cfg.token, logLevel: "warn", uiActor: HUMAN });
