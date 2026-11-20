@@ -113,6 +113,20 @@ describe("放行状态 releaseStateOf（纯函数）", () => {
     const stale = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "failed", reason: "lint 没过", who: "agent" }, humanC1] }), checks: [{ ...c1, state: "pass" }] });
     expect(stale.blocker!.text).not.toContain("要你看过并勾选");
     expect(stale.waiting).toBe(false);
+    const wait0 = (r: ReturnType<typeof releaseStateOf>) => boardOf({ ref: "gix#1", title: "t", status: "open", status_reason: null, updated_at: "2026-11-20T08:00:00Z", release_since: null, has_open_mr: true, release: r,
+      start: { pending: null, rewriting: null }, contract: null, backs: [], chat: { waiting: false, text: null, where_text: null, since: null, waited_minutes: null }, self: null, now: null }, new Date("2026-11-20T09:00:00Z")).todo;
+    // 旧门判缺 C1，C1 后来作废了（不在这一版的检查项里）：不叫你勾
+    const voided = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [humanC1] }), checks: base.checks.filter((c) => c.code !== "C1") });
+    expect(voided.waiting).toBe(false);
+    expect(wait0(voided)).toEqual([]);
+    // C1 是门判唯一缺项，后来同一头提交上勾过了、还没重判：不按旧缺项喊人
+    const ticked = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [humanC1] }), checks: [{ ...c1, state: "pass" }] });
+    expect(ticked.blocker).toMatchObject({ kind: "unjudged", who: "agent" });
+    expect(wait0(ticked)).toEqual([]);
+    // 流水线作业名里碰巧有「要你看过并勾选」：按检查项编号去重，C1 照样喊
+    const named = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "failed", reason: "作业「要你看过并勾选发布清单」失败", who: "agent" }, humanC1] }), checks: [c1] });
+    expect(named.blocker!.text).toBe("流水线没通过：作业「要你看过并勾选发布清单」失败；另外要你看过并勾选：C1");
+    expect(wait0(named)).toHaveLength(1);
   });
 
   it("审核摘要：都有结论 / 没结论 / 回归后不再写都有结论 / 免了", () => {

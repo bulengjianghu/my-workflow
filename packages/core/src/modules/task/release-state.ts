@@ -276,11 +276,16 @@ export function trustStateOf(o: {
 /** 门判缺项里要人勾的检查项（gix#10018：看板按缺项上的 who 说，不按检查项状态猜） */
 //  门判可能是旧头提交上的：只留这一版还没过的（这一版已经过了的不再叫你勾）
 const humanCheckRefs = (g: GateLite, checks: CheckLite[]) =>
-  g.missing.filter((m) => m.kind === "check" && (m.who ?? "agent") === "human").map((m) => m.ref).filter((r): r is string => !!r && checks.find((c) => c.code === r)?.state !== "pass");
+  g.missing.filter((m) => m.kind === "check" && (m.who ?? "agent") === "human").map((m) => m.ref).filter((r): r is string => {
+    const c = r ? checks.find((x) => x.code === r) : undefined; // 已作废（不在这一版的检查项里）或这一版已过的，都不再叫你勾
+    return !!c && c.when === "pre_merge" && c.state !== "pass";
+  });
 
 const MISS_ORDER = ["merge", "stale", "unjudged", "pipeline", "check", "rule", "review_finding", "review_run", "dependency", "env"];
 
-function blockerOf(g: GateLite, checks: CheckLite[], agent: string): { kind: string; text: string; who: string } {
+/** humanRefs：这句里已经说了要你勾的检查项编号（gix#10018：追加待办按编号去重，不按显示文字） */
+type Blocker = { kind: string; text: string; who: string; humanRefs?: string[] };
+function blockerOf(g: GateLite, checks: CheckLite[], agent: string): Blocker {
   const mc = g.merge_check;
   if (mc?.state === "conflict" || g.missing.some((m) => m.kind === "merge" && m.state === "conflict"))
     return { kind: "conflict", text: `和 ${mc?.target_branch ?? "主干"} 冲突${mc?.files?.length ? ` ${mc.files.length} 个文件` : ""}，${agent}在同步`, who: "agent" };
@@ -313,9 +318,11 @@ function blockerOf(g: GateLite, checks: CheckLite[], agent: string): { kind: str
       return `${names.join("、")}${list.length > 3 ? ` 等 ${list.length} 项` : ""}，${agent}${list.some((c) => c.state === "fail") ? "在修" : "在补跑"}`;
     };
     if (first.kind === "check" && humanRefs.length)
-      return { kind: "check", text: `要你看过并勾选：${humanRefs.join("、")}${agentBad.length ? `；另外 ${agentText(agentBad)}` : ""}`, who: "human" };
+      return { kind: "check", text: `要你看过并勾选：${humanRefs.join("、")}${agentBad.length ? `；另外 ${agentText(agentBad)}` : ""}`, who: "human", humanRefs };
     // 流水线排在前面：先说流水线没过的原因，再带智能体能补的检查；只剩要人勾的就按流水线说（要你勾的由 releaseStateOf 另外补一句，不说成智能体在补跑）
     if (agentBad.length) return { kind: "check", text: `${first.kind === "pipeline" ? `流水线没通过：${first.reason ?? ""}；` : ""}${agentText(agentBad)}`, who: "agent" };
+    // 门判里的检查缺项这一版都已有结果（门判是旧的、还没重判）：不按旧缺项喊人
+    if (first.kind === "check") return { kind: "unjudged", text: `这一版 ${head ?? ""} 的检查都有结果了，${agent}重新判门后这里更新`, who: "agent" };
   }
   if (!first) return { kind: "unknown", text: g.label ?? "还不能合", who: "agent" };
   const who = first.who ?? "agent";
@@ -424,7 +431,7 @@ export function releaseStateOf(o: {
   if (o.gate.state !== "pass" || o.gate.stale) {
     const b0 = blockerOf(o.gate, o.checks, agent);
     // gix#10018（审核 RV-b2cb251c）：挡在前面的是别的（流水线等）、同时还有要你勾的检查项——补一句并进「等你」，不说「你现在不用做什么」
-    const hr = /要你看过并勾选/.test(b0.text) ? [] : humanCheckRefs(o.gate, o.checks);
+    const hr = humanCheckRefs(o.gate, o.checks).filter((r) => !(b0.humanRefs ?? []).includes(r));
     const b = hr.length ? { ...b0, text: `${b0.text}；另外要你看过并勾选：${hr.join("、")}`, who: "human" } : b0;
     const human = b.who === "human" ? { needed: true, text: `要你处理：${b.text}`, act: "gate_human" } : noHuman;
     const sub = `${b.text}${b.who === "human" ? "" : "，你现在不用做什么"}${devLine ? `；另外${devLine}` : ""}`;
