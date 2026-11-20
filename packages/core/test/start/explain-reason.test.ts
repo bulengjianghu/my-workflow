@@ -179,6 +179,50 @@ describe("审核 RV-52406b97 第 2、3 条", () => {
   });
 });
 
+describe("审核 RV-c66bd78b：撤销后重开的卡", () => {
+  it("确认后照抄重交只换了三句人话、改成不画图，直接撤销：重开的卡用撤销前显示的那份（新三句、理由、不带旧图）", async () => {
+    seedIssue(env, 911, { title: "照抄后撤销" });
+    await call(env, "task_claim", { task: "#911", sessionId: "s911" }, agent("s911"));
+    const s = await call(env, "plan_submit", { task: "#911", sessionId: "s911", phase: "start", intent: intent(), explain_html: minimalExplainHtml() }, agent("s911"));
+    await call(env, "card_decide", { card: s.data.start_card, decision: "confirm", via: "cli" }, HUMAN);
+    const k0 = await contract("h5player#911");
+    const ss = k0.items.map((x: { part: string; text: string; source: unknown }) => ({ part: x.part, text: x.text, source: x.source }));
+    const plain2 = { ...plain, problem: "换了一种说法的问题" };
+    await call(env, "plan_submit", { task: "#911", sessionId: "s911", phase: "start", intent: { ...intent(), plain: plain2, statements: ss, readiness: "ready", reason: "照抄", no_explain: "不用图" } }, agent("s911"));
+    expect(await contract("h5player#911")).toMatchObject({ status: "confirmed", plain: plain2, no_explain: "不用图", explain_url: null });
+    const r = await call(env, "start_revoke", { task: "h5player#911", via: "cli" }, HUMAN);
+    const c = await card(r.data.card);
+    expect(c.explain_url).toBeNull();
+    expect(c.start).toMatchObject({ plain: plain2, no_explain: "不用图" });
+  });
+
+  it("立项卡两道方向题确认 → 撤销：重开的卡带齐两道题和预填；原样再确认，两条方向验收和检查项都还在", async () => {
+    const l = (await call(env, "lead_record", { kind: "requirement", text: "播放器加一个画中画按钮", source_type: "conversation" })).data.code;
+    const q = (id: string, text: string, a: string, b: string) => ({
+      id, text, situation: `${text}这件事两种都说得通，看你更想先看到哪样东西`,
+      options: [
+        { id: "A", label: a, effect: `选了就${a}`, pros: "好处甲", cons: "代价甲", verify: `${a}（人看）` },
+        { id: "B", label: b, effect: `选了就${b}`, pros: "好处乙", cons: "代价乙", verify: `${b}（人看）` },
+      ],
+      wrong_cost: "能改", suggestion: { option: "A", reason: "先这样" },
+    });
+    const qs = [q("q1", "任务图解放在要你拍板的上面还是下面？", "图放上面", "图放下面"), q("q2", "有出处的条文默认展开还是收起？", "默认收起", "默认展开")];
+    const k = (await call(env, "intake_draft", { ...intakeBase, kind: "requirement", title: "画中画", leads: [l], intent: intent(), questions: qs }, A)).data.card;
+    const ok = await call(env, "card_decide", { card: k, decision: "confirm", answers: { q1: "B", q2: "A" }, via: "cli" }, HUMAN);
+    const ref = ok.data.task as string;
+    const k1 = await contract(ref);
+    expect(k1.direction.map((d: { q: string; option: string; check: string }) => [d.q, d.option, !!d.check])).toEqual([["q1", "B", true], ["q2", "A", true]]);
+    const r = await call(env, "start_revoke", { task: ref, via: "cli" }, HUMAN);
+    const c = await card(r.data.card);
+    expect(c.questions.map((x: { id: string }) => x.id)).toEqual(["q1", "q2"]);
+    expect(c.start.prefill).toEqual({ q1: "B", q2: "A" });
+    await call(env, "card_decide", { card: r.data.card, decision: "confirm", answers: { q1: "B", q2: "A" }, via: "cli" }, HUMAN);
+    const k2 = await contract(ref);
+    expect(k2.direction.map((d: { q: string; check: string }) => [d.q, d.check])).toEqual(k1.direction.map((d: { q: string; check: string }) => [d.q, d.check]));
+    expect(k2.items.filter((x: { id: string }) => x.id.startsWith("dir:")).map((x: { text: string }) => x.text)).toEqual(["图放下面（人看）", "默认收起（人看）"]);
+  });
+});
+
 describe("放行门：方案档案不画图的理由（K-31 选 A：方案档案表加一列）", () => {
   it("方案档案没交图、写了 no_explain：任务视图 plan.no_explain 是理由；交了图的那一版为 null；旧版本为 null", async () => {
     seedIssue(env, 905, { title: "改接入文档" });

@@ -142,7 +142,7 @@ export async function openStartCard(
   deps: ServiceDeps,
   task: TaskRow,
   doc: PlanDocRow,
-  o: { direction?: CardQuestion | null; revokedFrom?: { card: string | null; seq: number } | null; prefill?: Record<string, unknown> | null; explainUrl?: string | null },
+  o: { direction?: CardQuestion | null; questions?: CardQuestion[]; revokedFrom?: { card: string | null; seq: number } | null; prefill?: Record<string, unknown> | null; explainUrl?: string | null },
 ): Promise<CardRow> {
   const intent = doc.intent!;
   const items = itemsOfStatements(intent.statements);
@@ -159,7 +159,7 @@ export async function openStartCard(
     reason: prev || o.revokedFrom ? "other" : "first",
     reasonText: prev ? `重写 ${prev.code}` : o.revokedFrom ? `撤销 ${o.revokedFrom.card ?? "确认"} 后重新确认` : null,
     createdAt: deps.now().toISOString(),
-    questions: o.direction ? [o.direction] : [],
+    questions: o.questions ?? (o.direction ? [o.direction] : []),
     // gix#10014：开始档案带的任务图解直接挂在卡上（卡上在一句话下面嵌着显示，不再只是外链）
     explainUrl: o.explainUrl ?? null,
     payload: {
@@ -365,12 +365,18 @@ export async function revokeContract(w: WriteScope, deps: ServiceDeps, task0: Ta
   const statements = doc.intent!.statements.filter((s) => !dirIds.has(s.text));
   // 一句话回到选方向之前那句（确认时按所选方向改写过）
   const line0 = (lastCard?.payload.line as string | undefined) ?? doc.intent!.line;
-  const reopened = PlanDocRow.parse({ ...doc, intent: { ...doc.intent!, statements, readiness: "needs_alignment", ...(line0 ? { line: line0 } : {}) } });
+  // gix#10014：三句人话、图和不画图的理由按撤销前约定实际显示的那份（可能来自确认后照抄重交的新版；审核 RV-c66bd78b 第 1 条）
+  const { plain: _p0, no_explain: _n0, ...rest0 } = doc.intent!;
+  const reopened = PlanDocRow.parse({
+    ...doc,
+    intent: { ...rest0, statements, readiness: "needs_alignment", ...(line0 ? { line: line0 } : {}), ...(c.plain ? { plain: c.plain } : {}), ...(c.no_explain ? { no_explain: c.no_explain } : {}) },
+  });
   const prefill: Record<string, unknown> = {};
   for (const d of (last.direction as StartContract["direction"]) ?? []) prefill[d.q] = d.option;
   const card = await openStartCard(w, deps, task, reopened, {
-    direction: lastCard?.questions[0] ?? null, revokedFrom: { card: lastCard?.code ?? null, seq: last.seq }, prefill,
-    explainUrl: doc.explain_path ? explainUrl(deps.config, (await projectById(w.tx, task.project_id)).key, taskSlug(task), doc.version) : null,
+    // 原卡的方向题全部带上（立项卡最多两道；审核 RV-c66bd78b 第 2 条），预填撤销前选的
+    questions: lastCard?.questions ?? [], revokedFrom: { card: lastCard?.code ?? null, seq: last.seq }, prefill,
+    explainUrl: c.explain_version ? explainUrl(deps.config, (await projectById(w.tx, task.project_id)).key, taskSlug(task), c.explain_version) : null,
   });
   w.emit({ action: "start.revoke", projectId: task.project_id, subjectType: "task", subjectId: task.id, payload: { task_id: task.id, task: task.code, seq, of_seq: last.seq, card: lastCard?.code ?? null, new_card: card.code, reason: i.reason, via: i.via, at } });
   return { seq, card: card.code };
