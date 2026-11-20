@@ -341,7 +341,11 @@ function blockerOf(g: GateLite, checks: CheckLite[], agent: string): Blocker {
   const bad = checks.filter((c) => c.when === "pre_merge" && c.state !== "pass");
   // 流水线本身要人定（who=human）时不按检查项说，走下面按缺项原样说
   if (first?.kind === "check" || (first?.kind === "pipeline" && bad.length && (first.who ?? "agent") !== "human")) {
-    if (running.length && running.length === bad.length) return { kind: "running", text: `这一版 ${head ?? ""} 的检查还在跑`, who: "gix" };
+    if (running.length && running.length === bad.length)
+      // gix#10018（审核 RV-3b000651）：流水线没过排在前面时，先说流水线没过（照抄它的谁来补），再说检查还在跑
+      return first.kind === "pipeline"
+        ? { kind: "pipeline", text: `流水线没通过：${first.reason ?? ""}；这一版 ${head ?? ""} 的检查还在跑`, who: first.who ?? "agent" }
+        : { kind: "running", text: `这一版 ${head ?? ""} 的检查还在跑`, who: "gix" };
     // gix#10018（L-51）：检查类缺项归谁补，直接用门判缺项上已经写好的 who（不按检查项状态猜）：
     // 要人勾的（人工检查项缺证据）写「要你看过并勾选」并进「等你」；不再说「智能体在补跑、你现在不用做什么」
     // 人和智能体的缺项混在一起时（不论哪条排在前面）：先说要你勾的，再带一句智能体在补的，照样进「等你」——你那几项现在就能做
