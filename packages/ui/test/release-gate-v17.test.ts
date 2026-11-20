@@ -223,7 +223,8 @@ describe("⑤ 能信吗一行（gix#10019）", () => {
     const j = X.rgJudgeHTML(t, b);
     expect(j).toContain("要你判断的 · 1 件");
     expect(j).toContain("C1「并入」没过");
-    expect(j).toContain("回归：并入");
+    // 回归那行只留入口，不再复述「没过」
+    expect(j.match(/没过/g)).toHaveLength(1);
     expect(j).toContain('data-act="rg-ck-all"');
     const tr = X.rgTrustHTML(t, b);
     expect(tr).toContain("另有 1 件见上面「要你判断的」");
@@ -281,8 +282,8 @@ describe("审核 RV-bae1c855 第 1 轮意见（界面）", () => {
   it("第 8 条：回归那行不摆提交号", () => {
     const b = { ...brief([]), regressions: [{ check: "C1", name: "并入", head: "9".repeat(40), passed_commit: "8".repeat(40), fixed: null }] };
     const h = X.rgRegressHTML(task(rs(), b), b);
-    expect(h).toContain("回归：并入");
-    expect(h).not.toMatch(/9999999|8888888/);
+    expect(h).toContain("失败报告");
+    expect(h).not.toMatch(/9999999|8888888|没过/);
   });
   it("第 9 条：审完一轮、没有意见 → 证据里按审核摘要写审过几轮，不写「没做交叉审核」", () => {
     const t = task();
@@ -290,5 +291,13 @@ describe("审核 RV-bae1c855 第 1 轮意见（界面）", () => {
     const h = X.rgReviewHTML(t);
     expect(h).toContain("换模型审过 1 轮，没有阻塞问题");
     expect(h).not.toContain("没做交叉审核");
+  });
+  it("第 2 轮第 4 条：后一轮没审成 → 证据的审核里也列出来，和首屏那件对得上", () => {
+    const t = task(rs({ trust: { line: "", ok: false, issues: [{ kind: "review", text: "换模型审核没审成：起不来（之前审过 1 轮）", who: "要你定", human: true }] } }));
+    (t._v as Record<string, unknown>).review_summary = { text: "换模型审过 1 轮，没有阻塞问题", plan_text: "审 2 轮" };
+    (t._v as Record<string, unknown>).review_runs = [{ n: 1, status: "done", run_text: "第 1 轮 codex" }, { n: 2, status: "failed", error: "起不来" }];
+    const h = X.rgReviewHTML(t);
+    expect(h).toContain("换模型审核没审成：起不来");
+    expect(h).toContain("没审成：第 2 轮（起不来）");
   });
 });

@@ -576,6 +576,8 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
       : next0;
   const conclusion = plan?.summary ?? null;
   const selfReported = await selfReportedOf(q, t.id);
+  // 审核 RV-4ef27485 第 2 条：回归只认按现在的有效判定没过的检查（未被门选中的流水线上的失败不算这一版回归）
+  const liveRegs = groups.regressions.filter((r) => groups.all.find((c) => c.code === r.check)?.state !== "pass");
   const brief = releaseBrief({
     plan: plan ? { version: plan.version, outcome: plan.outcome, summary: plan.summary, deviations: plan.deviations, areas: plan.areas, impact_paths: plan.impact_paths } : null,
     intentHistory: start.intent_history,
@@ -590,7 +592,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
       before: b.before.map((x) => x.text).join("；") || null, after: b.answer ? (b.after[b.answer.option]?.text ?? null) : null,
       label: b.answer?.label ?? null, at: b.answer?.at ?? null,
     })),
-    regressions: groups.regressions,
+    regressions: liveRegs,
     trust: trustOf({
       gate: { state: gate.state, head_sha: gate.head_sha, judged_head_sha: gate.judged_head_sha, target_moved: "target_moved" in gate ? gate.target_moved : null, checks: { passed: groups.pre_merge_summary.passed, total: groups.pre_merge_summary.total } },
       rounds: review.rounds,
@@ -614,7 +616,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     // 审核 RV-e4f656a4 第 3 条：GIX 拉起、却没审成的那次里记下的意见不算审过一轮（意见本身照旧各自要结论）
     // 审完的 GIX 拉起按 runs 算；这里只数没挂审核记录的旧批次（手动兜底 / 以前的），两者在摘要里相加
     rounds: review.rounds.filter((r) => r.by_kind !== "human" && !(r.reviewer as { run?: unknown }).run).length,
-    findings: review.findings, regressions: groups.regressions, lastRun: lastReviewRun,
+    findings: review.findings, regressions: liveRegs, lastRun: lastReviewRun,
     // 审核 RV-e4f656a4 第 4 条：约定里锁定了要审，之前的智能体免审记录不算
     skip: skip && !(start.contract?.review?.mode === "review" && start.contract.review_locked) ? { reason: skip.reason, at: new Date(String(skip.at instanceof Date ? skip.at.toISOString() : skip.at)).toISOString() } : null,
   });
@@ -626,7 +628,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     cards: brief.attention.cards,
     checks: checkLite,
     checksSummary: { passed: groups.pre_merge_summary.passed, total: groups.pre_merge_summary.total },
-    regressions: groups.regressions,
+    regressions: liveRegs,
     review: reviewSummary,
     rejects: feedback.rejects.map((r) => ({ id: r.id, scope: r.scope, anchor: r.anchor, text: r.text, reason: r.reason, consequence: r.consequence, at: r.at, by: r.by, finding: r.finding?.conclusion ?? null, withdrawn_at: r.withdrawn?.at ?? null })),
     agent: null,

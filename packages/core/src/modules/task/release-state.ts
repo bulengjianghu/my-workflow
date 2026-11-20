@@ -107,6 +107,8 @@ export interface TrustIssue {
   text: string;
   /** 谁在处理 / 你要不要做什么 */
   who: string;
+  /** 这一件要人动手（勾选、定重审还是免审） */
+  human?: boolean;
 }
 export interface TrustState {
   /** 没问题的那几样压成一句（「2 项检查 GIX 自己跑过、都过了；换模型审了 4 轮，18 条意见都处理了」）；都有问题时为空串 */
@@ -182,7 +184,8 @@ export function devVerifyOf(card: AttnCard, checks: CheckLite[], head: string | 
   const missing = refs.filter((_, i) => !cs[i]);
   if (missing.length) return { state: "none", text: `核实引用的 ${missing.join("、")} 不是本任务的检查项`, checks: refs };
   // 审核 RV-bae1c855 第 2 条：头提交上的旧运行通过、但按现在的判据没判通过（判据改过没重取）→ 不算这一版验过
-  const st = cs.map((c) => (c!.head_run?.status === "pass" && c!.state !== "pass" ? "stale" : (c!.head_run?.status ?? "none")));
+  // 审核 RV-4ef27485 第 2 条：以门按现在判据、选中流水线算出的有效判定为准；最近一次运行只在没有有效判定时参考
+  const st = cs.map((c) => (c!.state === "pass" ? "pass" : c!.state === "fail" ? "fail" : c!.head_run?.status === "pass" ? "stale" : (c!.head_run?.status ?? "none")));
   const claim = `验「${card.verify.claim}」`;
   if (st.every((x) => x === "pass")) return { state: "verified", text: `${claim}：这一版 ${h ?? "—"} 通过（${refs.join("、")}）`, checks: refs };
   if (st.some((x) => x === "fail")) return { state: "failed", text: `${claim}：这一版 ${h ?? "—"} 没通过（${refs.filter((_, i) => st[i] === "fail").join("、")}）`, checks: refs };
@@ -226,19 +229,28 @@ export function trustStateOf(o: {
   const miss = o.missing ?? [];
   const regs = o.regressions ?? [];
   const pre = o.checks.filter((c) => c.when === "pre_merge");
-  const name = (c: CheckLite) => `${c.code}「${c.name}」${c.state === "fail" ? "没过" : c.head_run?.reason === "not_in_run" ? "那次运行时还没有这一项" : "这一版没结果"}`;
+  const isHuman = (c: CheckLite) => c.state !== "fail" && miss.some((m) => m.kind === "check" && m.ref === c.code && m.who === "human");
+  // 审核 RV-4ef27485 第 5 条：回归并进这一项的说法里，不另说一遍
+  const name = (c: CheckLite) =>
+    `${c.code}「${c.name}」${regs.some((r) => r.check === c.code) ? "回归了（之前的版本过了，这一版没过）" : c.state === "fail" ? "没过" : isHuman(c) ? "要你看过并勾选" : c.head_run?.reason === "not_in_run" ? "那次运行时还没有这一项" : "这一版没结果"}`;
   if (!f.total) issues.push({ kind: "checks", text: "没有合入前检查项：这次改动 GIX 没有可核对的证据", who: "要不要补检查由你定，可以追问" });
   else if (f.passed === f.total && (o.merged || f.tone === "ok") && !regs.length) ok.push(`${o.merged ? "合入前 " : ""}${f.total} 项检查都过了`);
   else if (!o.merged && f.tone === "warn") issues.push({ kind: "checks", text: "这一版的检查还在跑", who: "GIX 在跑，你现在不用做什么" });
   else {
     const bad = pre.filter((c) => c.state !== "pass");
     const fail = bad.some((c) => c.state === "fail") || regs.length > 0;
-    const humanOnly = !fail && bad.length > 0 && bad.every((c) => miss.some((m) => m.kind === "check" && m.ref === c.code && m.who === "human"));
+    const humans = bad.filter(isHuman);
+    const humanOnly = bad.length > 0 && humans.length === bad.length;
     const text = o.merged
       ? `合入时检查只过了 ${f.passed}/${f.total}${bad.length ? `：${bad.slice(0, 3).map(name).join("、")}` : ""}（没等合入门通过就合了）`
       : bad.length ? `${bad.slice(0, 3).map(name).join("、")}${bad.length > 3 ? ` 等 ${bad.length} 项` : ""}` : `检查 ${f.passed}/${f.total} 过了，还有没验到这一版的`;
-    const who = o.merged ? "已经合入了；不放心就追问，要撤回用顶上的「回退怎么做」" : humanOnly ? "要你看过并勾选" : `${o.agent}${fail ? "在修" : "在补跑"}，你现在不用做什么`;
-    issues.push({ kind: "checks", text, who });
+    // 审核 RV-4ef27485 第 3 条：自动检查没过和要人勾选的并存时，分别交代
+    const who = o.merged
+      ? "已经合入了；不放心就追问，要撤回用顶上的「回退怎么做」"
+      : humanOnly ? "要你看过并勾选"
+      : humans.length ? `${o.agent}在修没过的；${humans.map((c) => c.code).join("、")} 要你看过并勾选`
+      : `${o.agent}${fail ? "在修" : "在补跑"}，你现在不用做什么`;
+    issues.push({ kind: "checks", text, who, human: !o.merged && humans.length > 0 });
   }
   const r = o.review;
   const rvMiss = o.merged ? undefined : miss.find((m) => m.kind === "review_run" || m.kind === "review_finding");
@@ -250,6 +262,7 @@ export function trustStateOf(o: {
       kind: "review",
       text: rvMiss.kind === "review_finding" ? "换模型审核还有意见没结论" : failed ? `换模型审核没审成${rvMiss.reason ? `：${rvMiss.reason}` : ""}（之前审过 ${r.rounds} 轮）` : "换模型审核还在跑",
       who: rvMiss.who === "human" ? "要你定：修好环境重审，或决定这次不审" : `${o.agent}在处理，你现在不用做什么`,
+      human: rvMiss.who === "human",
     });
   } else if (r.state === "done" || r.state === "regressed") ok.push(doneText); // 回归算在检查那一件，审核这边不重复
   else if (r.state === "waived") issues.push({ kind: "review", text: `这次没做换模型审核：${r.text}`, who: "免审的事你知道就行；不放心可以追问或打回" });
@@ -342,7 +355,8 @@ export function releaseStateOf(o: {
   const merged = o.status === "merged" || o.status === "done" || o.gate.state === "merged" || o.mr?.state === "merged";
   const ck = o.checksSummary;
   const onHead = !!o.gate.head_sha && o.gate.judged_head_sha === o.gate.head_sha;
-  const verified = short(o.gate.judged_head_sha);
+  // 审核 RV-4ef27485 第 1 条：已合入时只认合入那个头提交上的门绿；更早头提交的门绿不算（绕过门合入的照实写）
+  const verified = merged && o.gate.head_sha && o.gate.judged_head_sha && o.gate.judged_head_sha !== o.gate.head_sha ? null : short(o.gate.judged_head_sha);
   const anyRunning = o.checks.some((c) => c.when === "pre_merge" && c.head_run?.status === "running") || o.gate.state === "stale";
   const checksFact = !ck.total
     ? { passed: 0, total: 0, commit: head, on_head: onHead, text: "没有合入前检查项", tone: "idle" as const }
@@ -400,7 +414,8 @@ export function releaseStateOf(o: {
     const sub = `${b.text}${b.who === "human" ? "" : "，你现在不用做什么"}${devLine ? `；另外${devLine}` : ""}`;
     // gix#10019：挡门的是检查 / 审核时，细节在「要你判断的」那一件里说，顶上只说谁在处理、你要不要做什么（同一件事只说一次）
     const TRUST: Record<string, string> = { check: b.who === "human" ? "有检查要你看过并勾选" : `检查还没全过，${agent}在处理`, running: "这一版的检查还在跑", review_finding: `审核意见还没处理完，${agent}在处理`, review_run: b.who === "human" ? "换模型审核没审成" : "换模型审核还在跑" };
-    const headline = `不能合 · ${TRUST[b.kind] ?? b.text}${b.who === "human" ? "，要你处理（见下面）" : "，你现在不用做什么"}`;
+    const needHuman = b.who === "human" || trust.issues.some((x) => x.human);
+    const headline = `不能合 · ${TRUST[b.kind] ?? b.text}${needHuman ? "，要你处理（见下面）" : "，你现在不用做什么"}`;
     return { ...base, headline, k: "blocked", main: "不能合", sub, can_merge: false, human, blocker: b, line: `不能合 · ${b.text}`, waiting: b.who === "human" };
   }
   const sub = devLine || "和约定一致";

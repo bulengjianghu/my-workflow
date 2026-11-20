@@ -56,7 +56,8 @@ const rgS=x=>x?String(x).slice(0,7):"";
 function rgRegressHTML(t,b){
   const rs=(b&&b.regressions)||[]; if(!rs.length||t.merged)return "";
   /* gix#10019：回归挂在「要你判断的」检查那一件下面；提交号和失败报告在证据里（点进去看） */
-  return rs.map(r=>`<p class="rgrisk bad rgreg"><b>回归：${esc(r.name)}</b>${r.passed_commit?"之前的版本通过过":"审核时修过"}，这一版没过
+  // 审核 RV-4ef27485 第 5 条：「回归了」已在这一件的说法里，这里只留看失败报告和相关改动的入口
+  return rs.map(r=>`<p class="rgreg xs">${esc(r.check)}「${esc(r.name)}」：
     <button class="tlink" data-act="ev" data-key="${t.key}" data-id="${esc(r.check)}">失败报告 ›</button><button class="tlink" data-act="rg-regdiff" data-key="${t.key}" data-id="${esc(r.check)}">相关改动 ›</button></p>`).join("");
 }
 function rgOpenRegDiff(t,id){
@@ -198,18 +199,21 @@ function rgChecksHTML(t){
 }
 /* gix#10016：审法（开工约定里谁配的、怎么审）和按它拉起的每一轮（模型、推理强度）；开始门定的免审不再写「理由」，写「怎么审」 */
 function rgReviewPlanHTML(t){
-  const v=t._v||{}, rs=v.review_summary||{}, runs=(v.review_runs||[]).filter(r=>r.status==="done");
+  // 审核 RV-4ef27485 第 4 条：没审成的那一轮也列出来（状态、原因），和首屏「要你定」对得上
+  const v=t._v||{}, rs=v.review_summary||{}, all=(v.review_runs||[]).filter(r=>r.status!=="running"), runs=all.filter(r=>r.status==="done"), bad=all.filter(r=>r.status!=="done");
   const plan=rs.plan_text?`<br><span class="xs">怎么审：${esc(rs.plan_text)}</span>`:"";
   const why=!rs.plan_text&&rs.state==="waived"&&rs.waive_reason?`<br><span class="xs">理由：${esc(rs.waive_reason)}</span>`:"";
   const rr=runs.length?`<br><span class="xs faint">拉起过：${runs.map(r=>esc(r.run_text)).join("；")}</span>`:"";
-  return plan+why+rr;
+  const fl=bad.length?`<br><span class="xs warnt">没审成：${bad.map(r=>`第 ${esc(r.n??"—")} 轮${r.status==="waived"?"（你决定不审）":r.error?`（${esc(cutT(String(r.error),80))}）`:`（${esc(r.status)}）`}`).join("；")}</span>`:"";
+  return plan+why+rr+fl;
 }
 const RG_ORDER={没结论:0,不改:1,范围外:2,改了:3,已撤销:4};
 function rgReviewHTML(t){
   const cm=(t.comments||[]).map((c,i)=>Object.assign({i},c)), b=rgB(t), r=b&&b.trust.review;
   // 审核 RV-bae1c855 第 9 条：没意见时按审核摘要（含 GIX 拉起审完的轮次）写，不按意见批次判「没审」
   const rsum=(t._v&&t._v.review_summary)||null;
-  if(!cm.length)return t.mr?rgFold(t,"review","审核",esc(rsum&&rsum.text||"没有审核意见"),`<p class="sm muted">${esc(rsum&&rsum.text||(r&&r.rounds?"审过，没有意见":"没做交叉审核"))}${rgReviewPlanHTML(t)}</p>`,false):"";
+  const rvIss=(((rgRS(t)||{}).trust||{}).issues||[]).find(x=>x.kind==="review");
+  if(!cm.length)return t.mr?rgFold(t,"review","审核",esc(rvIss?rvIss.text:(rsum&&rsum.text||"没有审核意见")),`<p class="sm muted">${esc(rsum&&rsum.text||(r&&r.rounds?"审过，没有意见":"没做交叉审核"))}${rgReviewPlanHTML(t)}</p>`,false):"";
   const open=cm.filter(c=>c.c==="没结论").length;
   const regOf=c=>((b&&b.regressions)||[]).find(r=>r.fixed&&r.fixed.finding===c.id);
   const rk=c=>regOf(c)?-1:(RG_ORDER[c.c]??9);

@@ -36,7 +36,7 @@ describe("一句结论 headline：能不能合、你现在要做什么", () => {
     const f = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "check", ref: "C1" }] }), checks: [ck({ state: "fail", head_run: { status: "fail", commit: "abc1234ff" } })], checksSummary: { passed: 0, total: 1 } });
     expect(f.headline).toBe("不能合 · 检查还没全过，codex 在处理，你现在不用做什么");
     expect(f.headline).not.toContain("C1");
-    expect(f.trust.issues).toEqual([{ kind: "checks", text: "C1「并入」没过", who: "codex 在修，你现在不用做什么" }]);
+    expect(f.trust.issues).toEqual([{ kind: "checks", text: "C1「并入」没过", who: "codex 在修，你现在不用做什么", human: false }]);
     // 冲突等不是能信吗的事：结论句照写原因
     const c = releaseStateOf({ ...base, gate: gate({ state: "fail", merge_check: { state: "conflict", target_branch: "main", files: ["a"] }, missing: [{ kind: "merge", state: "conflict" }] }) });
     expect(c.headline).toBe("不能合 · 和 main 冲突 1 个文件，codex 在同步，你现在不用做什么");
@@ -115,5 +115,32 @@ describe("审核 RV-bae1c855 第 1 轮意见", () => {
   it("第 10 条：旧的「先按建议做」待答发问也算一件，顶上不说看懂后去合入", () => {
     const s = releaseStateOf({ ...base, cards: [card({ id: "a1", type: "ask", group: "ask" })] });
     expect(s.headline).toBe("可以合 · 看下面 1 件要你判断的，再决定合入或打回");
+  });
+});
+
+describe("审核 RV-4ef27485 第 2 轮意见", () => {
+  it("第 1 条：更早头提交的门绿不算合入版本全过（绕过门合入后一个头提交）", () => {
+    const m = releaseStateOf({ ...base, status: "merged", mr: { iid: 1, state: "merged" }, gate: gate({ state: "merged", head_sha: "bbbbbbb11", judged_head_sha: "aaaaaaa11" }), checks: [ck({ state: "fail", head_run: { status: "fail", commit: "bbbbbbb11" } })], checksSummary: { passed: 0, total: 1 } });
+    expect(m.trust.line).not.toContain("检查都过了");
+    expect(m.trust.issues[0]!.text).toContain("合入时检查只过了 0/1");
+    // 同一个头提交上的门绿照旧算
+    const ok = releaseStateOf({ ...base, status: "merged", mr: { iid: 1, state: "merged" }, gate: gate({ state: "merged" }) });
+    expect(ok.trust.line).toContain("合入前 1 项检查都过了");
+  });
+  it("第 2 条：有效判定通过、最近一次（未被门选中的）运行失败 → 仍算这一版验过", () => {
+    const s = releaseStateOf({ ...base, checks: [ck({ state: "pass", head_run: { status: "fail", commit: "abc1234ff" } })] });
+    expect(s.deviations.unverified).toBe(0);
+  });
+  it("第 3 条：自动检查没过和人工待勾选并存 → 同一件里分别交代，顶上说要你处理", () => {
+    const s = releaseStateOf({ ...base, cards: [],
+      checks: [ck({ state: "fail", head_run: { status: "fail", commit: "abc1234ff" } }), ck({ code: "C2", name: "截图对照", state: "missing", head_run: null })], checksSummary: { passed: 0, total: 2 },
+      gate: gate({ state: "fail", missing: [{ kind: "check", ref: "C1", who: "agent" }, { kind: "check", ref: "C2", who: "human" }] }) });
+    expect(s.trust.issues[0]).toMatchObject({ text: "C1「并入」没过、C2「截图对照」要你看过并勾选", who: "codex 在修没过的；C2 要你看过并勾选", human: true });
+    expect(s.headline).toContain("要你处理");
+  });
+  it("第 5 条：回归并进那一项的说法，只说一次", () => {
+    const reg = { check: "C1", name: "并入", head: "b".repeat(40), passed_commit: "a".repeat(40), fixed: null } as never;
+    const t = trustStateOf({ merged: false, checks: [ck({ state: "fail" })], checksFact: { passed: 0, total: 1, tone: "bad" }, review: done, agent: "codex ", regressions: [reg] });
+    expect(t.issues[0]!.text).toBe("C1「并入」回归了（之前的版本过了，这一版没过）");
   });
 });
