@@ -638,7 +638,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   });
   // P4（X1 / X2）：任务阶段、门结论、当前待办分开存，任务列表 / 等你 / 角标只读这一份
   const board = await boardFor(q, deps, t, {
-    ref, release: releaseState, contract: start.contract ? { status: start.contract.status, status_label: start.contract.status_label } : null, backs, chat: chatWait,
+    ref, release: releaseState, contract: start.contract ? { status: start.contract.status, status_label: start.contract.status_label, authorized: (start.contract.history ?? []).some((h) => h.kind === "amend") } : null, backs, chat: chatWait,
     hasOpenMr: mrs.some((m) => m.state === "opened"), now: milestones.length ? milestones[milestones.length - 1]!.name : null,
     releaseSince: [...gates].reverse().find((g) => g.result === "pass")?.created_at ?? null, statusReason: statusEvents.length ? String(statusEvents[statusEvents.length - 1]!.payload.reason ?? "") || null : null,
     mergedMr: [...mrs].reverse().find((m) => m.state === "merged") ?? null,

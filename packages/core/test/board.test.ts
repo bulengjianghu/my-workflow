@@ -36,6 +36,14 @@ describe("任务看板：智能体自建 × 开工约定", () => {
     expect(revoked.todo.some((x) => x.group === "self")).toBe(true);
   });
 
+  it("开工时没人确认（unreviewed）、但人回开始门授权过：也算「留着」", () => {
+    const b = boardOf(base({ contract: { status: "unreviewed", status_label: "开工时智能体的理解，你没确认过", authorized: true } }), NOW);
+    expect(b.todo).toEqual([]);
+    expect(b.row.flags).toEqual([]);
+    const revoked = boardOf(base({ contract: { status: "revoked", status_label: "人撤销了确认", authorized: true } }), NOW);
+    expect(revoked.todo.some((x) => x.group === "self")).toBe(true);
+  });
+
   it("已不做 / 先放着的任务不挂自建待办", () => {
     const dropped = boardOf(base({ status: "dropped", contract: { status: "confirmed", status_label: "你确认过的" } }), NOW);
     expect(dropped.row).toMatchObject({ g: "closed" });

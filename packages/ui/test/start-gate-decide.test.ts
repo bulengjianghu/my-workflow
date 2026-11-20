@@ -171,3 +171,38 @@ describe("退回 / 不做：打字时提交按钮就地变可点（不用先点�
     expect(btn).toEqual({ textContent: "不做", disabled: false });
   });
 });
+
+describe("确认：打字改条文时，按钮上方的变化几行跟着变（点之前看到的就是要交的）", () => {
+  it("把一条标错、填改写：input 一到，变化清单就有「你改了 1 条」，折叠的展开状态保留", () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const listeners: Record<string, (e: any) => void> = {};
+    const btn = { textContent: "", disabled: true };
+    const go = { innerHTML: "", querySelector: () => ({ open: true }) };
+    const ctx = stub();
+    ctx.document.addEventListener = ((t: string, fn: (e: unknown) => void) => { listeners[t] = fn; }) as never;
+    ctx.document.querySelector = ((sel: string) => (sel.includes('data-sg="submit"') ? btn : sel.includes("sg-go-K-9") ? go : null)) as never;
+    const c = card();
+    ctx.S.startCards = [c] as never;
+    const vctx = vm.createContext(ctx);
+    vm.runInContext(`${SRC}\n;globalThis.__G={sgSt};`, vctx);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const g: any = (vctx as { __G: unknown }).__G;
+    const st = g.sgSt(c);
+    st.dec = "go";
+    st.rev.s2 = { mode: "rep", text: "" };
+    const el = { dataset: { sgi: "text", c: "K-9", id: "s2" }, value: "混批照样出卡，已决定的标出来" };
+    listeners.input!({ target: { closest: () => el } });
+    expect(btn).toEqual({ textContent: "按修订确认", disabled: false });
+    expect(go.innerHTML).toContain("你改了 1 条");
+    expect(go.innerHTML).toContain('class="sg-all" open');
+  });
+});
+
+describe("混批立项卡：先放着 / 不做 只管没决定的线索", () => {
+  it("选「不做」时意见框下说清已决定的留在待立项", () => {
+    const c = card({ intake: { authorize: { leads: [{ code: "L-42", text: "没决定的", decided: false }, { code: "L-43", text: "已决定的", decided: true }], priority: { level: "high", reason: "人多" }, depends_on: [] } } });
+    const st = G.sgSt(c);
+    st.dec = "drop";
+    expect(G.sgSideHTML(c, st, "intake")).toContain("已决定做的 1 条留在待立项");
+  });
+});

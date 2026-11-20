@@ -235,32 +235,40 @@ function sgBtnSync(code){
   const f=sgCardOf(code);if(!f)return;const st=sgSt(f.c), b=sgBtn(f.c,st,f.kind);
   const el=document.querySelector(`#sg-decide-${CSS.escape(code)} button[data-sg="submit"]`);if(!el)return;
   el.textContent=b.label;el.disabled=!(b.ok&&!st.busy);
+  const go=document.querySelector(`#sg-go-${CSS.escape(code)}`);
+  if(go&&st.dec==="go"){const d=go.querySelector("details.sg-all");go.innerHTML=sgGoHTML(f.c,st,!!(d&&d.open))}
+}
+
+/* 确认这一路按钮上方那块：变化几行 + 「查看全部条文」折叠。打字改条文时也就地重画这一块（不整页重画，免得丢焦点），点之前看到的就是要交的 */
+function sgGoHTML(c,st,open){
+  const s=c.start||{}, cost=s.cost||{}, fl=sgFinalHTML(c,st), qs=(c.questions||[]).filter(q=>(q.options||[]).length);
+  const hard=[...(cost.hard||[]),...(cost.hard_auto||[]).filter(h=>!(cost.hard||[]).includes(h))];
+  const rvMine=!!st.rv&&sgRvBlk(c)&&JSON.stringify(sgRvBody(st.rv))!==JSON.stringify(sgRvBody(Object.assign({note:""},(sgRvBlk(c)||{}).prefill)));
+  return `<div class="sg-k">这次确认会改变什么</div>${sgChangeHTML(c,st,hard,rvMine)}
+      <details class="sg-all"${open?" open":""}><summary>查看全部条文 · ${fl.n} 条（含出处）</summary>${fl.html}
+      ${qs.length?`<div class="sm">方向：${qs.map(q=>{const o=q.options.find(x=>x.id===st.ans[q.id]);return `<b>${esc(o?o.id+" "+o.label:"未答")}</b>`}).join("；")}（随确认生效）</div>`:""}
+      ${sgRvBlk(c)?`<div class="sm">怎么审：${esc(sgRvText(sgRvPlan(c,st)))}（随确认生效）</div>`:""}</details>`;
 }
 
 function sgSideHTML(c,st,kind){
-  const s=c.start||{}, cost=s.cost||{}, rc=sgCounts(st), un=sgUnanswered(c,st), fl=sgFinalHTML(c,st);
+  const s=c.start||{}, cost=s.cost||{}, rc=sgCounts(st), un=sgUnanswered(c,st);
   const hard=[...(cost.hard||[]),...(cost.hard_auto||[]).filter(h=>!(cost.hard||[]).includes(h))];
-  const intake=kind==="intake", p=intake&&c.intake&&c.intake.authorize||null;
+  const intake=kind==="intake", p=intake&&c.intake&&c.intake.authorize||null, nDecided=p?(p.leads||[]).filter(l=>l.decided).length:0;
   const opts=intake?[["go",rc.n?"按修订立项":"立项"],["back","退回重写"],["hold","先放着"],["drop","不做"]]:[["go",rc.n?"按修订确认":"确认"],["back","退回重写"]];
   // gix#10018（L-47 / L-54）：选了哪个决定就在下面就地出对应内容和一个提交按钮——确认上方只列「这次确认会改变什么」，
   // 退回就地出意见框（意见空着、也没逐条改，提交点不了），全部条文和出处收进「查看全部条文」折叠；不再另弹一层
   const btn=sgBtn(c,st,kind);
   const qs=(c.questions||[]).filter(q=>(q.options||[]).length);
-  const rvMine=!!st.rv&&sgRvBlk(c)&&JSON.stringify(sgRvBody(st.rv))!==JSON.stringify(sgRvBody(Object.assign({note:""},(sgRvBlk(c)||{}).prefill)));
   let panel="";
-  if(st.dec==="go")panel=`<div class="sg-k">这次确认会改变什么</div>${sgChangeHTML(c,st,hard,rvMine)}
-      <details class="sg-all"><summary>查看全部条文 · ${fl.n} 条（含出处）</summary>${fl.html}
-      ${qs.length?`<div class="sm">方向：${qs.map(q=>{const o=q.options.find(x=>x.id===st.ans[q.id]);return `<b>${esc(o?o.id+" "+o.label:"未答")}</b>`}).join("；")}（随确认生效）</div>`:""}
-      ${sgRvBlk(c)?`<div class="sm">怎么审：${esc(sgRvText(sgRvPlan(c,st)))}（随确认生效）</div>`:""}</details>`;
+  if(st.dec==="go")panel=`<div class="sg-golive" id="sg-go-${esc(c.code)}">${sgGoHTML(c,st)}</div>`;
   else if(st.dec==="back"){const rs=sgRevs(st);panel=`<div class="sg-k">退回重写</div>${rs.length?`<ol class="sm">${rs.map(r=>{const it=((s.items||[]).find(x=>x.id===r.id))||{text:r.id};return `<li>${esc(it.text)} → ${r.mode==="del"?"删掉":String(r.text||"").trim()?"「"+esc(r.text.trim())+"」":"没写清"}</li>`}).join("")}</ol>`:'<div class="sm">没有标错的条目，写一句哪里不对</div>'}
       <textarea class="ta" rows="2" data-sgi="why" data-c="${esc(c.code)}" placeholder="${rs.length?"补一句（可不写）":"退回的理由（必填）"}">${esc(st.why)}</textarea>
       <div class="xs faint">退回后这张卡作废；智能体重写回来的新卡只露出相对这张改了什么。</div>`}
   const decide=`<div class="sg-k">决定</div><div class="sg-opts">${opts.map(([k,l])=>`<label class="opt ${st.dec===k?"on":""}"><input type="radio" name="dec-${esc(c.code)}" data-sgc="dec" data-c="${esc(c.code)}" value="${k}" ${st.dec===k?"checked":""}> ${l}</label>`).join("")}</div>
-    ${st.dec==="drop"||st.dec==="hold"?`<textarea class="ta" rows="2" data-sgi="why" data-c="${esc(c.code)}" placeholder="${st.dec==="drop"?"不做的理由（必填）":"补一句（可不写）"}">${esc(st.why)}</textarea>`:""}
+    ${st.dec==="drop"||st.dec==="hold"?`<textarea class="ta" rows="2" data-sgi="why" data-c="${esc(c.code)}" placeholder="${st.dec==="drop"?"不做的理由（必填）":"补一句（可不写）"}">${esc(st.why)}</textarea>${nDecided?`<div class="xs faint">只对没决定的线索生效；已决定做的 ${nDecided} 条留在待立项。</div>`:""}`:""}
     ${panel}
     <button class="btn human block" data-sg="submit" data-c="${esc(c.code)}" ${btn.ok&&!st.busy?"":"disabled"}>${esc(btn.label)}</button>
     ${st.dec==="go"?`<div class="xs faint">${intake?"立项":"确认"}后成为开工约定，来历标「你确认过的」；要改得先撤销确认。</div>`:st.dec?"":`<div class="xs faint">条文 ${(s.items||[]).length} 条${qs.length?" · 方向":""}${rc.n?` · 你改了 ${rc.n} 条`:""}；全部条文在「查看全部条文」里</div>`}${st.hint?`<div class="errtxt">${esc(st.hint)}</div>`:""}`;
-  const nDecided=p&&(p.leads||[]).filter(l=>l.decided).length;
   return `<div class="sg-rail" id="sg-decide-${esc(c.code)}">
     ${p?`<div class="sg-k">要不要做 · 值不值得做</div><div class="sm">${esc(({high:"高",medium:"中",low:"低"})[(p.priority||{}).level]||"—")} · ${esc((p.priority||{}).reason||"")}${(p.depends_on||[]).length?` · 依赖 ${esc(p.depends_on.join("、"))}`:" · 无依赖"}</div>${nDecided?`<div class="sm">已决定的 ${nDecided} 条不用再拍要不要做；只看没决定的那几条和下面的任务理解。</div>`:""}`:""}
     ${p?"":`<div class="sg-k">值不值得做</div><div class="sm">${esc(s.worth||"—")}</div>`}

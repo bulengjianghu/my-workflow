@@ -81,6 +81,24 @@ describe("放行状态 releaseStateOf（纯函数）", () => {
     expect(mixed.blocker).toMatchObject({ kind: "check", who: "human" });
     expect(mixed.blocker!.text).toMatch(/^要你看过并勾选：C7；另外 C6「人工看 C6」这次没跑到，.*在补跑$/);
     expect(mixed.waiting).toBe(true);
+    // 流水线挡在前面（没过 / 在跑），同时有要人勾的：照样喊人、进「等你」，人工项不说成智能体在补跑
+    const c1 = { code: "C1", name: "截图对照", when: "pre_merge", state: "missing", head_run: { status: "none", commit: "x", reason: "not_run" } };
+    const c2 = { code: "C2", name: "单测", when: "pre_merge", state: "fail", head_run: { status: "fail", commit: "x" } };
+    const humanC1 = { kind: "check", ref: "C1", state: "missing", reason: "缺证据", who: "human" };
+    const failed = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "failed", reason: "lint 没过", who: "agent" }, humanC1] }), checks: [c1] });
+    expect(failed.blocker).toMatchObject({ kind: "pipeline", who: "human" });
+    expect(failed.blocker!.text).toBe("流水线没通过：lint 没过；另外要你看过并勾选：C1");
+    expect(failed.waiting).toBe(true);
+    expect(failed.sub).not.toContain("你现在不用做什么");
+    const running = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "running", who: "gix" }, humanC1] }), checks: [c1] });
+    expect(running.blocker!.text).toContain("另外要你看过并勾选：C1");
+    expect(running.waiting).toBe(true);
+    const both = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "failed", reason: "单测没过", who: "agent" }, { kind: "check", ref: "C2", state: "fail", who: "agent" }, humanC1] }), checks: [c1, c2] });
+    expect(both.blocker!.text).toMatch(/^C2「单测」没过，.*在修；另外要你看过并勾选：C1$/);
+    expect(both.waiting).toBe(true);
+    // 流水线本身要人定（who=human）：按流水线原样说，不改说检查项
+    const pipeHuman = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "blocked", reason: "要你手动放行", who: "human" }, { kind: "check", ref: "C2", state: "fail", who: "agent" }] }), checks: [c2] });
+    expect(pipeHuman.blocker).toMatchObject({ kind: "pipeline", who: "human", text: "流水线没通过：要你手动放行" });
   });
 
   it("审核摘要：都有结论 / 没结论 / 回归后不再写都有结论 / 免了", () => {

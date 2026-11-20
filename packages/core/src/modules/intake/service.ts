@@ -490,7 +490,8 @@ export async function confirmIntake(
 export async function closeIntake(w: WriteScope, card: CardRow, decision: "shelve" | "reject", reason: string | null): Promise<void> {
   const d = card.payload.draft as Draft | undefined;
   if (!d?.lead_codes.length) return;
-  await w.tx.query(`update lead set status = $3, withdraw_reason = coalesce($4, withdraw_reason), updated_at = now() where project_id = $1 and code = any($2) and status = 'pending'`, [
+  // gix#10018（审核 RV-b2cb251c）：混批立项卡上「先放着 / 不做」只管没决定的线索——已决定做的是人早先拍过的，留在待立项，不跟着搁置或驳回
+  await w.tx.query(`update lead set status = $3, withdraw_reason = coalesce($4, withdraw_reason), updated_at = now() where project_id = $1 and code = any($2) and status = 'pending' and not decided`, [
     card.project_id, d.lead_codes, decision === "shelve" ? "parked" : "rejected", reason,
   ]);
 }

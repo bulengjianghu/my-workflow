@@ -71,7 +71,8 @@ export interface BoardInput {
   /** 开始门卡：待确认的那张（撤销后重新确认 / 重写回来 也是它）；最近一张被退回重写、还没有新卡 */
   start: { pending: { code: string; title: string; line: string | null; since: string; waited_minutes: number; revoked: boolean; rewrite: boolean } | null; rewriting: { code: string; at: string | null } | null };
   /** 开工约定状态（P1）：confirmed / unreviewed / revoked / pending；没有为 null */
-  contract: { status: string; status_label: string } | null;
+  /** authorized：回开始门授权过（gix#10018：确认过或授权过都算人「留着」了） */
+  contract: { status: string; status_label: string; authorized?: boolean } | null;
   backs: Array<{ code: string; title: string; case_label: string; status: string; asked_at: string; waited_minutes: number }>;
   chat: { waiting: boolean; text: string | null; where_text: string | null; since: string | null; waited_minutes: number | null };
   self: { by: string; at: string | null; ack: unknown; via_label?: string | null } | null;
@@ -81,6 +82,9 @@ export interface BoardInput {
 }
 
 const minsOf = (since: string | null, now: Date) => (since ? Math.max(0, Math.round((now.getTime() - Date.parse(since)) / 60000)) : 0);
+
+/** gix#10018（L-45）：人在开始门确认过，或回开始门授权过（约定仍是「开工时智能体的理解」也算），就是人看过、留着了；撤销确认、开始门卡在等人时不算 */
+const keptByHuman = (c: BoardInput["contract"]) => !!c && (c.status === "confirmed" || (c.status !== "revoked" && c.status !== "pending" && !!c.authorized));
 
 export function boardOf(o: BoardInput, now: Date): TaskBoard {
   const todo: Todo[] = [];
@@ -121,7 +125,7 @@ export function boardOf(o: BoardInput, now: Date): TaskBoard {
   // 智能体自建：人还没看过、仍在进行中。
   // gix#10018（L-45）：人在开始门确认过（或回开始门授权过）开工约定的任务就算「留着」——读的时候判断（不只在确认那一刻记一笔），
   // 已经挂着的「智能体自建，留着还是叫停」也跟着一起消掉
-  if (open && o.self && !o.self.ack && o.contract?.status !== "confirmed")
+  if (open && o.self && !o.self.ack && !keptByHuman(o.contract))
     todo.push({
       id: `sm-${o.ref}`, group: "self", kind: "self", pill: "智能体自建", act: "去处理", title: head,
       sub: `智能体${o.self.via_label ? `（${o.self.via_label}）` : ""}建的任务，已经开工：留着让它做，还是叫停（叫停后改动不合入）`,
@@ -155,7 +159,7 @@ export function boardOf(o: BoardInput, now: Date): TaskBoard {
   const flags: TaskBoard["row"]["flags"] = [];
   if (open && pendingBacks.length && !row.label.startsWith("进行中 · 回开始门")) flags.push({ k: "back", text: `回开始门待你授权：${pendingBacks.map((b) => b.title).join("；")}` });
   if (open && chat && row.label !== "停在对话里等你回答") flags.push({ k: "chat", text: `${chat.text ?? "停在对话里等你回答"}${chat.where_text ? ` · ${chat.where_text}` : ""}` });
-  if (open && o.self && !o.self.ack && o.contract?.status !== "confirmed") flags.push({ k: "self", text: "智能体自建，等你留着或叫停" });
+  if (open && o.self && !o.self.ack && !keptByHuman(o.contract)) flags.push({ k: "self", text: "智能体自建，等你留着或叫停" });
   if (rs && (rs.rejects.whole || rs.rejects.parts.length) && !merged && !["已整单打回", "等撤出打回的那处"].includes(row.label)) flags.push({ k: "reject", text: rs.rejects.whole ? "你整单打回了" : `你打回了 ${rs.rejects.parts.length} 处` });
   return {
     stage,

@@ -39,6 +39,17 @@ describe("混批立项：已决定 × 没决定", () => {
     expect(marks).toContainEqual([b, false]);
   });
 
+  it("混批卡上「不做 / 先放着」只管没决定的线索：已决定做的留在待立项", async () => {
+    for (const [decision, closed] of [["reject", "rejected"], ["shelve", "parked"]] as const) {
+      const a = await lead(`已决定的那条 ${decision}`, true);
+      const b = await lead(`没决定的那条 ${decision}`);
+      const d = (await call(env, "intake_draft", { ...intakeBase, kind: "requirement", title: `混批 ${decision}`, leads: [a, b], intent }, agent("U"))).data;
+      await call(env, "card_decide", { card: d.card, decision, reason: "这期不做", via: "cli" }, HUMAN);
+      const st = Object.fromEntries((await env.db.query("select code, status from lead where code = any($1)", [[a, b]])).rows.map((r: { code: string; status: string }) => [r.code, r.status]));
+      expect(st, decision).toEqual({ [a]: "pending", [b]: closed });
+    }
+  });
+
   it("没有决定过的单条：照旧出卡", async () => {
     const d = (await call(env, "intake_draft", { ...intakeBase, kind: "requirement", title: "单条没决定", leads: [await lead("普通线索")] }, agent("U"))).data;
     expect(d.card).toMatch(/^K-\d+$/);
