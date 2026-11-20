@@ -40,7 +40,8 @@ export async function activeRound(q: Queryable, taskId: string): Promise<RoundRo
   return (r.rows[0] as RoundRow | undefined) ?? null;
 }
 
-export async function claimRound(w: WriteScope, deps: ServiceDeps, taskId: string): Promise<{ round: RoundRow; resumed: boolean; expired_previous: number | null }> {
+/** client：MCP 客户端自报的名字（gix#10013，记进领取事件，交叉审核没执行记录时据它判执行者） */
+export async function claimRound(w: WriteScope, deps: ServiceDeps, taskId: string, client: string | null = null): Promise<{ round: RoundRow; resumed: boolean; expired_previous: number | null }> {
   const task = await lockTask(w.tx, taskId);
   const who = actorText(w.actor);
   if (["done", "dropped", "shelved"].includes(task.status))
@@ -63,7 +64,7 @@ export async function claimRound(w: WriteScope, deps: ServiceDeps, taskId: strin
     [task.id, lastN + 1, who, w.actor.kind === "agent" ? w.actor.id : null, now.toISOString(), expires.toISOString()],
   );
   const round = r.rows[0] as RoundRow;
-  w.emit({ action: "round.claim", projectId: task.project_id, subjectType: "round", subjectId: round.id, payload: { task_id: task.id, task: task.code, n: round.n, actor: who, expires_at: round.expires_at } });
+  w.emit({ action: "round.claim", projectId: task.project_id, subjectType: "round", subjectId: round.id, payload: { task_id: task.id, task: task.code, n: round.n, actor: who, expires_at: round.expires_at, ...(client ? { client } : {}) } });
   return { round, resumed: false, expired_previous: expiredPrev };
 }
 

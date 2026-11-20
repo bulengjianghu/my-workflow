@@ -25,8 +25,17 @@ function toMcpTool(def: AnyToolDef): Tool {
   return { name: def.name, description: def.description, inputSchema: js as Tool["inputSchema"] };
 }
 
+/**
+ * gix#10013：MCP 客户端自报的名字。服务是无状态的，初始化时的 clientInfo 到不了后面的工具调用；
+ * 而 Claude Code（claude-code/…）、Codex（codex-mcp-client/…）每个请求都带 User-Agent，取它（截到 200 字）。
+ */
+export function mcpClientName(ua: string | string[] | undefined): string | null {
+  const v = (Array.isArray(ua) ? ua[0] : ua)?.trim();
+  return v ? v.slice(0, 200) : null;
+}
+
 /** 一次请求一个 MCP Server（无状态 streamable HTTP）；工具调用走 core 的 invokeTool，返回信封 JSON。 */
-function createMcpServer(deps: ServiceDeps, tools: readonly AnyToolDef[], actor: Actor, requestId: string, log: Logger): Server {
+function createMcpServer(deps: ServiceDeps, tools: readonly AnyToolDef[], actor: Actor, requestId: string, log: Logger, client: string | null): Server {
   const server = new Server({ name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION }, { capabilities: { tools: {} } });
   // 审核者令牌只看得到、只调得了审核用的几个工具
   const listed = tools.filter((t) => t.expose?.mcp !== false);
@@ -35,7 +44,7 @@ function createMcpServer(deps: ServiceDeps, tools: readonly AnyToolDef[], actor:
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
     const def = listed.find((t) => t.name === req.params.name);
     if (!def) throw new McpError(ErrorCode.MethodNotFound, `没有这个工具：${req.params.name}`);
-    const env = await invokeTool(def, { deps, actor, requestId }, req.params.arguments ?? {});
+    const env = await invokeTool(def, { deps, actor, requestId, client }, req.params.arguments ?? {});
     if (!env.ok && env.code === "internal") log.error({ tool: def.name, env }, "MCP 工具内部错误");
     return {
       content: [{ type: "text" as const, text: JSON.stringify(env) }],
@@ -49,7 +58,7 @@ function createMcpServer(deps: ServiceDeps, tools: readonly AnyToolDef[], actor:
 export function registerMcpRoute(app: FastifyInstance, deps: ServiceDeps, tools: readonly AnyToolDef[]): void {
   app.post("/mcp", async (req, reply) => {
     const actor: Actor = actorFromHeaders(req.headers) ?? MCP_FALLBACK_ACTOR;
-    const server = createMcpServer(deps, tools, actor, req.id, req.log as unknown as Logger);
+    const server = createMcpServer(deps, tools, actor, req.id, req.log as unknown as Logger, mcpClientName(req.headers["user-agent"]));
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     reply.hijack();
     reply.raw.on("close", () => {

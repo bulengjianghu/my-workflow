@@ -47,4 +47,6 @@ export interface ToolCtx {
   deps: ServiceDeps;
   actor: Actor;
   requestId: string | null;
+  /** gix#10013：MCP 客户端每个请求自报的名字（HTTP User-Agent，如 claude-code/2.1.316、codex-mcp-client/0.169.0）；不是经 MCP 来的为空 */
+  client?: string | null;
 }

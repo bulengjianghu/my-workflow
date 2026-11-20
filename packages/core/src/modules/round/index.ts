@@ -54,7 +54,7 @@ export const taskClaim = defineTool({
     const out = await runWrite(ctx.deps.db, actor, { action: "round.claim", requestId: ctx.requestId }, async (w) => {
       const ensured = await ensureTaskForIssue(w, ctx.deps, i.task, i.project, { via: "claim" });
       const t = ensured?.task ?? (await resolveTask(w.tx, i.task, i.project));
-      const r = await claimRound(w, ctx.deps, t.id);
+      const r = await claimRound(w, ctx.deps, t.id, ctx.client ?? null);
       // K2：会话 id → 任务（hook 上报执行记录时按它找任务）
       const sid = i.session_id ?? (actor.kind === "agent" && actor.id !== "anonymous" ? actor.id : null);
       if (sid) await registerSession(w, sid, t.id, r.round.id, ctx.deps.now().toISOString());
