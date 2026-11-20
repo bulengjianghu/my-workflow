@@ -153,6 +153,30 @@ export function checkPlan(p: ReviewPlan, opts: ReviewerOptions, o: { executor?: 
   return plan;
 }
 
+/**
+ * 审核 RV-5851628c 第 1 条：没写审核者、配了强度的那几轮，按执行者种类解析出的默认审核者（resolved）设不了这个强度时——
+ * fitPlan：GIX 预填时换成能设强度、又不和执行者同一种的审核者（都没有就去掉强度）；
+ * unrunnable：人确认时据此拒绝，写清哪一轮、为什么。执行者还认不出（resolved 为 null）时不判，拉起那一刻再兜底。
+ */
+export function fitPlan(p: ReviewPlan, opts: ReviewerOptions, resolved: ReviewerKind | null, avoid: ReviewerKind[]): ReviewPlan {
+  if (!resolved) return p;
+  const can = (k: ReviewerKind, e: string) => (opts[k]?.efforts ?? []).includes(e);
+  const alt = (e: string) => (Object.keys(opts) as ReviewerKind[]).find((k) => !avoid.includes(k) && can(k, e));
+  return {
+    ...p,
+    rounds: p.rounds.map((r) => {
+      if (!r.effort || r.reviewer || can(resolved, r.effort)) return r;
+      const k = alt(r.effort);
+      return k ? { ...r, reviewer: k } : { ...r, effort: undefined };
+    }),
+  };
+}
+export function unrunnable(p: ReviewPlan, opts: ReviewerOptions, resolved: ReviewerKind | null): string | null {
+  if (!resolved || p.mode === "skip") return null;
+  const k = p.rounds.findIndex((r) => r.effort && !r.reviewer && !(opts[resolved]?.efforts ?? []).includes(r.effort));
+  return k < 0 ? null : `第 ${k + 1} 轮没写审核者、配了强度${EFFORT_LABEL[p.rounds[k]!.effort!] ?? ""}，按默认会由 ${REVIEWER_LABEL[resolved] ?? resolved} 审，它设不了强度`;
+}
+
 /** 第 n 轮按哪一行（超出沿用最后一行） */
 export function roundOf(p: ReviewPlan, n: number): ReviewRound {
   return p.rounds[Math.min(n, p.rounds.length) - 1] ?? {};

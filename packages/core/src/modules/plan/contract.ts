@@ -13,8 +13,8 @@ import { explainUrl, taskSlug } from "./explain.ts";
 import { upsertChecks } from "./checks.ts";
 import { normalizeStatement } from "./intent-lint.ts";
 import { INTENT_PARTS, insertStartDoc, PlanDocRow, startDocs, type IntentStatement, type Plain, type StartCost, type StoredIntent } from "./start.ts";
-import { checkPlan, configuredText, normalizePlan, reviewerOptions, samePlan, type ConfiguredReview, type ReviewPlan } from "../review/plan.ts";
-import { executorFamily } from "../review/run.ts";
+import { checkPlan, configuredText, normalizePlan, reviewerOptions, samePlan, unrunnable, type ConfiguredReview, type ReviewPlan } from "../review/plan.ts";
+import { executorFamily, resolvedDefault } from "../review/executor.ts";
 import { stableJson } from "../evidence/hash.ts";
 
 /**
@@ -208,9 +208,19 @@ export async function reviewBlock(q: Queryable, deps: ServiceDeps, taskId: strin
 export async function confirmedReview(q: Queryable, deps: ServiceDeps, taskId: string | null, card: CardRow, input: ReviewPlan | null | undefined): Promise<ConfiguredReview | null> {
   const blk = card.payload.review as { prefill?: ConfiguredReview } | null | undefined;
   const prefill = blk?.prefill ?? null;
-  if (!input) return prefill;
+  // 审核 RV-5851628c 第 1 条：确认时按执行者解析出的默认审核者核一遍，跑不了的组合当场说，不等合入前才发现
+  const rd = await resolvedDefault(q, card.project_id, taskId);
+  const runnable = (p: ReviewPlan) => {
+    const why = unrunnable(p, reviewerOptions(deps), rd.resolved);
+    if (why) throw new GixError("bad_input", `${card.code}「怎么审」这样配跑不了：${why}`, "在「怎么审」里给这一轮写明审核者（Codex / Claude），或去掉强度，再确认");
+  };
+  if (!input) {
+    if (prefill) runnable(prefill);
+    return prefill;
+  }
   const ex = taskId ? await executorFamily(q, taskId, null) : { family: null, maybe: [] };
   const plan = checkPlan(input, reviewerOptions(deps), { executor: ex.family, maybe: ex.maybe, where: `${card.code}「怎么审」` });
+  runnable(plan);
   if (prefill && samePlan(prefill, plan)) return prefill;
   return { ...normalizePlan(plan), by: "human", suggestion: prefill?.suggestion ?? null, project_default: prefill?.project_default ?? null };
 }

@@ -14,7 +14,7 @@ import { startContractOf, type ContractItem, type StartContract } from "./contra
 import { INTENT_PARTS, insertStartDoc, startDocs } from "./start.ts";
 import { BY_LABEL, checkPlan, normalizePlan, planTextFull, ReviewPlan, reviewerOptions, type ConfiguredReview } from "../review/plan.ts";
 import { stableJson } from "../evidence/hash.ts";
-import { executorFamily } from "../review/run.ts";
+import { executorFamily } from "../review/executor.ts";
 
 /**
  * 回开始门（第 17 版 M2–M5；落地文档 P2；决策 P2-D*）：中途要动开始门里人看得见的条文时，智能体发一笔「待授权提案」（卡类型 back）。

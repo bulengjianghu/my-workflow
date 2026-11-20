@@ -7,7 +7,8 @@ import { stableJson } from "../evidence/hash.ts";
 import { codeRefWellFormed, normalizeStatement, unlocatedIdx } from "./intent-lint.ts";
 import type { WriteScope } from "../../write/run-write.ts";
 import type { TaskRow } from "../task/repo.ts";
-import { ConfiguredReview, defaultReview, projectPolicy, suggestReview } from "../review/plan.ts";
+import { ConfiguredReview, defaultReview, fitPlan, projectPolicy, reviewerOptions, suggestReview } from "../review/plan.ts";
+import { resolvedDefault } from "../review/executor.ts";
 
 /**
  * 开始档案（开始门 S1 / S2 / S4，计划「接口约定」第 1–3 条）：plan_submit phase=start 写的那一版 plan_doc。
@@ -176,7 +177,7 @@ export async function insertStartDoc(
   const n = o.version ?? (await nextDocVersion(w.tx, task.id));
   const baseline = await snapshotChecks(w.tx, task.id);
   // gix#10016：调用方没给审法（智能体交的开始档案、立项直接建的）→ GIX 预填：项目默认优先，没设用按风险算的建议
-  if (o.intent.review === undefined) o = { ...o, intent: { ...o.intent, review: await prefillReview(w.tx, task, { impact_paths: o.impact_paths, hard: o.intent.cost?.hard, lines: o.intent.cost?.lines }) } };
+  if (o.intent.review === undefined) o = { ...o, intent: { ...o.intent, review: await prefillReview(w.tx, task, { impact_paths: o.impact_paths, hard: o.intent.cost?.hard, lines: o.intent.cost?.lines }, deps) } };
   const goal = o.intent.statements.find((s) => s.part === "goal")?.text ?? null;
   const r = await w.tx.query(
     `insert into plan_doc(task_id, version, phase, intent, checks_baseline, body, summary, explain_path, explain_sha256, impact_paths, rejected, ask_codes, created_by, created_at)
@@ -199,10 +200,14 @@ export async function insertStartDoc(
 }
 
 /** 按任务影响范围 + 这一版预计改动路径 + 约定里写的难撤回动作，算预填的审法 */
-export async function prefillReview(q: Queryable, task: Pick<TaskRow, "id" | "project_id">, o: { impact_paths?: string[]; hard?: string[]; lines?: number | null }): Promise<ConfiguredReview> {
+export async function prefillReview(q: Queryable, task: Pick<TaskRow, "id" | "project_id">, o: { impact_paths?: string[]; hard?: string[]; lines?: number | null }, deps: ServiceDeps): Promise<ConfiguredReview> {
   const t = await q.query<{ impact_paths: string[] | null }>("select impact_paths from task where id = $1", [task.id]);
   const paths = [...new Set([...(t.rows[0]?.impact_paths ?? []), ...(o.impact_paths ?? [])])];
-  return defaultReview(await projectPolicy(q, task.project_id), suggestReview({ paths, hard: o.hard ?? [], lines: o.lines ?? null }));
+  const s = suggestReview({ paths, hard: o.hard ?? [], lines: o.lines ?? null });
+  // 审核 RV-5851628c 第 1 条：GIX 的建议按本机能拉起的配（默认审核者设不了强度就换一种能设的），预填出来的就一定跑得了
+  const rd = await resolvedDefault(q, task.project_id, task.id);
+  const fitted = { ...s, plan: fitPlan(s.plan, reviewerOptions(deps), rd.resolved, rd.avoid) };
+  return defaultReview(await projectPolicy(q, task.project_id), fitted);
 }
 
 export async function nextDocVersion(q: Queryable, taskId: string): Promise<number> {

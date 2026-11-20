@@ -609,7 +609,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     )
   ).rows.map((r) => ({ ...r, run_text: runText(r) }));
   const reviewSummary = reviewSummaryOf({
-    plan: start.contract?.review ? { mode: start.contract.review.mode, by: start.contract.review.by, text: start.contract.review_text ?? planText(start.contract.review), confirmed: start.contract.status === "confirmed" } : null,
+    plan: start.contract?.review ? { mode: start.contract.review.mode, by: start.contract.review.by, text: start.contract.review_text ?? planText(start.contract.review), confirmed: !!start.contract.review_locked } : null,
     runs: reviewRuns.filter((r) => r.status === "done").map((r) => r.run_text),
     // 审核 RV-e4f656a4 第 3 条：GIX 拉起、却没审成的那次里记下的意见不算审过一轮（意见本身照旧各自要结论）
     rounds: review.rounds.filter((r) => r.by_kind !== "human" && (!(r.reviewer as { run?: { status?: string } | null }).run || (r.reviewer as { run: { status: string } }).run.status === "done")).length,

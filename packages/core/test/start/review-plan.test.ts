@@ -368,3 +368,39 @@ describe("审核 RV-e4f656a4 第 2 轮的 4 条意见", () => {
     expect(await raw(env, "review_skip", { task: "h5player#9124", sessionId: A.id, reason: "很简单" }, A)).toMatchObject({ ok: false, code: "bad_input" });
   });
 });
+
+describe("审核 RV-5851628c 第 3 轮的 3 条意见", () => {
+  it("第 1 条：默认审核者会解析成设不了强度的 GLM 时，加强的预填换成能设强度的审核者；人确认跑不了的组合当场拒", async () => {
+    await env.db.query(`update project set review_defaults = '{"claude":"glm","codex":"claude","glm":"codex"}' where key = 'h5player'`);
+    try {
+      seedIssue(env, 9131, { title: "大改" });
+      await call(env, "task_open", { task: "#9131" });
+      await call(env, "task_claim", { task: "h5player#9131", sessionId: A.id }, A);
+      const t = (await env.db.query("select id, project_id from task where issue_iid = 9131")).rows[0];
+      await env.db.query("insert into exec_trail(project_id, task_id, session_id, executor, model, source, reported_by) values ($1,$2,'trail-9131','claude_code','claude-opus-5-5','hook','agent:x')", [t.project_id, t.id]);
+      const s = await call(env, "plan_submit", { task: "#9131", project: "h5player", phase: "start", intent: { ...intent(9131), cost: { size: "两天", hard: [], lines: 1200 } }, impact_paths: ["src/a.ts"], sessionId: A.id }, A);
+      const pre = (await call(env, "card_get", { card: s.data.start_card }, HUMAN)).data.start.review.prefill;
+      expect(pre.rounds[0]).toEqual({ reviewer: "codex", effort: "max" });
+      expect(await raw(env, "card_decide", { card: s.data.start_card, decision: "confirm", via: "ui", review: { mode: "review", rounds: [{ effort: "max" }] } }, HUMAN)).toMatchObject({ ok: false, code: "bad_input" });
+      await call(env, "card_decide", { card: s.data.start_card, decision: "confirm", via: "ui" }, HUMAN);
+    } finally {
+      await env.db.query("update project set review_defaults = null where key = 'h5player'");
+    }
+  });
+
+  it("第 2 条：审完一轮、下一轮没审成、再授权免审 → 两件事都交代", async () => {
+    const { reviewSummaryOf } = await import("../../src/modules/task/release-state.ts");
+    const s = reviewSummaryOf({ rounds: 1, runs: ["第 1 轮 Codex（你配的）"], findings: [], regressions: [], lastRun: { status: "failed", waive_reason: null }, plan: { mode: "skip", by: "human", text: "免审", confirmed: true } });
+    expect(s).toMatchObject({ state: "waived", rounds: 1, text: "换模型审过 1 轮；之后一次没审成，你在开始门选了免审、自己把关" });
+  });
+
+  it("第 3 条：确认了预填的免审后智能体重交别的条文，放行门仍说你确认过", async () => {
+    const card2 = await openTask(9134, ["docs/a.md"]);
+    expect((await call(env, "card_get", { card: card2 }, HUMAN)).data.start.review.prefill).toMatchObject({ mode: "skip", by: "gix" });
+    await call(env, "card_decide", { card: card2, decision: "confirm", via: "ui" }, HUMAN);
+    await call(env, "plan_submit", { task: "#9134", project: "h5player", phase: "start", intent: { ...intent(9134), readiness: "ready", reason: "改", statements: [...intent(9134).statements, { part: "out", text: "别的不动", source: { kind: "issue", ref: "原文" } }] }, sessionId: A.id }, A);
+    const v = await contract(9134);
+    expect(v.start_contract.status).not.toBe("confirmed");
+    expect(v.review_summary.text).toBe("你在开始门确认了 GIX 建议的免审、自己把关");
+  });
+});
