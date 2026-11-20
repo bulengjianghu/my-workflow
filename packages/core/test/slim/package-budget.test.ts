@@ -154,4 +154,19 @@ describe("任务包大小上限（gix#10021）", () => {
     const full = (await call(env, "task_get", { task: "h5player#17", detail: "full" }, agent("w17"))).data;
     expect([...full.checks.rule, ...full.checks.agent][0].criteria.run).toMatchObject(run);
   });
+
+  it("条目特别多时只给索引还超：列表减半并写总数，按固定 16384 字节；只给索引时不是人确认的条文仍带 origin", async () => {
+    env.deps.ports.gitlab.seedIssue("web/h5player", { iid: 18, title: "很多意见", labels: [] });
+    await call(env, "task_claim", { task: "h5player#18", sessionId: "w18" }, agent("w18"));
+    await call(env, "plan_submit", { task: "h5player#18", phase: "start", intent: { statements: [{ part: "goal", text: "做完的样子", source: { kind: "agent", why: "明显" } }, { part: "now", text: "现在的样子", source: { kind: "inferred" } }], readiness: "ready", reason: "测试" } }, agent("w18"));
+    const huge = long("重试时没有清计时器，", 6000);
+    for (let i = 0; i < 120; i++) await call(env, "review_finding_add", { project: "h5player", task: "h5player#18", text: `${i}${huge}`, by_kind: "human", by: "qingkong" }, HUMAN);
+    const pkg = (await call(env, "task_claim", { task: "h5player#18", sessionId: "w18" }, agent("w18"))).data.package;
+    expect(sizeOf(pkg)).toBeLessThanOrEqual(16384);
+    expect(pkg.trimmed).toContain("只给索引");
+    expect(pkg.trimmed).toContain("列表只留前面的");
+    expect(pkg.cut_lists.open_review_findings).toContain("共 120 条");
+    expect(pkg.open_review_findings.length).toBeGreaterThan(0);
+    expect(pkg.start_contract.items.map((x: { origin?: string }) => x.origin)).toEqual(["ai", "agent"]);
+  }, 60000);
 });

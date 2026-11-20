@@ -270,7 +270,7 @@ const LAST_RESORT: Array<[string, (p: Pkg) => void]> = [
   ["只给索引", (p) => {
     const q = p as unknown as Record<string, unknown>;
     const c = p.start_contract as { items?: Array<{ id: string; part: string; text: string }> } | null;
-    if (c?.items) (c as Record<string, unknown>).items = c.items.map((it) => ({ id: it.id, part: it.part, text: cutText(it.text, 45, "more.full") }));
+    if (c?.items) (c as Record<string, unknown>).items = (c.items as Array<{ id: string; part: string; text: string; origin?: string }>).map((it) => ({ id: it.id, part: it.part, ...(it.origin ? { origin: it.origin } : {}), text: cutText(it.text, 45, "more.full") }));
     q.open_review_findings = (p.open_review_findings as Array<{ id: string; text: string }>).map((f) => ({ id: f.id, text: cutText(f.text, 60, "more.full") }));
     q.asks = (p.asks as Array<{ code: string; status: string; question?: string }>).map((a) => ({ code: a.code, status: a.status, question: cutText(a.question, 60, "more.full") }));
     q.missing = (p.missing as Array<{ code: string; state: string }>).map((m) => ({ code: m.code, state: m.state }));
@@ -283,12 +283,42 @@ const LAST_RESORT: Array<[string, (p: Pkg) => void]> = [
   }],
 ];
 
+/** 只给索引还超（条目特别多）：各列表从尾部减半，留下前面的，`cut_lists` 写每个列表一共多少条、全文去哪取 */
+const LISTS: Array<[string, (p: Pkg) => unknown[] | undefined, (p: Pkg, v: unknown[]) => void]> = [
+  ["open_review_findings", (p) => p.open_review_findings, (p, v) => void ((p as unknown as Record<string, unknown>).open_review_findings = v)],
+  ["asks", (p) => p.asks, (p, v) => void ((p as unknown as Record<string, unknown>).asks = v)],
+  ["checks", (p) => p.checks, (p, v) => void ((p as unknown as Record<string, unknown>).checks = v)],
+  ["missing", (p) => p.missing, (p, v) => void ((p as unknown as Record<string, unknown>).missing = v)],
+  ["plan_history", (p) => p.plan_history, (p, v) => void ((p as unknown as Record<string, unknown>).plan_history = v)],
+  ["start_contract.items", (p) => (p.start_contract as { items?: unknown[] } | null)?.items, (p, v) => void ((p.start_contract as Record<string, unknown>).items = v)],
+];
+
 function fitBudget(p: Pkg): Pkg {
   for (const [what, cut] of [...TRIM_ORDER, ...LAST_RESORT]) {
     const before = sizeOf(p);
     if (before <= PACKAGE_BUDGET) break;
     cut(p);
     if (sizeOf(p) < before) p.trimmed.push(what);
+  }
+  const totals: Record<string, number> = {};
+  while (sizeOf(p) > PACKAGE_BUDGET) {
+    // 挑当前最大的列表减半
+    let best: (typeof LISTS)[number] | null = null, bestSize = 0;
+    for (const l of LISTS) { const v = l[1](p); if (v && v.length > 1 && sizeOf(v) > bestSize) { best = l; bestSize = sizeOf(v); } }
+    if (!best) break;
+    const v = best[1](p)!;
+    totals[best[0]] ??= v.length;
+    best[2](p, v.slice(0, Math.ceil(v.length / 2)));
+  }
+  if (Object.keys(totals).length) {
+    (p as unknown as Record<string, unknown>).cut_lists = Object.fromEntries(Object.entries(totals).map(([k, n]) => [k, `共 ${n} 条，这里只列前面的；全文见 more.full`]));
+    p.trimmed.push("列表只留前面的");
+  }
+  // 兜底：极端情况下仍超（单个列表只剩 1 条也很大），去掉非必需的块
+  for (const k of ["milestones", "capabilities", "rules", "dependencies", "mrs", "checks_diff", "must_report"] as const) {
+    if (sizeOf(p) <= PACKAGE_BUDGET) break;
+    (p as unknown as Record<string, unknown>)[k] = null;
+    p.trimmed.push(`${k} 不给`);
   }
   return p;
 }
