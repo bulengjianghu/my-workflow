@@ -207,7 +207,7 @@ function sgFinalHTML(c,st){
 /* ── gix#10018（L-47 / L-55）：确认前只列「这次确认会改变什么」——各一行人话、不带代码路径；什么都没变就写「照智能体的理解确认」 ── */
 function sgChangeHTML(c,st,hard,rvMine){
   const eff=sgEff(c,st), rc=sgCounts(st);
-  const inf=eff.filter(x=>sgKind(x)==="inf"&&!x.del).length;
+  const inf=eff.filter(x=>sgKind(x)==="inf"&&!x.del&&!x.mine).length; // 改写过的按「你改了」算，不再算一遍推断
   const rep=sgRevs(st).filter(r=>r.mode==="rep"&&sgRevOK(r)).length, del=sgRevs(st).filter(r=>r.mode==="del").length;
   const qs=(c.questions||[]).filter(q=>(q.options||[]).length&&st.ans[q.id]);
   const lines=[
@@ -226,7 +226,7 @@ function sgChangeHTML(c,st,hard,rvMine){
 function sgBtn(c,st,kind){
   const rc=sgCounts(st), un=sgUnanswered(c,st), nm=kind==="intake"?(rc.n?"按修订立项":"立项"):(rc.n?"按修订确认":"确认");
   if(st.dec==="go")return un.length?{label:`${nm}（方向题还没答）`,ok:false}:rc.bad?{label:`${nm}（${rc.bad} 条没写清）`,ok:false}:{label:nm,ok:true};
-  if(st.dec==="back")return {label:"确认退回",ok:!!(sgRevs(st).length||st.why.trim())};
+  if(st.dec==="back")return {label:"确认退回",ok:!!(sgRevs(st).filter(sgRevOK).length||st.why.trim())}; // 只认会随请求交上去的：空着的改写不算
   if(st.dec==="hold")return {label:"先放着",ok:true};
   if(st.dec==="drop")return st.why.trim()?{label:"不做",ok:true}:{label:"不做（先写理由）",ok:false};
   return {label:"先选决定",ok:false};
@@ -255,7 +255,7 @@ function sgGoHTML(c,st,open){
 /* 退回这一路的逐条改写预览（打字改条文时也就地重画，点「确认退回」之前看到的就是要交的） */
 function sgBackHTML(c,st){
   const s=c.start||{}, rs=sgRevs(st);
-  return rs.length?`<ol class="sm">${rs.map(r=>{const it=((s.items||[]).find(x=>x.id===r.id))||{text:r.id};return `<li>${esc(it.text)} → ${r.mode==="del"?"删掉":String(r.text||"").trim()?"「"+esc(r.text.trim())+"」":"没写清"}</li>`}).join("")}</ol>`:'<div class="sm">没有标错的条目，写一句哪里不对</div>';
+  return rs.length?`<ol class="sm">${rs.map(r=>{const it=((s.items||[]).find(x=>x.id===r.id))||{text:r.id};return `<li>${esc(it.text)} → ${r.mode==="del"?"删掉":String(r.text||"").trim()?"「"+esc(r.text.trim())+"」":'<span class="warnt">没写清，这条不会交上去（写清改写，或撤回标错）</span>'}</li>`}).join("")}</ol>`:'<div class="sm">没有标错的条目，写一句哪里不对</div>';
 }
 
 function sgSideHTML(c,st,kind){
@@ -270,7 +270,7 @@ function sgSideHTML(c,st,kind){
   let panel="";
   if(st.dec==="go")panel=`<div class="sg-golive" id="sg-go-${esc(c.code)}">${sgGoHTML(c,st)}</div>`;
   else if(st.dec==="back"){const rs=sgRevs(st);panel=`<div class="sg-k">退回重写</div><div id="sg-back-${esc(c.code)}">${sgBackHTML(c,st)}</div>
-      <textarea class="ta" rows="2" data-sgi="why" data-c="${esc(c.code)}" placeholder="${rs.length?"补一句（可不写）":"退回的理由（必填）"}">${esc(st.why)}</textarea>
+      <textarea class="ta" rows="2" data-sgi="why" data-c="${esc(c.code)}" placeholder="${rs.filter(sgRevOK).length?"补一句（可不写）":"退回的理由（必填）"}">${esc(st.why)}</textarea>
       <div class="xs faint">退回后这张卡作废；智能体重写回来的新卡只露出相对这张改了什么。</div>`}
   const decide=`<div class="sg-k">决定</div><div class="sg-opts">${opts.map(([k,l])=>`<label class="opt ${st.dec===k?"on":""}"><input type="radio" name="dec-${esc(c.code)}" data-sgc="dec" data-c="${esc(c.code)}" value="${k}" ${st.dec===k?"checked":""}> ${l}</label>`).join("")}</div>
     ${st.dec==="drop"||st.dec==="hold"?`<textarea class="ta" rows="2" data-sgi="why" data-c="${esc(c.code)}" placeholder="${st.dec==="drop"?"不做的理由（必填）":"补一句（可不写）"}">${esc(st.why)}</textarea>${nDecided?`<div class="xs faint">只对没决定的线索生效；已决定做的 ${nDecided} 条留在待立项。</div>`:""}`:""}

@@ -350,3 +350,39 @@ describe("退回：改写条文时逐条预览跟着变，一次点击交的就�
     expect(sent[0]).toMatchObject({ decision: "revise", revisions: [{ id: "s2", mode: "rep", text: "只对没决定的出卡" }] });
   });
 });
+
+describe("退回：空着的改写不算意见；确认：改写过的推断只算「你改了」", () => {
+  it("只标错一条、改写和理由都空：确认退回点不了，预览写明这条不会交；再加一条有效改写才能交，空的那条不进请求", async () => {
+    const sent: unknown[] = [];
+    const ctx = stub() as ReturnType<typeof stub> & Record<string, unknown>;
+    Object.assign(ctx, { render: () => {}, toast: () => {}, reload: async () => {}, go: () => {}, lvRefKey: () => null, api: async (_n: string, body: unknown) => { sent.push(body); return { data: {}, next: null }; } });
+    const c = card();
+    ctx.S.startCards = [c] as never;
+    const vctx = vm.createContext(ctx);
+    vm.runInContext(`${SRC}\n;globalThis.__G={sgSt,sgSideHTML,sgSubmit};`, vctx);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const g: any = (vctx as { __G: unknown }).__G;
+    const st = g.sgSt(c);
+    st.dec = "back";
+    st.rev.s1 = { mode: "rep", text: "" };
+    let h = g.sgSideHTML(c, st, "start");
+    expect(h).toMatch(/data-sg="submit"[^>]*disabled/);
+    expect(h).toContain("这条不会交上去");
+    st.rev.s2 = { mode: "rep", text: "混批照样出卡" };
+    h = g.sgSideHTML(c, st, "start");
+    expect(h).not.toMatch(/data-sg="submit"[^>]*disabled/);
+    await g.sgSubmit("K-9");
+    expect(sent[0]).toMatchObject({ decision: "revise", revisions: [{ id: "s2", mode: "rep", text: "混批照样出卡" }] });
+    expect((sent[0] as { revisions: unknown[] }).revisions).toHaveLength(1);
+  });
+
+  it("唯一一条推断被改写：变化清单只写「你改了 1 条」，不再说「1 条推断将变成你确认的」", () => {
+    const c = card({ start: { ...card().start, items: [{ id: "s1", part: "out", text: "不迁移历史数据", source: { kind: "inferred" } }, { id: "s2", part: "now", text: "现在", source: { kind: "lead", ref: "L-1" } }] } });
+    const st = G.sgSt(c);
+    st.dec = "go";
+    st.rev.s1 = { mode: "rep", text: "迁移历史数据" };
+    const h = G.sgChangeHTML(c, st, [], false);
+    expect(h).toContain("你改了 1 条");
+    expect(h).not.toContain("条推断将变成你确认的");
+  });
+});
