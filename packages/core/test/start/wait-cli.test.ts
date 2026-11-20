@@ -98,4 +98,23 @@ describe("gix3 wait × 真 GIX", () => {
     expect(lines[0]).toBe("没等到：等满 1 秒，h5player#905 还没动静（不算出错）");
     expect(JSON.parse(lines.at(-1)!)).toMatchObject({ woke: false, reason: "timeout" });
   });
+
+  it("C1：上限设成几秒，到点命令退出 → 智能体按技能收尾 → 任务显示等你确认 K-n、这一段已结束", async () => {
+    const card = await startCard(906);
+    const lines: string[] = [];
+    const code = await run(["wait", "h5player", "#906", "--card", card, "--interval", "100ms", "--timeout", "1s"], {
+      client, config: { baseUrl: "", token: "", actor: `agent:${SID}` }, out: (l) => lines.push(l), err: () => {},
+    });
+    expect(code).toBe(0);
+    expect(lines[0]).toBe(`没等到：等满 1 秒，${card} 还没动静（不算出错）`);
+    expect(lines[1]).toContain(`remaining 写「等 ${card}」`);
+    // 智能体照输出收尾
+    await call(env, "round_report", { task: "#906", sessionId: SID, done: "出开始门卡后等满上限没动静", remaining: `等 ${card}` }, A);
+    const g = (await call(env, "task_get", { task: "#906", detail: "full" }, HUMAN)).data;
+    expect(g).toMatchObject({ state: "waiting_human", state_label: "等你" });
+    expect(JSON.stringify(g.next)).toContain(card);
+    expect(g.start_contract).toMatchObject({ status: "pending", card });
+    const raw906 = await raw(env, "task_renew", { task: "#906", sessionId: SID }, A);
+    expect(raw906.ok).toBe(false); // 这一段已结束，续不了
+  });
 });

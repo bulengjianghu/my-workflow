@@ -1,7 +1,7 @@
 ---
 name: gix-decide
 description: 人在对话里拍板 GIX 等你的卡（开始门卡 start / 回开始门 back / 立项卡 intake / 审批卡 approval / 绕过卡 bypass，以及旧的发问卡 ask）：把卡原样摆出来，等人明确回答，记下人的原话再提交（card_decide）。用户说「看看等我的 / 有什么要我确认 / 回答 K-n / K-n 按建议 / 授权 K-n 选 A / 这张卡要改 / 先放着 / 不做 / 撤销确认」，或智能体刚发了问、立项出了卡需要人当场回答时使用。
-version: 4.4.0
+version: 4.5.0
 ---
 
 # gix-decide：对话内拍板
@@ -102,4 +102,6 @@ version: 4.4.0
 
 ## 人不在对话里
 
-只告诉人：「K-n 等你回答，可以在 GIX 客户端「等你」里看、终端 `gix3 card K-n` / `gix3 decide K-n …`，或回到这里跟我说。」然后结束，不要自己拍。
+只告诉人：「K-n 等你回答，可以在 GIX 客户端「等你」里看、终端 `gix3 card K-n` / `gix3 decide K-n …`，或回到这里跟我说。」不要自己拍。
+
+开始门卡、回开始门卡：按 `gix-claim`「出卡后等人」用 `gix3 wait --card K-n` 等着（Claude Code 后台跑，最多 4 小时），并告诉人「你在 GIX 上确认后我自己接着做」；等满没动静再按 `gix-report` 结束这一段。立项卡和其它卡说完就结束。
