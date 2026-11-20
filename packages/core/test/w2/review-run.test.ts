@@ -436,4 +436,34 @@ describe("执行记录还没报上来时，按领任务时记下的执行端判�
     const f = await callRaw(reviewRun, { project: "h5player", task: "B-416", sessionId: "x-416" }, mcpAgent);
     expect(f).toMatchObject({ ok: false, code: "bad_input", message: expect.stringContaining("认不出（some-other-client/1.0）") });
   });
+
+  it("只凭 Claude Code 客户端名字时分不清 claude / glm：审核者不能选 claude 或 glm；默认审核者对两者不一致时要指定（审核意见 · 高）", async () => {
+    await claimVia("B-417", "cc-417", "claude-code/2.1.316");
+    const glm = await callRaw(reviewRun, { project: "h5player", task: "B-417", reviewer: "glm", sessionId: "cc-417" }, mcpAgent);
+    expect(glm).toMatchObject({ ok: false, code: "bad_input", message: expect.stringContaining("可能是同一种模型") });
+    const cl = await callRaw(reviewRun, { project: "h5player", task: "B-417", reviewer: "claude", sessionId: "cc-417" }, mcpAgent);
+    expect(cl).toMatchObject({ ok: false, code: "bad_input" });
+
+    await call(reviewConfig, { project: "h5player", defaults: { glm: "claude" } }, human);
+    try {
+      const amb = await callRaw(reviewRun, { project: "h5player", task: "B-417", sessionId: "cc-417" }, mcpAgent);
+      expect(amb).toMatchObject({ ok: false, code: "bad_input", message: expect.stringContaining("项目默认审核者对它们不一样") });
+    } finally {
+      await call(reviewConfig, { project: "h5player", defaults: { glm: "codex" } }, human);
+    }
+    env.deps.ports.reviewer.script(reviewer("B-417", []));
+    expect((await run("B-417", "cc-417", { reviewer: "codex" })).data).toMatchObject({ status: "done", reviewer: "codex", executor_family: "claude" });
+  });
+
+  it("同一会话先在没有客户端名字的入口领、再经 MCP 接着领：补记执行端（审核意见 · 中）", async () => {
+    const s = await claimVia("B-418", "cx-418", null);
+    const r = await ok(taskClaim, { project: "h5player", task: "B-418", sessionId: "cx-418", session_id: "cx-418" }, { ...env.ctx(mcpAgent), client: "codex-mcp-client/0.169.0" });
+    expect(r.data.resumed).toBe(true);
+    // 同一名字再接着领不重复记
+    await ok(taskClaim, { project: "h5player", task: "B-418", sessionId: "cx-418", session_id: "cx-418" }, { ...env.ctx(mcpAgent), client: "codex-mcp-client/0.169.0" });
+    const ev = (await env.db.query("select count(*)::int as n from event where action = 'round.client' and payload->>'task_id' = $1", [s.taskId])).rows[0];
+    expect(ev.n).toBe(1);
+    env.deps.ports.reviewer.script(reviewer("B-418", []));
+    expect((await run("B-418", "cx-418")).data).toMatchObject({ status: "done", reviewer: "claude", executor_family: "codex" });
+  });
 });
