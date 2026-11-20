@@ -113,7 +113,7 @@ describe("统计：问人与打回、每任务耗时 / 花费分布", () => {
     // #104 方案期问过人（上面 ask_human 时还没 MR）；#110 被人要改
     await env.db.query(`insert into review_finding(task_id, text, by_kind, by, created_at) values ($1,'要改：命名','human','qingkong',$2)`, [t110, "2026-11-16T09:20:00Z"]);
     const s = await call(env, "stats", { project: "media-platform", since: "2026-11-16T00:00:00Z", until: "2026-11-17T00:00:00Z" });
-    expect(Object.keys(s.data)).toEqual(["project", "window", "first_round_pass", "merged_with_final_evidence", "verify_reuse", "escapes", "bypass", "ask_vs_rework", "cost_distribution"]);
+    expect(Object.keys(s.data)).toEqual(["project", "window", "first_round_pass", "merged_with_final_evidence", "verify_reuse", "escapes", "bypass", "ask_vs_rework", "cost_distribution", "explain_split"]);
     expect(s.data.ask_vs_rework).toMatchObject({ tasks: 2, asked_in_plan: { tasks: 1, rate: 50 }, reworked_at_merge: { tasks: 1, rate: 50, items: ["#110"] }, cross: { asked_reworked: 0, asked_clean: 1, silent_reworked: 1, silent_clean: 0 } });
     const cd = s.data.cost_distribution;
     expect(cd.tasks).toBe(2);

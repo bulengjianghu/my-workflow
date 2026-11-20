@@ -1,0 +1,104 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createTestEnv, minimalExplainHtml, type TestEnv } from "../../src/testing/index.ts";
+import { agent, call, HUMAN, intakeBase, seedIssue, seedProject } from "../w1/helpers.ts";
+
+/**
+ * gix#10014 C2 / C3（服务端一半；界面一半在 packages/ui/test/start-gate-readable.test.ts）：
+ * - 开始档案带的任务图解挂到开始门卡上（explain_url），确认后开工约定也带着它；三句人话（plain）一路带到卡和约定；
+ * - 不画图时写的理由（no_explain）出现在卡上和约定上；
+ * - 「要图」：开工约定页 / 放行门是一条以「【要图】」开头的追问，领任务的智能体在 updates 里收到；开始门卡 / 立项卡是带「【要图】」理由的退回重写。
+ */
+
+let env: TestEnv;
+const A = agent("sess-x");
+const plain = { problem: "开始门的字太密，同样的句子读两遍", impact: "要你判断的被埋，读不动", change: "先给三句人话和要你拍板的，图直接显示" };
+const intent = (o: Record<string, unknown> = {}) => ({
+  line: "开始门首屏改成先讲人话",
+  plain,
+  statements: [
+    { part: "now", text: "开始门的任务图只是外链", source: { kind: "code", ref: "packages/ui/src/12-start-gate.js:145" } },
+    { part: "goal", text: "图直接显示在一句话下面", source: { kind: "inferred" } },
+    { part: "done", text: "开始门卡带图时图嵌着显示", source: { kind: "inferred" } },
+  ],
+  readiness: "needs_alignment",
+  reason: "验收是推断",
+  ...o,
+});
+const card = async (code: string) => (await call(env, "card_get", { card: code }, HUMAN)).data;
+const contract = async (ref: string) => (await call(env, "task_get", { task: ref, detail: "full" }, HUMAN)).data.start_contract;
+
+beforeAll(async () => {
+  env = await createTestEnv("start_explain");
+  await seedProject(env);
+});
+afterAll(() => env.cleanup());
+
+describe("图直接挂在开始门卡和开工约定上", () => {
+  it("开始门卡带图：卡上有 explain_url（同这一版开始档案）和三句人话；确认后开工约定也带着图和三句", async () => {
+    seedIssue(env, 901, { title: "开始门读不动" });
+    await call(env, "task_open", { task: "#901" });
+    const s = await call(env, "plan_submit", { task: "#901", phase: "start", intent: intent(), explain_html: minimalExplainHtml() }, A);
+    const c = await card(s.data.start_card);
+    expect(c.explain_url).toBe(s.data.explain_url);
+    expect(c.explain_url).toMatch(/\/explain\/h5player\/901\/v1$/);
+    expect(c.start).toMatchObject({ plain, no_explain: null, line: "开始门首屏改成先讲人话" });
+
+    await call(env, "card_decide", { card: s.data.start_card, decision: "confirm", via: "cli" }, HUMAN);
+    const k = await contract("h5player#901");
+    expect(k).toMatchObject({ status: "confirmed", plain, no_explain: null });
+    // 确认时追加的那一版开始档案带着同一张图（开工约定页按它嵌图）
+    expect(k.explain_version).toBe(k.doc_version);
+    expect(k.explain_url).toMatch(new RegExp(`/explain/h5player/901/v${k.doc_version}$`));
+    const html = await env.db.query<{ explain_path: string | null }>("select explain_path from plan_doc d join task t on t.id = d.task_id where t.issue_iid = 901 and d.version = $1", [k.doc_version]);
+    expect(html.rows[0]!.explain_path).toBeTruthy();
+  });
+
+  it("不画图写了理由：卡上和约定上都有 no_explain；没写三句人话时为 null（界面退回一句话）", async () => {
+    seedIssue(env, 902, { title: "改一处文案" });
+    await call(env, "task_open", { task: "#902" });
+    const { plain: _p, ...noPlain } = intent({ no_explain: "只改一处文案，没有先后环节" });
+    const s = await call(env, "plan_submit", { task: "#902", phase: "start", intent: noPlain }, A);
+    const c = await card(s.data.start_card);
+    expect(c.explain_url).toBeNull();
+    expect(c.start).toMatchObject({ plain: null, no_explain: "只改一处文案，没有先后环节" });
+    await call(env, "card_decide", { card: s.data.start_card, decision: "confirm", via: "cli" }, HUMAN);
+    expect(await contract("h5player#902")).toMatchObject({ status: "confirmed", plain: null, explain_url: null, no_explain: "只改一处文案，没有先后环节" });
+  });
+
+  it("后来补了图：旧理由不再显示，约定指向最新的图", async () => {
+    await call(env, "plan_submit", { task: "#902", phase: "start", intent: intent({ readiness: "ready", reason: "补图", no_explain: undefined }), explain_html: minimalExplainHtml() }, A);
+    const k = await contract("h5player#902");
+    expect(k.no_explain).toBeNull();
+    expect(k.explain_url).toMatch(/\/explain\/h5player\/902\/v\d+$/);
+  });
+
+  it("立项卡：intent 里的三句人话和不画图的理由带到卡上", async () => {
+    const l = (await call(env, "lead_record", { kind: "requirement", text: "弹幕颜色可以自选", source_type: "conversation" })).data.code;
+    const r = await call(env, "intake_draft", { ...intakeBase, kind: "requirement", title: "立项卡带三句", leads: [l], intent: intent({ no_explain: "单点文案" }) }, A);
+    const c = await card(r.data.card);
+    expect(c.start).toMatchObject({ plain, no_explain: "单点文案" });
+  });
+});
+
+describe("要图：回给智能体", () => {
+  it("开工约定页点「要图」= 锚在任务模型上的追问，领任务的智能体在 updates 里收到", async () => {
+    seedIssue(env, 903, { title: "要图" });
+    await call(env, "task_claim", { task: "#903", sessionId: "s903" }, agent("s903"));
+    await call(env, "plan_submit", { task: "#903", phase: "start", sessionId: "s903", intent: intent({ readiness: "ready", reason: "清楚" }) }, agent("s903"));
+    const q = await call(env, "review_question", { task: "#903", text: "【要图】请补一张图解（任务图解）", anchor: { kind: "intent", ref: "model" } }, HUMAN);
+    const u = (await call(env, "updates", { sessionId: "s903" }, agent("s903"))).data;
+    expect(u.questions).toEqual([expect.objectContaining({ kind: "human_question", question: q.data.question, text: "【要图】请补一张图解（任务图解）", anchor: { kind: "intent", ref: "model" } })]);
+  });
+
+  it("开始门卡点「要图」= 退回重写，理由带「【要图】」；智能体从 updates 看到卡被退回", async () => {
+    seedIssue(env, 904, { title: "要图 2" });
+    await call(env, "task_claim", { task: "#904", sessionId: "s904" }, agent("s904"));
+    const s = await call(env, "plan_submit", { task: "#904", phase: "start", sessionId: "s904", intent: intent() }, agent("s904"));
+    await call(env, "card_decide", { card: s.data.start_card, decision: "revise", reason: "【要图】请补一张图解：", via: "ui" }, HUMAN);
+    const c = await card(s.data.start_card);
+    expect(c.status).toBe("revise");
+    const u = (await call(env, "updates", { sessionId: "s904" }, agent("s904"))).data;
+    const ev = u.events.find((x: { action: string; payload: { card?: string } }) => x.action === "card.decide" && x.payload.card === s.data.start_card);
+    expect(ev.payload).toMatchObject({ decision: "revise", decide_reason: "【要图】请补一张图解：" });
+  });
+});

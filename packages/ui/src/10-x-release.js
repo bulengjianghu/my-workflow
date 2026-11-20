@@ -120,7 +120,10 @@ function rgExplainHTML(t){
   if(!x)return `<div class="xempty">交了方案，这里显示图解</div>`;
   const head=`<div class="rgx-h"><span class="xs faint">图解</span>${x.audit===false?'<span class="xs badt">核对没过</span>':""}<span class="sp"></span>${x.file?`<a class="tlink xs" href="#/explain/${t.key}">全屏 ↗</a>`:""}</div>`;
   if(x.audit===false&&!UI.showFailed[t.key])return head+`<div class="xfail">图解没通过核对：${esc((x.auditWhy||[]).join(" · ")||"—")} · 已退回智能体</div><div class="xfold"><button class="btn sm" data-act="show-failed" data-key="${t.key}">仍然看这一版</button></div>`;
-  return head+(x.file?xslot(x.file,"full","",true):`<div class="xnative"><p class="faint xs">这一版方案没有附图解文件</p></div>`);
+  // gix#10014：没画图时显示智能体写的理由；图的位置都有「要图 / 看不懂」，回给智能体（追问锚在这一版方案）
+  const anc=`plan:${t.planVer||String(x.version||"").replace(/^v/,"")}`;
+  const fb=`<div class="rgx-b"><button class="btn sm" data-sg="xq" data-k="${t.key}" data-anchor="${esc(anc)}" title="记成一条追问，推给领这个任务的智能体">要图</button>${qBtn(t,anc,"看不懂？追问")}</div>${qThread(t,anc)}`;
+  return head+(x.file?xslot(x.file,"full","",true):x.noExplain?`<div class="xnative rgx-nox"><p class="sm">智能体判断不需要图解：${esc(x.noExplain)}</p></div>`:`<div class="xnative"><p class="faint xs">这一版方案没有附图解文件，智能体也没写为什么不画</p></div>`)+fb;
 }
 /* 对照卡（和约定不一样 · 没回开始门问你）：约定、实际、为什么、影响（会波及谁 / 最坏 / 兜底）、打回代价、核实；追问、打回这处 */
 function rgCardHTML(t,c,i,nAnchor){

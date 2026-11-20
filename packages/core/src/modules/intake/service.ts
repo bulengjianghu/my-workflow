@@ -68,7 +68,7 @@ export const IntakeInput = z.object({
       "陈述先用人话说，术语放括号里；code 出处写 path:行号（多个用「；」）；agent = 智能体定的（可撤回的技术取舍，必须带 why）。" +
       "立项卡第二块就是它（推断项就地标注）；建成任务后自动成为第一版开始档案。GIX 核对出处和术语，问题在 intent_lint 和 intent_hint 里（只提示）",
   ),
-  explain_html: z.string().optional().describe("任务说明图（一屏 HTML，显示在立项卡「这件事」下面）；与 explain_path 二选一。讲流程 / 多个环节 / 合并多条线索时画，单点小缺陷不画"),
+  explain_html: z.string().optional().describe("任务说明图（一屏 HTML，显示在立项卡「这件事」下面）；与 explain_path 二选一。画不画看任务特征（见 gix-intake 技能「任务说明图」）；不画时在 intent.no_explain 写一句为什么"),
   explain_path: z.string().optional().describe("任务说明图本机文件绝对路径（.html，≤ 2MB）；与 explain_html 二选一"),
 });
 export type IntakeInput = z.infer<typeof IntakeInput>;
@@ -439,7 +439,9 @@ export async function confirmIntake(
     start_version = (
       await confirmContract(w, deps, task, {
         card, final, revisions: c.revisions, answers: c.answers, line: String(card.payload.line ?? d.summary),
-        base: pi ? { worth: pi.worth, cost: pi.cost, lint: pi.lint ?? null } : null, via: c.via, quote: c.quote,
+        base: pi ? { worth: pi.worth, cost: pi.cost, lint: pi.lint ?? null, plain: pi.plain, no_explain: pi.no_explain } : null,
+        explain: typeof card.payload.explain_path === "string" ? { path: card.payload.explain_path, sha256: null } : null,
+        via: c.via, quote: c.quote,
       })
     ).doc_version;
   }
