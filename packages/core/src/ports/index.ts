@@ -11,6 +11,7 @@ export type * from "./local-smoke.ts";
 export type * from "./git-local.ts";
 export type * from "./runner.ts";
 export type * from "./reviewer.ts";
+export { DEFAULT_REVIEWER_OPTIONS, REVIEW_EFFORTS } from "./reviewer.ts";
 
 /** 服务层用到的全部外部依赖。生产由 server 装真实现，测试装 fakes/。 */
 export interface Ports {

@@ -194,6 +194,14 @@ function rgChecksHTML(t){
     :`${ex.length?`<div class="ckgrp">${ex.map(k=>ckRow(t,k)).join("")}</div>`:""}${(t.ruleMiss||[]).map(r=>`<p class="sm warnt">规则要求 · 没有：${esc(r.cat)}</p>`).join("")}${removedRows(t)}${allOk?'<p class="sm muted">都通过，和开工时约定的一样</p>':""}<button class="tlink" data-act="rg-ck" data-key="${t.key}">看全部 ${c.n} 项与原始报告 ▸</button>`;
   return rgFold(t,"checks","检查项",esc(sum),body,!allOk);
 }
+/* gix#10016：审法（开工约定里谁配的、怎么审）和按它拉起的每一轮（模型、推理强度）；开始门定的免审不再写「理由」，写「怎么审」 */
+function rgReviewPlanHTML(t){
+  const v=t._v||{}, rs=v.review_summary||{}, runs=(v.review_runs||[]).filter(r=>r.status==="done");
+  const plan=rs.plan_text?`<br><span class="xs">怎么审：${esc(rs.plan_text)}</span>`:"";
+  const why=!rs.plan_text&&rs.state==="waived"&&rs.waive_reason?`<br><span class="xs">理由：${esc(rs.waive_reason)}</span>`:"";
+  const rr=runs.length?`<br><span class="xs faint">拉起过：${runs.map(r=>esc(r.run_text)).join("；")}</span>`:"";
+  return plan+why+rr;
+}
 const RG_ORDER={没结论:0,不改:1,范围外:2,改了:3,已撤销:4};
 function rgReviewHTML(t){
   const cm=(t.comments||[]).map((c,i)=>Object.assign({i},c)), b=rgB(t), r=b&&b.trust.review;
@@ -224,7 +232,7 @@ function rgEvidenceHTML(t,b){
       <p class="sm"><b>检查</b>　${esc(merged&&rs.merged?rs.merged.checks_text:rs.facts.checks.text)}${runs.length?` · <button class="tlink" data-act="rg-runs" data-key="${t.key}">按运行看（${runs.length} 次）›</button>`:""}</p>
       ${gaps.map(k=>`<p class="sm warnt">${esc(k.id)}「${esc(k.kind||k.name||"")}」：${esc(k.headRun.reason_text)}</p>`).join("")}
       ${devs.map(c=>`<p class="sm"><b>偏离那处</b>　${esc(c.what)}：<span class="${c.verified.state==="verified"?"okt":"warnt"}">${esc(c.verified.text)}</span></p>`).join("")}
-      <p class="sm" id="rg-review-why"><b>审核</b>　${esc(rs.facts.review.text)}${t._v&&t._v.review_summary&&t._v.review_summary.state==="waived"&&t._v.review_summary.waive_reason?`<br><span class="xs">理由：${esc(t._v.review_summary.waive_reason)}</span>`:""}</p>
+      <p class="sm" id="rg-review-why"><b>审核</b>　${esc(rs.facts.review.text)}${rgReviewPlanHTML(t)}</p>
       <p class="sm"><b>撤回</b>　${hard.length?`含难撤回的部分（${esc(hard.join("、"))}），回退前要另做的见「回退怎么做」`:"回退这次合入即可，没动数据库、对外接口或技能"} · <button class="tlink" data-act="rg-revert" data-key="${t.key}">回退怎么做 ›</button></p>
     </div>
     <div class="rgevb">${b&&b.areas?`<button class="btn sm" data-act="rg-area" data-key="${t.key}" data-i="all">代码改动 · ${n} 个文件</button>`:""}

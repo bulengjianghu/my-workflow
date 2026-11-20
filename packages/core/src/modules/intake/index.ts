@@ -5,6 +5,7 @@ import { computeNext } from "../task/next.ts";
 import { resolveExplain } from "../plan/explain.ts";
 import { IntakeInput, intakeDraft } from "./service.ts";
 import { checkIntent } from "../plan/intent-lint.ts";
+import { lintUpper, upperText } from "../plan/start.ts";
 
 /** 立项：intake_draft（K1：只用于没 issue 的线索）。 */
 export const intakeDraftTool = defineTool({
@@ -28,11 +29,15 @@ export const intakeDraftTool = defineTool({
       intakeDraft(w, ctx.deps, iq ? { ...i, intent: iq.intent } : i, ex?.html ?? null, iq?.lint ?? null),
     );
     const intent_lint = iq?.lint ?? null;
+    // gix#10017：上层指回的编号在不在（立项时还没有检查项：C 编号认「怎么算做到」里写过的 Cn：）；只提示
+    const upper_lint = iq ? lintUpper(iq.intent, null) : null;
+    const ut = upper_lint ? upperText(upper_lint) : null;
+    if (ut) out.intent_hint = [out.intent_hint, ut].filter(Boolean).join(" ");
     if (out.card)
       return {
         data: {
           card: out.card.code as string | null, task: null as string | null, skipped_reason: null as string | null, split_leads: out.split_leads, issue: null as { iid: number; url: string | null } | null,
-          start_version: null as number | null, intent_hint: out.intent_hint, intent_lint, explain_url: (out.card.explain_url as string | null) ?? null,
+          start_version: null as number | null, intent_hint: out.intent_hint, intent_lint, upper_lint, explain_url: (out.card.explain_url as string | null) ?? null,
           batch_candidates: out.batch_candidates, batch_note: out.batch_note, merged_into: null as { task: string; added: string[] } | null, back: null as { task: string; card: string } | null,
           explain_note: null as string | null,
         },
@@ -44,7 +49,7 @@ export const intakeDraftTool = defineTool({
     const explainText = out.explain_note ? `。注意：${out.explain_note}` : "";
     return {
       data: {
-        card: null, task: ref, skipped_reason: out.skipped_reason, split_leads: out.split_leads, issue: out.issue, start_version: out.start_version, intent_hint: out.intent_hint, intent_lint, explain_url: null as string | null,
+        card: null, task: ref, skipped_reason: out.skipped_reason, split_leads: out.split_leads, issue: out.issue, start_version: out.start_version, intent_hint: out.intent_hint, intent_lint, upper_lint, explain_url: null as string | null,
         batch_candidates: out.batch_candidates, batch_note: out.batch_note, merged_into: out.merged_into,
         /** P4：指向的任务已开工 → 没并，在它上面发了回开始门提案（等人授权） */
         back: out.back ?? null,

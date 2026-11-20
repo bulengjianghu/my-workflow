@@ -271,12 +271,8 @@ export function attentionOf(
 export const isTestPath = (p: string) => /(^|\/)(test|tests|__tests__)\//.test(p) || /\.(test|spec)\.[a-z]+$/.test(p);
 
 /** 难撤回（按路径判）：合进去以后不是改回代码就能撤的 */
-export const HARD_RULES: Array<[RegExp, string]> = [
-  [/(^|\/)migrations?\/|\.sql$/, "数据库表"],
-  [/(^|\/)(routes|api|openapi|proto)\/|\.proto$|openapi\.(ya?ml|json)$|(^|\/)docs\/接口-/, "对外接口"],
-  [/(^|\/)skills\/|(^|\/)SKILL\.md$/, "技能"],
-];
-export const hardOf = (p: string) => HARD_RULES.filter(([re]) => re.test(p)).map(([, l]) => l);
+export { HARD_RULES, hardOf } from "./hard.ts";
+import { hardOf } from "./hard.ts";
 
 export interface FileStat {
   path: string;

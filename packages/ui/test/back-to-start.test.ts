@@ -50,6 +50,16 @@ const task = (backs: unknown[], chat: unknown = { waiting: false }) => ({
 });
 
 describe("回开始门页", () => {
+  it("gix#10016：选项改审法时，改前改后按结构化的审法显示（选项文字写「照旧」也看得出实际要改成免审）", () => {
+    const p = proposal({ review_before: "审 1 轮：第 1 轮 Codex（你配的）", after: { A: { text: "照旧", review_text: "免审，你自己把关" }, B: { text: "照旧", review_text: null } } });
+    const h = X.bkPageHTML(task([p]), "K-9");
+    expect(h).toContain("<b>怎么审：</b>审 1 轮：第 1 轮 Codex（你配的）");
+    expect(h).toContain("<b>改成 免审，你自己把关</b>");
+    expect(h).toContain("<b>怎么审：</b>不变");
+    // 不改审法的提案不出这一行
+    expect(X.bkPageHTML(task([proposal()]), "K-9")).not.toContain("怎么审：");
+  });
+
   it("待答：哪一种情况（五种列出、高亮这一种）→ 改前改后并排 → 四段出题 → 你选（不预选，没选不能提交）", () => {
     const h = X.bkPageHTML(task([proposal()]), "K-9");
     expect(h).toContain("回开始门 · 重新授权");

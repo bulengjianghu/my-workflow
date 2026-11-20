@@ -104,6 +104,31 @@ describe("交叉审核拉起（本机真实现）", () => {
     expect(JSON.parse(readFileSync(`${log}.mcp`, "utf8")).mcpServers.gix3.headers["x-gix3-actor"]).toBe("agent:review-dddd4444");
   });
 
+  it("gix#10016：开工约定里这一轮配的模型和推理强度带进命令行（codex -m / -c model_reasoning_effort，claude --model / --effort）；没配不带强度；可选项按配置列", async () => {
+    const log = path.join(dir, "effort.json");
+    process.env.FAKE_LOG = log;
+    const cx = fakeBin("codex", `out=""; while [ $# -gt 0 ]; do [ "$1" = "-o" ] && out="$2"; shift; done; printf '没有阻塞问题' > "$out"`);
+    const rv = new LocalReviewer({ mcpUrl: "http://127.0.0.1:7399/mcp", token: "t", codexBin: cx, models: { codex: ["gpt-6.2-sol"] } });
+    await rv.review({ ...req("codex", "eeee0001"), model: "gpt-6.2-sol", effort: "max" });
+    let got = JSON.parse(readFileSync(log, "utf8"));
+    expect(got.argv[got.argv.indexOf("-m") + 1]).toBe("gpt-6.2-sol");
+    expect(got.argv).toContain('model_reasoning_effort="max"');
+    await rv.review(req("codex", "eeee0002"));
+    got = JSON.parse(readFileSync(log, "utf8"));
+    expect(got.argv.some((a: string) => a.startsWith("model_reasoning_effort"))).toBe(false);
+    expect(got.argv).not.toContain("-m");
+    const cl = fakeBin("claude", `echo '{"type":"result","result":"没有阻塞问题","is_error":false}'`);
+    await new LocalReviewer({ mcpUrl: "http://127.0.0.1:7399/mcp", token: "t", claudeBin: cl }).review({ ...req("claude", "eeee0003"), model: "sonnet", effort: "medium" });
+    got = JSON.parse(readFileSync(log, "utf8"));
+    expect(got.argv[got.argv.indexOf("--model") + 1]).toBe("sonnet");
+    expect(got.argv[got.argv.indexOf("--effort") + 1]).toBe("medium");
+    expect(rv.options()).toEqual({
+      codex: { models: ["gpt-6.2-sol"], efforts: ["low", "medium", "high", "xhigh", "max"], default_model: null },
+      claude: { models: ["opus", "sonnet"], efforts: ["low", "medium", "high", "xhigh", "max"], default_model: "opus" },
+    });
+    expect(new LocalReviewer({ mcpUrl: "x", token: "t", glm: { baseUrl: "https://g", apiKeyFile: "/k", model: "glm-5.3" } }).options().glm).toEqual({ models: ["glm-5.3"], efforts: [], default_model: "glm-5.3" });
+  });
+
   it("超时杀整组、记 timed_out；命令不存在 → 环境异常；提交不在本机 → 环境异常", async () => {
     process.env.FAKE_LOG = path.join(dir, "slow.json");
     const slow = fakeBin("slow", "sleep 30");

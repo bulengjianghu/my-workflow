@@ -8,6 +8,7 @@ import { applyRuleChange, applyScenarioChange, type RuleChange, type ScenarioCha
 import { CardRow } from "../task/repo.ts";
 import { confirmStartCard, type Revision } from "../plan/contract.ts";
 import { authorizeBack } from "../plan/back.ts";
+import type { ReviewPlan } from "../review/plan.ts";
 
 /**
  * 人拍板（G7）：校验入口与原话 → 记答案 → 按卡类型落实。
@@ -26,6 +27,8 @@ export interface DecideInput {
   text?: string | null;
   /** 开始门卡 / 立项卡：人逐条标的修订（删掉 / 改成）；确认时按修订生效，退回重写时交给智能体 */
   revisions?: Revision[];
+  /** gix#10016：开始门卡 / 立项卡上人配的「怎么审」；不给 = 按卡上预填的 */
+  review?: ReviewPlan | null;
 }
 
 /** 外部模块（W3 归因 / 豁免、W2 绕过）挂自己的落实逻辑：按卡对象登记 */
@@ -66,6 +69,7 @@ export async function decideCard(w: WriteScope, deps: ServiceDeps, card0: CardRo
   if (!allowed.includes(i.decision)) throw new GixError("bad_input", `${card.code} 不能「${DECISION_LABEL[i.decision]}」`, `可选：${allowed.map((d) => DECISION_LABEL[d]).join(" / ")}`);
   const revisions = i.revisions ?? [];
   if (revisions.length && !["start", "intake"].includes(card.type)) throw new GixError("bad_input", `${card.code} 不收逐条修订`, "revisions 只用于开始门卡和立项卡");
+  if (i.review && !["start", "intake"].includes(card.type)) throw new GixError("bad_input", `${card.code} 没有「怎么审」`, "review 只用于开始门卡和立项卡；开工后要改审法走回开始门（start_back）");
   // 退回重写：写一句理由，或至少标错一条（开始门卡 / 立项卡）
   if ((i.decision === "reject" || (i.decision === "revise" && !revisions.length)) && !i.reason?.trim())
     throw new GixError("need_reason", `「${DECISION_LABEL[i.decision]}」必须写理由`, "带 reason：为什么不做 / 要改什么；开始门卡和立项卡也可以用 revisions 逐条标错");
@@ -89,11 +93,11 @@ export async function decideCard(w: WriteScope, deps: ServiceDeps, card0: CardRo
 
   switch (card.type) {
     case "intake":
-      if (i.decision === "confirm") Object.assign(effects, await confirmIntake(w, deps, card, { answers, revisions, via: i.via, quote: i.humanQuote ?? null }));
+      if (i.decision === "confirm") Object.assign(effects, await confirmIntake(w, deps, card, { answers, revisions, via: i.via, quote: i.humanQuote ?? null, review: i.review ?? null }));
       else if (i.decision !== "revise") await closeIntake(w, card, i.decision, i.reason ?? null);
       break;
     case "start":
-      if (i.decision === "confirm") Object.assign(effects, await confirmStartCard(w, deps, card, { answers, revisions, via: i.via, quote: i.humanQuote ?? null }));
+      if (i.decision === "confirm") Object.assign(effects, await confirmStartCard(w, deps, card, { answers, revisions, via: i.via, quote: i.humanQuote ?? null, review: i.review ?? null }));
       break;
     case "back":
       Object.assign(effects, await authorizeBack(w, deps, card, { option: answers.q!, via: i.via, quote: i.humanQuote ?? null }));
@@ -117,7 +121,7 @@ export async function decideCard(w: WriteScope, deps: ServiceDeps, card0: CardRo
     "update card set status = $2, answers = $3, decided_by = $4, decided_at = $5, via = $6, quote = $7 where id = $1 returning *",
     [
       card.id, STATUS_OF[i.decision],
-      JSON.stringify({ ...answers, ...(i.reason ? { _reason: i.reason } : {}), ...(text ? { _text: text } : {}), ...(revisions.length ? { _revisions: revisions } : {}) }),
+      JSON.stringify({ ...answers, ...(i.reason ? { _reason: i.reason } : {}), ...(text ? { _text: text } : {}), ...(revisions.length ? { _revisions: revisions } : {}), ...(i.review ? { _review: i.review } : {}) }),
       by, deps.now().toISOString(), i.via, quote ?? null,
     ],
   );
