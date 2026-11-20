@@ -1,0 +1,157 @@
+[
+ {
+  "path": "\"docs/\\345\\206\\263\\347\\255\\226.md\"",
+  "added": 16,
+  "removed": 0
+ },
+ {
+  "path": "\"docs/\\346\\210\\252\\345\\233\\276/gix-10014/1-\\345\\274\\200\\345\\267\\245\\347\\272\\246\\345\\256\\232\\351\\241\\265-\\344\\270\\211\\345\\217\\245\\344\\272\\272\\350\\257\\235\\344\\270\\216\\345\\233\\276.jpg\"",
+  "added": null,
+  "removed": null
+ },
+ {
+  "path": "\"docs/\\346\\210\\252\\345\\233\\276/gix-10014/2-\\345\\274\\200\\345\\267\\245\\347\\272\\246\\345\\256\\232\\351\\241\\265-\\350\\246\\201\\344\\275\\240\\347\\225\\231\\346\\204\\217\\344\\270\\216\\346\\234\\211\\345\\207\\272\\345\\244\\204\\346\\224\\266\\350\\265\\267.jpg\"",
+  "added": null,
+  "removed": null
+ },
+ {
+  "path": "\"docs/\\346\\210\\252\\345\\233\\276/gix-10014/3-\\345\\274\\200\\345\\267\\245\\347\\272\\246\\345\\256\\232\\351\\241\\265-\\345\\233\\276\\344\\270\\213\\350\\246\\201\\345\\233\\276\\346\\214\\211\\351\\222\\256.jpg\"",
+  "added": null,
+  "removed": null
+ },
+ {
+  "path": "\"docs/\\346\\210\\252\\345\\233\\276/gix-10014/4-\\345\\274\\200\\345\\247\\213\\351\\227\\250\\345\\215\\241-\\345\\270\\246\\345\\233\\276.jpg\"",
+  "added": null,
+  "removed": null
+ },
+ {
+  "path": "\"docs/\\346\\210\\252\\345\\233\\276/gix-10014/5-\\345\\274\\200\\345\\247\\213\\351\\227\\250\\345\\215\\241-\\344\\270\\215\\347\\224\\273\\345\\233\\276\\345\\206\\231\\347\\220\\206\\347\\224\\261.jpg\"",
+  "added": null,
+  "removed": null
+ },
+ {
+  "path": "\"docs/\\346\\210\\252\\345\\233\\276/gix-10014/6-\\345\\274\\200\\345\\247\\213\\351\\227\\250\\345\\215\\241-\\347\\202\\271\\350\\246\\201\\345\\233\\276\\351\\242\\204\\345\\241\\253\\351\\200\\200\\345\\233\\236\\351\\207\\215\\345\\206\\231.jpg\"",
+  "added": null,
+  "removed": null
+ },
+ {
+  "path": "\"docs/\\346\\210\\252\\345\\233\\276/gix-10014/7-\\346\\224\\276\\350\\241\\214\\351\\227\\250-\\344\\270\\215\\347\\224\\273\\345\\233\\276\\345\\206\\231\\347\\220\\206\\347\\224\\261\\344\\270\\216\\350\\246\\201\\345\\233\\276.jpg\"",
+  "added": null,
+  "removed": null
+ },
+ {
+  "path": "packages/core/migrations/1040_plan_no_explain.sql",
+  "added": 3,
+  "removed": 0
+ },
+ {
+  "path": "packages/core/src/modules/card/index.ts",
+  "added": 3,
+  "removed": 0
+ },
+ {
+  "path": "packages/core/src/modules/intake/index.ts",
+  "added": 1,
+  "removed": 1
+ },
+ {
+  "path": "packages/core/src/modules/intake/service.ts",
+  "added": 4,
+  "removed": 2
+ },
+ {
+  "path": "packages/core/src/modules/plan/back.ts",
+  "added": 6,
+  "removed": 0
+ },
+ {
+  "path": "packages/core/src/modules/plan/contract.ts",
+  "added": 116,
+  "removed": 19
+ },
+ {
+  "path": "packages/core/src/modules/plan/index.ts",
+  "added": 4,
+  "removed": 0
+ },
+ {
+  "path": "packages/core/src/modules/plan/service.ts",
+  "added": 9,
+  "removed": 4
+ },
+ {
+  "path": "packages/core/src/modules/plan/start.ts",
+  "added": 17,
+  "removed": 0
+ },
+ {
+  "path": "packages/core/src/modules/stats/service.ts",
+  "added": 44,
+  "removed": 0
+ },
+ {
+  "path": "packages/core/src/modules/task/view.ts",
+  "added": 2,
+  "removed": 1
+ },
+ {
+  "path": "packages/core/test/k2/trail.test.ts",
+  "added": 1,
+  "removed": 1
+ },
+ {
+  "path": "packages/core/test/start/contract-resubmit.test.ts",
+  "added": 108,
+  "removed": 0
+ },
+ {
+  "path": "packages/core/test/start/explain-reason.test.ts",
+  "added": 289,
+  "removed": 0
+ },
+ {
+  "path": "packages/core/test/start/explain-stats.test.ts",
+  "added": 72,
+  "removed": 0
+ },
+ {
+  "path": "packages/server/scripts/demo-10014-start.html",
+  "added": 192,
+  "removed": 0
+ },
+ {
+  "path": "packages/server/scripts/ui-demo.ts",
+  "added": 54,
+  "removed": 0
+ },
+ {
+  "path": "packages/ui/src/10-map.js",
+  "added": 1,
+  "removed": 1
+ },
+ {
+  "path": "packages/ui/src/10-x-release.js",
+  "added": 4,
+  "removed": 1
+ },
+ {
+  "path": "packages/ui/src/12-start-gate.js",
+  "added": 97,
+  "removed": 27
+ },
+ {
+  "path": "packages/ui/test/start-gate-readable.test.ts",
+  "added": 245,
+  "removed": 0
+ },
+ {
+  "path": "skills/gix-claim/SKILL.md",
+  "added": 21,
+  "removed": 5
+ },
+ {
+  "path": "skills/gix-intake/SKILL.md",
+  "added": 21,
+  "removed": 9
+ }
+]

@@ -30,6 +30,7 @@ export function createPorts(config: ResolvedConfig): Ports {
       claudeBin: config.review.claudeBin,
       codexModel: config.review.codexModel,
       claudeModel: config.review.claudeModel,
+      models: config.review.models,
       glm: { ...config.review.glm, apiKeyFile: config.review.glm.apiKeyFile ? expandHome(config.review.glm.apiKeyFile) : null },
     }),
   };

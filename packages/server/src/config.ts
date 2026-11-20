@@ -59,6 +59,10 @@ export const ConfigFile = z.object({
       claudeBin: z.string().default("claude"),
       codexModel: z.string().nullable().default(null),
       claudeModel: z.string().default("opus"),
+      /** gix#10016：开始门「怎么审」里各审核者可选的模型（空 = 只能用默认）；推理强度 codex / claude 都可设，glm 不给设 */
+      models: z
+        .object({ codex: z.array(z.string()).default([]), claude: z.array(z.string()).default(["opus", "sonnet"]), glm: z.array(z.string()).default([]) })
+        .default({ codex: [], claude: ["opus", "sonnet"], glm: [] }),
       glm: z
         .object({
           baseUrl: z.string().url().default("https://open.bigmodel.cn/api/anthropic"),
@@ -67,7 +71,7 @@ export const ConfigFile = z.object({
         })
         .default({ baseUrl: "https://open.bigmodel.cn/api/anthropic", apiKeyFile: null, model: null }),
     })
-    .default({ timeoutMinutes: 20, codexBin: "codex", claudeBin: "claude", codexModel: null, claudeModel: "opus", glm: { baseUrl: "https://open.bigmodel.cn/api/anthropic", apiKeyFile: null, model: null } }),
+    .default({ timeoutMinutes: 20, codexBin: "codex", claudeBin: "claude", codexModel: null, claudeModel: "opus", models: { codex: [], claude: ["opus", "sonnet"], glm: [] }, glm: { baseUrl: "https://open.bigmodel.cn/api/anthropic", apiKeyFile: null, model: null } }),
   logLevel: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
 });
 export type ConfigFile = z.infer<typeof ConfigFile>;

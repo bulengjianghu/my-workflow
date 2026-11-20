@@ -13,6 +13,9 @@ import { explainUrl, taskSlug } from "./explain.ts";
 import { upsertChecks } from "./checks.ts";
 import { normalizeStatement } from "./intent-lint.ts";
 import { INTENT_PARTS, insertStartDoc, PlanDocRow, startDocs, type IntentStatement, type Plain, type StartCost, type StoredIntent } from "./start.ts";
+import { checkPlan, configuredText, normalizePlan, reviewerOptions, samePlan, unrunnable, type ConfiguredReview, type ReviewPlan } from "../review/plan.ts";
+import { executorFamily, resolvedDefault } from "../review/executor.ts";
+import { stableJson } from "../evidence/hash.ts";
 
 /**
  * 开工约定（P1，第 17 版 S5–S8）：开始门的确认、按修订确认、撤销确认都是**追加**——
@@ -73,6 +76,12 @@ export type StartContract = {
   no_explain?: string | null;
   /** gix#10014（C4）：确认 / 授权之后智能体又交了内容不同的一版：改了哪几条（条文 id）、哪几条不见了；没改为 null */
   changed_after_confirm?: { changed: string[]; rewritten: string[]; removed: Array<{ part: Part; text: string }>; was: Record<string, string> } | null;
+  /** gix#10016：约定里的审法（确认 / 授权那版定的；没确认过的是 GIX 预填）；旧任务没有为 null（按今天的规则审） */
+  review?: ConfiguredReview | null;
+  /** 审法一句人话 */
+  review_text?: string | null;
+  /** 审法是人配的，或人在开始门 / 立项卡上确认过这份（和之后条文有没有被智能体改无关）：智能体不能自己改审法、不能自己免审 */
+  review_locked?: boolean;
 };
 
 /** 任务模型 → 卡上条文（id 按顺序 s1..） */
@@ -177,10 +186,43 @@ export async function openStartCard(
       rewrite: prev ? rewriteOf(prev, items) : null,
       revoked_from: o.revokedFrom ?? null,
       prefill: o.prefill ?? null,
+      // gix#10016：「怎么审」预填（项目默认 / GIX 建议，撤销重开的卡是撤销前定的）+ 本机可选项 + 执行者种类（同一种不让选）
+      review: await reviewBlock(w.tx, deps, task.id, intent.review ?? null),
     },
   });
   for (const p of prevs) await voidReplaced(w, p, card.code);
   return card;
+}
+
+/** 卡上「怎么审」一块：预填 + 一句话 + 本机可选项 + 执行者种类（认得出时界面上不让选同一种） */
+export async function reviewBlock(q: Queryable, deps: ServiceDeps, taskId: string | null, prefill: ConfiguredReview | null) {
+  if (!prefill) return null;
+  const ex = taskId ? await executorFamily(q, taskId, null) : { family: null, maybe: [] };
+  return { prefill, text: configuredText(prefill), options: reviewerOptions(deps), executor: ex.family, executor_maybe: ex.maybe };
+}
+
+/**
+ * 人在开始门 / 立项卡上确认的审法：没动就是预填（谁配的照旧）；动了就是「你配的」。
+ * 校验审核者、模型、强度在本机可选项里、不和执行者同一种。
+ */
+export async function confirmedReview(q: Queryable, deps: ServiceDeps, taskId: string | null, card: CardRow, input: ReviewPlan | null | undefined): Promise<ConfiguredReview | null> {
+  const blk = card.payload.review as { prefill?: ConfiguredReview } | null | undefined;
+  const prefill = blk?.prefill ?? null;
+  // 审核 RV-5851628c 第 1 条：确认时按执行者解析出的默认审核者核一遍，跑不了的组合当场说，不等合入前才发现
+  const rd = await resolvedDefault(q, card.project_id, taskId);
+  const runnable = (p: ReviewPlan) => {
+    const why = unrunnable(p, reviewerOptions(deps), rd);
+    if (why) throw new GixError("bad_input", `${card.code}「怎么审」这样配跑不了：${why}`, "在「怎么审」里给这一轮写明审核者（Codex / Claude），或去掉强度，再确认");
+  };
+  if (!input) {
+    if (prefill) runnable(prefill);
+    return prefill;
+  }
+  const ex = taskId ? await executorFamily(q, taskId, null) : { family: null, maybe: [] };
+  const plan = checkPlan(input, reviewerOptions(deps), { executor: ex.family, maybe: ex.maybe, where: `${card.code}「怎么审」` });
+  runnable(plan);
+  if (prefill && samePlan(prefill, plan)) return prefill;
+  return { ...normalizePlan(plan), by: "human", suggestion: prefill?.suggestion ?? null, project_default: prefill?.project_default ?? null };
 }
 
 /** 校验并套用修订：返回最终条文（删掉的不在里面）；人看过的非智能体条文来历 = you，智能体定的 = ai */
@@ -236,6 +278,8 @@ export async function confirmContract(
     base: Pick<StoredIntent, "worth" | "cost" | "lint" | "plain" | "no_explain"> | null;
     /** gix#10014：卡上的任务图解跟着进确认后的那版开始档案（开工约定页直接显示） */
     explain?: { path: string; sha256: string | null } | null;
+    /** gix#10016：人在卡上确认的审法（confirmedReview 算好的）；null = 卡上没有这块（旧卡）→ 按预填规则补 */
+    review?: ConfiguredReview | null;
     via: DecideVia;
     quote: string | null;
   },
@@ -300,6 +344,9 @@ export async function confirmContract(
       ...(o.base?.no_explain?.trim() && !o.explain ? { no_explain: o.base.no_explain.trim() } : {}),
       // 出处核对结果按条文序号记：没删条文时序号不变（方向验收追加在末尾），带过去，定位不了的仍标「待补到行」
       lint: o.revisions.some((r) => r.mode === "del") ? null : (o.base?.lint ?? null),
+      // gix#10016：审法随约定定下来
+      // 旧卡（卡上没有这块）给的是 null：存 null = 按今天的规则审，不悄悄套用项目默认
+      ...(o.review !== undefined ? { review: o.review } : {}),
     },
     asks: [o.card.code],
     explain_path: o.explain?.path ?? null,
@@ -328,7 +375,7 @@ async function nextSeq(q: Queryable, taskId: string): Promise<number> {
 }
 
 /** 开始门卡「确认 / 按修订确认」（card_decide 落实） */
-export async function confirmStartCard(w: WriteScope, deps: ServiceDeps, card: CardRow, i: { answers: Record<string, string>; revisions: Revision[]; via: DecideVia; quote: string | null }) {
+export async function confirmStartCard(w: WriteScope, deps: ServiceDeps, card: CardRow, i: { answers: Record<string, string>; revisions: Revision[]; via: DecideVia; quote: string | null; review?: ReviewPlan | null }) {
   if (!card.task_id) throw new GixError("bad_input", `${card.code} 没挂任务`, "开始门卡总挂在任务上");
   const task = await lockTask(w.tx, card.task_id);
   const items = (card.payload.items as CardItem[] | undefined) ?? [];
@@ -346,6 +393,7 @@ export async function confirmStartCard(w: WriteScope, deps: ServiceDeps, card: C
       ? { worth: doc.intent.worth, cost: doc.intent.cost, lint: doc.intent.lint, plain: "plain" in p ? p.plain ?? undefined : doc.intent.plain, no_explain: "no_explain" in p ? p.no_explain ?? undefined : doc.intent.no_explain }
       : null,
     explain: shown?.explain_path ? { path: shown.explain_path, sha256: shown.explain_sha256 } : null,
+    review: await confirmedReview(w.tx, deps, task.id, card, i.review),
     via: i.via, quote: i.quote,
   });
 }
@@ -442,6 +490,13 @@ export async function startContractOf(q: Queryable, taskId: string): Promise<Sta
     )
   ).rows[0] ?? null;
   if (!lastDoc && !lastRec) return null;
+  // gix#10016：审法以最近一次确认 / 授权那版为准（之后智能体再交的开始档案改不了它）；没确认过取最新一版的预填
+  const rv = (lastBind ? docs.find((d) => d.version === lastBind.doc_version)?.intent?.review : lastDoc?.intent?.review) ?? null;
+  // 锁住 = 人配的（开始门 / 立项卡上改过，或回开始门授权改的），或人在开始门 / 立项卡上确认过这份审法（不看之后条文有没有被智能体改，审核 RV-1731e6dc 第 4 条）；
+  // 只因为别的事回开始门授权过（审法原样带过去）不算人看过审法
+  const confirmedRv = lastConfirm ? docs.find((d) => d.version === lastConfirm.doc_version)?.intent?.review ?? null : null;
+  const locked = !!rv && (rv.by === "human" || (!!confirmedRv && stableJson(confirmedRv) === stableJson(rv)));
+  const review = { review: rv, review_text: rv ? configuredText(rv) : null, review_locked: locked };
   const history = recs.map((r) => ({ seq: r.seq, kind: r.kind, card: r.card_code ?? null, by: r.by, at: iso(r.at), doc_version: r.doc_version, revised: r.kind === "amend" ? 0 : (r.revisions ?? []).length, reason: r.reason }));
   // 最近一次确认（没有就从头）之后的授权
   const amended = recs.filter((r) => r.kind === "amend" && r.seq > (lastConfirm?.seq ?? 0) && r.seq > (lastRevoke?.seq ?? 0)).map((r) => ({ card: r.card_code ?? null, by: r.by, at: iso(r.at), reason: r.reason, doc_version: r.doc_version }));
@@ -458,21 +513,21 @@ export async function startContractOf(q: Queryable, taskId: string): Promise<Sta
   const newerDoc = later && (pending || !sameItems(later, lastBind!.items)) ? later : null;
   const pres = presentation(docs, newerDoc?.version ?? lastDoc?.version ?? null);
   if (lastRec?.kind === "confirm" && !newerDoc)
-    return { status: "confirmed", confirmed_by: lastRec.by, confirmed_at: iso(lastRec.at), status_label: STATUS_LABEL.confirmed, card: lastRec.card_code ?? null, ...fromRec(lastRec), revised: (lastRec.revisions ?? []).length, history, amended, ...pres, changed_after_confirm: null };
+    return { status: "confirmed", confirmed_by: lastRec.by, confirmed_at: iso(lastRec.at), status_label: STATUS_LABEL.confirmed, card: lastRec.card_code ?? null, ...fromRec(lastRec), revised: (lastRec.revisions ?? []).length, history, amended, ...pres, changed_after_confirm: null, ...review };
   // 回开始门授权过（amend）：条文按授权后那份；确认状态沿用授权前的（确认过 → confirmed；开工时没人看过 → unreviewed，授权过的那几条来历 you）
   if (lastRec?.kind === "amend" && !newerDoc) {
     const wasConfirmed = !!lastConfirm && (!lastRevoke || lastRevoke.seq < lastConfirm.seq);
     const st = wasConfirmed ? "confirmed" : "unreviewed";
     return {
       status: st, status_label: STATUS_LABEL[st], ...(wasConfirmed ? { confirmed_by: lastConfirm!.by, confirmed_at: iso(lastConfirm!.at) } : {}),
-      card: lastConfirm?.card_code ?? null, ...fromRec(lastRec), revised: lastConfirm ? (lastConfirm.revisions ?? []).length : 0, history, amended, ...pres, changed_after_confirm: null,
+      card: lastConfirm?.card_code ?? null, ...fromRec(lastRec), revised: lastConfirm ? (lastConfirm.revisions ?? []).length : 0, history, amended, ...pres, changed_after_confirm: null, ...review,
     };
   }
   // 撤销后智能体又交了新开始档案（退回重写回来）：按新档案推；否则仍是「撤销了、等重新确认」
   if (lastRec?.kind === "revoke" && lastConfirm && !(newerDoc && Date.parse(iso(newerDoc.created_at)) > Date.parse(iso(lastRec.at))))
     return {
       status: "revoked", status_label: STATUS_LABEL.revoked, card: pending?.code ?? null, ...fromRec(lastBind ?? lastConfirm),
-      revoked_by: lastRec.by, revoked_at: iso(lastRec.at), history, amended: [], ...pres, changed_after_confirm: null,
+      revoked_by: lastRec.by, revoked_at: iso(lastRec.at), history, amended: [], ...pres, changed_after_confirm: null, ...review,
     };
   const d = lastDoc!;
   const status = pending ? "pending" : "unreviewed";
@@ -496,6 +551,7 @@ export async function startContractOf(q: Queryable, taskId: string): Promise<Sta
     amended: [],
     ...pres,
     changed_after_confirm: changed,
+    ...review,
   };
 }
 

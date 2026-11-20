@@ -16,6 +16,7 @@ import { w2Hooks, type MissingRuleItem } from "../evidence/hooks.ts";
 import { listChecks } from "../evidence/repo.ts";
 import { fetchCi, fetchFromRoundReports, LOCAL_CI_HINT, noteTestChanged, testFilesOf, testFingerprintAt, type FetchResult } from "../evidence/service.ts";
 import { openFindings } from "../review/service.ts";
+import { startContractOf } from "../plan/contract.ts";
 import { hasRunSpec, judgeCheck, persistVerdict, subjectKindOf, type CheckVerdict } from "../verdict/service.ts";
 import { latestPlanDoc } from "../plan/service.ts";
 import { lintForTask, readExplainFile } from "../explain/service.ts";
@@ -402,7 +403,12 @@ async function reviewMissingInTx(q: Queryable, project: Project, task: Task, hea
   const findings = open.map((f) => ({ kind: "review_finding" as const, ref: f.id, reason: `审核意见未下结论：${f.text.slice(0, 120)}`, hint: "用 review_finding_conclude 下结论（已改 / 不改 + 理由 / 范围外转线索）", who: "agent" as const }));
   const run: GateMissing[] = [];
   const attention: GateAttention[] = [];
-  if (lastRun) {
+  // gix#10016（审核 RV-1731e6dc 第 3 条）：按当前生效的审法判——约定定了免审（含回开始门授权改成免审），以前没审成的那次不再挡门；
+  // 已记下的意见仍各自要结论（上面 findings 不受影响）
+  // 审核 RV-eafd8693 第 1 条：只有经人确认 / 授权的免审才放过以前没审成的那次；没人看过的预填免审不行
+  const cNow = await startContractOf(q, task.id);
+  const skipNow = cNow?.review?.mode === "skip" && !!cNow.review_locked;
+  if (lastRun && !(skipNow && (lastRun.status === "failed" || lastRun.status === "aborted"))) {
     const code = `RV-${lastRun.id.slice(0, 8)}`;
     if (lastRun.status === "running") run.push({ kind: "review_run", ref: code, state: "running", reason: "交叉审核还在进行", hint: `等它审完：review_run_status run=${code} wait_seconds=…`, who: "agent" });
     else if (lastRun.status === "failed" || lastRun.status === "aborted")

@@ -35,9 +35,12 @@ function bkPageHTML(t,code){
     :b.status==="authorized"?`<span class="sg-st ok">已答 · ${esc(bkWho(b.answer.by))} ${esc(bkTime(b.answer.at))} 选了 ${esc(b.answer.option)}「${esc(b.answer.label||"")}」</span> <span class="sm muted">已写进开工约定（来历「你确认过的」，注明来自 ${esc(b.code)}）</span>`
     :`<span class="sg-st bad">已作废</span> <span class="sm muted">${esc(bkTime(b.void&&b.void.at))}${b.void&&b.void.why?" · "+esc(b.void.why):""}</span>`;
   const cases=`<p class="xs faint">五种情况：${BK_CASES.map(([id,l])=>id===b.case?`<b class="bk-case on">${esc(l)}</b>`:`<span class="bk-case">${esc(l)}</span>`).join(" · ")}</p>`;
-  const before=b.before.length?b.before.map(x=>`<p class="sm">${esc(x.text)}${x.check?` <span class="tg">检查项 ${esc(x.check)}</span>`:""}</p>`).join(""):`<p class="sm faint">（约定里没有这一条：这次是要加上去的）</p>`;
+  /* gix#10016：有选项改审法时，改前改后都按结构化的审法显示（不靠选项文字，审核 RV-1731e6dc 第 2 条） */
+  const rvB=b.review_before?`<p class="sm bk-rv"><b>怎么审：</b>${esc(b.review_before)}</p>`:"";
+  const rvA=o=>{const a=b.after[o.id]||{};return b.review_before?`<p class="sm bk-rv"><b>怎么审：</b>${a.review_text?`<b>改成 ${esc(a.review_text)}</b>`:"不变"}</p>`:""};
+  const before=(b.before.length?b.before.map(x=>`<p class="sm">${esc(x.text)}${x.check?` <span class="tg">检查项 ${esc(x.check)}</span>`:""}</p>`).join(""):b.review_before?"":`<p class="sm faint">（约定里没有这一条：这次是要加上去的）</p>`)+rvB;
   const chosen=b.answer&&b.answer.option;
-  const afters=opts.map(o=>`<div class="bk-col bk-after ${chosen===o.id?"on":""} ${chosen&&chosen!==o.id?"off":""}"><div class="xs faint">改后 · 选 ${esc(o.id)}${chosen===o.id?" · 你选的":""}</div><p class="sm">${esc((b.after[o.id]||{}).text||"")}</p></div>`).join("");
+  const afters=opts.map(o=>`<div class="bk-col bk-after ${chosen===o.id?"on":""} ${chosen&&chosen!==o.id?"off":""}"><div class="xs faint">改后 · 选 ${esc(o.id)}${chosen===o.id?" · 你选的":""}</div><p class="sm">${esc((b.after[o.id]||{}).text||"")}</p>${rvA(o)}</div>`).join("");
   const row=(lab,f)=>`<tr><th>${lab}</th>${opts.map(o=>`<td class="${chosen===o.id?"on":""}">${esc(o[f]||"—")}</td>`).join("")}</tr>`;
   const table=`<div class="tw bk-qt"><table class="tbl"><thead><tr><th></th>${opts.map(o=>`<th>${esc(o.id)} ${esc(o.label)}</th>`).join("")}</tr></thead><tbody>${row("做法","label")}${row("会怎样","effect")}${row("好处","pros")}${row("代价","cons")}</tbody></table></div>
     <div class="bk-cards">${opts.map(o=>`<div class="bk-oc ${chosen===o.id?"on":""}"><b>${esc(o.id)} ${esc(o.label)}</b><p><span class="faint">会怎样</span> ${esc(o.effect||"—")}</p>${o.pros?`<p><span class="faint">好处</span> ${esc(o.pros)}</p>`:""}<p><span class="faint">代价</span> ${esc(o.cons||"—")}</p></div>`).join("")}</div>`;
