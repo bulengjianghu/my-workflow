@@ -386,3 +386,31 @@ describe("退回：空着的改写不算意见；确认：改写过的推断只�
     expect(h).not.toContain("条推断将变成你确认的");
   });
 });
+
+describe("退回：理由框的「必填 / 可不写」跟着改写有没有写清实时变", () => {
+  it("写清一条 → 可不写、按钮亮；清空 → 必填、按钮灰", () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const listeners: Record<string, Array<(e: any) => void>> = {};
+    const btn = { textContent: "", disabled: true };
+    const why = { placeholder: "退回的理由（必填）" };
+    const ctx = stub();
+    ctx.document.addEventListener = ((t: string, fn: (e: unknown) => void) => { (listeners[t] ??= []).push(fn); }) as never;
+    ctx.document.querySelector = ((sel: string) => (sel.includes('data-sg="submit"') ? btn : sel.includes('data-sgi="why"') ? why : sel.includes("sg-back-K-9") ? { innerHTML: "" } : null)) as never;
+    const c = card();
+    ctx.S.startCards = [c] as never;
+    const vctx = vm.createContext(ctx);
+    vm.runInContext(`${SRC}\n;globalThis.__G={sgSt};`, vctx);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const g: any = (vctx as { __G: unknown }).__G;
+    const st = g.sgSt(c);
+    st.dec = "back";
+    st.rev.s2 = { mode: "rep", text: "" };
+    const type = (value: string) => (listeners.input ?? []).forEach((fn) => fn({ target: { closest: () => ({ dataset: { sgi: "text", c: "K-9", id: "s2" }, value }) } }));
+    type("混批照样出卡");
+    expect(why.placeholder).toBe("补一句（可不写）");
+    expect(btn.disabled).toBe(false);
+    type("");
+    expect(why.placeholder).toBe("退回的理由（必填）");
+    expect(btn.disabled).toBe(true);
+  });
+});

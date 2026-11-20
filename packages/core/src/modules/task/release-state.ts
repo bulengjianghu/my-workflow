@@ -337,17 +337,24 @@ function blockerOf(g: GateLite, checks: CheckLite[], agent: string): Blocker {
     // 人和智能体的缺项混在一起时（不论哪条排在前面）：先说要你勾的，再带一句智能体在补的，照样进「等你」——你那几项现在就能做
     const humanRefs = humanCheckRefs(g, checks);
     const agentBad = bad.filter((c) => !humanRefs.includes(c.code));
+    // 照抄门判的 who 分组说：门判归 GIX 的（取不到证据、等 CI）写在等 GIX，不说成智能体在补跑
+    const gixOf = (c: CheckLite) => g.missing.some((m) => m.kind === "check" && m.ref === c.code && m.who === "gix");
+    const names = (list: CheckLite[]) => `${list.slice(0, 3).map((c) => {
+      const why = c.state === "fail" ? "没过" : c.head_run?.reason === "not_in_run" ? "那次运行时还没有这一项" : c.head_run?.reason === "not_run" ? "这次没跑到" : "没结果";
+      return `${c.code}「${c.name}」${why}`;
+    }).join("、")}${list.length > 3 ? ` 等 ${list.length} 项` : ""}`;
     const agentText = (list: CheckLite[]) => {
-      const names = list.slice(0, 3).map((c) => {
-        const why = c.state === "fail" ? "没过" : c.head_run?.reason === "not_in_run" ? "那次运行时还没有这一项" : c.head_run?.reason === "not_run" ? "这次没跑到" : "没结果";
-        return `${c.code}「${c.name}」${why}`;
-      });
-      return `${names.join("、")}${list.length > 3 ? ` 等 ${list.length} 项` : ""}，${agent}${list.some((c) => c.state === "fail") ? "在修" : "在补跑"}`;
+      const mine = list.filter((c) => !gixOf(c)), gix = list.filter(gixOf);
+      return [
+        mine.length ? `${names(mine)}，${agent}${mine.some((c) => c.state === "fail") ? "在修" : "在补跑"}` : "",
+        gix.length ? `${names(gix)}，在等 GIX 取到结果` : "",
+      ].filter(Boolean).join("；");
     };
+    const whoOf = (list: CheckLite[]) => (list.every(gixOf) ? "gix" : "agent");
     if (first.kind === "check" && humanRefs.length)
       return { kind: "check", text: `要你看过并勾选：${humanRefs.join("、")}${agentBad.length ? `；另外 ${agentText(agentBad)}` : ""}`, who: "human", humanRefs };
     // 流水线排在前面：先说流水线没过的原因，再带智能体能补的检查；只剩要人勾的就按流水线说（要你勾的由 releaseStateOf 另外补一句，不说成智能体在补跑）
-    if (agentBad.length) return { kind: "check", text: `${first.kind === "pipeline" ? `流水线没通过：${first.reason ?? ""}；` : ""}${agentText(agentBad)}`, who: "agent" };
+    if (agentBad.length) return { kind: "check", text: `${first.kind === "pipeline" ? `流水线没通过：${first.reason ?? ""}；` : ""}${agentText(agentBad)}`, who: whoOf(agentBad) };
     // 门判里的检查缺项这一版都已有结果（门判是旧的、还没重判）：不按旧缺项喊人
     if (first.kind === "check") return { kind: "unjudged", text: `这一版 ${head ?? ""} 的检查都有结果了，${agent}重新判门后这里更新`, who: "agent" };
   }

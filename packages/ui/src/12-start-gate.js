@@ -239,6 +239,8 @@ function sgBtnSync(code){
   if(go&&st.dec==="go"){const d=go.querySelector("details.sg-all");go.innerHTML=sgGoHTML(f.c,st,!!(d&&d.open))}
   const bk=document.querySelector(`#sg-back-${CSS.escape(code)}`);
   if(bk&&st.dec==="back")bk.innerHTML=sgBackHTML(f.c,st);
+  const why=document.querySelector(`#sg-decide-${CSS.escape(code)} textarea[data-sgi="why"]`);
+  if(why&&st.dec==="back")why.placeholder=sgBackWhyPh(st);
 }
 
 /* 确认这一路按钮上方那块：变化几行 + 「查看全部条文」折叠。打字改条文时也就地重画这一块（不整页重画，免得丢焦点），点之前看到的就是要交的 */
@@ -252,6 +254,8 @@ function sgGoHTML(c,st,open){
       ${sgRvBlk(c)?`<div class="sm">怎么审：${esc(sgRvText(sgRvPlan(c,st)))}（随确认生效）</div>`:""}</details>`;
 }
 
+/* 退回理由要不要写：有会交上去的逐条意见就可不写，否则必填（和按钮、预览同一份有效改写） */
+const sgBackWhyPh=st=>sgRevs(st).filter(sgRevOK).length?"补一句（可不写）":"退回的理由（必填）";
 /* 退回这一路的逐条改写预览（打字改条文时也就地重画，点「确认退回」之前看到的就是要交的） */
 function sgBackHTML(c,st){
   const s=c.start||{}, rs=sgRevs(st);
@@ -270,7 +274,7 @@ function sgSideHTML(c,st,kind){
   let panel="";
   if(st.dec==="go")panel=`<div class="sg-golive" id="sg-go-${esc(c.code)}">${sgGoHTML(c,st)}</div>`;
   else if(st.dec==="back"){const rs=sgRevs(st);panel=`<div class="sg-k">退回重写</div><div id="sg-back-${esc(c.code)}">${sgBackHTML(c,st)}</div>
-      <textarea class="ta" rows="2" data-sgi="why" data-c="${esc(c.code)}" placeholder="${rs.filter(sgRevOK).length?"补一句（可不写）":"退回的理由（必填）"}">${esc(st.why)}</textarea>
+      <textarea class="ta" rows="2" data-sgi="why" data-c="${esc(c.code)}" placeholder="${sgBackWhyPh(st)}">${esc(st.why)}</textarea>
       <div class="xs faint">退回后这张卡作废；智能体重写回来的新卡只露出相对这张改了什么。</div>`}
   const decide=`<div class="sg-k">决定</div><div class="sg-opts">${opts.map(([k,l])=>`<label class="opt ${st.dec===k?"on":""}"><input type="radio" name="dec-${esc(c.code)}" data-sgc="dec" data-c="${esc(c.code)}" value="${k}" ${st.dec===k?"checked":""}> ${l}</label>`).join("")}</div>
     ${st.dec==="drop"||st.dec==="hold"?`<textarea class="ta" rows="2" data-sgi="why" data-c="${esc(c.code)}" placeholder="${st.dec==="drop"?"不做的理由（必填）":"补一句（可不写）"}">${esc(st.why)}</textarea>${nDecided?`<div class="xs faint">只对没决定的线索生效；已决定做的 ${nDecided} 条留在待立项。</div>`:""}`:""}
