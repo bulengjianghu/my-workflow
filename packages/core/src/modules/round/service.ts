@@ -40,7 +40,8 @@ export async function activeRound(q: Queryable, taskId: string): Promise<RoundRo
   return (r.rows[0] as RoundRow | undefined) ?? null;
 }
 
-export async function claimRound(w: WriteScope, deps: ServiceDeps, taskId: string): Promise<{ round: RoundRow; resumed: boolean; expired_previous: number | null }> {
+/** client：MCP 客户端自报的名字（gix#10013，记进领取事件，交叉审核没执行记录时据它判执行者） */
+export async function claimRound(w: WriteScope, deps: ServiceDeps, taskId: string, client: string | null = null): Promise<{ round: RoundRow; resumed: boolean; expired_previous: number | null }> {
   const task = await lockTask(w.tx, taskId);
   const who = actorText(w.actor);
   if (["done", "dropped", "shelved"].includes(task.status))
@@ -49,7 +50,19 @@ export async function claimRound(w: WriteScope, deps: ServiceDeps, taskId: strin
   const cur = await activeRound(w.tx, task.id);
   let expiredPrev: number | null = null;
   if (cur) {
-    if (cur.actor === who) return { round: cur, resumed: true, expired_previous: null };
+    if (cur.actor === who) {
+      // gix#10013 审核意见：同一会话接着领（比如先经命令行领、或装机前就在做）时补记执行端，不重复记一次领取
+      if (client) {
+        const last = await w.tx.query<{ client: string }>(
+          `select payload->>'client' as client from event where action in ('round.claim', 'round.client') and actor = $1 and payload->>'task_id' = $2
+             and payload->>'client' is not null order by id desc limit 1`,
+          [who, task.id],
+        );
+        if (last.rows[0]?.client !== client)
+          w.emit({ action: "round.client", projectId: task.project_id, subjectType: "round", subjectId: cur.id, payload: { task_id: task.id, task: task.code, n: cur.n, actor: who, client } });
+      }
+      return { round: cur, resumed: true, expired_previous: null };
+    }
     if (Date.parse(cur.expires_at) > now.getTime())
       throw new GixError("round_busy", `${task.code} 正被 ${cur.actor} 做着（第 ${cur.n} 段），${new Date(cur.expires_at).toISOString()} 到期`, "同一任务同时只能一个人做；等对方汇报 / 释放，或到期后再领");
     await w.tx.query("update round set ended_at = expires_at, end_kind = 'expired' where id = $1", [cur.id]);
@@ -63,7 +76,7 @@ export async function claimRound(w: WriteScope, deps: ServiceDeps, taskId: strin
     [task.id, lastN + 1, who, w.actor.kind === "agent" ? w.actor.id : null, now.toISOString(), expires.toISOString()],
   );
   const round = r.rows[0] as RoundRow;
-  w.emit({ action: "round.claim", projectId: task.project_id, subjectType: "round", subjectId: round.id, payload: { task_id: task.id, task: task.code, n: round.n, actor: who, expires_at: round.expires_at } });
+  w.emit({ action: "round.claim", projectId: task.project_id, subjectType: "round", subjectId: round.id, payload: { task_id: task.id, task: task.code, n: round.n, actor: who, expires_at: round.expires_at, ...(client ? { client } : {}) } });
   return { round, resumed: false, expired_previous: expiredPrev };
 }
 

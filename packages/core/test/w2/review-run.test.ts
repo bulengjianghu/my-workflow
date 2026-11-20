@@ -4,9 +4,9 @@ import { createTestEnv, type TestEnv } from "../../src/testing/index.ts";
 import { resetW2Hooks } from "../../src/modules/evidence/hooks.ts";
 import { gateCheckTool } from "../../src/modules/gate/index.ts";
 import { reviewAllow, reviewConfig, reviewDone, reviewFindingAdd, reviewFindingConclude, reviewRun, reviewRunStatus, reviewWaive } from "../../src/modules/review/index.ts";
-import { buildPrompt, familyOf } from "../../src/modules/review/run.ts";
+import { buildPrompt, clientExecutor, familyOf } from "../../src/modules/review/run.ts";
 import { planSubmit } from "../../src/modules/plan/index.ts";
-import { roundReport } from "../../src/modules/round/index.ts";
+import { roundReport, taskClaim } from "../../src/modules/round/index.ts";
 import { taskGet } from "../../src/modules/task/index.ts";
 import type { Project, Task } from "../../src/domain/entities.ts";
 import type { Actor } from "../../src/domain/actor.ts";
@@ -368,5 +368,111 @@ describe("审核第 1 轮（Codex）F5 / F6 / F16", () => {
     expect(ev).toMatchObject({ actor: "human:qingkong", payload: { run: r.data.run, was: "failed", reason, by: "human:qingkong", error: before } });
     const v = (await call(reviewRunStatus, { project: "h5player", task: "B-322", run: r.data.run })).data.runs[0];
     expect(v).toMatchObject({ status: "waived", error: before, waived: { by: "human:qingkong", reason } });
+  });
+});
+
+describe("执行记录还没报上来时，按领任务时记下的执行端判执行者（gix#10013 / L-37）", () => {
+  /** 经 MCP 领任务：ctx.client = 客户端每个请求自报的 User-Agent；seedTask 自带的那一段先结束，免得 round_busy */
+  async function claimVia(code: string, session: string, client: string | null) {
+    const s = await setup(code, Number(code.split("-")[1]), null);
+    await env.db.query("update round set ended_at = now(), end_kind = 'release' where task_id = $1 and ended_at is null", [s.taskId]);
+    await ok(taskClaim, { project: "h5player", task: code, sessionId: session, session_id: session }, { ...env.ctx(mcpAgent), client });
+    return s;
+  }
+
+  it("客户端名字 → 执行端", () => {
+    expect(clientExecutor("claude-code/2.1.316 (claude-desktop, agent-sdk/0.3.326)")).toBe("claude_code");
+    expect(clientExecutor("codex-mcp-client/0.169.0-alpha.11.1")).toBe("codex");
+    expect(clientExecutor("node")).toBe(null);
+    expect(clientExecutor(null)).toBe(null);
+  });
+
+  it("Claude Code 会话领任务后、还没有执行记录：不带审核者 → 自动拉起 codex，审核记录里执行者种类是 claude", async () => {
+    const s = await claimVia("B-411", "cc-411", "claude-code/2.1.316 (claude-desktop, agent-sdk/0.3.326)");
+    expect((await env.db.query("select count(*)::int as n from exec_trail where task_id = $1", [s.taskId])).rows[0].n).toBe(0);
+    env.deps.ports.reviewer.script(reviewer("B-411", []));
+    const r = await run("B-411", "cc-411");
+    expect(r.data).toMatchObject({ status: "done", reviewer: "codex", executor_family: "claude" });
+    const row = (await env.db.query("select executor_family from review_run where task_id = $1", [s.taskId])).rows[0];
+    expect(row.executor_family).toBe("claude");
+    const ev = (await env.db.query("select payload from event where action = 'review.run_start' and payload->>'task_id' = $1", [s.taskId])).rows[0].payload;
+    expect(ev.executor_source).toContain("领任务时的执行端");
+  });
+
+  it("Codex 会话同样情况 → 自动拉起 claude", async () => {
+    const s = await claimVia("B-412", "cx-412", "codex-mcp-client/0.169.0-alpha.11.1");
+    env.deps.ports.reviewer.script(reviewer("B-412", []));
+    const r = await run("B-412", "cx-412");
+    expect(r.data).toMatchObject({ status: "done", reviewer: "claude", executor_family: "codex" });
+    expect((await env.db.query("select executor_family from review_run where task_id = $1", [s.taskId])).rows[0].executor_family).toBe("codex");
+  });
+
+  it("执行记录优先于领任务时的执行端；调用方会话自己的优先于本任务别的会话", async () => {
+    const s = await claimVia("B-413", "cc-413", "claude-code/2.1.316");
+    await env.db.query("insert into exec_trail(project_id, task_id, session_id, executor, model, source, reported_by) values ($1,$2,'cc-413','claude_code','glm-4.6','hook','agent:x')", [s.projectId, s.taskId]);
+    env.deps.ports.reviewer.script(reviewer("B-413", []));
+    expect((await run("B-413", "cc-413")).data).toMatchObject({ executor_family: "glm" });
+
+    // 别的会话（Codex）领过并有执行记录，调用方（Claude Code）只有领取：取调用方自己的领取
+    const t = await claimVia("B-414", "cx-414", "codex-mcp-client/0.169.0");
+    await env.db.query("insert into exec_trail(project_id, task_id, session_id, executor, model, source, reported_by) values ($1,$2,'cx-414','codex','gpt-5.5','hook','agent:x')", [t.projectId, t.taskId]);
+    await env.db.query("update round set ended_at = now(), end_kind = 'release' where task_id = $1 and ended_at is null", [t.taskId]);
+    await ok(taskClaim, { project: "h5player", task: "B-414", sessionId: "cc-414", session_id: "cc-414" }, { ...env.ctx(mcpAgent), client: "claude-code/2.1.316" });
+    env.deps.ports.reviewer.script(reviewer("B-414", []));
+    expect((await run("B-414", "cc-414")).data).toMatchObject({ reviewer: "codex", executor_family: "claude" });
+  });
+
+  it("既没有执行记录、领任务时也没记下认得出的执行端 → 报错写清两样都没拿到，提示带审核者", async () => {
+    await claimVia("B-415", "x-415", null);
+    const e = await callRaw(reviewRun, { project: "h5player", task: "B-415", sessionId: "x-415" }, mcpAgent);
+    expect(e).toMatchObject({ ok: false, code: "bad_input" });
+    if (e.ok) throw new Error("unreachable");
+    expect(e.message).toContain("执行记录和领任务时记下的执行端都没拿到");
+    expect(e.message).toContain("调用方会话没有执行记录");
+    expect(e.message).toContain("调用方会话领任务时没记下执行端");
+    expect(e.hint).toContain("带 reviewer");
+
+    await claimVia("B-416", "x-416", "some-other-client/1.0");
+    const f = await callRaw(reviewRun, { project: "h5player", task: "B-416", sessionId: "x-416" }, mcpAgent);
+    expect(f).toMatchObject({ ok: false, code: "bad_input", message: expect.stringContaining("认不出（some-other-client/1.0）") });
+  });
+
+  it("只凭 Claude Code 客户端名字时分不清 claude / glm：审核者不能选 claude 或 glm；默认审核者对两者不一致时要指定（审核意见 · 高）", async () => {
+    await claimVia("B-417", "cc-417", "claude-code/2.1.316");
+    const glm = await callRaw(reviewRun, { project: "h5player", task: "B-417", reviewer: "glm", sessionId: "cc-417" }, mcpAgent);
+    expect(glm).toMatchObject({ ok: false, code: "bad_input", message: expect.stringContaining("可能是同一种模型") });
+    const cl = await callRaw(reviewRun, { project: "h5player", task: "B-417", reviewer: "claude", sessionId: "cc-417" }, mcpAgent);
+    expect(cl).toMatchObject({ ok: false, code: "bad_input" });
+
+    await call(reviewConfig, { project: "h5player", defaults: { glm: "claude" } }, human);
+    try {
+      const amb = await callRaw(reviewRun, { project: "h5player", task: "B-417", sessionId: "cc-417" }, mcpAgent);
+      expect(amb).toMatchObject({ ok: false, code: "bad_input", message: expect.stringContaining("项目默认审核者对它们不一样") });
+    } finally {
+      await call(reviewConfig, { project: "h5player", defaults: { glm: "codex" } }, human);
+    }
+    env.deps.ports.reviewer.script(reviewer("B-417", []));
+    expect((await run("B-417", "cc-417", { reviewer: "codex" })).data).toMatchObject({ status: "done", reviewer: "codex", executor_family: "claude" });
+  });
+
+  it("同一会话先在没有客户端名字的入口领、再经 MCP 接着领：补记执行端（审核意见 · 中）", async () => {
+    const s = await claimVia("B-418", "cx-418", null);
+    const r = await ok(taskClaim, { project: "h5player", task: "B-418", sessionId: "cx-418", session_id: "cx-418" }, { ...env.ctx(mcpAgent), client: "codex-mcp-client/0.169.0" });
+    expect(r.data.resumed).toBe(true);
+    // 同一名字再接着领不重复记
+    await ok(taskClaim, { project: "h5player", task: "B-418", sessionId: "cx-418", session_id: "cx-418" }, { ...env.ctx(mcpAgent), client: "codex-mcp-client/0.169.0" });
+    const ev = (await env.db.query("select count(*)::int as n from event where action = 'round.client' and payload->>'task_id' = $1", [s.taskId])).rows[0];
+    expect(ev.n).toBe(1);
+    env.deps.ports.reviewer.script(reviewer("B-418", []));
+    expect((await run("B-418", "cx-418")).data).toMatchObject({ status: "done", reviewer: "claude", executor_family: "codex" });
+  });
+
+  it("认得出的客户端之后又经认不出的入口接着领：仍按认得出的判，同类审核照样拒（审核意见 · 第 2 轮）", async () => {
+    await claimVia("B-419", "cx-419", "codex-mcp-client/0.169.0");
+    await ok(taskClaim, { project: "h5player", task: "B-419", sessionId: "cx-419", session_id: "cx-419" }, { ...env.ctx(mcpAgent), client: "node" });
+    const same = await callRaw(reviewRun, { project: "h5player", task: "B-419", reviewer: "codex", sessionId: "cx-419" }, mcpAgent);
+    expect(same).toMatchObject({ ok: false, code: "bad_input", message: expect.stringContaining("同一种模型") });
+    env.deps.ports.reviewer.script(reviewer("B-419", []));
+    expect((await run("B-419", "cx-419")).data).toMatchObject({ status: "done", reviewer: "claude", executor_family: "codex" });
   });
 });
