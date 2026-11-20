@@ -121,7 +121,7 @@ describe("结果一句话核对", () => {
   });
   it("锚点要在同一版图解里找得到", () => {
     const html = `<div class="wrap"><g data-anchor="self-made"></g></div>`;
-    const full = { back_cost: "约 30 分钟", verify: { claim: "c", refs: ["check:C1"] } };
+    const full = { worst: "w", back_cost: "约 30 分钟", verify: { claim: "c", refs: ["check:C1"] } };
     const r = lintBrief({ outcome: "记线索前先查重", deviations: [{ what: "a", agreed: "b", actual: "c", why: "d", impact: "e", ...full, anchor: "self-made", class: "substantive" }, { what: "x", agreed: "b", actual: "c", why: "d", impact: "e", ...full, anchor: "nope", class: "substantive" }], areas: [{ name: "lead_merge 并入", paths: ["a/**"] }], explainHtml: html });
     expect(r.ok).toBe(false);
     expect(r.problems.map((p) => p.kind)).toEqual(["anchor", "area"]);
@@ -171,7 +171,7 @@ describe("动了哪里：区域表", () => {
   });
   it("有文件取不到行数：区域行数为 null；部分在范围里 → partial；智能体写的难撤回说明并进来", () => {
     const [a] = areasOf([f("src/a.ts", 1, 1), f("src/b.ts", null, null, false)], [{ name: "改 a", paths: ["src/**"], hard: "对外接口：新增 lead_merge 工具" }], ["src/a.ts"])!;
-    expect(a).toMatchObject({ added: null, removed: null, scope: "partial", hard: ["对外接口：新增 lead_merge 工具"] });
+    expect(a).toMatchObject({ added: null, removed: null, scope: "partial", hard: ["对外接口"], hard_text: ["对外接口（新增 lead_merge 工具）"] });
   });
   it("没有方案：按前三级目录分；难撤回按路径判", () => {
     expect(areasOf([f("packages/core/src/a.ts", 1, 0, null)], [], [])!.map((a) => [a.name, a.scope])).toEqual([["packages/core/src", null]]);

@@ -16,7 +16,7 @@ import { claimCommand, computeNext } from "./next.ts";
 import { dependencies, issuesOf, projectById, taskRef, type TaskRow } from "./repo.ts";
 import { taskStateOf } from "./state.ts";
 import { releaseBrief, trustOf } from "./release.ts";
-import { devVerifyOf, releaseStateOf, reviewSummaryOf } from "./release-state.ts";
+import { adviceOf, devVerifyOf, releaseStateOf, reviewSummaryOf } from "./release-state.ts";
 import { BY_LABEL, effortText, planText, REVIEWER_LABEL, type ReviewBy } from "../review/plan.ts";
 import { missingReasonOf, runScopesOf } from "./run-scope.ts";
 import { startContractOf as releaseContractOf } from "./contract.ts";
@@ -576,6 +576,8 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
       : next0;
   const conclusion = plan?.summary ?? null;
   const selfReported = await selfReportedOf(q, t.id);
+  // 审核 RV-4ef27485 第 2 条：回归只认按现在的有效判定没过的检查（未被门选中的流水线上的失败不算这一版回归）
+  const liveRegs = groups.regressions.filter((r) => groups.all.find((c) => c.code === r.check)?.state !== "pass");
   const brief = releaseBrief({
     plan: plan ? { version: plan.version, outcome: plan.outcome, summary: plan.summary, deviations: plan.deviations, areas: plan.areas, impact_paths: plan.impact_paths } : null,
     intentHistory: start.intent_history,
@@ -590,7 +592,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
       before: b.before.map((x) => x.text).join("；") || null, after: b.answer ? (b.after[b.answer.option]?.text ?? null) : null,
       label: b.answer?.label ?? null, at: b.answer?.at ?? null,
     })),
-    regressions: groups.regressions,
+    regressions: liveRegs,
     trust: trustOf({
       gate: { state: gate.state, head_sha: gate.head_sha, judged_head_sha: gate.judged_head_sha, target_moved: "target_moved" in gate ? gate.target_moved : null, checks: { passed: groups.pre_merge_summary.passed, total: groups.pre_merge_summary.total } },
       rounds: review.rounds,
@@ -614,7 +616,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     // 审核 RV-e4f656a4 第 3 条：GIX 拉起、却没审成的那次里记下的意见不算审过一轮（意见本身照旧各自要结论）
     // 审完的 GIX 拉起按 runs 算；这里只数没挂审核记录的旧批次（手动兜底 / 以前的），两者在摘要里相加
     rounds: review.rounds.filter((r) => r.by_kind !== "human" && !(r.reviewer as { run?: unknown }).run).length,
-    findings: review.findings, regressions: groups.regressions, lastRun: lastReviewRun,
+    findings: review.findings, regressions: liveRegs, lastRun: lastReviewRun,
     // 审核 RV-e4f656a4 第 4 条：约定里锁定了要审，之前的智能体免审记录不算
     skip: skip && !(start.contract?.review?.mode === "review" && start.contract.review_locked) ? { reason: skip.reason, at: new Date(String(skip.at instanceof Date ? skip.at.toISOString() : skip.at)).toISOString() } : null,
   });
@@ -626,7 +628,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     cards: brief.attention.cards,
     checks: checkLite,
     checksSummary: { passed: groups.pre_merge_summary.passed, total: groups.pre_merge_summary.total },
-    regressions: groups.regressions,
+    regressions: liveRegs,
     review: reviewSummary,
     rejects: feedback.rejects.map((r) => ({ id: r.id, scope: r.scope, anchor: r.anchor, text: r.text, reason: r.reason, consequence: r.consequence, at: r.at, by: r.by, finding: r.finding?.conclusion ?? null, withdrawn_at: r.withdrawn?.at ?? null })),
     agent: null,
@@ -645,6 +647,8 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   const liveRejects = feedback.rejects.filter((r) => !r.withdrawn && r.scope === "part");
   for (const c of brief.attention.cards as Array<Record<string, unknown> & (typeof brief.attention.cards)[number]>) {
     if (c.group !== "ask") c.verified = devVerifyOf(c, checkLite, gate.head_sha);
+    // gix#10019：卡上的「建议」由 GIX 按有没有解释、这一版验没验算（已合入不给）
+    if (c.group === "dev" || c.group === "decided") c.advice = adviceOf(c, c.verified as never, releaseState.k === "merged");
     const rj = liveRejects.find((r) => r.anchor?.ref === c.id);
     c.back = rj ? { id: rj.id, state: rj.finding?.conclusion === "open" ? "open" : "done", consequence: rj.consequence, at: rj.at, text: rj.text } : null;
   }
