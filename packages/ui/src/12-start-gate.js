@@ -476,7 +476,13 @@ document.addEventListener("input",e=>{
   if(!code.startsWith("ct-"))sgBtnSync(code);
 });
 /* 改写框失焦再重画（打字时不重画，免得丢焦点）；按钮状态、清单跟着更新 */
-document.addEventListener("focusout",e=>{const el=e.target.closest&&e.target.closest("[data-sgi]");if(el&&!e.relatedTarget?.closest?.("[data-sg]"))setTimeout(()=>{if(!document.activeElement||!document.activeElement.closest("[data-sgi]"))render()},0)});
+/* 按住某个按钮时改写框先失焦（Safari 失焦时 relatedTarget 是 null）：这时不重画，免得按钮在松手前被换掉、第一下点击丢了；松手后（点击已经处理完）再补一次重画 */
+let sgPress=false;
+const sgDown=e=>{sgPress=!!(e.target&&e.target.closest&&e.target.closest("[data-sg]"))};
+document.addEventListener("pointerdown",sgDown,true);document.addEventListener("mousedown",sgDown,true);
+const sgUp=()=>{if(!sgPress)return;setTimeout(()=>{if(!sgPress)return;sgPress=false;if(!document.activeElement||!document.activeElement.closest("[data-sgi]"))render()},0)};
+document.addEventListener("pointerup",sgUp,true);document.addEventListener("mouseup",sgUp,true);
+document.addEventListener("focusout",e=>{const el=e.target.closest&&e.target.closest("[data-sgi]");if(el&&!e.relatedTarget?.closest?.("[data-sg]"))setTimeout(()=>{if(sgPress)return;if(!document.activeElement||!document.activeElement.closest("[data-sgi]"))render()},0)});
 document.addEventListener("toggle",e=>{const d=e.target;if(d&&d.dataset&&d.dataset.sgFold){const f=sgCardOf(d.dataset.sgFold);if(f)sgSt(f.c).srcOpen=d.open}},true);
 
 (function sgStyle(){const s=document.createElement("style");s.textContent=`

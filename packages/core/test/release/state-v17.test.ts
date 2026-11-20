@@ -140,6 +140,15 @@ describe("放行状态 releaseStateOf（纯函数）", () => {
     const recat = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [humanC1, { kind: "check", ref: "C2", state: "missing", who: "human" }] }), checks: [c1unit, c2manual] });
     expect(recat.blocker!.text).toMatch(/^要你看过并勾选：C2；另外 C1「截图对照」这次没跑到，.*在补跑$/);
     expect(wait0(recat)).toHaveLength(1);
+    // C1 改成自动检查、排在审核前面，审核没审成要人定：审核那件照样进「等你」
+    const recatRv = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [humanC1, rvFailed] }), checks: [c1unit] });
+    expect(recatRv.blocker!.text).toMatch(/^C1「截图对照」这次没跑到，.*在补跑；另外换模型审核没审成：最近一次交叉审核没审成：超时$/);
+    expect(recatRv.waiting).toBe(true);
+    expect(wait0(recatRv)).toHaveLength(1);
+    // 反过来：缺证据的自动检查改成人工看（门判还写 who=agent）：按这一版的类别喊你勾
+    const toManual = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "check", ref: "C1", state: "missing", who: "agent" }] }), checks: [{ ...c1, category: "manual" }] });
+    expect(toManual.blocker).toMatchObject({ who: "human", text: "要你看过并勾选：C1" });
+    expect(wait0(toManual)).toHaveLength(1);
   });
 
   it("审核摘要：都有结论 / 没结论 / 回归后不再写都有结论 / 免了", () => {

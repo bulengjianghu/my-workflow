@@ -273,3 +273,42 @@ describe("改写框 → 失焦 → 点提交：一次点击就交上，交的就
     expect(sent[0]).toMatchObject({ decision: "confirm", revisions: [{ id: "s2", mode: "rep", text: "混批照样出卡" }] });
   });
 });
+
+describe("Safari：按住提交按钮时改写框先失焦（relatedTarget 是 null）", () => {
+  it("按下到松手之间不重画，原按钮一次点击就提交；松手后再补一次重画", async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const listeners: Record<string, Array<(e: any) => void>> = {};
+    const btn = { textContent: "", disabled: true, dataset: { sg: "submit", c: "K-9" }, closest: (sel: string) => (sel === "[data-sg]" ? btn : null) };
+    const go = { innerHTML: "", querySelector: () => null };
+    const sent: unknown[] = [];
+    let renders = 0;
+    const ctx = stub() as ReturnType<typeof stub> & Record<string, unknown>;
+    ctx.document.addEventListener = ((t: string, fn: (e: unknown) => void) => { (listeners[t] ??= []).push(fn); }) as never;
+    ctx.document.querySelector = ((sel: string) => (sel.includes('data-sg="submit"') ? btn : sel.includes("sg-go-K-9") ? go : null)) as never;
+    Object.assign(ctx.document, { activeElement: null });
+    Object.assign(ctx, { render: () => { renders++; }, toast: () => {}, reload: async () => {}, go: () => {}, lvRefKey: () => null, api: async (_n: string, body: unknown) => { sent.push(body); return { data: {}, next: null }; } });
+    const c = card();
+    ctx.S.startCards = [c] as never;
+    const vctx = vm.createContext(ctx);
+    vm.runInContext(`${SRC}\n;globalThis.__G={sgSt};`, vctx);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const g: any = (vctx as { __G: unknown }).__G;
+    const fire = (t: string, e: unknown) => (listeners[t] ?? []).forEach((fn) => fn(e));
+    const st = g.sgSt(c);
+    st.dec = "go";
+    st.rev.s2 = { mode: "rep", text: "" };
+    const field = { dataset: { sgi: "text", c: "K-9", id: "s2" }, value: "混批照样出卡" };
+    const fieldTarget = { closest: (sel: string) => (sel === "[data-sgi]" ? field : null) };
+    fire("input", { target: fieldTarget });
+    fire("pointerdown", { target: btn });
+    fire("focusout", { target: fieldTarget, relatedTarget: null });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(renders).toBe(0); // 松手前没重画，按钮还是原来那个
+    fire("pointerup", { target: btn });
+    fire("click", { target: btn });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ decision: "confirm", revisions: [{ id: "s2", mode: "rep", text: "混批照样出卡" }] });
+    expect(renders).toBeGreaterThan(0);
+  });
+});
