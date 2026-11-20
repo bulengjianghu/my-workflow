@@ -32,6 +32,10 @@ export const IntentStatement = z.object({
     ref: z.string().optional().describe("出处：issue 原文引用、规则编号、发问卡号等；code 写仓库内完整相对路径 + 行号（path:line 或 path:a-b），多个用「；」分隔"),
     why: z.string().optional().describe("kind=agent 必填：为什么这样定（答案为什么明显、以后怎么改回），一两句人话；text 只写定了什么"),
   }),
+  gist: z
+    .string()
+    .optional()
+    .describe("要点（gix#10017，上层，可选）：一句人话说这条要你定什么；开始门 / 立项卡先显示要点，原条文和出处点开再看。text 仍写准写全（底层），不写要点就照旧显示 text"),
 });
 export type IntentStatement = z.infer<typeof IntentStatement>;
 
@@ -45,11 +49,32 @@ export const StartCost = z.object({
 });
 export type StartCost = z.infer<typeof StartCost>;
 
-/** 三句人话（gix#10014 A）：开始门首屏先给这三句，再给要你拍板的 */
+/** 上层指回底层的编号（gix#10017）：条文写 s3（第 3 条，也认「条文 3」），检查项写 C2 */
+const Refs = z.array(z.string().min(1)).max(20);
+
+/** 逐项列表的一行（gix#10017）：批量任务的逐项细节，每项一行「现在 → 改后」 */
+export const EachRow = z.object({
+  what: z.string().optional().describe("哪一处 / 哪件事（短名，可省）"),
+  now: z.string().min(1).describe("现在：人看到什么"),
+  after: z.string().min(1).describe("改后：人会看到什么"),
+  refs: Refs.optional().describe("这一行指回哪条条文（s3）或检查项（C2）；界面上点了跳过去"),
+});
+export type EachRow = z.infer<typeof EachRow>;
+
+/** 三句人话（gix#10014 A）：开始门首屏先给这三句，再给要你拍板的；gix#10017 起可带逐项列表和指回编号 */
 export const Plain = z.object({
-  problem: z.string().min(1).describe("出了什么问题（人能感受到的现象）"),
+  problem: z.string().min(1).describe("出了什么问题（人能感受到的现象）；只讲这件事的共同点，一句一个意思"),
   impact: z.string().min(1).describe("对你有什么影响"),
-  change: z.string().min(1).describe("打算怎么改（一句，不写做法细节）"),
+  change: z.string().min(1).describe("打算怎么改（一句，不写做法细节；批量任务的逐项改法放 each）"),
+  each: z
+    .array(EachRow)
+    .max(30)
+    .optional()
+    .describe("逐项列表（可选）：批量任务（并了几条线索、改几处）逐项一行「现在 → 改后」，显示在三句下面、图上面；三句里就不再逐项重复"),
+  refs: z
+    .object({ problem: Refs.optional(), impact: Refs.optional(), change: Refs.optional() })
+    .optional()
+    .describe("三句各指回哪几条条文（s3）或检查项（C2）（可选）；界面上点了跳过去，GIX 只核编号在不在、对不上只提示"),
 });
 export type Plain = z.infer<typeof Plain>;
 
@@ -71,6 +96,87 @@ export const Intent = z.object({
     .describe("不画任务图解时写一句为什么（开始门在放图的位置显示「智能体判断不需要图解：理由」）；交了图解就不写"),
 });
 export type Intent = z.infer<typeof Intent>;
+
+/* ───────── 上层指回底层的编号核对（gix#10017，只提示，不拒收） ───────── */
+
+/** 编号归一：s3 / 条文 3 / 条文3 → s3；C2 / c2 → C2；认不出为 null */
+export function normRef(r: string): string | null {
+  const t = r.trim();
+  let m = /^(?:s|条文\s*)(\d+)$/i.exec(t);
+  if (m) return `s${Number(m[1])}`;
+  m = /^C(\d+)$/i.exec(t);
+  return m ? `C${Number(m[1])}` : null;
+}
+
+export type UpperLint = { ok: boolean; problems: Array<{ at: string; ref: string; detail: string }> };
+
+/** 上层（三句人话、逐项列表）里写到的全部编号，带位置 */
+export function upperRefs(plain: Plain | null | undefined): Array<{ at: string; ref: string }> {
+  if (!plain) return [];
+  const out: Array<{ at: string; ref: string }> = [];
+  const L = { problem: "出了什么问题", impact: "对你有什么影响", change: "打算怎么改" } as const;
+  for (const k of ["problem", "impact", "change"] as const) for (const ref of plain.refs?.[k] ?? []) out.push({ at: `三句人话「${L[k]}」`, ref });
+  (plain.each ?? []).forEach((r, n) => { for (const ref of r.refs ?? []) out.push({ at: `逐项第 ${n + 1} 行`, ref }) });
+  return out;
+}
+
+/**
+ * 核上层指回的编号在不在（L-49：GIX 只核「指的东西真不真」，不核写得好不好）：
+ * 条文 sN 要在 1..条文数之内；检查项 Cn 要是任务现有的检查项。checks 为 null（立项时还没有检查项）时，
+ * Cn 认「有一条条文以 Cn：开头」（「怎么算做到」的写法），否则提示建任务后才有。
+ */
+/** 「怎么算做到」条文开头写的检查项编号（「C2：…」）；立项时还没有检查项，C 编号只认这些（界面同一规则） */
+export function doneCodes(ss: ReadonlyArray<Pick<IntentStatement, "part" | "text">>): string[] {
+  return ss.flatMap((s) => {
+    const m = s.part === "done" ? /^\s*C(\d+)\s*[：:]/.exec(s.text) : null;
+    return m ? [`C${Number(m[1])}`] : [];
+  });
+}
+
+/**
+ * 上层 s 编号的含义（gix#10017，审核 RV-f98c4e8c）：存在开始档案 / 卡上的，一律是「带着这份三句人话的那版档案里条文的提交顺序」（= 卡上条文 id）；
+ * 开工约定视图里换成约定上显示的条文 id。条文换了编号（确认时删了条、授权改了条、撤销后重开）就按条文位置逐条映射，不按文字认（同文不同出处也分得开）。
+ * f 给出 s 编号的新编号；返回 null = 指向的条文已不在，去掉（免得指到别的条文上）。C 编号不动；编号没变的保留原写法（如「条文 3」）。
+ */
+export function mapPlainRefs(plain: Plain | null | undefined, f: (sid: string) => string | null): Plain | null {
+  if (!plain) return plain ?? null;
+  const map = (rs?: string[]) =>
+    rs?.flatMap((r) => {
+      const n = normRef(r);
+      if (n?.startsWith("C")) return [r];
+      // s 编号先归一；约定视图里的内部条文 id（回开始门授权加的 b:K-n:1、方向验收 dir:q）原样交给 f
+      const k = n ?? r.trim();
+      const m = f(k);
+      return m ? [m === k ? r : m] : [];
+    });
+  const refs = plain.refs ? { ...(plain.refs.problem ? { problem: map(plain.refs.problem) } : {}), ...(plain.refs.impact ? { impact: map(plain.refs.impact) } : {}), ...(plain.refs.change ? { change: map(plain.refs.change) } : {}) } : undefined;
+  return { ...plain, ...(refs ? { refs } : {}), ...(plain.each ? { each: plain.each.map((r) => (r.refs ? { ...r, refs: map(r.refs) } : r)) } : {}) };
+}
+
+/** 按条文 id 换成新位置：ids[k] 是新档案第 k+1 条原来的 id；不在 ids 里的去掉 */
+export const reindexPlainRefs = (plain: Plain | null | undefined, ids: readonly string[]): Plain | null => {
+  const pos = new Map(ids.map((id, k) => [id, `s${k + 1}`]));
+  return mapPlainRefs(plain, (sid) => pos.get(sid) ?? null);
+};
+
+export function lintUpper(i: Pick<Intent, "statements" | "plain">, checks: readonly string[] | null): UpperLint {
+  const n = i.statements.length;
+  const cs = new Set(checks ?? []);
+  const named = new Set(doneCodes(i.statements));
+  const problems: UpperLint["problems"] = [];
+  for (const { at, ref } of upperRefs(i.plain)) {
+    const r = normRef(ref);
+    if (!r) problems.push({ at, ref, detail: `${at}写的「${ref}」认不出：条文写 s3（第 3 条），检查项写 C2` });
+    else if (r.startsWith("s") && Number(r.slice(1)) > n) problems.push({ at, ref, detail: `${at}指回条文 ${r.slice(1)}，但任务模型只有 ${n} 条（条文按提交顺序 s1..s${n} 编号）` });
+    else if (r.startsWith("s") && Number(r.slice(1)) < 1) problems.push({ at, ref, detail: `${at}指回的条文编号从 s1 起` });
+    else if (r.startsWith("C") && checks && !cs.has(r)) problems.push({ at, ref, detail: `${at}指回检查项 ${r}，但任务没有这条检查项（现有：${checks.length ? checks.join("、") : "没有"}）` });
+    else if (r.startsWith("C") && !checks && !named.has(r)) problems.push({ at, ref, detail: `${at}指回检查项 ${r}：立项时还没有检查项，也没有条文以「${r}：」开头；先指回条文（s3）` });
+  }
+  return { ok: !problems.length, problems };
+}
+
+export const upperText = (l: UpperLint): string | null =>
+  l.ok ? null : `上层指回的编号有 ${l.problems.length} 处对不上（只提示，照样收下；界面上这些编号不可点）：${l.problems.map((p) => p.detail).join("；")}`;
 
 /** 基线里一条检查项（接口约定 2：code / name / category / criteria / when / source；另带 required_level，放宽证据级别也算判据改动） */
 export const BaselineCheck = z.object({

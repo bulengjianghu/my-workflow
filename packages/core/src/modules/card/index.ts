@@ -103,7 +103,13 @@ async function cardView(q: Queryable, c: CardRow, now: Date) {
     /** 立项卡第一层两块（开始门 S3）：authorize 要不要做 + 轻重缓急；intent 任务模型（没带为 null）。旧卡从 payload 里补 authorize */
     intake: c.type === "intake" ? intakeBlocks(c.payload) : null,
     /** P1 开始门卡 / 立项卡：条文（带 id，逐条标对错用）、一句话、值不值得做、代价、重写时相对旧卡改了什么；任务当前的开工约定 */
-    start: c.type === "start" || c.type === "intake" ? startBlock(c.payload) : null,
+    start: c.type === "start" || c.type === "intake"
+      ? {
+          ...startBlock(c.payload),
+          // gix#10017：任务现有的检查项编号（上层的 C 编号按它判在不在、能不能点；立项卡还没有任务为 null，界面改认「怎么算做到」里以「Cn：」开头的条文）
+          checks: t ? (await q.query<{ code: string }>(`select code from "check" where task_id = $1 and status = 'active' order by code`, [t.id])).rows.map((r) => r.code) : null,
+        }
+      : null,
     start_contract: t && (c.type === "start" || c.type === "intake" || c.type === "back") ? await startContractOf(q, t.id) : null,
     /** P2 回开始门：五种情况的哪一种、改前（约定里现在写的）、每个选项的改后、状态（待答 / 已授权 · 选了什么 / 已作废） */
     back: c.type === "back" && t ? ((await backsOf(q, t.id, now)).find((b) => b.code === c.code) ?? null) : null,

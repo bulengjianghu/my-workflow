@@ -41,9 +41,34 @@ const sgUnanswered=(c,st)=>(c.questions||[]).filter(q=>(q.options||[]).length&&!
 const SG_XW="【要图】请补一张图解", SG_XU="【看不懂】";
 /* 推断类：没核实的推断，和人确认过、但原本是推断的（出处记「…（原为推断）」） */
 const sgWasInf=it=>sgKind(it)==="inf"||!!(it.source&&it.source.kind==="human"&&/原为推断/.test(it.source.ref||""));
-function sgPlainHTML(plain,line){
-  if(plain&&plain.problem)return `<dl class="sg-plain"><dt>出了什么问题</dt><dd>${esc(plain.problem)}</dd><dt>对你有什么影响</dt><dd>${esc(plain.impact)}</dd><dt>打算怎么改</dt><dd>${esc(plain.change)}</dd></dl>`;
-  return `<p class="sg-line">${esc(line)}</p>`;
+/* gix#10017：三句人话下面可选的逐项列表（每项一行：现在 → 改后），每句 / 每行可带指回编号（rf 把编号画成可点的小标） */
+function sgPlainHTML(plain,line,rf){
+  const R=rf||(()=>""), rs=(plain&&plain.refs)||{};
+  if(!(plain&&plain.problem))return `<p class="sg-line">${esc(line)}</p>`;
+  const each=(plain.each||[]).length?`<ul class="sg-each" aria-label="逐项">${plain.each.map(r=>`<li>${r.what?`<b class="sg-ew">${esc(r.what)}</b>`:""}<span class="sg-en">${esc(r.now)}</span><span class="sg-ea" aria-hidden="true">→</span><span class="sg-eb">${esc(r.after)}</span>${R(r.refs)}</li>`).join("")}</ul>`:"";
+  return `<dl class="sg-plain"><dt>出了什么问题</dt><dd>${esc(plain.problem)}${R(rs.problem)}</dd><dt>对你有什么影响</dt><dd>${esc(plain.impact)}${R(rs.impact)}</dd><dt>打算怎么改</dt><dd>${esc(plain.change)}${R(rs.change)}</dd></dl>${each}`;
+}
+/* 指回编号 → 点了去哪（和服务端核对同一套规则，审核 RV-a5d99be3 第 1、3 条）：
+   s3 → 本页条文 s3；C2 → 有任务时（ck = 任务现有的检查项编号）只认真实检查项：条文明确绑着它（方向验收带的检查项）就跳到那条，
+   否则去任务页、定位并高亮那条检查项（条文里写着「C2：」不算绑定，审核 RV-f98c4e8c 第 3 条）；立项卡还没有任务（ck 为 null）时只认「怎么算做到」里以「C2：」开头的那条。
+   对不上的编号照样显示、不可点 */
+function sgRefNorm(r){const t=String(r||"").trim();let m=/^(?:s|条文\s*)(\d+)$/i.exec(t);if(m)return "s"+Number(m[1]);m=/^C(\d+)$/i.exec(t);return m?"C"+Number(m[1]):null}
+const sgDoneCode=x=>{const m=x&&x.part==="done"?/^\s*C(\d+)\s*[：:]/.exec(x.text||""):null;return m?"C"+Number(m[1]):null};
+function sgRefTarget(items,r,ck){
+  // 开工约定视图里服务端已换成约定条文 id（含回开始门授权加的 b:K-n:1、方向验收 dir:q），本页有这条就直接跳
+  const raw=String(r||"").trim();if(items.some(x=>x.id===raw))return {id:raw};
+  const n=sgRefNorm(r);if(!n)return null;
+  if(n[0]==="s")return items.some(x=>x.id===n)?{id:n}:null;
+  if(ck){if(!ck.includes(n))return null;const it=items.find(x=>x.check===n);return it?{id:it.id}:{check:n}}
+  const it=items.find(x=>sgDoneCode(x)===n);return it?{id:it.id}:null;
+}
+function sgRefsFn(prefix,items,ck,taskKey){
+  // 小标写「条文 N」：N 是这条在本页条文里的位置（约定页上授权加的、方向验收也有个人能读的号）
+  const pos=id=>{const k=items.findIndex(x=>x.id===id);return k<0?null:k+1};
+  return refs=>(refs||[]).length?`<span class="sg-refs">${refs.map(r=>{const n=sgRefNorm(r), g=sgRefTarget(items,r,ck), p=g&&g.id?pos(g.id):null, lab=n&&n[0]==="C"?n:p?"条文 "+p:n?"条文 "+n.slice(1):r;
+    return g&&g.id?`<button class="sg-ref" data-sg="ref" data-t="sg-${esc(prefix)}-${esc(g.id)}" title="跳到这一条">${esc(lab)}</button>`
+      :g&&g.check&&taskKey?`<button class="sg-ref" data-sg="refck" data-k="${esc(taskKey)}" data-ck="${esc(g.check)}" title="去任务页看这条检查项">${esc(lab)}</button>`
+      :`<span class="sg-ref off" title="没找到这一条">${esc(lab)}</span>`}).join("")}</span>`:"";
 }
 /* 三句人话的「打算怎么改」跟着方向走（三句本身原样存）：选了方向就换成所选方向的话（选项的一句话，没写就用做法和会怎样；多道题按题拼），
    还有题没选就注明等你定。确认后读开工约定 direction[].change（服务端 optChange 同一规则） */
@@ -65,6 +90,12 @@ function sgXHTML(url,noExplain,btns){
   const body=p?xslot(p,"full","",true):noExplain?`<p class="sg-nox">智能体判断不需要图解：${esc(noExplain)}</p>`:`<p class="sg-nox none">智能体没画图，也没写为什么不画</p>`;
   return `<div class="sg-x" aria-label="任务图解">${body}<div class="sg-xb">${btns}</div></div>`;
 }
+/* gix#10017：写了要点的条文先显示要点，原条文和出处 / 理由收在「原文」里 */
+function sgGistHTML(it){
+  const src=it.source&&it.source.kind!=="agent"&&it.source.kind!=="inferred"?sgSrcTxt(it.source):"";
+  const why=it.source&&it.source.kind==="agent"&&it.source.why?it.source.why:"";
+  return `<b class="sg-gist">${esc(it.gist)}</b><details class="sg-more sg-orig"><summary>原文</summary><div class="xs">${esc(it.text)}</div>${src||why?`<div class="xs faint">${why?"理由：":"出处："}${esc(why||src)}</div>`:""}</details>`;
+}
 /* 出处 / 理由：默认收起 */
 function sgMoreHTML(it){
   const src=it.source&&it.source.kind!=="agent"&&it.source.kind!=="inferred"?sgSrcTxt(it.source):"";
@@ -72,6 +103,8 @@ function sgMoreHTML(it){
   if(!src&&!why)return "";
   return `<details class="sg-more"><summary>${why?"理由":"出处"}</summary><div class="xs faint">${esc(why||src)}</div></details>`;
 }
+/* 卡所属任务在界面上的 key（立项卡还没建任务时为 null） */
+function sgTaskKey(c){const r=c.task&&c.task.ref;return r&&typeof lvRefKey==="function"?lvRefKey(r,c.project):null}
 /* 三栏任务图（有出处的条文区）：现在 → 做完 → 怎么算做到，不做 / 大致怎么做放底下；每条只在这里出现一次 */
 function sgTreeHTML(c,st,items,ro,row){
   const col=part=>{const xs=items.filter(x=>x.part===part);return xs.length?`<ul class="sg-list">${xs.map(x=>row(x)).join("")}</ul>`:`<div class="sg-node empty">—</div>`};
@@ -85,9 +118,10 @@ function sgTreeHTML(c,st,items,ro,row){
 /* ── 一条条文：✓ ✕；✕ 就地展开「删掉 / 改成…」 ── */
 function sgRowHTML(c,st,it,ro){
   const r=st.rev[it.id], e=r&&r.mode==="rep"&&String(r.text||"").trim()?r.text.trim():null;
-  const txt=r&&r.mode==="del"?`<s>${esc(it.text)}</s> <span class="pill k">你删掉了</span>`:e?`<b>${esc(e)}</b> <span class="pill k">你改过</span><div class="xs faint">原来：${esc(it.text)}</div>`:esc(it.text);
+  const gist=!r&&it.gist;
+  const txt=r&&r.mode==="del"?`<s>${esc(it.text)}</s> <span class="pill k">你删掉了</span>`:e?`<b>${esc(e)}</b> <span class="pill k">你改过</span><div class="xs faint">原来：${esc(it.text)}</div>`:gist?sgGistHTML(it):esc(it.text);
   const src=`<span class="sg-src ${sgKind(it)}">${esc(sgKind(it)==="inf"?"推断 · 请确认":sgKind(it)==="agent"?"智能体定的 · 可推翻":SG_SRC[it.source&&it.source.kind]||"")}</span>`;
-  const why=sgMoreHTML(it);
+  const why=gist?"":sgMoreHTML(it);
   const btns=ro?"":`<span class="sg-ox ${r?"no":st.ok[it.id]?"yes":""}"><button data-sg="ok" data-c="${esc(c.code)}" data-id="${esc(it.id)}" aria-label="对" title="对">✓</button><button data-sg="no" data-c="${esc(c.code)}" data-id="${esc(it.id)}" aria-label="不对" title="不对，就地改">✕</button></span>`;
   const ed=r&&!ro?`<div class="sg-rev"><label><input type="radio" name="rv-${esc(c.code)}-${esc(it.id)}" data-sgc="mode" data-c="${esc(c.code)}" data-id="${esc(it.id)}" value="del" ${r.mode==="del"?"checked":""}> 删掉</label>
       <label><input type="radio" name="rv-${esc(c.code)}-${esc(it.id)}" data-sgc="mode" data-c="${esc(c.code)}" data-id="${esc(it.id)}" value="rep" ${r.mode==="rep"?"checked":""}> 改成</label>
@@ -220,7 +254,7 @@ function sgMainHTML(c,st,kind){
   const dirs=sgDirItems(c,st), nDec=inf.length+ag.length+(c.questions||[]).filter(q=>(q.options||[]).length).length;
   const xbtn=`<button class="btn sm" data-sg="xwant" data-c="${esc(c.code)}" title="退回给智能体，理由预填「请补一张图解」">要图</button><button class="btn sm" data-sg="xhuh" data-c="${esc(c.code)}" title="退回给智能体，写一句哪里看不懂">看不懂</button><span class="xs faint">点了就退回重写，理由预填好，你再确认</span>`;
   return `${banner}
-    <section class="card sg-blk sg-what"><div class="sg-bh"><b>这件事</b><small>智能体的理解</small>${nDec?`<button class="tlink sp" data-sg="jumpdec" data-c="${esc(c.code)}">要你拍板的 ${nDec} 条 ↓</button>`:""}</div>${sgPlainHTML(sgPlainOf(c,st),sgLine(c,st))}${rc.n?`<div class="sm">你改了 ${rc.n} 条，下面都按将生效的文本显示。</div>`:""}
+    <section class="card sg-blk sg-what"><div class="sg-bh"><b>这件事</b><small>智能体的理解</small>${nDec?`<button class="tlink sp" data-sg="jumpdec" data-c="${esc(c.code)}">要你拍板的 ${nDec} 条 ↓</button>`:""}</div>${sgPlainHTML(sgPlainOf(c,st),sgLine(c,st),sgRefsFn(c.code,items,s.checks||null,sgTaskKey(c)))}${rc.n?`<div class="sm">你改了 ${rc.n} 条，下面都按将生效的文本显示。</div>`:""}
       ${sgXHTML(c.explain_url,s.no_explain,xbtn)}</section>
     <section class="card sg-blk sg-dec" id="sg-dec-${esc(c.code)}"><div class="sg-bh"><b>要你拍板的</b><small>推断 ${inf.length} 条 · 智能体定的 ${ag.length} 条${(c.questions||[]).length?" · 方向题":""}；对的点 ✓，不对点 ✕ 就地改</small></div>
       ${inf.length?`<ul class="sg-list">${inf.map(it=>sgRowHTML(c,st,it)).join("")}</ul>`:'<p class="sm faint">没有推断项。</p>'}
@@ -250,7 +284,8 @@ function sgContractHTML(t){
   const pill={confirmed:"ok",unreviewed:"warn",pending:"hum",revoked:"bad"}[k.status]||"";
   const who=k.status==="confirmed"?` · ${esc(String(k.confirmed_by||"").replace(/^human:/,""))} ${esc(lvMd?lvMd(k.confirmed_at):k.confirmed_at)}`:k.status==="revoked"?` · ${esc(String(k.revoked_by||"").replace(/^(human|agent):/,""))} ${esc(lvMd?lvMd(k.revoked_at):k.revoked_at)}`:"";
   // gix#10014：每条只出现一次——推断过的（含你确认了的推断）和确认后改过的放「要你留意」展开；智能体定的单列；其余有出处的收进三栏图
-  const row=x=>`<li class="sg-row ${x.changed?"rev":""}"><span class="sg-part">${SG_PART[x.part]||x.part}</span><div class="grow">${x.id.startsWith("dir:")?"<b>":""}${esc(x.text)}${x.id.startsWith("dir:")?"</b>":""}${x.changed?` <span class="pill k">${x.was?"确认后智能体改过":"确认后智能体改过或新加"} · 你没确认过</span>`:""}${x.was?`<div class="xs faint">原来：${esc(x.was)}</div>`:""}${x.auth?`<div class="xs faint">来自回开始门授权 <a href="#/back/${esc(t.key)}/${esc(x.auth)}">${esc(x.auth)}</a></div>`:""}${sgMoreHTML(x)}</div><span class="sg-org ${x.origin}">${esc(SG_ORIGIN[x.origin])}</span>${x.check?`<span class="sg-src">检查项 ${esc(x.check)}</span>`:""}</li>`;
+  // gix#10017：每条带 id（上层指回编号跳过来）；写了要点、确认后没被改过的先显示要点，原文点开看
+  const row=x=>`<li class="sg-row ${x.changed?"rev":""}" id="sg-ct-${esc(t.key)}-${esc(x.id)}"><span class="sg-part">${SG_PART[x.part]||x.part}</span><div class="grow">${x.gist&&!x.changed&&!x.was?sgGistHTML(x):`${x.id.startsWith("dir:")?"<b>":""}${esc(x.text)}${x.id.startsWith("dir:")?"</b>":""}`}${x.changed?` <span class="pill k">${x.was?"确认后智能体改过":"确认后智能体改过或新加"} · 你没确认过</span>`:""}${x.was?`<div class="xs faint">原来：${esc(x.was)}</div>`:""}${x.auth?`<div class="xs faint">来自回开始门授权 <a href="#/back/${esc(t.key)}/${esc(x.auth)}">${esc(x.auth)}</a></div>`:""}${x.gist&&!x.changed&&!x.was?"":sgMoreHTML(x)}</div><span class="sg-org ${x.origin}">${esc(SG_ORIGIN[x.origin])}</span>${x.check?`<span class="sg-src">检查项 ${esc(x.check)}</span>`:""}</li>`;
   const ag=k.items.filter(x=>x.origin==="ai"), look=k.items.filter(x=>x.origin!=="ai"&&(sgWasInf(x)||x.changed)), srcd=k.items.filter(x=>x.origin!=="ai"&&!sgWasInf(x)&&!x.changed);
   const ch=k.changed_after_confirm, rm=(ch&&ch.removed)||[];
   const xbtn=`<button class="btn sm" data-sg="xq" data-k="${esc(t.key)}" data-anchor="intent:model" title="记成一条追问，推给领这个任务的智能体">要图</button>${qBtn(t,"intent:model","看不懂？追问")}`;
@@ -261,7 +296,7 @@ function sgContractHTML(t){
     <section class="card sg-blk"><div class="sg-bh"><b>状态</b></div><p><span class="sg-st ${pill}">${esc(k.status_label)}</span>${who}${k.card&&k.status!=="confirmed"?` · <a href="#/waiting/st-${esc(k.card)}">去开始门卡 ${esc(k.card)} →</a>`:""}</p>
       ${k.status==="confirmed"?'<p class="xs faint">已确认：方向和条文都锁住了；要改先撤销确认，GIX 会按这份出一张新开始门卡。</p>':k.status==="unreviewed"?'<p class="xs faint">任务清楚，智能体直接开工了，开始门只留了这一笔；放行门会写明「你没确认过」并把验收一并摆给你。</p>':""}</section>
     ${rm.length?`<section class="card sg-blk sg-banner"><b>确认后智能体去掉了 ${rm.length} 条你确认过的</b><ul class="sm">${rm.map(x=>`<li><s>${esc(SG_PART[x.part]||x.part)}：${esc(x.text)}</s></li>`).join("")}</ul></section>`:""}
-    <section class="card sg-blk sg-what"><div class="sg-bh"><b>这件事</b></div>${sgPlainHTML(sgChangeOf(k.plain,(k.direction||[]).map(d=>d.change||null),false),k.goal_line)}
+    <section class="card sg-blk sg-what"><div class="sg-bh"><b>这件事</b></div>${sgPlainHTML(sgChangeOf(k.plain,(k.direction||[]).map(d=>d.change||null),false),k.goal_line,sgRefsFn("ct-"+t.key,k.items,(t.checks||[]).map(x=>x.id),t.key))}
       ${sgXHTML(k.explain_url,k.no_explain,xbtn)}${qThread(t,"intent:model")}</section>
     ${look.length||ag.length?`<section class="card sg-blk sg-dec"><div class="sg-bh"><b>要你留意的</b><small>推断过的 ${look.length} 条 · 智能体定的 ${ag.length} 条</small></div>
       ${look.length?`<ul class="sg-list">${look.map(row).join("")}</ul>`:""}
@@ -337,6 +372,18 @@ async function sgWantQ(key,anchor){
   catch(e){toast(`没记上：${e.message}`,{bad:true,line2:e.hint||""})}
 }
 function sgWantText(kind,has){return `${SG_XW}${kind==="plan"?"（方案图解，画在任务图解的同一副骨架上）":"（任务图解）"}${has?"：现在这张没讲清，请重画":""}`}
+/* 指回编号跳到那一条：收在「有出处的 N 条」里的先展开（toggle 事件顺带记住展开状态） */
+function sgJump(id){const el=document.getElementById(id);if(!el)return;const d=el.closest("details");if(d&&!d.open)d.open=true;sgScroll("#"+CSS.escape(id))}
+/* C 编号没有绑定的条文：去任务页，定位并高亮那条检查项（任务页的检查项行 id 是 ck-C2） */
+/* 任务页上「通过、和开始时一样」的检查项默认折叠：先展开全部（UI.ckAll），再等那一行渲染出来才定位（审核 RV-c7c269c1 第 3 条） */
+function sgJumpCheck(key,ck){
+  if(typeof UI==="object"&&UI){UI.ckAll[key]=true;UI.hlRow=key+ck}
+  go("#/tasks/"+key);
+  let n=0;const find=()=>{const el=document.getElementById("ck-"+ck);
+    if(el){el.scrollIntoView({block:"center",behavior:"smooth"});el.classList.add("flash");setTimeout(()=>{el.classList.remove("flash");if(typeof UI==="object"&&UI&&UI.hlRow===key+ck)UI.hlRow=null},1600);return}
+    if(++n<20)setTimeout(find,80)};
+  setTimeout(find,80);
+}
 function sgScroll(sel){setTimeout(()=>{const el=document.querySelector(sel);if(el){el.scrollIntoView({block:"start",behavior:"smooth"});el.classList.add("sg-pulse");setTimeout(()=>el.classList.remove("sg-pulse"),900)}},40)}
 
 document.addEventListener("click",e=>{
@@ -344,6 +391,8 @@ document.addEventListener("click",e=>{
   const a=b.dataset.sg, code=b.dataset.c;
   if(a==="revoke"){sgRevoke(b.dataset.k);return}
   if(a==="xq"){sgWantQ(b.dataset.k,b.dataset.anchor);return}
+  if(a==="ref"){sgJump(b.dataset.t);return}
+  if(a==="refck"){sgJumpCheck(b.dataset.k,b.dataset.ck);return}
   const f=code?sgCardOf(code):null;if(!f)return;const c=f.c, st=sgSt(c), id=b.dataset.id;
   if(a==="ok"){delete st.rev[id];st.ok[id]=!st.ok[id]}
   else if(a==="no"){if(st.rev[id])delete st.rev[id];else{st.rev[id]={mode:"rep",text:""};st.ok[id]=false;const it=(c.start.items||[]).find(x=>x.id===id);if(it&&sgKind(it)==="src")st.srcOpen=true}}
@@ -426,6 +475,10 @@ document.addEventListener("toggle",e=>{const d=e.target;if(d&&d.dataset&&d.datas
 .sg .sg-org{flex:none;font-size:11px;border-radius:4px;padding:0 6px}.sg .sg-org.you{background:var(--ok-soft);color:var(--ok)}.sg .sg-org.agent{background:var(--warn-soft);color:var(--warn)}.sg .sg-org.ai{border:1px dashed var(--line-2);color:var(--fg-3)}
 .sg .sg-mbar{display:none}
 .sg .sg-plain{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;margin:4px 0 8px}.sg .sg-plain dt{font-size:12px;color:var(--fg-3);padding-top:3px;white-space:nowrap}.sg .sg-plain dd{margin:0;font-size:15px;line-height:1.55}
+.sg .sg-each{list-style:none;margin:2px 0 8px;padding:0;border-top:1px solid var(--line)}.sg .sg-each li{display:grid;grid-template-columns:minmax(0,9em) minmax(0,1fr) auto minmax(0,1fr) auto;gap:4px 8px;align-items:baseline;padding:6px 0;border-bottom:1px solid var(--line);font-size:14px;line-height:1.5}
+.sg .sg-each .sg-ew{font-weight:600}.sg .sg-each .sg-en{color:var(--fg-2)}.sg .sg-each .sg-ea{color:var(--fg-3)}.sg .sg-each li:not(:has(.sg-ew)){grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) auto}
+.sg .sg-refs{display:inline-flex;gap:4px;margin-left:6px;vertical-align:baseline}.sg .sg-ref{font-size:11px;border:1px solid var(--line-2);border-radius:10px;padding:0 7px;background:var(--surface);color:var(--human);cursor:pointer;line-height:1.6}.sg .sg-ref.off{color:var(--fg-3);cursor:default;border-style:dashed}
+.sg .sg-gist{font-weight:600}.sg .sg-orig[open]{margin-top:2px}
 .sg .sg-x{margin-top:8px}.sg .sg-x .xslot{border:1px solid var(--line);border-radius:8px;overflow:hidden}
 .sg .sg-nox{margin:0;padding:8px 10px;border-left:3px solid var(--line-2);background:var(--surface-2);border-radius:4px;font-size:13px}.sg .sg-nox.none{color:var(--fg-3)}
 .sg .sg-xb{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px}
@@ -446,6 +499,7 @@ document.addEventListener("toggle",e=>{const d=e.target;if(d&&d.dataset&&d.datas
   .sg .sg-grid{grid-template-columns:minmax(0,1fr)}.sg .sg-side{position:static}
   .sg .sg-dia{flex-direction:column}.sg .sg-arr{transform:rotate(90deg);align-self:flex-start}
   .sg .sg-qt{display:none}.sg .sg-cards{display:block}
+  .sg .sg-each li,.sg .sg-each li:not(:has(.sg-ew)){grid-template-columns:minmax(0,1fr)}.sg .sg-each .sg-ea{display:none}.sg .sg-each .sg-eb::before{content:"→ ";color:var(--fg-3)}
   .sg .sg-part{width:auto;display:block}.sg .sg-row{flex-wrap:wrap}.sg .sg-row .grow{flex-basis:calc(100% - 72px)}
   .sg .sg-mbar{display:flex;gap:8px;position:sticky;bottom:0;background:var(--surface);border-top:1px solid var(--line);padding:8px;margin:12px -8px 0;z-index:5}
   .sg .sg-mbar .btn{flex:1}
