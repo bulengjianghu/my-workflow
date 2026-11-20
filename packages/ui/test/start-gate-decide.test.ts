@@ -1,0 +1,143 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { describe, expect, it } from "vitest";
+import { SRC_DIR } from "../src/build.ts";
+
+/**
+ * gix#10018（L-47 / L-54 / L-55）开始门卡和立项卡的决定栏：
+ * - 选了哪个决定，就在右栏就地出对应内容和一个提交按钮——确认上方只列「这次确认会改变什么」（人话、不带代码路径），
+ *   点一下即提交，不再另弹一层「你确认的 · 生效 N 条」；全部条文和出处收进「查看全部条文」折叠（默认收起）；
+ * - 退回重写就地出意见框，意见空着（也没逐条改）时提交点不了；
+ * - 出处小框长路径换行，不再撑出右栏；
+ * - 混批立项里已决定的线索在卡上标「已决定做」。
+ */
+
+const esc = (s: unknown) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>IMPOSSIBLE/g, "&gt;").replace(/"/g, "&quot;");
+const stub = () => ({
+  document: { head: { appendChild() {} }, createElement: () => ({}), addEventListener() {}, querySelector: () => null },
+  esc,
+  waitTxt: (m: number) => `${m} 分钟`,
+  lvMd: (x: string) => String(x).slice(5, 16).replace("T", " "),
+  lvExplainPath: (u: string | null) => (u ? (/\/explain\/(.+?)(?:[?#].*)?$/.exec(u) || [])[1] ?? null : null),
+  xslot: (file: string, view: string) => `<div class="xslot" data-src="/explain/${file}?view=${view}"></div>`,
+  qBtn: () => "",
+  qThread: () => "",
+  isMobile: () => false,
+  ICON: { back: "←" },
+  tyTag: () => "",
+  S: { offline: false, polDone: {}, startCards: [], pol: {} },
+  CUR: { page: "waiting", parts: ["waiting", "st-K-9"] },
+  T: () => null,
+  renderWaiting: () => "",
+  intakeCard: () => "",
+  pageHTML: () => "",
+  crumbHTML: () => "",
+  CSS: { escape: (s: string) => s },
+  setTimeout,
+});
+const SRC = readFileSync(path.join(SRC_DIR, "12-start-gate.js"), "utf8");
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const G: any = (() => {
+  const ctx = vm.createContext(stub());
+  vm.runInContext(`${SRC}\n;globalThis.__G={sgSideHTML,sgMainHTML,sgSt,sgChangeHTML};`, ctx);
+  return (ctx as { __G: unknown }).__G;
+})();
+
+const codeRef = "packages/core/src/modules/intake/service.ts:344-363";
+const card = (k: Record<string, unknown> = {}) => ({
+  code: "K-9", title: "卡标题", project: "gix", waited_minutes: 3,
+  start: {
+    line: "一句话",
+    items: [
+      { id: "s1", part: "now", text: "现在整批跳卡", source: { kind: "code", ref: codeRef } },
+      { id: "s2", part: "goal", text: "混批照样出卡", source: { kind: "inferred" } },
+      { id: "s3", part: "done", text: "C1：界面上看得到", source: { kind: "inferred" } },
+    ],
+    cost: { size: "约 1 天", hard: [], hard_auto: ["技能文件 skills/gix-intake/SKILL.md"] },
+    worth: "高 · 人在门上被误导",
+    review: null,
+  },
+  questions: [],
+  ...k,
+});
+
+describe("决定栏：选了什么就地出内容、一下提交", () => {
+  it("没选决定：右栏是决定单选 + 提示，没有第二层", () => {
+    const c = card();
+    const h = G.sgSideHTML(c, G.sgSt(c), "start");
+    expect(h).toContain('value="go"');
+    expect(h).toContain('value="back"');
+    expect(h).not.toContain("data-sg=&quot;submit&quot;"); // 没选决定时提交点不了
+    expect(h).toContain("查看全部条文"); // 提示全部条文收进折叠
+  });
+
+  it("选「确认」：按钮上方只列「这次确认会改变什么」——推断条数、难撤回的人话，不带代码路径；点一下即提交", () => {
+    const c = card();
+    const st = G.sgSt(c);
+    st.dec = "go";
+    const h = G.sgSideHTML(c, st, "start");
+    expect(h).toContain("这次确认会改变什么");
+    expect(h).toContain("2 条推断将变成你确认的");
+    expect(h).toContain("会动难撤回的：技能文件 skills/gix-intake/SKILL.md");
+    // 变化清单里不出现代码路径（出处只进「查看全部条文」折叠）
+    const chg = h.slice(h.indexOf("这次确认会改变什么"), h.indexOf("查看全部条文"));
+    expect(chg).not.toContain("packages/core");
+    // 一下提交：按钮本身就是提交，没有「确认…」再弹一层
+    const btn = (h.match(/<button class="btn human block" data-sg="submit"[^>]*>([^<]+)<\/button>/) || [])[1];
+    expect(btn).toBe("确认");
+    expect(h).not.toContain("确认…");
+    expect(h).not.toContain("生效");
+  });
+
+  it("什么都没变（无推断、无修订、无方向、不动难撤回）：写「照智能体的理解确认」", () => {
+    const c = card({ start: { line: "一句话", items: [{ id: "s1", part: "now", text: "事实", source: { kind: "issue", ref: "原文" } }], cost: { size: "小", hard: [], hard_auto: [] }, worth: "高", review: null } });
+    const st = G.sgSt(c);
+    st.dec = "go";
+    const h = G.sgSideHTML(c, st, "start");
+    expect(h).toContain("照智能体的理解确认");
+  });
+
+  it("全部条文和出处收进「查看全部条文」折叠，默认收起；展开后长路径也会换行（CSS）", () => {
+    const c = card();
+    const st = G.sgSt(c);
+    st.dec = "go";
+    const h = G.sgSideHTML(c, st, "start");
+    expect(h).toContain('<details class="sg-all"><summary>'); // 没有 open 属性 = 默认收起
+    expect(h).not.toContain('class="sg-all" open');
+    const inner = h.slice(h.indexOf('class="sg-all"'));
+    expect(inner).toContain(codeRef); // 展开后能看到出处（含长路径）
+    // L-55：出处小框和条文列表长路径换行，不撑出右栏
+    expect(SRC).toMatch(/\.sg \.sg-src\{[^}]*max-width:100%[^}]*overflow-wrap:anywhere/);
+    expect(SRC).toMatch(/\.sg \.sg-fl\{[^}]*overflow-wrap:anywhere/);
+  });
+
+  it("选「退回重写」：就地出意见框；意见空着（也没逐条改）提交点不了，写了就能提交", () => {
+    const c = card();
+    const st = G.sgSt(c);
+    st.dec = "back";
+    let h = G.sgSideHTML(c, st, "start");
+    expect(h).toContain("退回重写");
+    expect(h).toContain('data-sgi="why"');
+    expect(h).toContain("退回的理由（必填）");
+    expect(h).toMatch(/data-sg="submit"[^>]*disabled/);
+    st.why = "这句说不通";
+    h = G.sgSideHTML(c, st, "start");
+    expect(h).not.toMatch(/data-sg="submit"[^>]*disabled/);
+    expect(h).toContain("确认退回");
+  });
+});
+
+describe("混批立项卡：已决定的线索标出来", () => {
+  it("authorize.leads 里 decided 的线索带「已决定做」标记；右栏提示不用再拍", () => {
+    const c = card({ intake: { authorize: { leads: [
+      { code: "L-42", text: "没决定的", decided: false },
+      { code: "L-43", text: "已决定的", decided: true },
+    ], priority: { level: "high", reason: "人多" }, depends_on: [] } } });
+    const st = G.sgSt(c);
+    const main = G.sgMainHTML(c, st, "intake");
+    expect(main).toContain("已决定做");
+    const side = G.sgSideHTML(c, st, "intake");
+    expect(side).toContain("已决定的 1 条不用再拍要不要做");
+  });
+});

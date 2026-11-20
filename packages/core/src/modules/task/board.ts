@@ -116,8 +116,10 @@ export function boardOf(o: BoardInput, now: Date): TaskBoard {
         sub: `${b.case_label}：${b.title} · 等你重新授权（不挡合入；按原约定合入时自动作废）${chat ? " · 这个任务另有 1 件停在对话里等你" : ""}`,
         readonly: false, dev: false, task: o.ref, card: b.code, since: b.asked_at, waited_minutes: b.waited_minutes, target: { page: "back", task: o.ref, card: b.code },
       });
-  // 智能体自建：人还没看过、仍在进行中
-  if (open && o.self && !o.self.ack)
+  // 智能体自建：人还没看过、仍在进行中。
+  // gix#10018（L-45）：人在开始门确认过（或回开始门授权过）开工约定的任务就算「留着」——读的时候判断（不只在确认那一刻记一笔），
+  // 已经挂着的「智能体自建，留着还是叫停」也跟着一起消掉
+  if (open && o.self && !o.self.ack && o.contract?.status !== "confirmed")
     todo.push({
       id: `sm-${o.ref}`, group: "self", kind: "self", pill: "智能体自建", act: "去处理", title: head,
       sub: `智能体${o.self.via_label ? `（${o.self.via_label}）` : ""}建的任务，已经开工：留着让它做，还是叫停（叫停后改动不合入）`,
@@ -151,7 +153,7 @@ export function boardOf(o: BoardInput, now: Date): TaskBoard {
   const flags: TaskBoard["row"]["flags"] = [];
   if (open && pendingBacks.length && !row.label.startsWith("进行中 · 回开始门")) flags.push({ k: "back", text: `回开始门待你授权：${pendingBacks.map((b) => b.title).join("；")}` });
   if (open && chat && row.label !== "停在对话里等你回答") flags.push({ k: "chat", text: `${chat.text ?? "停在对话里等你回答"}${chat.where_text ? ` · ${chat.where_text}` : ""}` });
-  if (open && o.self && !o.self.ack) flags.push({ k: "self", text: "智能体自建，等你留着或叫停" });
+  if (open && o.self && !o.self.ack && o.contract?.status !== "confirmed") flags.push({ k: "self", text: "智能体自建，等你留着或叫停" });
   if (rs && (rs.rejects.whole || rs.rejects.parts.length) && !merged && !["已整单打回", "等撤出打回的那处"].includes(row.label)) flags.push({ k: "reject", text: rs.rejects.whole ? "你整单打回了" : `你打回了 ${rs.rejects.parts.length} 处` });
   return {
     stage,

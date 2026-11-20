@@ -192,6 +192,12 @@ function blockerOf(g: GateLite, checks: CheckLite[], agent: string): { kind: str
   const bad = checks.filter((c) => c.when === "pre_merge" && c.state !== "pass");
   if (first?.kind === "check" || (first?.kind === "pipeline" && bad.length)) {
     if (running.length && running.length === bad.length) return { kind: "running", text: `这一版 ${head ?? ""} 的检查还在跑`, who: "gix" };
+    // gix#10018（L-51）：检查类缺项归谁补，直接用门判缺项上已经写好的 who（不按检查项状态猜）：
+    // 要人勾的（人工检查项缺证据）写「要你看过并勾选」并进「等你」；不再说「智能体在补跑、你现在不用做什么」
+    if (first.kind === "check" && (first.who ?? "agent") === "human") {
+      const humanRefs = [...g.missing].filter((m) => m.kind === "check" && (m.who ?? "agent") === "human").map((m) => m.ref).filter(Boolean);
+      return { kind: "check", text: `要你看过并勾选：${humanRefs.join("、")}`, who: "human" };
+    }
     const fail = bad.filter((c) => c.state === "fail");
     const names = bad.slice(0, 3).map((c) => {
       const why = c.state === "fail" ? "没过" : c.head_run?.reason === "not_in_run" ? "那次运行时还没有这一项" : c.head_run?.reason === "not_run" ? "这次没跑到" : "没结果";

@@ -51,7 +51,7 @@ const similarText = (leads: SimilarLead[], tasks: SimilarTask[]) =>
 export const leadRecord = defineTool({
   name: "lead_record",
   description:
-    "录一条线索：原话 + 来源，不加工、不查代码（可另带 conclusion 当前结论）。对话里冒出的需求 / 缺陷、会议纪要、客户反馈、审核里范围外的问题都录这里。人明说「就做」时 decided=true（以后立项卡跳过）。" +
+    "录一条线索：原话 + 来源，不加工、不查代码（可另带 conclusion 当前结论）。对话里冒出的需求 / 缺陷、会议纪要、客户反馈、审核里范围外的问题都录这里。人明说「就做」时 decided=true（一批线索全部已决定做，立项才不出卡；混批里没决定的照样出卡）。" +
     "录之前 GIX 先查重：本项目相似的待立项线索和进行中的任务列在 similar 里。智能体调用时有相似的就先不记（recorded=false），由你选：同一件事有新结论 → lead_amend 改那条的结论；该并进在做的任务 → lead_merge；确认是新的事 → 带 new: true 再录。人调用照记，也列 similar。",
   input: z.object({
     project: Proj,
@@ -60,7 +60,7 @@ export const leadRecord = defineTool({
     conclusion: z.string().min(1).optional().describe("当前结论（讨论已有结论时写；以后有新结论用 lead_amend 覆盖）"),
     source_type: LeadSourceType.describe("来源：conversation 对话 / meeting 会议 / document 文档 / gitlab_issue / customer_feedback 客户反馈 / mr_review 合入请求审核 / during_work 执行中发现"),
     source_ref: z.string().optional().describe("来源链接或会话 id"),
-    decided: z.boolean().optional().describe("人已明说要做（立项时跳过立项卡）"),
+    decided: z.boolean().optional().describe("人已明说要做（一批线索全部已决定做时立项才不出卡）"),
     new: z.boolean().optional().describe("看过 similar、确认是新的一件事：照记（智能体有相似候选时必须带才会记）"),
   }),
   http: { method: "POST", path: "/api/leads" },
@@ -124,7 +124,7 @@ export const leadAmend = defineTool({
       if (inCard) throw new GixError("lead_not_pending", `${lead!.code} 在等人确认的立项卡 ${inCard.code} 里，不能改`, `先改线索会让 ${inCard.code} 上的内容过时：等人拍板；或改完后带 card: ${inCard.code} 重写立项草稿（intake_draft）`);
       return amendLocked(w, lead!, i);
     });
-    return { data: out, next: { text: `已改 ${out.code}${i.conclusion ? "（当前结论已更新，原话保留；改前内容：lead_get 看历史）" : ""}${out.decided ? "（已决定做：立项时跳过立项卡）" : ""}`, waiting_on: "none" } };
+    return { data: out, next: { text: `已改 ${out.code}${i.conclusion ? "（当前结论已更新，原话保留；改前内容：lead_get 看历史）" : ""}${out.decided ? "（已决定做：一批全部已决定做时立项才不出卡）" : ""}`, waiting_on: "none" } };
   },
 });
 

@@ -61,6 +61,23 @@ describe("放行状态 releaseStateOf（纯函数）", () => {
     expect(human.waiting).toBe(true);
   });
 
+  it("gix#10018：检查类缺项按门判缺项上的 who 说人话——要人勾的写「要你看过并勾选」并进「等你」，智能体能补的照旧", () => {
+    const miss = (who: string) => gate({ state: "fail", missing: [{ kind: "check", ref: "C6", state: "missing", reason: "缺证据", who }, { kind: "check", ref: "C7", state: "missing", reason: "缺证据", who }] });
+    const checks = ["C6", "C7"].map((code) => ({ code, name: `人工看 ${code}`, when: "pre_merge", state: "missing", head_run: { status: "none", commit: "x", reason: "not_run" } }));
+    // 人工检查项缺证据（who=human）：写「要你看过并勾选：C6、C7」，进「等你」，不说「你现在不用做什么」
+    const manual = releaseStateOf({ ...base, gate: miss("human"), checks: [...checks, ...base.checks] });
+    expect(manual.blocker).toMatchObject({ kind: "check", who: "human", text: "要你看过并勾选：C6、C7" });
+    expect(manual.human).toMatchObject({ needed: true });
+    expect(manual.waiting).toBe(true);
+    expect(manual.sub).not.toContain("你现在不用做什么");
+    expect(manual.sub).not.toContain("智能体在补跑");
+    // 智能体能补的（who=agent）照旧写「智能体在补跑」，不进「等你」
+    const auto = releaseStateOf({ ...base, gate: miss("agent"), checks: [...checks, ...base.checks] });
+    expect(auto.blocker).toMatchObject({ kind: "check", who: "agent", text: expect.stringContaining("在补跑") });
+    expect(auto.human.needed).toBe(false);
+    expect(auto.waiting).toBe(false);
+  });
+
   it("审核摘要：都有结论 / 没结论 / 回归后不再写都有结论 / 免了", () => {
     expect(review.text).toBe("换模型审过 · 2 条都有结论");
     const reg = reviewSummaryOf({ rounds: 2, findings: [{ conclusion: "fixed" }], regressions: [{ check: "C7", name: "并发立项", passed_commit: "a", passed_at: null, head: "b", fail_evidence: null, fail_run: null, fixed: null }], lastRun: null });
@@ -134,7 +151,8 @@ describe("放行门端到端：偏离只提示、打回某一处 / 整单打回�
     const c1 = v.checks.agent.find((c: { code: string }) => c.code === "C1");
     expect(c1.head_run).toMatchObject({ status: "none", reason: "not_run", reason_text: "这次没跑到" });
     expect(v.release_state).toMatchObject({ k: "blocked", main: "不能合", blocker: { kind: "check" } });
-    expect(v.release_state.sub).toContain("C1「并入后范围更新」这次没跑到");
+    // gix#10018（L-51）：C1 是人工检查项（缺证据 who=human）——看板按缺项上的 who 说「要你看过并勾选」，不再说「智能体在补跑」
+    expect(v.release_state.sub).toContain("要你看过并勾选：C1");
     expect(v.release_state.notes).toEqual(["有 1 处和约定不一样（没回开始门问你）", "其中 1 处这一版还没验证"]);
     // 已经发生的运行不能改写
     const up = await env.db.query("update check_run_scope set checks = '[]'::jsonb").catch((e: Error) => e);
@@ -199,6 +217,6 @@ describe("放行门端到端：偏离只提示、打回某一处 / 整单打回�
     expect(v.run_scopes[0].later).toEqual([{ code: "C2", text: "那次运行时还没有这一项" }]);
     const c2 = v.checks.agent.find((c: { code: string }) => c.code === "C2");
     expect(c2.head_run).toMatchObject({ status: "none", reason: "not_in_run", reason_text: "那次运行时还没有这一项" });
-    expect(v.release_state.blocker.text).toContain("C2「旧线索补扫」那次运行时还没有这一项");
+    expect(v.release_state.blocker.text).toContain("要你看过并勾选：C2");
   });
 });
