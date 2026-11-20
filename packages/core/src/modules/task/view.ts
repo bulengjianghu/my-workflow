@@ -5,6 +5,7 @@ import type { Queryable } from "../../db/pool.ts";
 import type { Project } from "../../domain/entities.ts";
 import { latestPlanDoc, planDocView, planHistory } from "../plan/service.ts";
 import { confirmedDocVersion, startContractOf } from "../plan/contract.ts";
+import { explainUrl, taskSlug } from "../plan/explain.ts";
 import { checksDiffOf, intentBrief, intentDiff, intentView, PART_LABEL, snapshotChecks, startDocs, type ChecksDiff, type IntentView } from "../plan/start.ts";
 import { stableHash } from "../evidence/hash.ts";
 import { CATEGORY_LABEL, pathHits } from "../rule/match.ts";
@@ -648,7 +649,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     intent: start.intent,
     intent_history: start.intent_history,
     /** P1 开工约定（唯一一份；放行门「当初要做的」、开始门回看都读它）：{ status, confirmed_by?, confirmed_at?, goal_line, items: [{ id, part, text, origin: you|agent|ai, source? }] }；没有开始档案为 null。放行门经 task/contract.ts 标 from=contract（P1 的约定）/ intent（退回开始档案） */
-    start_contract: releaseContractOf({ start_contract: start.contract as never }, start.intent),
+    start_contract: releaseContractOf({ start_contract: start.contract ? ({ ...start.contract, explain_url: start.contract.explain_version ? explainUrl(deps.config, p.key, taskSlug(t), start.contract.explain_version) : null } as never) : null }, start.intent),
     /** S2：相对最新开始档案基线的检查项差异（没有开始档案为 null） */
     checks_diff: start.checks_diff,
     /** S6：偏离清单（只提示） */

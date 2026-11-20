@@ -244,6 +244,49 @@ async function bypass(q: Queryable, w: StatsWindow, mergedCount: number) {
   return { count: r.rows.length, merged: mergedCount, rate: pct(r.rows.length, mergedCount), mrs: r.rows.map((x) => x.mr_iid) };
 }
 
+/** 「要图」按钮记下的追问 / 退回理由都以它开头（gix#10014；界面 12-start-gate.js SG_XW 同一个字） */
+export const WANT_IMAGE_MARK = "【要图】";
+
+type GateCount = { tasks: number; questions: number; rejects: number; want_image: number };
+/**
+ * ⑦ 有图 / 没图（gix#10014，L-42 方向 6；按 D4「看数据再加约束」）：窗口内交过开始档案或方案档案的任务，按这道门上有没有图分两组，
+ * 各数追问、打回、要图次数。开始门：有图 = 开始档案或立项卡带了任务图解；追问 = 锚在任务模型上的追问；打回 = 开始门卡 / 立项卡「退回重写」。
+ * 放行门：有图 = 方案档案带了图解；追问 = 其余追问；打回 = 整单 / 这一处打回。要图 = 以「【要图】」开头的追问或退回理由。不记人在页面上停留多久。
+ */
+async function explainSplit(q: Queryable, w: StatsWindow) {
+  const r = await q.query<{ start_img: boolean; plan_img: boolean; q_start: number; q_rel: number; w_start_q: number; w_rel: number; rv_start: number; w_start_rv: number; rj_rel: number }>(
+    `select
+       (exists (select 1 from plan_doc d where d.task_id = t.id and d.phase = 'start' and d.explain_path is not null and d.created_at < $3)
+         or exists (select 1 from card c where c.task_id = t.id and c.type = 'intake' and c.explain_url is not null and c.created_at < $3)) as start_img,
+       exists (select 1 from plan_doc d where d.task_id = t.id and d.phase = 'plan' and d.explain_path is not null and d.created_at < $3) as plan_img,
+       (select count(*)::int from feedback_question f where f.task_id = t.id and f.created_at >= $2 and f.created_at < $3 and f.anchor->>'kind' = 'intent') as q_start,
+       (select count(*)::int from feedback_question f where f.task_id = t.id and f.created_at >= $2 and f.created_at < $3 and coalesce(f.anchor->>'kind', '') <> 'intent') as q_rel,
+       (select count(*)::int from feedback_question f where f.task_id = t.id and f.created_at >= $2 and f.created_at < $3 and f.anchor->>'kind' = 'intent' and f.text like $4 || '%') as w_start_q,
+       (select count(*)::int from feedback_question f where f.task_id = t.id and f.created_at >= $2 and f.created_at < $3 and coalesce(f.anchor->>'kind', '') <> 'intent' and f.text like $4 || '%') as w_rel,
+       (select count(*)::int from event e join card c on c.project_id = e.project_id and c.code = e.payload->>'card'
+         where e.project_id = t.project_id and e.action = 'card.decide' and e.payload->>'decision' = 'revise' and c.type in ('start', 'intake') and c.task_id = t.id and e.at >= $2 and e.at < $3) as rv_start,
+       (select count(*)::int from event e join card c on c.project_id = e.project_id and c.code = e.payload->>'card'
+         where e.project_id = t.project_id and e.action = 'card.decide' and e.payload->>'decision' = 'revise' and c.type in ('start', 'intake') and c.task_id = t.id and e.at >= $2 and e.at < $3
+           and coalesce(e.payload->>'decide_reason', '') like $4 || '%') as w_start_rv,
+       (select count(*)::int from feedback_reject j where j.task_id = t.id and j.created_at >= $2 and j.created_at < $3) as rj_rel
+     from task t
+    where t.project_id = $1 and exists (select 1 from plan_doc d where d.task_id = t.id and d.created_at >= $2 and d.created_at < $3)`,
+    [w.projectId, w.since, w.until, WANT_IMAGE_MARK],
+  );
+  const zero = (): GateCount => ({ tasks: 0, questions: 0, rejects: 0, want_image: 0 });
+  const out = { start_gate: { with_image: zero(), without_image: zero() }, release_gate: { with_image: zero(), without_image: zero() } };
+  for (const x of r.rows) {
+    const s = x.start_img ? out.start_gate.with_image : out.start_gate.without_image;
+    s.tasks++; s.questions += x.q_start; s.rejects += x.rv_start; s.want_image += x.w_start_q + x.w_start_rv;
+    const p = x.plan_img ? out.release_gate.with_image : out.release_gate.without_image;
+    p.tasks++; p.questions += x.q_rel; p.rejects += x.rj_rel; p.want_image += x.w_rel;
+  }
+  return {
+    ...out,
+    note: "分母 = 窗口内交过开始档案或方案档案的任务；开始门按开始档案 / 立项卡有没有任务图解分组，放行门按方案档案有没有图解分组（有没有图按窗口结束前交的算，之后补图不改写这个窗口）；要图 = 以「【要图】」开头的追问或退回理由；不记人在页面上停留多久",
+  };
+}
+
 export async function computeStats(q: Queryable, w: StatsWindow, o: { remoteRunCny?: number | null; pricing?: PricingConfig; now?: string } = {}) {
   const merged = await mergedMrs(q, w);
   return {
@@ -255,5 +298,6 @@ export async function computeStats(q: Queryable, w: StatsWindow, o: { remoteRunC
     bypass: await bypass(q, w, merged.length),
     ask_vs_rework: await askVsRework(q, w),
     cost_distribution: await costDistribution(q, w, o.pricing, o.now),
+    explain_split: await explainSplit(q, w),
   };
 }

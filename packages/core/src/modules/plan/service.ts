@@ -43,6 +43,8 @@ export function planDocView(cfg: ServiceDeps["config"], projectKey: string, t: P
     explain_url: d.explain_path ? explainUrl(cfg, projectKey, taskSlug(t), d.version) : null,
     explain_sha256: d.explain_sha256,
     impact_paths: d.impact_paths,
+    /** gix#10014：不画图的理由（画了图为 null） */
+    no_explain: d.explain_path ? null : ((d as { no_explain?: string | null }).no_explain ?? null),
     created_by: d.created_by,
     created_at: d.created_at,
   };
@@ -69,6 +71,8 @@ export interface PlanSubmitInput {
   outcome?: string;
   deviations?: DeviationDecl[];
   areas?: AreaDecl[];
+  /** gix#10014：不画图时写一句为什么（开始档案也可写在 intent.no_explain；交了图解就不收） */
+  no_explain?: string;
   /** K3：核对篇幅下限用的改动规模（handler 在事务外取开着的合入请求的；没有为 null） */
   lint_changes?: { files: number; lines: number | null } | null;
 }
@@ -107,6 +111,7 @@ export async function submitPlan(
   const n = await nextDocVersion(w.tx, task.id);
   const explainPath = i.explain_html ? await saveExplain(deps.config, project.key, taskSlug(task), n, i.explain_html) : null;
   const summary = i.summary?.trim() || (i.explain_html ? firstSentence(i.explain_html) : null);
+  if (phase === "start" && i.no_explain?.trim() && !i.intent!.no_explain?.trim()) i.intent = { ...i.intent!, no_explain: i.no_explain.trim() };
   if (phase === "start") {
     // 先补规则要求项，再快照基线（基线 = 开始时的完整约定）；规则路径只认方案档案与任务影响范围，开始档案不参与
     const rule_added = await ensureRuleChecks(w, task);
@@ -116,14 +121,14 @@ export async function submitPlan(
     const lint = i.explain_html ? await backfillLint(w, task, doc, i) : null;
     const hint = [intentHint(i.intent!), i.intent!.lint ? lintText(i.intent!.lint) : null].filter(Boolean).join(" ") || null;
     // P1：需要对齐 → 出开始门卡（推断 + 方向题 + 全部条文的确认清单），不再用普通发问卡；ready → 直接开工，约定标「开工时智能体的理解，你没确认过」
-    const card = i.intent!.readiness === "needs_alignment" ? (await openStartCard(w, deps, task, doc, { direction: i.direction ?? null })).code : null;
+    const card = i.intent!.readiness === "needs_alignment" ? (await openStartCard(w, deps, task, doc, { direction: i.direction ?? null, explainUrl: explainPath ? explainUrl(deps.config, project.key, taskSlug(task), n) : null, explainVersion: explainPath ? n : null })).code : null;
     return { doc, rule_added, lint, hint, card };
   }
   const r = await w.tx.query(
-    `insert into plan_doc(task_id, version, body, summary, explain_path, explain_sha256, impact_paths, rejected, ask_codes, created_by, created_at, outcome, deviations, areas)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) returning *`,
+    `insert into plan_doc(task_id, version, body, summary, explain_path, explain_sha256, impact_paths, rejected, ask_codes, created_by, created_at, outcome, deviations, areas, no_explain)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) returning *`,
     [task.id, n, i.body, summary, explainPath, i.explain_sha256 ?? null, i.impact_paths, JSON.stringify(i.rejected ?? []), asks, actorText(w.actor), deps.now().toISOString(),
-      i.outcome?.trim() || null, JSON.stringify(i.deviations ?? []), JSON.stringify(i.areas ?? [])],
+      i.outcome?.trim() || null, JSON.stringify(i.deviations ?? []), JSON.stringify(i.areas ?? []), explainPath ? null : i.no_explain?.trim() || null],
   );
   const doc = PlanDocRow.parse(r.rows[0]);
   w.emit({

@@ -8,10 +8,11 @@ import { GixError } from "../../tools/result.ts";
 import type { WriteScope } from "../../write/run-write.ts";
 import { createCard } from "../card/create.ts";
 import { hardOf } from "../task/release.ts";
-import { CardRow, lockTask, type TaskRow } from "../task/repo.ts";
+import { CardRow, lockTask, projectById, type TaskRow } from "../task/repo.ts";
+import { explainUrl, taskSlug } from "./explain.ts";
 import { upsertChecks } from "./checks.ts";
 import { normalizeStatement } from "./intent-lint.ts";
-import { INTENT_PARTS, insertStartDoc, PlanDocRow, startDocs, type IntentStatement, type StartCost, type StoredIntent } from "./start.ts";
+import { INTENT_PARTS, insertStartDoc, PlanDocRow, startDocs, type IntentStatement, type Plain, type StartCost, type StoredIntent } from "./start.ts";
 
 /**
  * 开工约定（P1，第 17 版 S5–S8）：开始门的确认、按修订确认、撤销确认都是**追加**——
@@ -40,7 +41,7 @@ type Source = IntentStatement["source"];
 /** 卡上的一条条文（智能体写的原样，带 id） */
 export type CardItem = { id: string; part: Part; text: string; source: Source };
 /** 约定里的一条（P3 只读：id / part / text / origin / source；其余字段是附加） */
-export type ContractItem = { id: string; part: Part; text: string; origin: Origin; source?: Source; was?: string | null; check?: string | null; /** P2：这条来自哪次回开始门授权（卡号） */ auth?: string | null };
+export type ContractItem = { id: string; part: Part; text: string; origin: Origin; source?: Source; was?: string | null; check?: string | null; /** P2：这条来自哪次回开始门授权（卡号） */ auth?: string | null; /** gix#10014：确认之后智能体改过（这条你没确认过） */ changed?: boolean };
 
 export type StartContract = {
   status: "confirmed" | "unreviewed" | "revoked" | "pending";
@@ -55,7 +56,7 @@ export type StartContract = {
   /** 待确认 / 已确认的那张开始门卡（立项卡确认的是立项卡号） */
   card: string | null;
   /** 选定的方向（每题一条） */
-  direction: Array<{ q: string; text: string; option: string; label: string; verify: string | null; check: string | null }>;
+  direction: Array<{ q: string; text: string; option: string; label: string; verify: string | null; check: string | null; /** gix#10014：选了这个方向后「打算怎么改」显示的话（选项的一句话，没写就用做法和会怎样） */ change?: string | null }>;
   /** 人这次按修订确认改了几条 */
   revised: number;
   revoked_by?: string;
@@ -64,6 +65,14 @@ export type StartContract = {
   history: Array<{ seq: number; kind: "confirm" | "revoke" | "amend"; card: string | null; by: string; at: string; doc_version: number | null; revised: number; reason: string | null }>;
   /** P2：确认（或开工）之后回开始门授权过的改动（每次一条，按时间） */
   amended: Array<{ card: string | null; by: string; at: string; reason: string | null; doc_version: number | null }>;
+  /** gix#10014：首屏三句人话（没写过为 null，界面退回一句话） */
+  plain?: Plain | null;
+  /** gix#10014：任务图解所在的开始档案版本（视图据此拼地址；没画过为 null） */
+  explain_version?: number | null;
+  /** gix#10014：没画图时智能体写的理由（画了图为 null） */
+  no_explain?: string | null;
+  /** gix#10014（C4）：确认 / 授权之后智能体又交了内容不同的一版：改了哪几条（条文 id）、哪几条不见了；没改为 null */
+  changed_after_confirm?: { changed: string[]; rewritten: string[]; removed: Array<{ part: Part; text: string }>; was: Record<string, string> } | null;
 };
 
 /** 任务模型 → 卡上条文（id 按顺序 s1..） */
@@ -133,7 +142,7 @@ export async function openStartCard(
   deps: ServiceDeps,
   task: TaskRow,
   doc: PlanDocRow,
-  o: { direction?: CardQuestion | null; revokedFrom?: { card: string | null; seq: number } | null; prefill?: Record<string, unknown> | null },
+  o: { direction?: CardQuestion | null; questions?: CardQuestion[]; revokedFrom?: { card: string | null; seq: number } | null; prefill?: Record<string, unknown> | null; explainUrl?: string | null; explainVersion?: number | null },
 ): Promise<CardRow> {
   const intent = doc.intent!;
   const items = itemsOfStatements(intent.statements);
@@ -150,10 +159,16 @@ export async function openStartCard(
     reason: prev || o.revokedFrom ? "other" : "first",
     reasonText: prev ? `重写 ${prev.code}` : o.revokedFrom ? `撤销 ${o.revokedFrom.card ?? "确认"} 后重新确认` : null,
     createdAt: deps.now().toISOString(),
-    questions: o.direction ? [o.direction] : [],
+    questions: o.questions ?? (o.direction ? [o.direction] : []),
+    // gix#10014：开始档案带的任务图解直接挂在卡上（卡上在一句话下面嵌着显示，不再只是外链）
+    explainUrl: o.explainUrl ?? null,
     payload: {
       doc_version: doc.version,
       line: intent.line?.trim() || intent.statements.find((s) => s.part === "goal")?.text || task.title,
+      plain: intent.plain ?? null,
+      no_explain: intent.no_explain?.trim() || null,
+      // 卡上那张图所在的开始档案版本：确认时按它把图带进约定（撤销重开的卡条文来自旧版本，图可能来自更新的版本；审核 RV-0ebb4dd0）
+      explain_version: o.explainVersion ?? null,
       worth: intent.worth ?? (task.priority_reason ? `${task.priority ?? ""} · ${task.priority_reason}` : null),
       cost: costBlock(intent.cost, [...(task.impact_paths ?? []), ...doc.impact_paths]),
       readiness: intent.readiness,
@@ -199,6 +214,9 @@ function docSource(it: ContractItem, cardCode: string): Source {
   return it.source;
 }
 
+/** 选了方向后「打算怎么改」写什么：选项的一句话；没写就用选项自己的做法和会怎样（不和原来那句拼，免得两个方向写进一句；审核 RV-52406b97 第 3 条） */
+export const optChange = (o: { label: string; line?: string | null; effect?: string | null }): string => o.line?.trim() || `${o.label}${o.effect?.trim() ? `：${o.effect.trim()}` : ""}`;
+
 const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
 /**
@@ -215,7 +233,9 @@ export async function confirmContract(
     revisions: Revision[];
     answers: Record<string, string>;
     line: string;
-    base: Pick<StoredIntent, "worth" | "cost" | "lint"> | null;
+    base: Pick<StoredIntent, "worth" | "cost" | "lint" | "plain" | "no_explain"> | null;
+    /** gix#10014：卡上的任务图解跟着进确认后的那版开始档案（开工约定页直接显示） */
+    explain?: { path: string; sha256: string | null } | null;
     via: DecideVia;
     quote: string | null;
   },
@@ -229,7 +249,7 @@ export async function confirmContract(
     const opt = q.options.find((x) => x.id === o.answers[q.id]);
     if (!opt) continue;
     const verify = opt.verify?.trim() || null;
-    direction.push({ q: q.id, text: q.text, option: opt.id, label: opt.label, verify, check: null });
+    direction.push({ q: q.id, text: q.text, option: opt.id, label: opt.label, verify, check: null, change: optChange(opt) });
     if (verify) {
       const id = `dir:${q.id}`;
       items.push({ id, part: "done", text: verify, origin: "you", source: { kind: "human", ref: `${o.card.code} 方向：${opt.label}` } });
@@ -275,10 +295,15 @@ export async function confirmContract(
       line,
       ...(o.base?.worth ? { worth: o.base.worth } : {}),
       ...(o.base?.cost ? { cost: o.base.cost } : {}),
+      // 三句人话原样存（不随方向改写）；选了方向后「打算怎么改」显示所选方向的那句话（direction[].change），界面合成（14-D10）
+      ...(o.base?.plain ? { plain: o.base.plain } : {}),
+      ...(o.base?.no_explain?.trim() && !o.explain ? { no_explain: o.base.no_explain.trim() } : {}),
       // 出处核对结果按条文序号记：没删条文时序号不变（方向验收追加在末尾），带过去，定位不了的仍标「待补到行」
       lint: o.revisions.some((r) => r.mode === "del") ? null : (o.base?.lint ?? null),
     },
     asks: [o.card.code],
+    explain_path: o.explain?.path ?? null,
+    explain_sha256: o.explain?.sha256 ?? null,
     created_by: by,
   });
   const seq = await nextSeq(w.tx, task.id);
@@ -310,10 +335,18 @@ export async function confirmStartCard(w: WriteScope, deps: ServiceDeps, card: C
   const { final } = applyRevisions(items, i.revisions, card.code);
   if (!final.some((x) => x.origin === "you") && !card.questions.length)
     throw new GixError("bad_input", `${card.code} 的条文都删掉了`, "全都不对就整张退回重写（decision=revise）");
-  const doc = (await startDocs(w.tx, task.id)).find((d) => d.version === card.payload.doc_version) ?? null;
+  const docs = await startDocs(w.tx, task.id);
+  const doc = docs.find((d) => d.version === card.payload.doc_version) ?? null;
+  // 三句人话、理由、图按卡上显示的那份确认（卡上没记的旧卡退回条文所在的那版档案）
+  const p = card.payload as { plain?: StoredIntent["plain"] | null; no_explain?: string | null; explain_version?: number | null };
+  const shown = "explain_version" in p ? (p.explain_version ? docs.find((d) => d.version === p.explain_version) ?? null : null) : doc;
   return confirmContract(w, deps, task, {
     card, final, revisions: i.revisions, answers: i.answers, line: String(card.payload.line ?? task.title),
-    base: doc?.intent ? { worth: doc.intent.worth, cost: doc.intent.cost, lint: doc.intent.lint } : null, via: i.via, quote: i.quote,
+    base: doc?.intent
+      ? { worth: doc.intent.worth, cost: doc.intent.cost, lint: doc.intent.lint, plain: "plain" in p ? p.plain ?? undefined : doc.intent.plain, no_explain: "no_explain" in p ? p.no_explain ?? undefined : doc.intent.no_explain }
+      : null,
+    explain: shown?.explain_path ? { path: shown.explain_path, sha256: shown.explain_sha256 } : null,
+    via: i.via, quote: i.quote,
   });
 }
 
@@ -340,10 +373,20 @@ export async function revokeContract(w: WriteScope, deps: ServiceDeps, task0: Ta
   const statements = doc.intent!.statements.filter((s) => !dirIds.has(s.text));
   // 一句话回到选方向之前那句（确认时按所选方向改写过）
   const line0 = (lastCard?.payload.line as string | undefined) ?? doc.intent!.line;
-  const reopened = PlanDocRow.parse({ ...doc, intent: { ...doc.intent!, statements, readiness: "needs_alignment", ...(line0 ? { line: line0 } : {}) } });
+  // gix#10014：三句人话、图和不画图的理由按撤销前约定实际显示的那份（可能来自确认后照抄重交的新版；审核 RV-c66bd78b 第 1 条）
+  const { plain: _p0, no_explain: _n0, ...rest0 } = doc.intent!;
+  const reopened = PlanDocRow.parse({
+    ...doc,
+    intent: { ...rest0, statements, readiness: "needs_alignment", ...(line0 ? { line: line0 } : {}), ...(c.plain ? { plain: c.plain } : {}), ...(c.no_explain ? { no_explain: c.no_explain } : {}) },
+  });
   const prefill: Record<string, unknown> = {};
   for (const d of (last.direction as StartContract["direction"]) ?? []) prefill[d.q] = d.option;
-  const card = await openStartCard(w, deps, task, reopened, { direction: lastCard?.questions[0] ?? null, revokedFrom: { card: lastCard?.code ?? null, seq: last.seq }, prefill });
+  const card = await openStartCard(w, deps, task, reopened, {
+    // 原卡的方向题全部带上（立项卡最多两道；审核 RV-c66bd78b 第 2 条），预填撤销前选的
+    questions: lastCard?.questions ?? [], revokedFrom: { card: lastCard?.code ?? null, seq: last.seq }, prefill,
+    explainUrl: c.explain_version ? explainUrl(deps.config, (await projectById(w.tx, task.project_id)).key, taskSlug(task), c.explain_version) : null,
+    explainVersion: c.explain_version ?? null,
+  });
   w.emit({ action: "start.revoke", projectId: task.project_id, subjectType: "task", subjectId: task.id, payload: { task_id: task.id, task: task.code, seq, of_seq: last.seq, card: lastCard?.code ?? null, new_card: card.code, reason: i.reason, via: i.via, at } });
   return { seq, card: card.code };
 }
@@ -409,39 +452,93 @@ export async function startContractOf(q: Queryable, taskId: string): Promise<Sta
     direction: r.direction ?? [],
     revised: (r.revisions ?? []).length,
   });
-  // 确认之后又交了新版开始档案（中途回开始门，P2）：按新档案推，人确认过的同文条文仍算 you
-  const newerDoc = lastDoc && lastBind && lastDoc.version > (lastBind.doc_version ?? 0) ? lastDoc : null;
+  // 确认之后又交了新版开始档案（中途回开始门，P2）：按新档案推，人确认过的同文条文仍算 you。
+  // gix#10014（C4）：新档案条文和确认时一字不差（智能体只是照抄重交，或只改了图解 / 三句人话）不算「新版」，约定仍是「你确认过的」
+  const later = lastDoc && lastBind && lastDoc.version > (lastBind.doc_version ?? 0) ? lastDoc : null;
+  const newerDoc = later && (pending || !sameItems(later, lastBind!.items)) ? later : null;
+  const pres = presentation(docs, newerDoc?.version ?? lastDoc?.version ?? null);
   if (lastRec?.kind === "confirm" && !newerDoc)
-    return { status: "confirmed", confirmed_by: lastRec.by, confirmed_at: iso(lastRec.at), status_label: STATUS_LABEL.confirmed, card: lastRec.card_code ?? null, ...fromRec(lastRec), revised: (lastRec.revisions ?? []).length, history, amended };
+    return { status: "confirmed", confirmed_by: lastRec.by, confirmed_at: iso(lastRec.at), status_label: STATUS_LABEL.confirmed, card: lastRec.card_code ?? null, ...fromRec(lastRec), revised: (lastRec.revisions ?? []).length, history, amended, ...pres, changed_after_confirm: null };
   // 回开始门授权过（amend）：条文按授权后那份；确认状态沿用授权前的（确认过 → confirmed；开工时没人看过 → unreviewed，授权过的那几条来历 you）
   if (lastRec?.kind === "amend" && !newerDoc) {
     const wasConfirmed = !!lastConfirm && (!lastRevoke || lastRevoke.seq < lastConfirm.seq);
     const st = wasConfirmed ? "confirmed" : "unreviewed";
     return {
       status: st, status_label: STATUS_LABEL[st], ...(wasConfirmed ? { confirmed_by: lastConfirm!.by, confirmed_at: iso(lastConfirm!.at) } : {}),
-      card: lastConfirm?.card_code ?? null, ...fromRec(lastRec), revised: lastConfirm ? (lastConfirm.revisions ?? []).length : 0, history, amended,
+      card: lastConfirm?.card_code ?? null, ...fromRec(lastRec), revised: lastConfirm ? (lastConfirm.revisions ?? []).length : 0, history, amended, ...pres, changed_after_confirm: null,
     };
   }
   // 撤销后智能体又交了新开始档案（退回重写回来）：按新档案推；否则仍是「撤销了、等重新确认」
   if (lastRec?.kind === "revoke" && lastConfirm && !(newerDoc && Date.parse(iso(newerDoc.created_at)) > Date.parse(iso(lastRec.at))))
     return {
       status: "revoked", status_label: STATUS_LABEL.revoked, card: pending?.code ?? null, ...fromRec(lastBind ?? lastConfirm),
-      revoked_by: lastRec.by, revoked_at: iso(lastRec.at), history, amended: [],
+      revoked_by: lastRec.by, revoked_at: iso(lastRec.at), history, amended: [], ...pres, changed_after_confirm: null,
     };
   const d = lastDoc!;
   const status = pending ? "pending" : "unreviewed";
+  const items = itemsOfDoc(d, lastBind?.items ?? []);
+  // gix#10014（C4）：确认（或授权）过、之后智能体又交了内容不同的一版：状态如实写「你没确认过」，但只点名改了的那几条，其余仍是「你确认过的」
+  const changed = lastBind && !pending ? changedAfter(items, lastBind.items) : null;
   return {
     status,
-    status_label: STATUS_LABEL[status],
+    // 改的是你确认过的（改写或去掉）才说「你确认过的条文里……」；只动了没人看过的、或新加的，状态照实写并注明又改了几条（审核 RV-52406b97 第 1 条）
+    status_label: !changed ? STATUS_LABEL[status]
+      : changed.rewritten.length + changed.removed.length
+        ? `你确认过的条文里，确认后智能体改了 ${changed.rewritten.length + changed.removed.length} 条（这几条你没确认过）`
+        : `${STATUS_LABEL[status]}（确认 / 授权之后智能体又改或新加了 ${changed.changed.length} 条）`,
     goal_line: d.intent!.line?.trim() || d.intent!.statements.find((s) => s.part === "goal")?.text || d.summary || "",
-    items: itemsOfDoc(d, lastBind?.items ?? []),
+    items: changed ? items.map((x) => (changed.changed.includes(x.id) ? { ...x, changed: true, ...(changed.was[x.id] ? { was: changed.was[x.id] } : {}) } : x)) : items,
     doc_version: d.version,
     card: pending?.code ?? null,
     direction: [],
     revised: 0,
     history,
     amended: [],
+    ...pres,
+    changed_after_confirm: changed,
   };
+}
+
+const itemKey = (x: { part: string; text: string }) => `${x.part}\u0000${x.text}`;
+
+/** 新档案的条文（去掉智能体定的）和确认 / 授权时的条文（去掉智能体定的）一字不差 */
+function sameItems(d: PlanDocRow, bound: ContractItem[]): boolean {
+  const a = itemsOfStatements(d.intent?.statements ?? []).filter((x) => x.source.kind !== "agent").map(itemKey).sort();
+  const b = bound.filter((x) => x.origin !== "ai").map(itemKey).sort();
+  return a.length === b.length && a.every((k, i) => k === b[i]);
+}
+
+/**
+ * 确认之后改了的条文：新加或改写的（id；同一类里有确认过却不见了的，就当是它改写来的，原文记进 was）、
+ * 确认过却不见了、也没被改写的（原文）。「确认过」= 人确认或授权过（origin=you）。
+ */
+function changedAfter(items: ContractItem[], bound: ContractItem[]): { changed: string[]; rewritten: string[]; removed: Array<{ part: Part; text: string }>; was: Record<string, string> } | null {
+  // 只认人确认或授权过的（origin=you）：开工时没人看过的（agent）被改掉、删掉不算「你确认过的被改了」（审核 RV-4cf76af5 第 1 条）
+  const seen = new Set(bound.filter((x) => x.origin !== "ai").map(itemKey));
+  const now = new Set(items.filter((x) => x.origin !== "ai").map(itemKey));
+  const fresh = items.filter((x) => x.origin !== "ai" && !seen.has(itemKey(x)));
+  const gone = bound.filter((x) => x.origin === "you" && !now.has(itemKey(x)));
+  const before: Record<string, string> = {};
+  for (const x of fresh) {
+    const k = gone.findIndex((g) => g.part === x.part);
+    if (k >= 0) before[x.id] = gone.splice(k, 1)[0]!.text;
+  }
+  const changed = fresh.map((x) => x.id);
+  const removed = gone.map((x) => ({ part: x.part, text: x.text }));
+  return changed.length || removed.length ? { changed, rewritten: Object.keys(before), removed, was: before } : null;
+}
+
+/**
+ * gix#10014：开工约定页的首屏材料——三句人话、任务图解（取到这一版为止最近一版带图的开始档案）、不画图的理由。
+ * 三句人话 / 理由取最近一版写了的；旧任务都没有时为 null（界面退回一句话 / 不显示理由）。
+ */
+function presentation(docs: PlanDocRow[], upTo: number | null): { plain: Plain | null; explain_version: number | null; no_explain: string | null } {
+  const ds = docs.filter((d) => upTo === null || d.version <= upTo).reverse();
+  const plain = ds.find((d) => d.intent?.plain)?.intent?.plain ?? null;
+  // 图和理由以最近一版「做了决定」的档案为准：带了图就显示图；写了不画图的理由就显示理由、不再带出更早的图（审核 RV-52406b97 第 2 条）；
+  // 两样都没写的版本（照抄重交、旧数据）不改变前面的决定
+  const last = ds.find((d) => d.explain_path || d.intent?.no_explain?.trim()) ?? null;
+  return { plain, explain_version: last?.explain_path ? last.version : null, no_explain: last && !last.explain_path ? last.intent!.no_explain!.trim() : null };
 }
 
 /** 最近一次确认对应的开始档案版本（放行门对照的基线从它开始；没确认过为 null） */

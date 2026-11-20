@@ -240,7 +240,7 @@ function lvTask(v,o){
     rounds:sum.review_rounds?`审核 ${sum.review_rounds} 轮`:"没有审核",
     rel:v.release?v.release.version:null,relTxt:"不进版本",
     x:plan?{size:(xc&&xc.size)||(ex&&ex.size)||null,version:"v"+plan.version,
-      audit:xc?xc.passed:null,auditWhy:xc?xc.why:[],advice:xc?xc.advice:[],summary:v.conclusion||plan.summary||"",file:lvExplainPath(plan.explain_url),url:plan.explain_url}:null,
+      audit:xc?xc.passed:null,auditWhy:xc?xc.why:[],advice:xc?xc.advice:[],summary:v.conclusion||plan.summary||"",file:lvExplainPath(plan.explain_url),url:plan.explain_url,noExplain:plan.no_explain||null}:null,
     agentAttn:(ex&&ex.attention)||[],scope:(plan&&plan.impact_paths)||[],
     checks,ruleMiss,
     files:v.changes&&v.changes.fetched&&(v.changes.files||[]).length?v.changes.files.map(f=>[f.path,f.additions??null,f.deletions??null,f.new_file?"新":null,f.in_scope]):null,

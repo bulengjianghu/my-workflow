@@ -42,6 +42,14 @@ export const StartCost = z.object({
 });
 export type StartCost = z.infer<typeof StartCost>;
 
+/** 三句人话（gix#10014 A）：开始门首屏先给这三句，再给要你拍板的 */
+export const Plain = z.object({
+  problem: z.string().min(1).describe("出了什么问题（人能感受到的现象）"),
+  impact: z.string().min(1).describe("对你有什么影响"),
+  change: z.string().min(1).describe("打算怎么改（一句，不写做法细节）"),
+});
+export type Plain = z.infer<typeof Plain>;
+
 export const Intent = z.object({
   statements: z.array(IntentStatement).min(1).describe("任务模型：现在 → 做完 → 不做 → 怎么算做到 →（复杂时）大致怎么做"),
   readiness: z
@@ -51,6 +59,13 @@ export const Intent = z.object({
   line: z.string().optional().describe("一句话：这是什么事（人话，开始门和放行门首层都用它）；不给取「做完」那条"),
   worth: z.string().optional().describe("值不值得做：轻重缓急与理由（issue 已决定要做时写影响面即可）"),
   cost: StartCost.optional().describe("代价：大概多大、会不会动难撤回的东西；线索还写先放着 / 不做的后果"),
+  plain: Plain.optional().describe(
+    "三句人话（gix#10014，开始门首屏最先显示）：problem 出了什么问题 / impact 对你有什么影响 / change 打算怎么改；对着没看过 issue 的人写，不是条文的复述。不给就显示一句话",
+  ),
+  no_explain: z
+    .string()
+    .optional()
+    .describe("不画任务图解时写一句为什么（开始门在放图的位置显示「智能体判断不需要图解：理由」）；交了图解就不写"),
 });
 export type Intent = z.infer<typeof Intent>;
 
@@ -90,6 +105,8 @@ export const PlanDocRow = PlanDoc.extend({
   outcome: z.string().nullable().default(null),
   deviations: z.array(DeviationDecl).default([]),
   areas: z.array(AreaDecl).default([]),
+  /** gix#10014（1040）：方案档案不画图时智能体写的理由（开始档案用 intent.no_explain；旧版本为 null） */
+  no_explain: z.string().nullable().default(null),
 });
 export type PlanDocRow = z.infer<typeof PlanDocRow>;
 

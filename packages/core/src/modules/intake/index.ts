@@ -14,7 +14,7 @@ export const intakeDraftTool = defineTool({
     "可带 intent 任务模型（同 plan_submit phase=start）：立项卡分「要不要做」和「任务模型」两块，建成任务后自动成为第一版开始档案。" +
     "线索已决定做 / 人明说就做 / 严重或线上回归缺陷：不出卡，直接建 issue + 任务。线索其实已有 issue（issue.mode=link）：那个 issue 还没任务就按它建任务、不出卡；已经有任务（在做）就把线索并入它（同 lead_merge：线索已并入、范围追加 scope.do、通知做的智能体）。立项卡被「要改」后带 card 重写（旧卡自动作废）。" +
     "攒批：返回 batch_candidates（同主题 / 提到同一块代码、还没并进来的待立项线索），小事尽量并成一批（leads 加上重交），但一批别大到难审难回退。" +
-    "讲一条流程 / 涉及多个环节 / 合并了多条线索时，附一张任务说明图（explain_html 或 explain_path，二选一），显示在立项卡一句话下面；单点小缺陷不画。",
+    "画不画看任务特征，满足任一条就附一张任务说明图（explain_html 或 explain_path，二选一，直接显示在立项卡三句人话下面）：有先后顺序或兜底链、两个以上参与方或环节、并发 / 重试 / 加锁、合并了多条线索、要人拍方向题、改界面布局（画改前改后对比）；一条都不满足才不画，并在 intent.no_explain 写一句为什么。",
   input: IntakeInput,
   http: { method: "POST", path: "/api/intake" },
   async handler(ctx, i) {

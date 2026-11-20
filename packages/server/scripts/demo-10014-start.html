@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>gix#10014 开始门首屏改前改后</title>
+<style>
+:root{--bg:#f4f5f8;--surface:#fff;--surface-2:#f0f2f6;--line:#e1e5ec;--fg:#141821;--fg-2:#545c6b;--fg-3:#8a91a0;
+  --accent:#2f5bea;--accent-soft:#eaf0ff;--ok:#14804a;--ok-soft:#e6f5ec;--warn:#b25a00;--warn-soft:#fdf1e0;--danger:#c42b2b;--danger-soft:#fdeceb;--hl:#fff4d6;color-scheme:light}
+@media (prefers-color-scheme: dark){:root:not([data-theme=light]){--bg:#0b0e16;--surface:#11151f;--surface-2:#171c29;--line:#222939;--fg:#e5e9f2;--fg-2:#a0a8ba;--fg-3:#737c90;
+  --accent:#6a92ff;--accent-soft:#18213d;--ok:#43cf86;--ok-soft:#10291d;--warn:#f2a64b;--warn-soft:#2e2110;--danger:#ff7070;--danger-soft:#331718;--hl:#3a2f10;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0b0e16;--surface:#11151f;--surface-2:#171c29;--line:#222939;--fg:#e5e9f2;--fg-2:#a0a8ba;--fg-3:#737c90;
+  --accent:#6a92ff;--accent-soft:#18213d;--ok:#43cf86;--ok-soft:#10291d;--warn:#f2a64b;--warn-soft:#2e2110;--danger:#ff7070;--danger-soft:#331718;--hl:#3a2f10;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;overflow-x:hidden}
+.wrap{max-width:1080px;margin:0 auto;padding:24px 16px 40px;display:flow-root}
+html.embed,html.embed body{background:transparent;overflow:hidden}
+html.embed .wrap{max-width:none;padding:0}
+a{color:var(--accent);text-decoration:none}
+h1{font-size:18px;margin:0 0 6px}
+.lead{color:var(--fg-2);margin:0 0 14px}
+.cmp{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media (max-width:760px){.cmp{grid-template-columns:1fr}}
+.col{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px}
+.col>h2{font-size:15px;margin:0 0 10px;display:flex;gap:8px;align-items:center}
+.tag{display:inline-block;font-size:12px;line-height:20px;padding:0 8px;border-radius:999px;font-weight:600;white-space:nowrap}
+.tag.red{background:var(--danger-soft);color:var(--danger)}.tag.green{background:var(--ok-soft);color:var(--ok)}
+.tag.gray{background:var(--surface-2);color:var(--fg-2)}.tag.warn{background:var(--warn-soft);color:var(--warn)}
+.scr{border:1.5px solid var(--fg-3);border-radius:10px;padding:10px;background:var(--bg)}
+.blk{border:1px dashed var(--line);border-radius:8px;padding:8px 10px;margin:0 0 8px;background:var(--surface);position:relative}
+.blk .lab{font-size:11px;color:var(--fg-3);display:block;margin-bottom:2px}
+.n{position:absolute;left:-10px;top:-9px;width:20px;height:20px;border-radius:50%;background:var(--fg-2);color:var(--surface);font-size:11px;font-weight:700;display:grid;place-items:center}
+.line1{font-weight:600}
+.ext{color:var(--accent);font-size:13px}
+.tri{display:grid;grid-template-columns:repeat(3,1fr);gap:4px}
+.tri .c{font-size:11px;color:var(--fg-3);text-align:center}
+.cell{font-size:11px;line-height:1.35;border:1px solid var(--line);border-radius:5px;padding:4px;background:var(--surface-2);margin-bottom:4px}
+.dup{outline:2px solid var(--danger);outline-offset:-1px;background:var(--danger-soft)}
+.dupm{color:var(--danger);font-weight:700;font-size:10px;margin-left:2px}
+.flat li{font-size:11px;line-height:1.35;border:1px solid var(--line);border-radius:5px;padding:4px 6px;margin:0 0 4px;background:var(--surface-2);list-style:none}
+.flat{margin:0;padding:0}
+.three p{margin:0 0 4px}.three b{color:var(--fg-2);font-weight:600;margin-right:4px}
+.decide{border:2px solid var(--warn);background:var(--warn-soft)}
+.decide li{font-size:12.5px;margin:0 0 4px}
+.decide .k{font-size:11px;font-weight:700;color:var(--warn);margin-right:4px}
+.pic{height:86px;border:1px solid var(--line);border-radius:6px;display:grid;place-items:center;color:var(--fg-3);font-size:12px;background:repeating-linear-gradient(45deg,var(--surface-2) 0 8px,var(--surface) 8px 16px)}
+.or{text-align:center;font-size:11px;color:var(--fg-3);margin:4px 0}
+.noreason{font-size:12.5px;border-left:3px solid var(--fg-3);padding:4px 8px;background:var(--surface-2);border-radius:4px}
+.fold{font-size:13px;color:var(--fg-2)}
+.btns{display:flex;gap:8px;flex-wrap:wrap}
+.b{font-size:12.5px;border:1px solid var(--accent);color:var(--accent);border-radius:6px;padding:2px 10px;background:var(--accent-soft)}
+.notes{margin:8px 0 0;padding-left:18px;font-size:12.5px;color:var(--fg-2)}
+.notes li{margin:0 0 3px}
+.loop{margin-top:14px;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.loop h2{font-size:15px;margin:0 0 8px}
+.flow{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.st{font-size:12.5px;border:1px solid var(--line);background:var(--surface-2);border-radius:8px;padding:6px 10px}
+.ar{color:var(--fg-3)}
+.foot{font-size:12px;color:var(--fg-3);margin-top:10px}
+.gix-focus{outline:3px solid var(--warn);outline-offset:2px}
+.gix-tip{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:6px 12px;border-radius:8px;font-size:12px;opacity:0;transition:opacity .2s}
+.gix-tip.on{opacity:1}
+</style>
+<script>/* GIX 图解 · 模板头脚本 v5（智能体不改）
+   主题：?theme=light|dark 强制；外层也可发 {type:'gix-theme', theme:'light'|'dark'|null}（null = 跟随系统）。
+   篇幅视图：?view=preview|full；外层也可发 {type:'gix-view', view}。preview 只显示到「影响范围」。
+   审阅页内嵌：外层发 {type:'gix-view', embed:true} → 隐藏页头和「合入前请留意」（第 1 层已显示）；embed:false 恢复。
+   偏离定位（v5）：外层发 {type:'gix-focus', anchor} → 给 [data-anchor=anchor] 加 .gix-focus 高亮（同源时外层也可直接改 DOM）。
+   可点引用：点 [data-ref] → parent.postMessage({type:'gix-ref', issue, ref}, '*')；单独打开时底部提示会打开什么。
+   高度：加载、尺寸变化、展开收起时 → parent.postMessage({type:'gix-height', issue, h}, '*')，外层据此设 iframe 高度。 */
+(function(){
+  var de=document.documentElement,inFrame=window.parent!==window,q=location.search,D={},last=-1,tipT;
+  var m=/[?&]theme=(light|dark)/.exec(q);if(m)de.setAttribute('data-theme',m[1]);
+  var v=/[?&]view=(preview|full)/.exec(q);if(v)de.setAttribute('data-view',v[1]);
+  if(inFrame)de.classList.add('embed');
+  function post(o){if(inFrame){try{window.parent.postMessage(o,'*')}catch(e){}}}
+  function height(){var w=document.querySelector('.wrap');if(!w)return;var h=Math.ceil(w.getBoundingClientRect().height);if(h!==last){last=h;post({type:'gix-height',issue:D.issue,h:h})}}
+  function tip(el,ref){var t=document.querySelector('.gix-tip');if(!t){t=document.createElement('div');t.className='gix-tip';t.setAttribute('role','status');document.body.appendChild(t)}
+    var p=ref.split(':'),s=p[0]==='code'?'代码 '+p[1]+(p[2]?' 第 '+p[2]+' 行':''):p[0]==='check'?'检查项 '+p[1]+' 的证据':ref;
+    t.textContent='在 GIX 审阅页里点这里会打开：'+s;t.classList.add('on');clearTimeout(tipT);tipT=setTimeout(function(){t.classList.remove('on')},2600)}
+  function open(el){var ref=el.getAttribute('data-ref');post({type:'gix-ref',issue:D.issue,ref:ref});if(!inFrame)tip(el,ref)}
+  document.addEventListener('click',function(e){var el=e.target.closest&&e.target.closest('[data-ref]');if(!el)return;e.preventDefault();open(el)});
+  document.addEventListener('keydown',function(e){if(e.key!=='Enter'&&e.key!==' ')return;var el=e.target.closest&&e.target.closest('[data-ref]');if(!el||el.tagName==='A')return;e.preventDefault();open(el)});
+  window.addEventListener('message',function(e){if(e.source!==window.parent)return;var d=e.data||{};
+    if(d.type==='gix-theme'){if(d.theme==='light'||d.theme==='dark')de.setAttribute('data-theme',d.theme);else de.removeAttribute('data-theme')}
+    if(d.type==='gix-focus'){[].forEach.call(document.querySelectorAll('.gix-focus'),function(x){x.classList.remove('gix-focus')});var fa=d.anchor&&document.querySelector('[data-anchor="'+String(d.anchor).replace(/["\\]/g,'')+'"]');if(fa){fa.classList.add('gix-focus');if(!inFrame)fa.scrollIntoView({block:'center'})}}
+    if(d.type==='gix-view'){if(d.view==='preview'||d.view==='full')de.setAttribute('data-view',d.view);if(typeof d.embed==='boolean')de.classList.toggle('embed-review',d.embed)}
+    requestAnimationFrame(height)});
+  document.addEventListener('DOMContentLoaded',function(){
+    try{D=JSON.parse(document.getElementById('gix-explain').textContent)}catch(e){D={}}
+    var st=document.querySelector('[data-gen=stamp]');
+    if(st&&D.words&&D.audit)st.textContent=D.size+' · '+D.words.count+' / '+D.words.limit+' 字 · 核对'+(D.audit.passed?'通过':'没通过');
+    var figs=[].slice.call(document.querySelectorAll('.fig'));
+    function sx(){figs.forEach(function(f){var o=f.scrollWidth>f.clientWidth+1;f.classList.toggle('scrollx',o);f.classList.toggle('end',o&&f.scrollLeft+f.clientWidth>=f.scrollWidth-2)})}
+    figs.forEach(function(f){f.addEventListener('scroll',sx,{passive:true})});window.addEventListener('resize',sx);sx();
+    if(window.ResizeObserver)new ResizeObserver(height).observe(document.querySelector('.wrap'));
+    document.addEventListener('toggle',function(){requestAnimationFrame(height)},true);
+    height()});
+  window.addEventListener('load',height);window.addEventListener('resize',height);
+})();</script>
+</head>
+<body>
+<div class="wrap">
+<h1>开始门首屏：现在怎样 → 改成怎样</h1>
+<p class="lead">拿 gix#10013 的开工约定当样例。左边是现在打开开始门卡 / 开工约定页看到的，右边是这次改完的样子。编号 ①–⑤ 是从上往下的阅读顺序。</p>
+
+<div class="cmp">
+<!-- ===== 改前 ===== -->
+<div class="col" data-anchor="before">
+<h2><span class="tag red">现在</span>同样的句子读两遍，要你定的埋在中间</h2>
+<div class="scr">
+  <div class="blk"><span class="n">1</span><span class="lab">一句话（讲机制，不讲对你的影响）</span>
+    <div class="line1">交叉审核在执行记录还没报上来时认不出执行者、只能手动指定审核者；改成退回用领任务时记下的执行端来判断</div></div>
+  <div class="blk"><span class="n">2</span><span class="lab">任务说明图只是一行外链</span>
+    <a class="ext" href="#" data-ref="code:packages/ui/src/12-start-gate.js:145">看智能体画的任务说明图 ↗</a>
+    <span class="tag gray" style="margin-left:6px">10013 连这行都没有：没画图，理由你看不到</span></div>
+  <div class="blk"><span class="n">3</span><span class="lab">三栏任务图：每条全文画一遍</span>
+    <div class="tri">
+      <div><div class="c">现在</div><div class="cell dup">交叉审核不带审核者时，GIX 先找调用方会话的执行记录…都没有就报认不出<span class="dupm">①</span></div><div class="cell dup">执行记录是 Claude Code 每次停下来时才报给 GIX 的…<span class="dupm">②</span></div><div class="cell dup">gix#10011 里 Claude Code 会话领任务时带了会话号…<span class="dupm">③</span></div></div>
+      <div><div class="c">做完</div><div class="cell dup">执行记录还没报上来时，GIX 也能判出执行者是 Claude Code 还是 Codex…<span class="dupm">④</span></div><div class="cell dup">执行记录没有时，改用领任务时记下的执行端来判断…<span class="dupm">⑤</span></div></div>
+      <div><div class="c">怎么算做到</div><div class="cell dup">Claude Code 会话领任务后…自动拉起 codex…<span class="dupm">⑥</span></div><div class="cell dup">Codex 会话同样情况下自动拉起 claude…<span class="dupm">⑦</span></div><div class="cell dup">两样都没有时报错写清…<span class="dupm">⑧</span></div></div>
+    </div></div>
+  <div class="blk"><span class="n">4</span><span class="lab">「条文 9 条」又把同样的句子全文列一遍，一样大平铺</span>
+    <ul class="flat">
+      <li class="dup">交叉审核不带审核者时，GIX 先找调用方会话的执行记录…<span class="dupm">① 第二遍</span></li>
+      <li class="dup">执行记录是 Claude Code 每次停下来时才报给 GIX 的…<span class="dupm">② 第二遍</span></li>
+      <li class="dup">gix#10011 里 Claude Code 会话领任务时带了会话号…<span class="dupm">③ 第二遍</span></li>
+      <li class="dup">执行记录还没报上来时，GIX 也能判出…<span class="dupm">④ 第二遍</span></li>
+      <li class="dup">执行记录没有时，改用领任务时记下的执行端…（智能体自己定的，夹在中间）<span class="dupm">⑤ 第二遍</span></li>
+      <li class="dup">……另外 4 条同样各出现第二遍<span class="dupm">⑥–⑨</span></li>
+    </ul></div>
+  <div class="blk"><span class="n">5</span><span class="lab">状态说法打架</span>
+    顶上写「开工时智能体的理解，<b>你没确认过</b>」，条文下面却标「<b>你确认过的</b>」
+    <a href="#" data-ref="code:packages/core/src/modules/plan/contract.ts:413-432">（为什么）</a></div>
+</div>
+<ul class="notes">
+  <li>红框 = 同一句话第二次出现：10013 的 9 条句子每条读两遍。</li>
+  <li>要你判断的推断（10013 立项时 5 条）和智能体定的（1 条）跟有出处的一样大，混在一起。</li>
+  <li>智能体不画图的理由只写在立项草稿说明末尾；放行门没图时只写「这一版方案没有附图解文件」<a href="#" data-ref="code:packages/ui/src/10-x-release.js:123">（位置）</a>。</li>
+</ul>
+</div>
+
+<!-- ===== 改后 ===== -->
+<div class="col" data-anchor="after">
+<h2><span class="tag green">改后</span>先讲人话和要你定的，每句只出现一次</h2>
+<div class="scr">
+  <div class="blk"><span class="n">1</span><span class="lab">三句人话（智能体另写；旧任务没有就显示原来那句话）</span>
+    <div class="three">
+      <p><b>出了什么问题</b>智能体埋头做了半小时、中途没停过，GIX 就认不出它是哪种模型，换模型审核拉不起来。</p>
+      <p><b>对你有什么影响</b>得你或智能体手动指定审核者，审核记录里还缺「谁做的」。</p>
+      <p><b>打算怎么改</b>认不出时，改用领任务那一刻记下的执行端来判断。</p>
+    </div></div>
+  <div class="blk decide"><span class="n">2</span><span class="lab">要你拍板的（默认展开、醒目）</span>
+    <ul class="flat" style="padding:0">
+      <li style="background:transparent;border:0"><span class="k">推断 · 请确认</span>Claude Code 会话还没执行记录时自动拉起 codex 审核 ✓ ✕</li>
+      <li style="background:transparent;border:0"><span class="k">推断 · 请确认</span>……其余推断逐条列出 ✓ ✕</li>
+      <li style="background:transparent;border:0"><span class="k">智能体定的 · 可推翻</span>改用领任务时记下的执行端来判断<br><span style="font-size:11px;color:var(--fg-2)">理由：领任务每个执行端都会走、而且先于审核……（点开看全文）</span></li>
+      <li style="background:transparent;border:0"><span class="k">方向题</span>（有就放这里）</li>
+    </ul></div>
+  <div class="blk"><span class="n">3</span><span class="lab">任务说明图直接显示（不再是外链）</span>
+    <div class="pic">智能体画的图，嵌在这里</div>
+    <div class="or">— 没画图时，同一位置显示 —</div>
+    <div class="noreason">智能体判断不需要图解：<i>只改一处文案，没有先后环节</i></div></div>
+  <div class="blk"><span class="n">4</span><span class="lab">有出处的收成一行（每句只在这里出现一次）</span>
+    <div class="fold">▸ 有出处的 3 条（现在 3） · 展开 <span style="color:var(--fg-3)">· 出处、理由都在展开里</span></div></div>
+  <div class="blk"><span class="n">5</span><span class="lab">看不懂就点</span>
+    <div class="btns"><span class="b">要图</span><span class="b">看不懂</span></div></div>
+  <div class="blk" style="border-style:solid"><span class="lab">状态</span>你确认后智能体再交内容一样的开始档案：仍显示「<b>你确认过</b>」；真改了的那几条单独标「确认后改过」</div>
+</div>
+<ul class="notes">
+  <li>三栏任务图和条文合成一份：句子只在一处出现，出处和理由点开看。</li>
+  <li>放行门在方案图解的位置同样显示图或「不需要图解：理由」，并有「要图 / 看不懂」。</li>
+  <li>不限字数、不核格式；图解不挡门。</li>
+</ul>
+</div>
+</div>
+
+<div class="loop" data-anchor="loop">
+<h2>你点「要图 / 看不懂」之后</h2>
+<div class="flow">
+  <span class="st">你在门上点「要图」</span><span class="ar">→</span>
+  <span class="st">还没确认的立项卡 / 开始门卡：变成「退回重写」，理由预填「请补一张图解」</span><span class="ar">或</span>
+  <span class="st">放行门 / 开工约定页：变成一条追问，挂在方案或任务理解上</span><span class="ar">→</span>
+  <span class="st">领任务的智能体在新动静里收到，补图交新一版</span><span class="ar">→</span>
+  <span class="st">统计按有图 / 没图分开数：追问、打回、要图次数</span>
+</div>
+<p class="foot">追问和退回重写都是现有通道，按钮只是预填理由；放行门已有的「看不懂？追问」<a href="#" data-ref="code:packages/ui/src/10-x-release.js:41">（位置）</a>沿用。</p>
+</div>
+</div>
+<script type="application/json" id="gix-explain">{"schema":"gix-explain/1","issue":10014}</script>
+</body>
+</html>

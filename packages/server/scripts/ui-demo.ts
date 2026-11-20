@@ -560,6 +560,60 @@ async function seed() {
   ago(10);
   await ok("review_reject", { task: "#498", reason: "direction", text: "「关于」入口放到设置页最底下，不要放第一行" }, HUMAN);
 
+  /* ── gix#10014 开始门首屏：三句人话 → 图直接显示（或不画图的理由）→ 要你拍板的 → 有出处的收成一行 ── */
+  const i550 = (o: Record<string, unknown> = {}) => ({
+    line: "交叉审核在执行记录还没报上来时认不出执行者、只能手动指定审核者；改成退回用领任务时记下的执行端来判断",
+    plain: { problem: "智能体埋头做了半小时、中途没停过，GIX 就认不出它是哪种模型，换模型审核拉不起来", impact: "得你或智能体手动指定审核者，审核记录里还缺「谁做的」", change: "认不出时，改用领任务那一刻记下的执行端来判断" },
+    statements: [
+      { part: "now", text: "交叉审核不带审核者时，GIX 先找调用方会话的执行记录，再找本任务最近的执行记录，都没有就报「认不出执行者是哪种模型」", source: { kind: "code", ref: "src/review/run.ts:79-90" } },
+      { part: "now", text: "执行记录是 Claude Code 每次停下来时才报给 GIX 的；一个会话领了任务后连续做了半小时没停过，GIX 里就还没有它的执行记录", source: { kind: "code", ref: "deploy/hooks/gix3-trail.mjs:2-15" } },
+      { part: "now", text: "gix#10011 里 Claude Code 会话做了半小时后调交叉审核仍报认不出，只能手动指定 codex", source: { kind: "lead", ref: "L-37" } },
+      { part: "goal", text: "执行记录还没报上来时，GIX 也能判出执行者是 Claude Code 还是 Codex，自动拉起另一种模型审核", source: { kind: "inferred" } },
+      { part: "goal", text: "执行记录没有时，改用领任务时记下的执行端来判断；两样都没有才报错", source: { kind: "agent", why: "领任务这一步每个执行端都会走，而且发生在交叉审核之前，信息一定先到" } },
+      { part: "out", text: "不改「执行者是哪种就选另一种」的规则和项目默认审核者", source: { kind: "inferred" } },
+      { part: "done", text: "Claude Code 会话领任务后、还没有执行记录时调交叉审核，GIX 自动拉起 codex 审核", source: { kind: "inferred" } },
+      { part: "done", text: "Codex 会话同样情况下自动拉起 claude 审核", source: { kind: "inferred" } },
+      { part: "done", text: "两样都拿不到时报错写清，提示带审核者", source: { kind: "inferred" } },
+    ],
+    readiness: "needs_alignment",
+    reason: "验收是推断",
+    ...o,
+  });
+  const cmp = readFileSync(path.join(HERE, "demo-10014-start.html"), "utf8");
+  // #550 开工约定已确认（带图、三句人话；10013 的 9 条）
+  issue(550, "交叉审核认不出执行者（开工约定页演示）", ["bug"]);
+  ago(40);
+  await claim(550, "sess-550");
+  const s550 = await ok("plan_submit", { task: "#550", sessionId: "sess-550", phase: "start", intent: i550(), explain_html: cmp }, "agent:sess-550");
+  await ok("card_decide", { card: s550.start_card, decision: "confirm", via: "ui" }, HUMAN);
+  // #551 开始门卡带图（等你 · 开始门）；#552 开始门卡没画图、写了理由
+  issue(551, "交叉审核认不出执行者（开始门卡带图演示）", ["bug"]);
+  issue(552, "设置页「关于」改个文案（开始门卡不画图演示）");
+  ago(20);
+  await claim(551, "sess-551");
+  await ok("plan_submit", { task: "#551", sessionId: "sess-551", phase: "start", intent: i550(), explain_html: cmp }, "agent:sess-551");
+  await claim(552, "sess-552");
+  await ok("plan_submit", { task: "#552", sessionId: "sess-552", phase: "start", intent: {
+    line: "设置页「关于」写成「关于我们」，和其他页面不一致；改成「关于」",
+    plain: { problem: "设置页的「关于」写成了「关于我们」", impact: "和其他页面叫法不一致，看着别扭", change: "统一改成「关于」" },
+    no_explain: "只改一处文案，没有先后环节，也不改布局",
+    statements: [
+      { part: "now", text: "设置页列表第 5 项写的是「关于我们」", source: { kind: "code", ref: "src/ui/settings/list.ts:30" } },
+      { part: "goal", text: "改成「关于」", source: { kind: "issue", ref: "#552" } },
+      { part: "done", text: "设置页列表第 5 项显示「关于」（人看）", source: { kind: "inferred" } },
+    ],
+    readiness: "needs_alignment", reason: "验收是推断",
+  } }, "agent:sess-552");
+
+  // #553 放行门：方案档案没画图、写了理由（图的位置显示理由 + 要图 / 看不懂）
+  issue(553, "接入文档补一节起播清晰度（放行门不画图演示）");
+  ago(15);
+  await claim(553, "sess-553");
+  await ok("plan_submit", { task: "#553", sessionId: "sess-553", body: "接入文档「设置项」一节补上 startQuality 的说明和示例。", impact_paths: ["docs/integration.md"], outcome: "接入方能在文档里查到起播清晰度怎么设", no_explain: "只改接入文档的一节，没有先后环节，也不改界面" }, "agent:sess-553");
+  ports.gitlab.seedMrChanges(GL_PATH, 353, ["docs/integration.md"]);
+  ports.gitlab.seedMr(GL_PATH, { iid: 353, sha: sha("e"), state: "opened", title: "接入文档补起播清晰度" } as never);
+  await report(553, "sess-553", 353, sha("e"), { evidence: [] });
+
   /* ── 需要留意（演示直接写，真实由定时对账生成） ── */
   await q(`insert into reminder(project_id, kind, task_id, detail, dedupe_key, first_seen, last_seen) select t.project_id, 'stuck', t.id, $2::jsonb, 'stuck:' || t.code, now(), now() from task t join project p on p.id = t.project_id where p.key = 'media-platform' and t.code = $1`, ["#509", JSON.stringify({ task: "#509", text: "7 小时没报阶段" })]);
   clock.fixed = false;
