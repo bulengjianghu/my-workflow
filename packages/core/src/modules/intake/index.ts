@@ -11,11 +11,8 @@ import { lintUpper, upperText } from "../plan/start.ts";
 export const intakeDraftTool = defineTool({
   name: "intake_draft",
   description:
-    "给还没有 issue 的线索立项（先看过代码）：合并 / 拆分线索、整合结论、范围（做什么 / 不做什么）、轻重缓急、依赖，生成立项卡等人确认；确认后 GIX 建 issue 并按 issue 建任务。" +
-    "可带 intent 任务模型（同 plan_submit phase=start）：立项卡分「要不要做」和「任务模型」两块，建成任务后自动成为第一版开始档案。" +
-    "线索已决定做 / 人明说就做 / 严重或线上回归缺陷：不出卡，直接建 issue + 任务。线索其实已有 issue（issue.mode=link）：那个 issue 还没任务就按它建任务、不出卡；已经有任务（在做）就把线索并入它（同 lead_merge：线索已并入、范围追加 scope.do、通知做的智能体）。立项卡被「要改」后带 card 重写（旧卡自动作废）。" +
-    "攒批：返回 batch_candidates（同主题 / 提到同一块代码、还没并进来的待立项线索），小事尽量并成一批（leads 加上重交），但一批别大到难审难回退。" +
-    "画不画看任务特征，满足任一条就附一张任务说明图（explain_html 或 explain_path，二选一，直接显示在立项卡三句人话下面）：有先后顺序或兜底链、两个以上参与方或环节、并发 / 重试 / 加锁、合并了多条线索、要人拍方向题、改界面布局（画改前改后对比）；一条都不满足才不画，并在 intent.no_explain 写一句为什么。",
+    "给还没有 issue 的线索写立项草稿：合并 / 拆分线索、整合结论、范围、轻重缓急、依赖，可带任务模型 intent（同 plan_submit phase=start）和任务说明图（explain_html / explain_path 二选一）；生成立项卡等人确认，确认后 GIX 建 issue 和任务，任务模型成为第一版开始档案。" +
+    "不出卡直接建的情形（已决定做 / 人明说就做 / 严重或线上回归）、指向已有 issue（issue.mode=link，已在做就并入）、重写被退回的卡（带 card）、攒批（返回 batch_candidates）、画不画图，见技能 gix-intake。",
   input: IntakeInput,
   http: { method: "POST", path: "/api/intake" },
   async handler(ctx, i) {

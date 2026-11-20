@@ -62,14 +62,10 @@ export const IntakeInput = z.object({
   paths: z.array(z.string()).default([]).describe("看过代码后判断会改到的路径 / glob"),
   depends_on: z.array(z.string()).optional().describe("依赖的任务（项目#号 / #号），要等它合入"),
   issue: IssuePlan,
-  questions: z.array(CardQuestion).max(2).optional().describe("范围题 0–2 个：只问人比智能体判断得更好的取舍；每题写情境 situation、每个选项的 effect / pros / cons、选错的代价 wrong_cost，建议与理由不预选"),
+  questions: z.array(CardQuestion).max(2).optional().describe("范围题 0–2 个（只问人比智能体判断得更好的取舍）"),
   decided_reason: z.string().optional().describe("人在对话里明说就做时，照抄人的原话（不出立项卡）"),
-  intent: Intent.optional().describe(
-    "任务模型（同 plan_submit phase=start 的 intent）：{ statements: [{ part: now|goal|out|done|how, text, source: { kind: issue|lead|code|rule|human|inferred|agent, ref?, why? } }], readiness, reason }。" +
-      "陈述先用人话说，术语放括号里；code 出处写 path:行号（多个用「；」）；agent = 智能体定的（可撤回的技术取舍，必须带 why）。" +
-      "立项卡第二块就是它（推断项就地标注）；建成任务后自动成为第一版开始档案。GIX 核对出处和术语，问题在 intent_lint 和 intent_hint 里（只提示）",
-  ),
-  explain_html: z.string().optional().describe("任务说明图（一屏 HTML，显示在立项卡「这件事」下面）；与 explain_path 二选一。画不画看任务特征（见 gix-intake 技能「任务说明图」）；不画时在 intent.no_explain 写一句为什么"),
+  intent: Intent.optional().describe("任务模型（同 plan_submit phase=start 的 intent），建成任务后成为第一版开始档案；写法见 gix-claim 的 start.md"),
+  explain_html: z.string().optional().describe("任务说明图 HTML；与 explain_path 二选一；画不画见 gix-intake「任务说明图」"),
   explain_path: z.string().optional().describe("任务说明图本机文件绝对路径（.html，≤ 2MB）；与 explain_html 二选一"),
 });
 export type IntakeInput = z.infer<typeof IntakeInput>;
