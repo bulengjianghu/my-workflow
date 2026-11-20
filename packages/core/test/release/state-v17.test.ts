@@ -159,6 +159,16 @@ describe("放行状态 releaseStateOf（纯函数）", () => {
     const gixC2 = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "unknown", reason: "取不到流水线", who: "gix" }, { kind: "check", ref: "C2", state: "missing", who: "gix" }, humanC1] }), checks: [c1, c2ci], checksSummary: { passed: 0, total: 2 } });
     // 放行门「能信吗」的检查那一件也照抄门判：C2 在等 GIX、C1 要你勾
     expect(gixC2.trust.issues.find((x) => x.kind === "checks")).toMatchObject({ who: "C2 在等 GIX 取到结果；C1 要你看过并勾选", human: true });
+    // 再加一个这一版正在跑的本地检查 C3：检查卡把运行提示和归属分开说，C2、C1 都在
+    const c3run = { code: "C3", name: "本地单测", when: "pre_merge", state: "missing", head_run: { status: "running", commit: "abc1234ff" } };
+    const withRun = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "unknown", reason: "取不到流水线", who: "gix" }, { kind: "check", ref: "C2", state: "missing", who: "gix" }, humanC1, { kind: "check", ref: "C3", state: "missing", who: "agent" }] }), checks: [c1, c2ci, c3run], checksSummary: { passed: 0, total: 3 } });
+    expect(wait0(withRun)).toHaveLength(1);
+    expect(withRun.blocker!.text).toContain("C2「CI 单测」没结果，在等 GIX 取到结果");
+    expect(withRun.trust.issues.find((x) => x.kind === "checks")).toMatchObject({ who: "GIX 在跑自动的；C2 在等 GIX 取到结果；C1 要你看过并勾选", human: true });
+    // 流水线 lint 失败（归智能体）+ 唯一检查 C2 归 GIX：挡门那件按流水线说，首屏先说流水线没过
+    const lintGix = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "failed", reason: "lint 作业失败", who: "agent" }, { kind: "check", ref: "C2", state: "env_error", who: "gix" }] }), checks: [c2ci], checksSummary: { passed: 0, total: 1 } });
+    expect(lintGix.blocker).toMatchObject({ kind: "pipeline", who: "agent", text: "流水线没通过：lint 作业失败；C2「CI 单测」没结果，在等 GIX 取到结果" });
+    expect(lintGix.headline).toContain("流水线没通过：lint 作业失败");
     // 只有 C2（归 GIX）挡门：首屏说在等 GIX，不说智能体在处理
     const gixOnly = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "check", ref: "C2", state: "missing", who: "gix" }] }), checks: [c2ci], checksSummary: { passed: 0, total: 1 } });
     expect(gixOnly.blocker).toMatchObject({ who: "gix", text: "C2「CI 单测」没结果，在等 GIX 取到结果" });

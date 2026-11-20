@@ -238,8 +238,11 @@ export function trustStateOf(o: {
   else if (!o.merged && f.tone === "warn") {
     // gix#10018（审核 RV-88366b5a）：自动检查还在跑时，要你勾的人工项照样列出来，和看板「等你」说的一致
     const hs = pre.filter((c) => c.state !== "pass" && isHuman(c)).map((c) => c.code);
-    issues.push(hs.length
-      ? { kind: "checks", text: `这一版的检查还在跑；${hs.join("、")} 要你看过并勾选`, who: `GIX 在跑自动的；${hs.join("、")} 要你看过并勾选`, human: true }
+    // 运行提示和门判归属分开说：归 GIX 等取证的（不是这次在跑的）也列出来
+    const gs = pre.filter((c) => c.state !== "pass" && c.head_run?.status !== "running" && !isHuman(c) && miss.some((m) => m.kind === "check" && m.ref === c.code && m.who === "gix")).map((c) => c.code);
+    const tail = [gs.length ? `${gs.join("、")} 在等 GIX 取到结果` : "", hs.length ? `${hs.join("、")} 要你看过并勾选` : ""].filter(Boolean);
+    issues.push(tail.length
+      ? { kind: "checks", text: `这一版的检查还在跑；${tail.join("；")}`, who: `GIX 在跑自动的；${tail.join("；")}${hs.length ? "" : "，你现在不用做什么"}`, ...(hs.length ? { human: true } : {}) }
       : { kind: "checks", text: "这一版的检查还在跑", who: "GIX 在跑，你现在不用做什么" });
   }
   else {
@@ -361,7 +364,11 @@ function blockerOf(g: GateLite, checks: CheckLite[], agent: string): Blocker {
     if (first.kind === "check" && humanRefs.length)
       return { kind: "check", text: `要你看过并勾选：${humanRefs.join("、")}${agentBad.length ? `；另外 ${agentText(agentBad)}` : ""}`, who: "human", humanRefs };
     // 流水线排在前面：先说流水线没过的原因，再带智能体能补的检查；只剩要人勾的就按流水线说（要你勾的由 releaseStateOf 另外补一句，不说成智能体在补跑）
-    if (agentBad.length) return { kind: "check", text: `${first.kind === "pipeline" ? `流水线没通过：${first.reason ?? ""}；` : ""}${agentText(agentBad)}`, who: whoOf(agentBad) };
+    // 流水线排在前面时挡门那件按流水线算（种类、谁来补都照抄流水线缺项），检查原因跟在后面；首屏据此先说流水线没过
+    if (agentBad.length)
+      return first.kind === "pipeline"
+        ? { kind: "pipeline", text: `流水线没通过：${first.reason ?? ""}；${agentText(agentBad)}`, who: first.who ?? "agent" }
+        : { kind: "check", text: agentText(agentBad), who: whoOf(agentBad) };
     // 门判里的检查缺项这一版都已有结果（门判是旧的、还没重判）：不按旧缺项喊人
     if (first.kind === "check") return { kind: "unjudged", text: `这一版 ${head ?? ""} 的检查都有结果了，${agent}重新判门后这里更新`, who: "agent" };
   }
