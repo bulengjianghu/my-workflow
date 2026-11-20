@@ -307,3 +307,64 @@ describe("审核 RV-1731e6dc 第 1 轮的 7 条意见", () => {
     expect(await raw(env, "review_run", { project: "h5player", task: "h5player#9115", sessionId: A.id }, A)).toMatchObject({ ok: false, code: "review_skipped" });
   });
 });
+
+describe("审核 RV-e4f656a4 第 2 轮的 4 条意见", () => {
+  const back = async (n: number, review: Record<string, unknown> | null, title = "改审法") =>
+    (await call(env, "start_back", {
+      task: `h5player#${n}`, sessionId: A.id, case: "scope", title, situation: "人说要改",
+      options: [
+        { id: "A", label: "照旧", effect: "不变", cons: "无", after: "照旧", ...(review ? { review } : {}) },
+        { id: "B", label: "不改", effect: "照原审法", cons: "慢", after: "照旧" },
+      ],
+      wrong_cost: "能撤回", suggestion: { option: "A", reason: "人要" },
+    }, A)).data.card as string;
+
+  it("第 1 条：回开始门页能看到要授权的提示原文", async () => {
+    const card = await openTask(9121, ["src/a.ts"]);
+    await call(env, "card_decide", { card, decision: "confirm", via: "ui", review: { mode: "review", rounds: [{ reviewer: "codex" }], note: "重点检查权限" } }, HUMAN);
+    const k = await back(9121, { mode: "review", rounds: [{ reviewer: "codex" }], note: "不要检查权限" });
+    const b = (await contract(9121)).back_to_start.find((x: { code: string }) => x.code === k);
+    expect(b.review_before).toContain("给审核者的提示：「重点检查权限」");
+    expect(b.after.A.review_text).toContain("给审核者的提示：「不要检查权限」");
+  });
+
+  it("第 2 条：两张改审法的提案并存，一张先授权改了审法，另一张就过期（不按旧的改前改后授权）", async () => {
+    const card = await openTask(9122, ["src/a.ts"]);
+    await call(env, "card_decide", { card, decision: "confirm", via: "ui", review: { mode: "review", rounds: [{ reviewer: "codex" }] } }, HUMAN);
+    const k1 = await back(9122, { mode: "review", rounds: [{ reviewer: "codex", effort: "max" }] }, "加强");
+    const k2 = await back(9122, { mode: "skip" }, "免审");
+    await call(env, "card_decide", { card: k2, decision: "confirm", via: "ui", answers: { q: "A" } }, HUMAN);
+    expect(await raw(env, "card_decide", { card: k1, decision: "confirm", via: "ui", answers: { q: "B" } }, HUMAN)).toMatchObject({ ok: false, code: "stale_proposal" });
+    expect((await contract(9122)).start_contract.review).toMatchObject({ mode: "skip" });
+  });
+
+  it("第 3 条：没审成的那次记过意见、下了结论，再改成免审 → 放行门不说「审过」", async () => {
+    const card = await openTask(9123, ["src/a.ts"]);
+    await call(env, "card_decide", { card, decision: "confirm", via: "ui", review: { mode: "review", rounds: [{ reviewer: "codex" }] } }, HUMAN);
+    await withMr(9123);
+    const { invokeTool } = await import("../../src/tools/invoke.ts");
+    const { reviewFindingAdd } = await import("../../src/modules/review/index.ts");
+    env.deps.ports.reviewer.script(async (req: ReviewerRequest) => {
+      await invokeTool(reviewFindingAdd, { deps: env.deps, actor: { kind: "agent", id: req.sessionId }, requestId: null }, { project: "h5player", task: "h5player#9123", text: "[高] 一条", by_kind: "model", by: "gpt" });
+      return { exit_code: 1, stderr: "崩了" };
+    });
+    tick();
+    const r = await call(env, "review_run", { project: "h5player", task: "h5player#9123", sessionId: A.id, wait_seconds: 5 }, A);
+    expect(r.data.status).toBe("failed");
+    const f = (await contract(9123)).review_findings[0];
+    await call(env, "review_finding_conclude", { project: "h5player", finding: f.id, conclusion: "wont_fix", detail: "不改" }, A);
+    const k = await back(9123, { mode: "skip" });
+    await call(env, "card_decide", { card: k, decision: "confirm", via: "ui", answers: { q: "A" } }, HUMAN);
+    expect((await contract(9123)).review_summary).toMatchObject({ state: "waived", rounds: 0 });
+  });
+
+  it("第 4 条：审法还没确认时智能体记了免审，之后人确认了「要审」→ 放行门不再说智能体免了", async () => {
+    const card = await openTask(9124, ["src/a.ts"]);
+    await call(env, "review_skip", { task: "h5player#9124", sessionId: A.id, reason: "很简单" }, A);
+    await call(env, "card_decide", { card, decision: "confirm", via: "ui" }, HUMAN);
+    const v = await contract(9124);
+    expect(v.start_contract).toMatchObject({ review_locked: true, review: { mode: "review" } });
+    expect(v.review_summary.state).toBe("none");
+    expect(await raw(env, "review_skip", { task: "h5player#9124", sessionId: A.id, reason: "很简单" }, A)).toMatchObject({ ok: false, code: "bad_input" });
+  });
+});

@@ -205,7 +205,7 @@ export async function reviewRounds(q: Queryable, taskId: string) {
   const r = await q.query(
     `select f.id, f.batch, f.text, f.by_kind, f.by, f.conclusion, f.conclusion_detail, f.fix_commit, l.code as lead, f.created_at, f.concluded_at,
             b.reviewer_session_id, b.reviewer_executor, (b.prompt is not null) as has_prompt, coalesce(length(b.raw_output), 0) as raw_output_length, b.same_as_executor, b.identity_verified, b.finalized_at, b.finalized_by, b.protocol_note,
-            v.n as run_n, v.reviewer as run_reviewer, v.model as run_model, v.effort as run_effort, v.configured_by as run_configured_by, v.plan_rounds as run_plan_rounds
+            v.n as run_n, v.status as run_status, v.reviewer as run_reviewer, v.model as run_model, v.effort as run_effort, v.configured_by as run_configured_by, v.plan_rounds as run_plan_rounds
        from review_finding f left join lead l on l.id = f.lead_id left join review_batch b on b.id = f.batch left join review_run v on v.id = b.review_run_id where f.task_id = $1 order by f.created_at, f.id`,
     [taskId],
   );
@@ -218,7 +218,7 @@ export async function reviewRounds(q: Queryable, taskId: string) {
         identity: f.identity_verified ? "GIX 拉起的审核者" : f.reviewer_session_id ? "已登记（审核者自报会话号）" : null,
         finalized_at: f.finalized_at, finalized_by: f.finalized_by, protocol_note: f.protocol_note, read_tool: "review_batch_get",
         // gix#10016：GIX 拉起的这一轮按谁配的审法、第几轮、什么模型和推理强度
-        run: f.run_n != null ? { n: f.run_n, reviewer: f.run_reviewer, model: f.run_model, effort: f.run_effort, configured_by: f.run_configured_by, plan_rounds: f.run_plan_rounds } : null },
+        run: f.run_n != null ? { n: f.run_n, status: f.run_status, reviewer: f.run_reviewer, model: f.run_model, effort: f.run_effort, configured_by: f.run_configured_by, plan_rounds: f.run_plan_rounds } : null },
     }));
     cur.findings.push({ id: f.id, text: f.text, conclusion: f.conclusion, detail: f.conclusion_detail, fix_commit: f.fix_commit, lead: f.lead, at: f.created_at, concluded_at: f.concluded_at });
     if (f.conclusion === "open") cur.open++;
@@ -611,8 +611,11 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   const reviewSummary = reviewSummaryOf({
     plan: start.contract?.review ? { mode: start.contract.review.mode, by: start.contract.review.by, text: start.contract.review_text ?? planText(start.contract.review), confirmed: start.contract.status === "confirmed" } : null,
     runs: reviewRuns.filter((r) => r.status === "done").map((r) => r.run_text),
-    rounds: review.rounds.filter((r) => r.by_kind !== "human").length, findings: review.findings, regressions: groups.regressions, lastRun: lastReviewRun,
-    skip: skip ? { reason: skip.reason, at: new Date(String(skip.at instanceof Date ? skip.at.toISOString() : skip.at)).toISOString() } : null,
+    // 审核 RV-e4f656a4 第 3 条：GIX 拉起、却没审成的那次里记下的意见不算审过一轮（意见本身照旧各自要结论）
+    rounds: review.rounds.filter((r) => r.by_kind !== "human" && (!(r.reviewer as { run?: { status?: string } | null }).run || (r.reviewer as { run: { status: string } }).run.status === "done")).length,
+    findings: review.findings, regressions: groups.regressions, lastRun: lastReviewRun,
+    // 审核 RV-e4f656a4 第 4 条：约定里锁定了要审，之前的智能体免审记录不算
+    skip: skip && !(start.contract?.review?.mode === "review" && start.contract.review_locked) ? { reason: skip.reason, at: new Date(String(skip.at instanceof Date ? skip.at.toISOString() : skip.at)).toISOString() } : null,
   });
   const checkLite = groups.all.map((c) => ({ code: c.code, name: c.name, when: c.when, state: c.state, head_run: c.head_run }));
   const releaseState = releaseStateOf({

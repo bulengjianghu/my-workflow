@@ -12,7 +12,8 @@ import { CardRow, lockTask, projectById, type TaskRow } from "../task/repo.ts";
 import { CheckInput, upsertChecks } from "./checks.ts";
 import { startContractOf, type ContractItem, type StartContract } from "./contract.ts";
 import { INTENT_PARTS, insertStartDoc, startDocs } from "./start.ts";
-import { checkPlan, configuredText, normalizePlan, planText, ReviewPlan, reviewerOptions, type ConfiguredReview } from "../review/plan.ts";
+import { BY_LABEL, checkPlan, normalizePlan, planTextFull, ReviewPlan, reviewerOptions, type ConfiguredReview } from "../review/plan.ts";
+import { stableJson } from "../evidence/hash.ts";
 import { executorFamily } from "../review/run.ts";
 
 /**
@@ -140,7 +141,9 @@ export async function openBack(w: WriteScope, deps: ServiceDeps, task0: TaskRow,
       case_label: BACK_CASE_LABEL[i.case],
       before,
       after: Object.fromEntries(i.options.map((x) => [x.id, { text: x.after, edits: x.edits, checks: x.checks ?? null, merge_lead: x.merge_lead ?? false, review: x.review ?? null }])),
-      review_before: i.options.some((x) => x.review) ? (c.review ? configuredText(c.review) : "这个任务没配过审法（按以前的规则：常规都审）") : null,
+      review_before: i.options.some((x) => x.review) ? (c.review ? `${planTextFull(c.review)}（${BY_LABEL[c.review.by]}）` : "这个任务没配过审法（按以前的规则：常规都审）") : null,
+      // 审核 RV-e4f656a4 第 2 条：记下发提案时的审法；授权时审法已被别的卡改过 → 这张卡过期，不按旧的改前改后授权
+      ...(i.options.some((x) => x.review) ? { review_base: c.review ?? null } : {}),
       contract_version: c.doc_version,
       contract_status: c.status,
       asked_by: o.askedBy,
@@ -186,6 +189,8 @@ export async function authorizeBack(w: WriteScope, deps: ServiceDeps, card: Card
   const gone = after.edits.filter((e) => e.mode !== "add" && !ids.has(e.id!)).map((e) => e.id);
   if (gone.length)
     throw new GixError("stale_proposal", `${card.code} 要改的条文 ${gone.join("、")} 已不在现在的约定里`, "约定在提案之后又变过：请智能体按现在的约定重发一笔提案");
+  if ("review_base" in card.payload && stableJson(card.payload.review_base ?? null) !== stableJson(c.review ?? null))
+    throw new GixError("stale_proposal", `${card.code} 发出之后，约定里的审法已被别的授权改过，这张卡上的「改前 / 改后」已经不对`, "请智能体按现在的审法重发一笔提案");
   const items = applyBackEdits(c.items, after.edits, card.code);
   // 检查项：作废 / 增改（合入判定读检查项，新增和改过判据的没有这一版的通过记录就不能合）
   const ck = after.checks ?? {};
@@ -295,7 +300,7 @@ export async function backsOf(q: Queryable, taskId: string, now: Date): Promise<
       before: (c.payload.before as BackView["before"]) ?? [],
       question: q0 ?? null,
       // gix#10016（审核 RV-1731e6dc 第 2 条）：选项改审法时，按结构化的审法原样给人看（不靠选项文字）
-      after: Object.fromEntries(Object.entries((c.payload.after as Record<string, { text: string; review?: ReviewPlan | null }>) ?? {}).map(([k, v]) => [k, { text: v.text, review_text: v.review ? planText(v.review) : null }])),
+      after: Object.fromEntries(Object.entries((c.payload.after as Record<string, { text: string; review?: ReviewPlan | null }>) ?? {}).map(([k, v]) => [k, { text: v.text, review_text: v.review ? planTextFull(v.review) : null }])),
       review_before: (c.payload.review_before as string | null | undefined) ?? null,
       answer: status === "authorized" && opt ? { option: opt.id, label: opt.label, by: c.decided_by, at: iso(c.decided_at), via: c.via, quote: c.quote } : null,
       void: status === "void" ? { at: iso(c.decided_at), why: (c.payload.void_why as string | undefined) ?? (c.payload.replaced_by ? `被 ${String(c.payload.replaced_by)} 替换` : null) } : null,

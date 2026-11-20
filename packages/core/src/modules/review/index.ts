@@ -5,7 +5,7 @@ import { addFinding, concludeFinding, finalizeBatch, getBatch } from "./service.
 import { runWrite } from "../../write/run-write.ts";
 import { actorText } from "../../domain/actor.ts";
 import { GixError } from "../../tools/result.ts";
-import { projectById, resolveTask, taskRef } from "../task/repo.ts";
+import { lockTask, projectById, resolveTask, taskRef } from "../task/repo.ts";
 import { roundActor } from "../round/service.ts";
 import { startContractOf } from "../plan/contract.ts";
 import { BY_LABEL, checkPlan, effortText, planText, ReviewPlan, reviewerOptions } from "./plan.ts";
@@ -248,9 +248,12 @@ export const reviewSkip = defineTool({
     if (["merged", "done", "dropped"].includes(t.status)) throw new GixError("task_closed", `${t.code} 已是「${t.status}」`, "合入 / 关了的任务不用再记免审");
     const actor = roundActor(ctx.actor, i.sessionId);
     // gix#10016：开工约定里人确认过「要审」，智能体不能自己免掉（要改走回开始门）
-    const c = await startContractOf(ctx.deps.db, t.id);
-    if (c?.review?.mode === "review" && c.review_locked)
-      throw new GixError("bad_input", `${t.code} 的开工约定里定了要审（${BY_LABEL[c.review.by]}：${planText(c.review)}），智能体不能自己免掉`, "按约定调 review_run；真要免审，回开始门改审法（start_back，选项带 review: { mode: \"skip\" }）");
+    const guard = async (q: Parameters<typeof startContractOf>[0]) => {
+      const c = await startContractOf(q, t.id);
+      if (c?.review?.mode === "review" && c.review_locked)
+        throw new GixError("bad_input", `${t.code} 的开工约定里定了要审（${BY_LABEL[c.review.by]}：${planText(c.review)}），智能体不能自己免掉`, "按约定调 review_run；真要免审，回开始门改审法（start_back，选项带 review: { mode: \"skip\" }）");
+    };
+    await guard(ctx.deps.db);
     // 只提示不拦：方案影响范围或合入请求改动里有不是文档的文件 → 提醒常规任务要审
     const paths = (
       await ctx.deps.db.query<{ p: string }>(
@@ -260,6 +263,9 @@ export const reviewSkip = defineTool({
     ).rows.map((r) => r.p);
     const code = paths.filter((p) => !isDocPath(p));
     await runWrite(ctx.deps.db, actor, { action: "review.skip", projectId: t.project_id, requestId: ctx.requestId }, async (w) => {
+      // 审核 RV-e4f656a4 第 4 条：和开始门确认 / 回开始门授权同一把任务锁，锁住后再核一次审法
+      await lockTask(w.tx, t.id);
+      await guard(w.tx);
       await w.tx.query("insert into review_skip(task_id, reason, by, at) values ($1,$2,$3,$4)", [t.id, i.reason.trim(), actorText(actor), ctx.deps.now().toISOString()]);
       w.emit({ action: "review.skip", projectId: t.project_id, subjectType: "task", subjectId: t.id, payload: { task_id: t.id, task: t.code, reason: i.reason.trim(), code_paths: code.slice(0, 20), at: ctx.deps.now().toISOString() } });
     });

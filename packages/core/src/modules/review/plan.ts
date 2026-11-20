@@ -171,6 +171,11 @@ export function planText(p: ReviewPlan): string {
   return `审 ${rs.length} 轮：${rs.map((r, k) => `第 ${k + 1} 轮 ${roundText(r)}`).join("；")}${p.note ? "；带一段给审核者的提示" : ""}`;
 }
 
+/** 审法连同给审核者的提示原文（授权页要看清授权的是哪一段提示，审核 RV-e4f656a4 第 1 条） */
+export function planTextFull(p: ReviewPlan): string {
+  return `${planText({ ...p, note: null })}${p.note?.trim() ? `；给审核者的提示：「${p.note.trim()}」` : ""}`;
+}
+
 /** 约定里的审法一句话（带谁配的；项目默认和 GIX 建议不一致时补一句建议和依据） */
 export function configuredText(c: ConfiguredReview): string {
   const s = c.suggestion;
