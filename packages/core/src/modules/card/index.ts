@@ -224,11 +224,9 @@ export const cardDecideTool = defineTool({
 export const startBack = defineTool({
   name: "start_back",
   description:
-    "回开始门（第 17 版 M2–M5）：中途要改开始门里人看得见的条文时，发一笔「待授权提案」，进「等你」。判断只有一条：会不会改写开工约定里人看得见的条文。五种情况必须回来：" +
-    "① loosen 验收删了或改松了；② direction 方向变了；③ scope 范围或内容变了；④ premise 前提被推翻（复现不了、代价远超预期）；⑤ hard 要做开始时没提到的难撤回动作。" +
-    "写清：哪一种情况、改前（targets：约定里哪几条）、每个选项的改后（after 原样给人看 + edits 对约定的改动 + checks 验收的增改删）、四段出题（situation 情境 → 每个选项的 label 做法 / effect 会怎样 / pros 好处 / cons 代价 → wrong_cost 选错的代价和能否撤回 → suggestion 建议，不预选）。不限字数。" +
-    "只能改本任务的约定；要扩大另一个在做任务的范围，在那个任务上发它自己的提案。待答期间照原约定继续做、不扩大范围；人没答就按原约定合入时，这笔提案自动作废。" +
-    "人授权后 GIX 追加一版约定（改了的条文来历「你确认过的」，注明来自这张卡），新增或改过判据的验收要有这一版的通过记录才能合。普通中途问题不走这里：在你的对话里问，并调 chat_wait。",
+    "回开始门：中途要改开工约定里人看得见的条文（① loosen 验收删了或改松了 ② direction 方向变了 ③ scope 范围或内容变了 ④ premise 前提被推翻 ⑤ hard 要做没提到的难撤回动作）时，发一笔待授权提案进人的「等你」。" +
+    "入参：哪种情况、改前涉及哪几条（targets）、至少两个选项（做法 / 会怎样 / 好处 / 代价 / 改后 + 对约定的 edits + 验收的 checks 增改删 + 可选审法）、选错的代价、建议。人授权后 GIX 追加一版约定并按选项改检查项。" +
+    "什么时候必须回来、待答期间怎么做见技能 gix-claim 的 back.md；普通中途问题不走这里（chat_wait）。",
   input: BackInput.extend({
     project: Proj,
     task: z.string().describe("任务：项目#号 / #号"),

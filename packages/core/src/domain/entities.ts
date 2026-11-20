@@ -172,7 +172,7 @@ export const RunSpec = z
     env: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string().max(2000)).optional().describe("额外环境变量"),
     side_effects: z.array(z.string().min(1).max(100)).max(10).optional().describe("副作用标注（如「会出声」）；有标注的命令要人明确同意才跑"),
     junit: RepoRelPath.optional().describe("junit 报告路径（跑完读来展示用例、对情形，不作判定依据）"),
-    tap: RepoRelPath.optional().describe("TAP 逐用例报告路径（node --test / vitest --reporter=tap 重定向成的文件；跑完读来展示用例、对情形，不作判定依据；与 junit 二选一即可）"),
+    tap: RepoRelPath.optional().describe("TAP 逐用例报告路径（展示用例、对情形，不作判定依据；与 junit 二选一）"),
     test_files: z.array(RepoRelPath).max(100).optional().describe("命令涉及的测试文件（记哈希；判据 tests 里的文件自动算上）"),
   })
   .strict();
@@ -232,8 +232,8 @@ export const CardOption = z.object({
   pros: z.string().optional().describe("好处"),
   cons: z.string().optional().describe("代价"),
   verify: z.string().optional().describe("怎么验：选了这个方向，用哪条验收证明做到了（人选定后这条进开工约定和检查项基线）"),
-  line: z.string().optional().describe("开始门方向题：选了这个方向后，任务的一句话怎么说（确认后替换 intent.line；不给就在原一句话后面注明所选方向）"),
-  verify_category: E.CheckCategory.optional().describe("这条验收的检查项类别（unit / local_smoke / iphone / android / manual / regression）；不填按 manual 建，之后可用 checks_upsert 改"),
+  line: z.string().optional().describe("选了这个方向后任务的一句话（确认后替换 intent.line）"),
+  verify_category: E.CheckCategory.optional().describe("这条验收的检查项类别；不填按 manual"),
 });
 export const CardQuestion = z.object({
   id: z.string(),

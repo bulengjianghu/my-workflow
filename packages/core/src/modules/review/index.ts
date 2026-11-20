@@ -234,7 +234,7 @@ export const reviewSkip = defineTool({
   name: "review_skip",
   description:
     "很简单的任务，智能体自己决定免掉换模型审核（第 17 版 M7）：记一条「免审 + 理由」，任务视图和放行门都显示「智能体判断任务很简单，免了」并带理由。" +
-    "什么算很简单：只改文档、注释、文案，没有代码改动（技能 gix-claim 第 4 节）。常规任务都要审（review_run）；拿不准就审。" +
+    "什么算很简单：只改文档、注释、文案，没有代码改动（技能 gix-claim 的 review.md）。常规任务都要审（review_run）；拿不准就审。" +
     "免了以后又跑了审核，按审核结果显示。理由必填，写清为什么简单（改了哪些、没动哪些）。",
   input: z.object({
     project: z.string().optional(),

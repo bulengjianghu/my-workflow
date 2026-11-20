@@ -20,14 +20,11 @@ export const CheckInput = z.object({
   category: CheckCategory.describe("六类：unit 单测 / local_smoke 本机冒烟 / iphone / android / manual 人工看 / regression 回归场景"),
   scenario_ref: z.string().optional().describe("回归场景编号；category=regression 时必填"),
   when: RunWhen.default("pre_merge"),
-  required_level: RequiredLevel.optional().describe("要求的证据级别：independent 独立 / sealed 工具封存（自述永不够）。不填按类别：真机 / 本机冒烟 / 回归场景 = sealed，单测 / 人工看 = independent"),
+  required_level: RequiredLevel.optional().describe("证据级别：independent 独立 / sealed 工具封存；不填按类别（真机 / 本机冒烟 / 回归场景 = sealed）"),
   criteria: Criteria.describe("判据：text 文字 + expect 机器可读期望（如 Remote expect）+ tests 单测名"),
   needs_red_first: z.boolean().default(false).describe("是否要求改前红"),
   test_draft: z.string().optional().describe("测试草稿（准备 / 操作 / 判断条件），可选"),
-  run: RunSpec.optional().describe(
-    "执行命令（本机 runner）：登记后调 check_run，GIX 在 MR 头提交的临时干净 git worktree 里跑、按退出码出证据（级别「本机 runner」，低于 CI）。" +
-      "只用于 unit / local_smoke。存进判据（criteria.run）：改命令 = 改判据，旧证据不再算；改动进审阅页过程时间线。改检查项时不带 run = 去掉命令。",
-  ),
+  run: RunSpec.optional().describe("执行命令（本机 runner，只用于 unit / local_smoke）：登记后用 check_run 让 GIX 在 MR 头提交上跑；不带 run 改检查项 = 去掉命令。见 gix-claim 的 checks.md"),
 });
 export type CheckInput = z.infer<typeof CheckInput>;
 
