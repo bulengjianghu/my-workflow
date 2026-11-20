@@ -134,21 +134,27 @@ describe("放行状态 releaseStateOf（纯函数）", () => {
       expect(r.blocker).toMatchObject({ kind: "review_run", who: "human" });
       expect(wait0(r)).toHaveLength(1);
     }
-    // C1 的类别改成自动检查（门判还是旧的）：不再叫你勾 C1，归智能体；同批另一个人工项 C2 照样喊
-    const c1unit = { ...c1, category: "unit" };
-    const c2manual = { code: "C2", name: "截图", category: "manual", when: "pre_merge", state: "missing", head_run: { status: "none", commit: "x" } };
-    const recat = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [humanC1, { kind: "check", ref: "C2", state: "missing", who: "human" }] }), checks: [c1unit, c2manual] });
-    expect(recat.blocker!.text).toMatch(/^要你看过并勾选：C2；另外 C1「截图对照」这次没跑到，.*在补跑$/);
-    expect(wait0(recat)).toHaveLength(1);
-    // C1 改成自动检查、排在审核前面，审核没审成要人定：审核那件照样进「等你」
-    const recatRv = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [humanC1, rvFailed] }), checks: [c1unit] });
-    expect(recatRv.blocker!.text).toMatch(/^C1「截图对照」这次没跑到，.*在补跑；另外换模型审核没审成：最近一次交叉审核没审成：超时$/);
-    expect(recatRv.waiting).toBe(true);
-    expect(wait0(recatRv)).toHaveLength(1);
-    // 反过来：缺证据的自动检查改成人工看（门判还写 who=agent）：按这一版的类别喊你勾
-    const toManual = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "check", ref: "C1", state: "missing", who: "agent" }] }), checks: [{ ...c1, category: "manual" }] });
-    expect(toManual.blocker).toMatchObject({ who: "human", text: "要你看过并勾选：C1" });
-    expect(wait0(toManual)).toHaveLength(1);
+    // 看板和放行门「能信吗」同一条规矩：照抄门判的 who；人判过没过的（门判 who=agent）归智能体修，不叫你勾
+    const failedManual = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "check", ref: "C1", state: "fail", reason: "人判没过", who: "agent" }] }), checks: [{ ...c1, state: "fail" }] });
+    expect(failedManual.blocker).toMatchObject({ who: "agent" });
+    expect(failedManual.blocker!.text).not.toContain("要你看过并勾选");
+    expect(wait0(failedManual)).toEqual([]);
+    const manualC1 = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [humanC1] }), checks: [c1], checksSummary: { passed: 0, total: 1 } });
+    expect(manualC1.blocker!.text).toBe("要你看过并勾选：C1");
+    expect(manualC1.trust.issues.find((x) => x.kind === "checks")).toMatchObject({ who: "要你看过并勾选", human: true });
+    // 审核没审成、后来人免了审（还没重判）：不再补审核那件
+    const cFail = { code: "C2", name: "单测", when: "pre_merge", state: "fail", head_run: { status: "fail", commit: "x" } };
+    const waived = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "check", ref: "C2", state: "fail", who: "agent" }, rvFailed] }), checks: [cFail], review: { ...review, state: "waived", text: "换模型审核免了" } });
+    expect(waived.blocker!.text).not.toContain("审核没审成");
+    expect(wait0(waived)).toEqual([]);
+    // 审核还是没审成：补上
+    const stillFailed = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "check", ref: "C2", state: "fail", who: "agent" }, rvFailed] }), checks: [cFail], review: { ...review, state: "failed", text: "换模型审核没审成" } });
+    expect(stillFailed.blocker!.text).toContain("另外换模型审核没审成");
+    expect(wait0(stillFailed)).toHaveLength(1);
+    // 换了头提交还没重判：旧流水线上要人点的手动作业不补进「等你」
+    const moved = releaseStateOf({ ...base, gate: gate({ state: "stale", judged_head_sha: "old0000", head_sha: "new1111", missing: [{ kind: "pipeline", ref: "#11", state: "manual", reason: "手动作业 deploy 没点", who: "human" }] }), checks: [] });
+    expect(moved.waiting).toBe(false);
+    expect(wait0(moved)).toEqual([]);
   });
 
   it("审核摘要：都有结论 / 没结论 / 回归后不再写都有结论 / 免了", () => {

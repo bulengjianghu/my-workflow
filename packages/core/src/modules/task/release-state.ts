@@ -58,8 +58,6 @@ export interface GateLite {
 export interface CheckLite {
   code: string;
   name: string;
-  /** 这一版的类别（gix#10018：门判是旧的时，按它核对缺项还是不是要人勾） */
-  category?: string;
   when: string;
   state: string;
   head_run: { status: string; commit: string | null; reason?: string | null } | null;
@@ -281,11 +279,12 @@ const liveCheck = (checks: CheckLite[], ref: string | null | undefined) => {
   return c && c.when === "pre_merge" && c.state !== "pass" ? c : null;
 };
 const liveMissing = (g: GateLite, checks: CheckLite[]) => g.missing.filter((m) => m.kind !== "check" || !m.ref || !!liveCheck(checks, m.ref));
-/** 门判缺项里要你勾的检查项（gix#10018）：门判的 who 写在判门那一刻；这一版的检查项类别改过时（人工看 ↔ 自动），以这一版的类别为准，没有类别才照抄门判的 who */
+/** 门判缺项里要你勾的检查项（gix#10018，约定 s19：照抄门判缺项上的「谁来补」，和放行门「能信吗」那一行同一条规矩）：
+ *  门判写 who=human、这一版还在、合入前、还没结果（已有人判没过的归智能体修，不再叫你勾）。类别改过但还没重判的，以重判后为准 */
 const humanCheckRefs = (g: GateLite, checks: CheckLite[]) =>
-  g.missing.filter((m) => m.kind === "check").map((m) => {
+  g.missing.filter((m) => m.kind === "check" && (m.who ?? "agent") === "human").map((m) => {
     const c = liveCheck(checks, m.ref);
-    return c && (c.category ? c.category === "manual" : (m.who ?? "agent") === "human") ? c.code : null;
+    return c && c.state !== "fail" ? c.code : null;
   }).filter((r): r is string => !!r);
 
 /** 门判缺项一句人话（挡门那件和「另外要你…」共用） */
@@ -445,8 +444,11 @@ export function releaseStateOf(o: {
     const b0 = blockerOf(o.gate, o.checks, agent);
     // gix#10018（审核 RV-b2cb251c）：挡在前面的是别的（流水线等）、同时还有要你勾的检查项——补一句并进「等你」，不说「你现在不用做什么」
     const hr = humanCheckRefs(o.gate, o.checks).filter((r) => !(b0.humanRefs ?? []).includes(r));
-    // 别的要你定的缺项（审核没审成、流水线要人放行……）不在挡门那件里时也补上，各说一次
-    const hx = liveMissing(o.gate, o.checks).filter((m) => m.kind !== "check" && (m.who ?? "agent") === "human" && m !== b0.first).map((m) => missText(m, agent));
+    // 别的要你定的缺项（审核没审成、流水线要人放行……）不在挡门那件里时也补上，各说一次；只补眼下还成立的：
+    // 审核按现在的审核状态（免了、重审了就不补），其余要门判就是这一版头提交上的（换了头提交还没重判的不补）
+    const gateOnHead = !o.gate.stale && o.gate.state !== "stale" && (!o.gate.judged_head_sha || o.gate.judged_head_sha === o.gate.head_sha);
+    const stillHuman = (m: GateLite["missing"][number]) => (m.kind === "review_run" ? o.review.state === "failed" : gateOnHead);
+    const hx = liveMissing(o.gate, o.checks).filter((m) => m.kind !== "check" && (m.who ?? "agent") === "human" && m !== b0.first && stillHuman(m)).map((m) => missText(m, agent));
     const extra = [...hx, ...(hr.length ? [`要你看过并勾选：${hr.join("、")}`] : [])];
     const { humanRefs: _hr, first: _f, ...b1 } = b0;
     const b = extra.length ? { ...b1, text: `${b0.text}；另外${extra.join("；")}`, who: "human" } : b1;

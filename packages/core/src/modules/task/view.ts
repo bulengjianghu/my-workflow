@@ -620,7 +620,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     // 审核 RV-e4f656a4 第 4 条：约定里锁定了要审，之前的智能体免审记录不算
     skip: skip && !(start.contract?.review?.mode === "review" && start.contract.review_locked) ? { reason: skip.reason, at: new Date(String(skip.at instanceof Date ? skip.at.toISOString() : skip.at)).toISOString() } : null,
   });
-  const checkLite = groups.all.map((c) => ({ code: c.code, name: c.name, category: c.category, when: c.when, state: c.state, head_run: c.head_run }));
+  const checkLite = groups.all.map((c) => ({ code: c.code, name: c.name, when: c.when, state: c.state, head_run: c.head_run }));
   const releaseState = releaseStateOf({
     status: t.status,
     mr: mr ? { iid: mr.mr_iid, state: mr.state, merged_at: mr.merged_at, merge_commit_sha: mergeCommit } : null,
