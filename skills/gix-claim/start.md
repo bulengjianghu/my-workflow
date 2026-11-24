@@ -106,9 +106,11 @@
 ```
 
 - **结构条文**：GIX 按 `modules`（change≠touch）和 `links` 派生，编号 `a1..`，出处 `design · sketch#<实体>`，跟在任务模型条文后面进开始门卡的「架构落点」一块；人可以逐条 ✓ ✕、就地改写。`text` 不写时 GIX 只用模块的人话名生成一句（「「门的判定」要连到「证据缓存」」），写了就用你的。`part` 缺省 `how`。不要再在 `statements` 里重复写同一件结构改动。
-- **草图**：先用架构台写好、`arch sketch validate --sketch <文件>` 过一遍，原文放进 `sketch`。人确认时草图随约定存进那一版开始档案；执行机跑架构检查时拿它核对（`checks.md`）。`modules` / `links` 要和草图对得上（`design` 出处指的 ID 在草图里找不到时 `intent_lint` 会提示）。
-- **落点图**：把架构台对这份草图出的落点图（`arch slice --sketch <文件> --schema 1 --json` 的 `svg`，约定要加的画成目标态样式，不是虚线）**原样内联进任务图解**，写法同 `explain.md`「有架构描述的项目」。开始门不另画图。
-- **结构上难撤回的**：照架构台的判定（`arch diff … --sketch` 的 `structuralHard`：新增或变方向的跨层依赖、动了对外入口、头一回有代码的模块）写进 `cost.hard_arch`，`text` 照抄；开始门标「架构台判」。按路径判得出的（表结构、对外接口文件、技能分发）照旧写 `hard`。
+- **先定位**：要动的文件先一次交给架构台批量定位，拿到落点模块、跨没跨层、动没动对外入口、影响面，`modules` 照它写：
+  `ARCH_SOURCE_ROOT_GIX3="$PWD" npm --prefix "$ARCH_DESK" run -s arch -- locate --batch --project gix3 <文件…> [--json]`（MCP 同名工具 `locate_paths`；契约 X9 §9.1）。
+- **草图**：先用架构台写好、`arch sketch validate --sketch <文件>` 过一遍（退出码 1 = 草图有格式错误，先改；挂载点怎么选见架构台 04 §3.10「外部草图」），原文放进 `sketch`。人确认时草图随约定存进那一版开始档案；执行机跑架构检查时拿它核对（`checks.md`）。`modules` / `links` 要和草图对得上（`design` 出处指的 ID 在草图里找不到时 `intent_lint` 会提示）。
+- **落点图**：把架构台对这份草图出的落点图（`arch sketch validate --sketch <文件> --svg --schema 1 --json` 的 `slice.svg`，同一次调用还给出 `structuralHard`；或 `arch slice --sketch <文件> --schema 1 --json` 的 `svg`。约定要加的画成目标态样式，不是虚线）**原样内联进任务图解**，写法同 `explain.md`「有架构描述的项目」。开始门不另画图。
+- **结构上难撤回的**：照架构台的判定（`arch sketch validate … --json` 或 `arch diff … --sketch` 的 `structuralHard`：新增或变方向的跨层依赖、动了对外入口、头一回有代码的模块）写进 `cost.hard_arch`，`text` 照抄；开始门标「架构台判」。按路径判得出的（表结构、对外接口文件、技能分发）照旧写 `hard`。
 - **人改写了结构条文**：确认后 GIX 把人的话回写进约定里的 `structure`（`human`、`revisions`），**草图原文不动**，开工约定页标「草图还是改之前的」。你按人的改写更新草图，再交一版 `phase: "start"`：`statements` 和 `structure.modules` / `links` 照抄约定里的（含人改写后的 `text`），只换 `sketch`；条文没变，约定仍是「你确认过的」，执行机从此用新草图。改写让结构和原约定方向不一样了（不只是措辞），先在对话里问清再改。
 
 **先建检查项初版，再提交**：`done` 对应的检查项先用 `checks_upsert` 建好（`checks.md`）。GIX 在提交开始档案时给**当时的**检查项（编号、名字、类别、判据、`when`、来源、证据级别）拍一份基线；人确认后以确认那一版为准，放行门按它标出之后的增删改。
