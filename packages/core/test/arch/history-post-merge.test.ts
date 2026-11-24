@@ -172,6 +172,10 @@ describe("G11 合入后自建任务", () => {
     // 路径不沾边的不出；只要 merged 的也不出
     expect((await call(env, "task_history_by_paths", { project: "h5player", paths: ["src/other"] }, ARCH)).data.tasks).toEqual([]);
     expect((await call(env, "task_history_by_paths", { project: "h5player", paths: ["src/ui"], states: ["merged"] }, ARCH)).data.tasks.some((x: { created_via: string }) => x.created_via === "post_merge")).toBe(false);
+    // 联调 64 收尾复走 G-11：凭描述提交收尾（done）后算 merged，缺省 states 里仍看得到；mr 仍是 null
+    await env.db.query("update task set status = 'done' where created_via = 'post_merge'");
+    const after = (await call(env, "task_history_by_paths", { project: "h5player", paths: ["src/ui"] }, ARCH)).data.tasks.find((x: { created_via: string }) => x.created_via === "post_merge");
+    expect(after).toMatchObject({ state: "merged", mr: null });
   });
 
   it("同一个合入只判一次、只建一次（再来一次 / 并发）", async () => {

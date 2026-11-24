@@ -143,7 +143,9 @@ export async function taskHistory(q: Queryable, deps: ServiceDeps, i: HistoryInp
     ).rows;
     for (const raw of pms) {
       const t = TaskRow.parse(raw);
-      const state: HistoryState = t.status === "open" ? "open" : "closed";
+      // 联调 64 收尾复走 G-11：凭描述提交收尾（65 号 C-1，status = done）的算做完了，归到 merged（mr 为 null 表示没有合入请求）；
+      // 原来归 closed，缺省 states（merged,open）把它滤掉，收尾后履历里就看不到了
+      const state: HistoryState = t.status === "open" ? "open" : t.status === "done" ? "merged" : "closed";
       if (!i.states.includes(state)) continue;
       const at = raw.pm_at ?? t.updated_at;
       if (since !== null && at && Date.parse(String(at instanceof Date ? at.toISOString() : at)) < since) continue;
