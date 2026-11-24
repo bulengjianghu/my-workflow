@@ -318,13 +318,18 @@ describe("融合 W4 补丁 C-1(a)：gate JSON 的 plannedUndescribed → 证据 
     await call(env, "round_report", { task: "#54", sessionId: "s54", done: "做完", mr_iid: 540, head_sha: head }, A);
     const R = env.deps.ports.runner;
     R.reset();
-    const GATE = JSON.stringify({ schemaVersion: 1, kind: "arch.gate", project: "h5player", ok: true, plannedUndescribed: [{ from: "core.gate", to: "core.evidence", relation: "rel.gate.evidence" }, { from: "core.gate", to: "core.cache" }, { from: 1 }] });
+    const GATE = JSON.stringify({ schemaVersion: 1, kind: "arch.gate", project: "h5player", ok: true, plannedUndescribed: [{ key: "core.gate->core.evidence", from: { id: "core.gate", name: "门的判定" }, to: { id: "core.evidence", name: "证据" }, evidence: [], more: 0, principles: [], anchor: "d:core.gate->core.evidence" }, { from: "core.gate", to: "core.cache", relation: "rel.gate.cache" }, { from: 1 }] });
     R.script((cmd, phase) => (phase === "run" && cmd.includes("-- gate ") ? { exit_code: 0, stdout: GATE } : { exit_code: 0, stdout: "" }));
     const run = await call(env, "check_run", { project: "h5player", task: "#54", check: code, wait_seconds: 30 }, A);
     expect(run.data.status).toBe("done");
     const ev = (await env.db.query(`select facts, outcome from evidence where id = $1`, [run.data.evidence_id])).rows[0];
     expect(ev.outcome).toBe("pass");
-    expect(ev.facts.arch_gate).toEqual({ planned_undescribed: [{ from: "core.gate", to: "core.evidence", relation: "rel.gate.evidence" }, { from: "core.gate", to: "core.cache", relation: null }] });
+    expect(ev.facts.arch_gate).toEqual({
+      planned_undescribed: [
+        { from: "core.gate", to: "core.evidence", from_name: "门的判定", to_name: "证据", key: "core.gate->core.evidence", anchor: "d:core.gate->core.evidence", relation: null },
+        { from: "core.gate", to: "core.cache", from_name: "core.gate", to_name: "core.cache", key: null, anchor: null, relation: "rel.gate.cache" },
+      ],
+    });
     const v = (await call(env, "task_get", { task: "#54", detail: "full" }, HUMAN)).data;
     expect(v.brief.planned_undescribed).toMatchObject({ n: 2, text: "约定内的新连线，描述待跟上 2 条", check: code });
     const g = await call(env, "gate_check", { project: "h5player", mr_iid: 540, auto_fetch: false }, A);

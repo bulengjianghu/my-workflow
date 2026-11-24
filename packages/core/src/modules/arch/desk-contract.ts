@@ -36,13 +36,31 @@ export function afterArgs(a: ArchAfter, req: { archProject: string; files: Array
 /** X3（C-1(a)）：gate JSON 里约定草图覆盖到、描述里还没有的新依赖；不判红，放行门只提示 */
 export const PLANNED_UNDESCRIBED_FIELD = "plannedUndescribed";
 export interface PlannedUndescribed {
+  /** 模块 ID */
   from: string;
   to: string;
+  /** 模块人话名（没有时同 ID） */
+  from_name: string;
+  to_name: string;
+  /** 架构台的稳定键、差异图锚点 `d:<从>-><到>`、约定草图里覆盖它的关系（有就带） */
+  key: string | null;
+  anchor: string | null;
   relation: string | null;
 }
 
+const modOf = (v: unknown): { id: string; name: string } | null => {
+  if (typeof v === "string" && v.trim()) return { id: v.slice(0, 200), name: v.slice(0, 200) };
+  if (v && typeof v === "object" && typeof (v as { id?: unknown }).id === "string") {
+    const m = v as { id: string; name?: unknown };
+    return { id: m.id.slice(0, 200), name: typeof m.name === "string" && m.name ? m.name.slice(0, 200) : m.id.slice(0, 200) };
+  }
+  return null;
+};
+const optStr = (v: unknown) => (typeof v === "string" && v ? v.slice(0, 200) : null);
+
 /**
  * 从 `arch gate --json` 的输出里取约定内、描述待跟上的新依赖。
+ * fx-a8 的实现（branchGate.ts GateUndescribed）：`from` / `to` 是 `{ id, name }`，另有 key、anchor；也认 `from` / `to` 直接写模块 ID 的写法。
  * 不是 arch.gate 的 JSON 返回 null（不认识）；是 gate 但没有这个字段返回 []。
  */
 export function parsePlannedUndescribed(raw: string | null | undefined): PlannedUndescribed[] | null {
@@ -61,10 +79,10 @@ export function parsePlannedUndescribed(raw: string | null | undefined): Planned
   return list.slice(0, 500).flatMap((x): PlannedUndescribed[] => {
     if (!x || typeof x !== "object") return [];
     const e = x as Record<string, unknown>;
-    const from = typeof e.from === "string" ? e.from.slice(0, 200) : null;
-    const to = typeof e.to === "string" ? e.to.slice(0, 200) : null;
+    const from = modOf(e.from);
+    const to = modOf(e.to);
     if (!from || !to) return [];
-    return [{ from, to, relation: typeof e.relation === "string" ? e.relation.slice(0, 200) : null }];
+    return [{ from: from.id, to: to.id, from_name: from.name, to_name: to.name, key: optStr(e.key), anchor: optStr(e.anchor), relation: optStr(e.relation) }];
   });
 }
 
