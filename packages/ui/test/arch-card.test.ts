@@ -86,6 +86,22 @@ function load(qs = "") {
 }
 
 describe("等你 · 说明书组", () => {
+  it("联调 64 收尾复走 G-9：这一页里刚同意过的卡（polDone）不再列出；执行机落盘失败、服务端那一件变成「落盘失败」时重新列出", () => {
+    const { X, S } = load();
+    S.polDone["ar-K-7"] = { d: "agree" };
+    expect(X.queue().map((x: { id: string }) => x.id)).toEqual(["in-K-4", "ar-K-9"]);
+    const k7 = W.groups[2]!.items[0] as Record<string, unknown>;
+    const pill = k7.pill;
+    k7.pill = "说明书 · 落盘失败";
+    k7.act = "再执行一次";
+    try {
+      expect(X.queue().map((x: { id: string }) => x.id)).toEqual(["in-K-4", "ar-K-7", "ar-K-9"]);
+      expect(S.polDone["ar-K-7"]).toBeUndefined();
+    } finally {
+      k7.pill = pill;
+      k7.act = "去决定";
+    }
+  });
   it("排在开始门之后、智能体自建之前；计数进总数；侧栏是「书」", () => {
     const { X } = load();
     expect(X.queue().map((x: { id: string }) => x.id)).toEqual(["in-K-4", "ar-K-7", "ar-K-9"]);

@@ -45,11 +45,14 @@ function bdItem(x){
   }
   return null;
 }
+/* 联调 64 收尾复走 G-9：在这一页里刚「同意」过的说明书卡记在 polDone 里（撤销窗口、刚处理掉不计数），
+   执行机随后落盘失败、卡回到「说明书」组时，服务端那一件是「落盘失败」——这时 polDone 要让位，不然决定的人在这一页里永远看不到它回来 */
+function bdUnhideFailed(q,x){if(q.kind==="arch"&&S.polDone&&S.polDone[q.id]&&/落盘失败/.test(String(x.pill||"")))delete S.polDone[q.id]}
 /* 「等你」= 服务端那一份；刚在界面上处理、还在撤销窗口里的不计数 */
 function queue(){
   const w=LV.waiting;if(!w)return [];
   const it=[];
-  (w.groups||[]).forEach(g=>(g.items||[]).forEach(x=>{const q=bdItem(x);if(q&&!S.polDone[q.id]&&!(q.a&&S.answers[q.a.id]))it.push(q)}));
+  (w.groups||[]).forEach(g=>(g.items||[]).forEach(x=>{const q=bdItem(x);if(q)bdUnhideFailed(q,x);if(q&&!S.polDone[q.id]&&!(q.a&&S.answers[q.a.id]))it.push(q)}));
   return it;
 }
 function qcounts(){const q=queue(),c={all:q.length};Object.keys(BD_GRP).forEach(k=>c[k]=q.filter(x=>x.g===k).length);return c}
