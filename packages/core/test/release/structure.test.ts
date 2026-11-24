@@ -362,7 +362,8 @@ describe("约定外的连线（W3 C-3，fixture，不依赖架构台真跑）", 
   it("G-3：测试桩图解按 scrollHeight 回报高度（不再写死 h:1），照样过 explain_lint", async () => {
     const h = minimalExplainHtml({ summary: "x" });
     expect(h).toContain("gix-height");
-    expect(h).toContain("document.documentElement.scrollHeight");
+    expect(h).toContain("scrollHeight");
+    expect(h).not.toContain("documentElement.scrollHeight");
     expect(h).not.toMatch(/h:1\b/);
     const { lintExplain } = await import("../../src/modules/explain/lint.ts");
     expect(lintExplain(h, { glossary: [] }).ok).toBe(true);
