@@ -20,7 +20,7 @@ function crumbHTML(){
   const N={waiting:"等你",tasks:"任务",rules:"规则",releases:"发版",stats:"统计",settings:"设置",explain:"图解"};
   if(p==="tasks"&&k&&k!=="leads"){const t=T(k);return `<a href="${CUR.qs.get("from")==="waiting"?"#/waiting":"#/tasks"}">${CUR.qs.get("from")==="waiting"?"等你":"任务"}</a><i>/</i><b>${esc(t?t.ref:k)}</b>`}
   if(p==="tasks"&&k==="leads")return `<a href="#/tasks">任务</a><i>/</i><b>线索</b>`;
-  if(p==="waiting"&&k){const x=queue().find(i=>i.id===k);return `<a href="#/waiting">等你</a><i>/</i><b>${esc(x?(x.t?x.t.ref+" "+(x.f==="ask"?"发问":""):x.p.title):k)}</b>`}
+  if(p==="waiting"&&k){const x=queue().find(i=>i.id===k);return `<a href="#/waiting">等你</a><i>/</i><b>${esc(x?(x.t?x.t.ref+" "+(x.f==="ask"?"发问":""):(x.p?.title??x.c?.title??x.title??k)):k)}</b>`}
   if(p==="releases"&&k)return `<a href="#/releases">发版</a><i>/</i><b>${esc(k)}</b>`;
   return `<b>${N[p]||p}</b>`;
 }

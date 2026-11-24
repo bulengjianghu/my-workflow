@@ -198,7 +198,7 @@ window.addEventListener("message",e=>{
   const f=$$("iframe.xframe").find(x=>x.contentWindow===e.source); if(!f)return;
   const d=e.data||{};
   if(d.type==="gix-height"&&d.h>0){f.style.height=d.h+"px";FH[f.dataset.src]=d.h}
-  if(d.type==="gix-ref"){const t=CUR.page==="explain"?T(CUR.parts[1]):T(CUR.parts[1]);if(t)openRef(t,d.ref)}
+  if(d.type==="gix-ref"){const t=CUR.page==="explain"?T(CUR.parts[1]):T(CUR.parts[1]);if(t&&typeof d.ref==="string")openRef(t,d.ref)}
 });
 function openRef(t,ref){
   if(ref.startsWith("check:")){openEv(t,ref.slice(6))}
