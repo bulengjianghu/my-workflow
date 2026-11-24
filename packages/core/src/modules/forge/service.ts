@@ -8,6 +8,7 @@ import { runWrite } from "../../write/run-write.ts";
 import { advanceMergedTasks } from "../release/acceptance.ts";
 import { isLegacyGate, LEGACY_GATE_NOTE } from "../task/gate-legacy.ts";
 import { resolveTask, taskRef } from "../task/repo.ts";
+import { schedulePostMerge } from "../arch/post-merge.ts";
 
 /**
  * 本地托管的合入请求（决策 LF-D4 / LF-D5）：
@@ -191,6 +192,8 @@ export async function mergeLocalMr(ctx: ToolCtx, i: { project: string; mr_iid: n
       return u.rows[0]!;
     });
     const advanced = await advanceMergedTasks(ctx.deps, project.id);
+    // 融合 W4 G11：合入后让执行机判说明书过期（不等；同一合入只判一次）
+    schedulePostMerge(ctx.deps, { projectId: project.id, mrIid: m.iid, taskId: tm.task_id, base: r.target_before, head: r.merge_sha });
     return { mr: await view(ctx, project, forge, row), merge_sha: r.merge_sha, target_before: r.target_before, mode: r.mode, worktree: r.worktree, commits: r.commits.length, advanced };
   } finally {
     await client.query("select pg_advisory_unlock(hashtext($1))", [lockKey]).catch(() => {});

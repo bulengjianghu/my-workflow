@@ -1,0 +1,180 @@
+import type { ServiceDeps } from "../../context.ts";
+import type { Actor } from "../../domain/actor.ts";
+import type { ArchStaleRecord } from "../../ports/arch.ts";
+import { runWrite } from "../../write/run-write.ts";
+import { insertLead } from "../lead/index.ts";
+import { intakeDraft } from "../intake/service.ts";
+import { projectById, taskRef } from "../task/repo.ts";
+
+/**
+ * G11 合入后自建任务（55 号 §3 / X10，C6）：合入事件后让执行机在目标分支的新头上跑 `arch stale`，
+ * 有过期的描述 / 讲解（count > 0）就以 `agent:` 身份录线索（lead_record 同一份 insertLead）→ 立项（intake_draft 同一份 intakeDraft），
+ * 线索标「已决定做」，立项不出卡直接建 issue 和任务，任务 created_via = post_merge（智能体自建，进「等你」的「智能体自建」组，人留着或叫停）。
+ * 同一个合入（项目 + 合入请求号）只判一次、只建一次：post_merge_check 唯一约束兜底。
+ * 只对 archDesk.projects 里对应了架构台项目的 GIX 项目做；没对应的项目什么也不记。
+ */
+
+/** 合入后检查自建任务的身份：agent:（system: 不会被标成自建，10 号 T4.1） */
+export const POST_MERGE_ACTOR: Actor = { kind: "agent", id: "gix-post-merge" };
+
+export interface StaleModule {
+  id: string;
+  name: string;
+  reasons: string[];
+  explainers: string[];
+  paths: string[];
+}
+export interface StaleFacts {
+  count: number;
+  modules: StaleModule[];
+  base: string | null;
+  head: string | null;
+}
+
+const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+const strs = (v: unknown): string[] => arr(v).filter((x): x is string => typeof x === "string").slice(0, 200);
+
+/** 读 `arch stale --json` 的输出（X10）；版本不对或读不懂返回错误说明 */
+export function parseStale(j: unknown): StaleFacts | { error: string } {
+  if (!j || typeof j !== "object" || Array.isArray(j)) return { error: "arch stale 没有输出 JSON" };
+  const o = j as Record<string, unknown>;
+  if (o.error) return { error: `arch stale 没判成：${JSON.stringify(o.error).slice(0, 500)}` };
+  if (o.schemaVersion !== 1) return { error: `arch stale 的 schemaVersion 是 ${JSON.stringify(o.schemaVersion)}，GIX 只认 1` };
+  if (o.kind !== undefined && o.kind !== "arch.stale") return { error: `arch stale 的 kind 是 ${JSON.stringify(o.kind)}` };
+  const modules: StaleModule[] = arr(o.modules)
+    .filter((m): m is Record<string, unknown> => !!m && typeof m === "object")
+    .map((m) => ({ id: String(m.id ?? ""), name: String(m.name ?? m.id ?? ""), reasons: strs(m.reasons), explainers: strs(m.explainers), paths: strs(m.paths) }))
+    .filter((m) => m.id);
+  const count = typeof o.count === "number" && Number.isFinite(o.count) ? o.count : modules.length;
+  return { count, modules, base: typeof o.base === "string" ? o.base : null, head: typeof o.head === "string" ? o.head : null };
+}
+
+const REASON_LABEL: Record<string, string> = { explainer: "讲解", description: "描述" };
+const reasonText = (m: StaleModule) => m.reasons.map((r) => REASON_LABEL[r] ?? r).join("和") || "说明书";
+
+/** 线索原话（给人看：模块只用 name，ID 放括号里当出处） */
+export function staleLeadText(projectKey: string, mrIid: number, head: string, f: StaleFacts): string {
+  const lines = f.modules.slice(0, 30).map((m) => `- 「${m.name}」的${reasonText(m)}落后于代码${m.paths.length ? `（改到：${m.paths.slice(0, 5).join("、")}${m.paths.length > 5 ? " 等" : ""}）` : ""}`);
+  return [`${projectKey} 合入 !${mrIid}（${head.slice(0, 8)}）后，架构台判出 ${f.count} 个模块的说明书过期：`, ...lines, f.modules.length > 30 ? `……共 ${f.modules.length} 个` : ""].filter(Boolean).join("\n");
+}
+
+const inflight = new Map<string, Promise<void>>();
+
+/** 测试等合入后检查跑完 */
+export async function awaitPostMerge(ms = 30_000): Promise<void> {
+  const ps = [...inflight.values()];
+  if (!ps.length) return;
+  let t: NodeJS.Timeout | undefined;
+  await Promise.race([Promise.all(ps), new Promise<void>((r) => (t = setTimeout(r, ms)))]);
+  if (t) clearTimeout(t);
+}
+
+export interface MergedEvent {
+  projectId: string;
+  mrIid: number;
+  taskId: string | null;
+  /** 合入前目标分支的提交；GitLab 对账发现的合入给 `<合入提交>^1` */
+  base: string | null;
+  /** 合入后目标分支的新头（合入提交） */
+  head: string | null;
+}
+
+/** 合入事件发生后调（写事务提交之后）：起检查，不等 */
+export function schedulePostMerge(deps: ServiceDeps, ev: MergedEvent): void {
+  const key = `${ev.projectId}:${ev.mrIid}`;
+  if (inflight.has(key)) return;
+  const p = postMergeCheck(deps, ev)
+    .catch((e) => console.error(`[post-merge] ${key}: ${(e as Error).message}`))
+    .finally(() => inflight.delete(key));
+  inflight.set(key, p);
+}
+
+async function finish(deps: ServiceDeps, id: string, status: "clean" | "failed" | "skipped", note: string | null, result: unknown): Promise<void> {
+  await deps.db.query("update post_merge_check set status = $2, note = $3, result = $4, finished_at = $5 where id = $1", [id, status, note, result == null ? null : JSON.stringify(result), deps.now().toISOString()]);
+}
+
+export async function postMergeCheck(deps: ServiceDeps, ev: MergedEvent): Promise<void> {
+  const project = await projectById(deps.db, ev.projectId);
+  const archProject = deps.config.archDesk?.projects?.[project.key];
+  if (!archProject) return;
+  // 同一个合入只判一次：先占行（唯一约束），占不到就是判过 / 在判
+  const ins = await deps.db.query<{ id: string }>(
+    `insert into post_merge_check(project_id, mr_iid, task_id, base, head, arch_project, status, created_at) values ($1,$2,$3,$4,$5,$6,'running',$7)
+     on conflict (project_id, mr_iid) do nothing returning id`,
+    [project.id, ev.mrIid, ev.taskId, ev.base, ev.head, archProject, deps.now().toISOString()],
+  );
+  const id = ins.rows[0]?.id;
+  if (!id) return;
+  if (!project.local_repo_path) return finish(deps, id, "skipped", `项目 ${project.key} 没登记本机仓库，执行机没法跑 arch stale`, null);
+  if (!ev.head || !ev.base) return finish(deps, id, "skipped", "取不到合入前后的提交", null);
+
+  let rec: ArchStaleRecord;
+  try {
+    rec = await deps.ports.arch.stale({ archProject, repoPath: project.local_repo_path, base: ev.base, head: ev.head });
+  } catch (e) {
+    return finish(deps, id, "failed", `执行机出错：${(e as Error).message}`, null);
+  }
+  const raw = { exit: rec.step?.exit_code ?? null, stderr: rec.step?.stderr.slice(-2000) ?? null, arch_desk_commit: rec.arch_desk_commit };
+  if (rec.env_error) return finish(deps, id, "failed", `环境异常：${rec.env_error}`, raw);
+  if (rec.step?.exit_code !== 0) return finish(deps, id, "failed", `arch stale 没判成（退出码 ${rec.step?.exit_code ?? "无"}）`, raw);
+  const f = parseStale(rec.json);
+  if ("error" in f) return finish(deps, id, "failed", f.error, raw);
+  if (f.count <= 0 || !f.modules.length) return finish(deps, id, "clean", null, { ...raw, count: f.count, modules: [] });
+
+  const head = ev.head;
+  try {
+    await createStaleTask(deps, id, project, ev, head, f, raw);
+  } catch (e) {
+    // 建 issue / 任务失败（托管端不通等）：整笔回滚，这次合入记「没判成」，不留半截线索
+    await finish(deps, id, "failed", `判出 ${f.count} 个模块过期，但没建成任务：${(e as Error).message}`, { ...raw, count: f.count, modules: f.modules });
+  }
+}
+
+async function createStaleTask(deps: ServiceDeps, id: string, project: Awaited<ReturnType<typeof projectById>>, ev: MergedEvent, head: string, f: StaleFacts, raw: Record<string, unknown>): Promise<void> {
+  const names = f.modules.map((m) => m.name);
+  await runWrite(deps.db, POST_MERGE_ACTOR, { action: "arch.post_merge" }, async (w) => {
+    // 复核：没被并发的另一条占走（行还在 running）
+    const cur = (await w.tx.query<{ status: string }>("select status from post_merge_check where id = $1 for update", [id])).rows[0];
+    if (cur?.status !== "running") return;
+    const lead = await insertLead(w, project.id, {
+      kind: "requirement",
+      text: staleLeadText(project.key, ev.mrIid, head, f),
+      conclusion: `更新 ${names.slice(0, 5).map((n) => `「${n}」`).join("")}${names.length > 5 ? ` 等 ${names.length} 个模块` : ""}的说明书，跟上 !${ev.mrIid} 的代码`,
+      source_type: "post_merge",
+      source_ref: `${project.key}!${ev.mrIid}@${head}`,
+      decided: true,
+    });
+    const out = await intakeDraft(
+      w,
+      deps,
+      {
+        project: project.key,
+        kind: "requirement",
+        title: `说明书过期：${names.slice(0, 3).join("、")}${names.length > 3 ? ` 等 ${names.length} 个模块` : ""}（!${ev.mrIid} 合入后）`.slice(0, 200),
+        leads: [lead.code],
+        summary: `合入 !${ev.mrIid} 后架构台判出 ${f.count} 个模块的描述或讲解落后于代码，要更新说明书跟上代码`,
+        scope: {
+          do: f.modules.slice(0, 20).map((m) => `更新「${m.name}」的${reasonText(m)}${m.explainers.length ? `（${m.explainers.slice(0, 3).join("、")}）` : ""}`),
+          not: ["不改代码：只让说明书跟上这次合入"],
+        },
+        priority: { level: "medium", reason: "说明书落后于代码，写前判定和放行门会按旧描述判；不急但要在下一次相关改动前补上" },
+        paths: [],
+        issue: { mode: "create" },
+      },
+      null,
+      null,
+      { via: "post_merge" },
+    );
+    const task = out.task;
+    await w.tx.query("update post_merge_check set status = 'created', lead_id = $2, new_task_id = $3, result = $4, finished_at = $5 where id = $1", [
+      id, lead.id, task?.id ?? null, JSON.stringify({ ...raw, count: f.count, modules: f.modules }), deps.now().toISOString(),
+    ]);
+    w.emit({
+      action: "arch.post_merge",
+      projectId: project.id,
+      subjectType: "task",
+      subjectId: task?.id ?? null,
+      payload: { mr_iid: ev.mrIid, head, count: f.count, modules: f.modules.map((m) => m.id), lead: lead.code, task: task ? taskRef(project.key, task) : null },
+    });
+  });
+}

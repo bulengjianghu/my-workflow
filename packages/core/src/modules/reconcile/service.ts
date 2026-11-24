@@ -6,6 +6,7 @@ import { runWrite, type WriteScope } from "../../write/run-write.ts";
 import { scanBypass } from "../gate/service.ts";
 import { advanceMergedTasks } from "../release/acceptance.ts";
 import { forgeOf } from "../../forge/index.ts";
+import { schedulePostMerge } from "../arch/post-merge.ts";
 
 /**
  * 在途对账（G10）：只生成提醒（reminder 表），不进待确认（绕过合入门由 W2 出绕过卡，这里只挂提醒）。
@@ -52,7 +53,12 @@ async function syncMrs(deps: ServiceDeps, p: ProjectT): Promise<{ merged: number
         await w.tx.query("update task_mr set state = $3, head_sha = $4, merged_at = $5, updated_at = now() where project_id = $1 and mr_iid = $2", [p.id, m.mr_iid, mr.state, mr.sha, mr.merged_at]);
         w.emit({ action: `mr.${mr.state}`, projectId: p.id, subjectType: "task", subjectId: m.task_id, payload: { task_id: m.task_id, mr_iid: m.mr_iid, head_sha: mr.sha, merged_at: mr.merged_at } });
       });
-      if (mr.state === "merged") merged++;
+      if (mr.state === "merged") {
+        merged++;
+        // 融合 W4 G11：GitLab 上合入的，按合入提交判（base = 合入提交第一父）；没有合入提交（快进合入）按头提交
+        const head = mr.merge_commit_sha ?? mr.sha;
+        schedulePostMerge(deps, { projectId: p.id, mrIid: m.mr_iid, taskId: m.task_id, base: head ? `${head}^1` : null, head: head ?? null });
+      }
     } catch (e) {
       errors.push(`!${m.mr_iid}：${(e as Error).message}`);
     }

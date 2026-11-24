@@ -59,7 +59,7 @@ export interface CreateFromIssueOpts {
   severity?: Severity | null;
   paths?: string[];
   /** 从哪来：task_open / task_claim / intake（立项不出卡直接建）/ card（人确认立项卡后建） */
-  via: "open" | "claim" | "intake" | "card";
+  via: "open" | "claim" | "intake" | "card" | "post_merge";
 }
 
 /**
@@ -130,7 +130,7 @@ export async function ensureTaskForIssue(w: WriteScope, deps: ServiceDeps, ref: 
 
 /* ───────── 智能体自建（gix#10011，K-20 q1 = visible：不硬拦，标出来、人能留着或不做） ───────── */
 
-export const VIA_LABEL: Record<string, string> = { open: "task_open 建", claim: "领 issue 时顺手建", intake: "立项时直接建（没出立项卡）", card: "人确认立项卡后建" };
+export const VIA_LABEL: Record<string, string> = { open: "task_open 建", claim: "领 issue 时顺手建", intake: "立项时直接建（没出立项卡）", card: "人确认立项卡后建", post_merge: "合入后发现说明书过期自建" };
 
 export interface SelfMade {
   by: string;

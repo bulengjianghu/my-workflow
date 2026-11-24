@@ -192,7 +192,7 @@ async function depsOf(w: WriteScope, project: Project, refs: string[]): Promise<
  * 在同一事务里把线索并进那个任务（范围追加、依赖补上），返回 merged —— 不会出现「立项成功、线索仍待立项」（Codex RV-4902afc2 2d581a3d）。
  * ownCard：本次立项自己占着线索的那张卡（确认中的卡 / 被重写的旧卡），并入时不算别处占用。
  */
-async function buildTask(w: WriteScope, deps: ServiceDeps, project: Project, d: Draft, issue: { iid: number; title: string; description: string; state: "opened" | "closed"; labels: string[]; web_url: string; milestone: string | null }, plan: IssuePlan, via: "intake" | "card" = "intake", ownCard: string | null = null) {
+async function buildTask(w: WriteScope, deps: ServiceDeps, project: Project, d: Draft, issue: { iid: number; title: string; description: string; state: "opened" | "closed"; labels: string[]; web_url: string; milestone: string | null }, plan: IssuePlan, via: "intake" | "card" | "post_merge" = "intake", ownCard: string | null = null) {
   const leads = d.lead_codes.length ? (await w.tx.query("select * from lead where project_id = $1 and code = any($2) order by no for update", [project.id, d.lead_codes])).rows as Lead[] : [];
   const { task, created } = await createTaskFromIssue(w, deps, project, issue, {
     kind: d.kind, leads, dependsOn: await depsOf(w, project, d.depends_on), summary: d.summary, scope: d.scope, priority: d.priority, severity: d.severity, paths: d.paths, via,
@@ -272,7 +272,11 @@ export const intakeExplainUrl = (cfg: Pick<ServiceDeps["config"], "publicUrl">, 
   `${cfg.publicUrl.replace(/\/$/, "")}/explain/${projectKey}/intake/${card}`;
 
 /** explainHtml：handler 里按 explain_html / explain_path 解析好的说明图（只在出立项卡时存；不出卡直接建任务时不用） */
-export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i0: IntakeInput, explainHtml: string | null = null, intentLint: IntentLint | null = null): Promise<IntakeResult> {
+/**
+ * opts.via：不出卡直接建时记的来路（缺省 intake）。融合 W4 G11 合入后检查自建任务传 post_merge（不是工具入参，智能体传不了）。
+ */
+export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i0: IntakeInput, explainHtml: string | null = null, intentLint: IntentLint | null = null, opts: { via?: "intake" | "post_merge" } = {}): Promise<IntakeResult> {
+  const via = opts.via ?? "intake";
   assertQuestions(i0.questions);
   // 任务模型：旧写法归一（「智能体定」→ agent），连同 GIX 的核对结果一起存（IQ-D3）
   const i: Omit<IntakeInput, "intent"> & { intent?: StoredIntent } = i0.intent ? { ...i0, intent: { ...normalizeIntent(i0.intent), lint: intentLint } } : (i0 as Omit<IntakeInput, "intent">);
@@ -342,7 +346,7 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i0: IntakeIn
       throw e;
     });
     if (!iss) throw new GixError("bad_input", `GitLab 上没有 issue #${i.issue.main}`, "核对 issue 号，或改成 issue.mode=create（出立项卡，确认后新建 issue）");
-    const b = await buildTask(w, deps, project, draft, iss, i.issue, "intake", old?.code ?? null);
+    const b = await buildTask(w, deps, project, draft, iss, i.issue, via, old?.code ?? null);
     if (b.back) {
       const ref = taskRef(project.key, b.task);
       await voidOld(w, project, old, ref);
@@ -377,7 +381,7 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i0: IntakeIn
   if (i.kind === "defect" && i.severity === "online_regression") skip.push("线上回归缺陷");
   if (skip.length) {
     const iss = await createIssueNow(deps, project, draft, leads);
-    const b = await buildTask(w, deps, project, draft, iss, i.issue, "intake", old?.code ?? null);
+    const b = await buildTask(w, deps, project, draft, iss, i.issue, via, old?.code ?? null);
     if (b.merged) {
       await voidOld(w, project, old, b.merged.ref);
       const ms = await startDocIfNone(w, deps, project, b.task, i.intent, explainHtml);
