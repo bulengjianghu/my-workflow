@@ -1,0 +1,144 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { describe, expect, it } from "vitest";
+import { SRC_DIR } from "../src/build.ts";
+
+/**
+ * 融合 W4 G10「等你」的「说明书」组（14-board.js）：服务端 waiting_list 里的 arch 组排在开始门之后；
+ * 卡面照方向题格式（情境 → 各选项做法 / 会怎样 / 代价 / 怎么验 → 选错代价 → 建议不预选）；人选一个选项提交 card_decide answers.q；
+ * #/waiting?arch=<架构台项目> 只看这个项目的。
+ */
+const item = (o: Record<string, unknown>) => ({ readonly: false, dev: false, waited_minutes: 10, project: "gix3", task: null, card: null, ...o });
+const W = {
+  total: 3, unit: "件",
+  groups: [
+    { id: "release", label: "放行门", note: null, count: 0, items: [] },
+    { id: "start", label: "开始门", note: null, count: 1, items: [item({ id: "in-K-4", group: "start", kind: "intake", pill: "立项卡", act: "看立项", title: "K-4 首帧", sub: "线索 L-1", card: "K-4" })] },
+    { id: "arch", label: "说明书", note: "架构台发来的", count: 2, items: [
+      item({ id: "ar-K-7", group: "arch", kind: "arch", pill: "说明书 · 规矩改动审批", act: "去决定", title: "K-7 规矩改动审批 · 门读证据", sub: "由 gix3#10031 引起 · 1 个人拥有的文件 · 情境", card: "K-7", arch: "gix3" }),
+      item({ id: "ar-K-9", group: "arch", kind: "arch", pill: "说明书 · 架构议题", act: "去决定", title: "K-9 架构议题", sub: "x", card: "K-9", arch: "other" }),
+    ] },
+    { id: "self", label: "智能体自建", note: null, count: 0, items: [] },
+    { id: "chat", label: "停在对话里等你", note: "只读", count: 0, items: [] },
+  ],
+};
+const K7 = {
+  code: "K-7", project: "gix3", type: "arch", title: "规矩改动审批 · 门读证据",
+  questions: [{
+    id: "q", text: "这条规矩改动，批不批？", situation: "现在的分层规定「核心」只能依赖「领域」。",
+    options: [
+      { id: "agree", label: "同意", effect: "执行机登记并提交", cons: "按新规矩判", verify: "提交说明有 GIX-Card" },
+      { id: "disagree", label: "不同意", effect: "不执行命令", cons: "改动不生效", verify: "核对里仍待确认" },
+    ],
+    suggestion: { option: "agree", reason: "证据是只读的" }, wrong_cost: "改错了约半天能改回",
+  }],
+  arch: { type: "rule_change", task: "gix3#10031", files: [{ path: "intent/strata.yaml", change: "modified", diff: "@@ -1 +1 @@\n-a\n+<b>\n" }], effects: { text: "少 2 处违规", newViolations: 0, resolvedViolations: 2 }, after: ["own"], deeplink: "http://localhost:5720/#/p/gix3/t/x", from: "agent:arch-desk", exec: null },
+};
+
+function load(qs = "") {
+  const deferred: unknown[] = [];
+  const listeners: Record<string, Array<(e: unknown) => void>> = {};
+  const stub: Record<string, unknown> = {
+    document: { head: { insertAdjacentHTML() {} }, querySelectorAll: () => [], addEventListener: (t: string, f: (e: unknown) => void) => (listeners[t] ??= []).push(f) },
+    esc: (s: unknown) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"),
+    waitTxt: (m: number) => `${m} 分钟`,
+    tyTag: () => "",
+    loadAll: () => Promise.resolve(),
+    api: () => new Promise(() => {}),
+    render: () => "r",
+    renderWaiting: () => "base",
+    LV: { waiting: W, loaded: true },
+    S: { polDone: {}, answers: {}, tasks: [], startCards: [], backCards: [], askList: [], archCards: [K7], handled: [], pol: { "in-K-4": { id: "in-K-4", code: "K-4", kind: "intake" } } },
+    T: () => null,
+    lvRefKey: (ref: string) => ref.replace("#", "-"),
+    URLSearchParams,
+    CUR: { page: "waiting", parts: ["waiting"], qs: new URLSearchParams(qs) },
+    TQ: "",
+    AN: {},
+    UI: { sheet: false },
+    cardHead: (_x: unknown, title: string, meta: string) => `<div class="cardhead">${title}<span>${meta}</span></div>`,
+    abar: (_x: unknown, _l: string, btns: string) => `<div class="abar">${btns}</div>`,
+    hintLine: (id: string) => ((stub.AN as Record<string, { hint?: string }>)[id]?.hint ? `<p class="hintline">${(stub.AN as Record<string, { hint: string }>)[id].hint}</p>` : ""),
+    waitingPage: (_id: string, html: string) => html,
+    nextAfter: () => null,
+    go: () => {},
+    deferCard: (code: string, project: string, body: unknown, text: string, apply: () => void) => {
+      deferred.push({ code, project, body, text });
+      apply();
+      return true;
+    },
+    emptyHTML: () => "",
+    isMobile: () => false,
+  };
+  const ctx = vm.createContext(stub);
+  vm.runInContext(`${readFileSync(path.join(SRC_DIR, "14-board.js"), "utf8")}\n;globalThis.__X={queue,qcounts,queueHTML,railHTML,renderWaiting,archCard,archSubmit};`, ctx);
+  const click = (ds: Record<string, string>) => {
+    const el = { dataset: ds, closest: () => el };
+    for (const f of listeners.click ?? []) f({ target: el, preventDefault() {} });
+  };
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  return { X: (ctx as any).__X, S: stub.S as any, AN: stub.AN as any, deferred, click, CUR: stub.CUR as any };
+}
+
+describe("等你 · 说明书组", () => {
+  it("排在开始门之后、智能体自建之前；计数进总数；侧栏是「书」", () => {
+    const { X } = load();
+    expect(X.queue().map((x: { id: string }) => x.id)).toEqual(["in-K-4", "ar-K-7", "ar-K-9"]);
+    expect(X.qcounts()).toMatchObject({ all: 3, start: 1, arch: 2 });
+    const h = X.queueHTML(null);
+    expect(h).toContain("3 件等你 · 开始门 1 · 说明书 2");
+    expect(h.indexOf("开始门 · 1 件")).toBeLessThan(h.indexOf("说明书 · 2 件"));
+    expect(h).toContain('href="#/waiting/ar-K-7"');
+    expect(h).toContain(">去决定</span>");
+    expect(X.railHTML(null)).toContain("<b>书</b>");
+  });
+
+  it("#/waiting?arch=gix3：只看这个架构台项目的，给「看全部」", () => {
+    const { X } = load("arch=gix3");
+    const h = X.queueHTML(null);
+    expect(h).toContain("只看架构台项目 gix3：1 件等你 · 说明书 1");
+    expect(h).toContain('<a href="#/waiting">看全部 3 件</a>');
+    expect(h).toContain("ar-K-7");
+    expect(h).not.toContain("ar-K-9");
+    expect(h).not.toContain("in-K-4");
+  });
+
+  it("卡面：情境、人拥有的文件与 diff（转义）、改了以后、各选项（会怎样 / 代价 / 怎么验）、选错代价、建议不预选、在架构台里看", () => {
+    const { X } = load();
+    const x = X.queue().find((i: { id: string }) => i.id === "ar-K-7");
+    const h = X.archCard(x);
+    expect(h).toContain("现在的分层规定「核心」只能依赖「领域」。");
+    expect(h).toContain("intent/strata.yaml");
+    expect(h).toContain("+&lt;b&gt;");
+    expect(h).toContain("少 2 处违规");
+    for (const k of ["会怎样", "代价", "怎么验"]) expect(h).toContain(`<small>${k}</small>`);
+    expect(h).toContain("改错了约半天能改回");
+    expect(h).toContain("建议：同意——证据是只读的（不预选，你来选）");
+    expect(h).not.toMatch(/class="opt on"/);
+    expect(h).toContain('href="http://localhost:5720/#/p/gix3/t/x"');
+    expect(h).toContain("由 gix3#10031 引起");
+    expect(h).toContain("提交说明带 K-7");
+  });
+
+  it("没选就提交 → 提示先选；选了「同意」+ 补一句 → card_decide answers.q、text，卡离开队列", () => {
+    const { X, AN, deferred, click } = load();
+    X.archSubmit("ar-K-7");
+    expect(AN["ar-K-7"].hint).toBe("先选一个选项");
+    expect(deferred).toHaveLength(0);
+    click({ ar: "pick", id: "ar-K-7", v: "agree" });
+    expect(AN["ar-K-7"].pick).toBe("agree");
+    expect(X.archCard(X.queue().find((i: { id: string }) => i.id === "ar-K-7"))).toMatch(/class="opt on" data-ar="pick" data-id="ar-K-7" data-v="agree"/);
+    AN["ar-K-7"].note = "同意，挪到核心层";
+    click({ ar: "submit", id: "ar-K-7" });
+    expect(deferred).toEqual([{ code: "K-7", project: "gix3", body: { decision: "confirm", answers: { q: "agree" }, text: "同意，挪到核心层" }, text: "已决定：规矩改动审批 · 门读证据 → 同意" }]);
+  });
+
+  it("落盘结果：成功显示分支与提交，失败显示「落盘失败」", () => {
+    const { X, S } = load();
+    S.archCards[0].arch.exec = { ok: true, branch: "fusion/main", commit: "abcdef0123456789" };
+    expect(X.archCard(X.queue().find((i: { id: string }) => i.id === "ar-K-7"))).toContain("已落盘：fusion/main @ abcdef01");
+    S.archCards[0].arch.exec = { ok: false, failed: "落盘失败：卡外还有未确认的改动：rules.yaml" };
+    expect(X.archCard(X.queue().find((i: { id: string }) => i.id === "ar-K-7"))).toContain("落盘失败：卡外还有未确认的改动：rules.yaml");
+  });
+});

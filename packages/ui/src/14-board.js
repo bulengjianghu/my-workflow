@@ -3,6 +3,8 @@
    只渲染服务端算好的东西，不在客户端另算：
    · 「等你」读 waiting_list（按两道门分组：放行门 → 开始门 → 智能体自建 → 停在对话里等你·只读；total = 各组之和，单位「件」）；
      侧栏角标、手机底部 tab 的数字都是这个 total；
+   · 融合 W4 G10：「说明书」组（架构台发来的决定请求）排在开始门之后；卡面照方向题格式（情境 → 各选项做法 / 会怎样 / 代价 / 怎么验 → 选错代价 → 建议不预选），
+     人选一个选项提交（card_decide answers.q）；地址 #/waiting?arch=<架构台项目> 只看这个项目的（架构台画布角标点进来）；
    · 任务列表一行读每个任务的看板记录 task_get.board（任务阶段 stage / 门结论 gate / 当前待办 todo 分开存，row 是列表那一行）；
    · 窄屏（≤ 760px）：表格类内容改成一条一张卡片，每格带字段名；不横向滚动。
    挂载：包一层 loadAll（多读一次 waiting_list）、queue / qcounts / queueHTML / qiHTML / railHTML / renderWaiting / renderTasks / render。 */
@@ -16,7 +18,7 @@ loadAll=function(){
 api("waiting_list",{}).then(j=>{LV.waiting=j.data;if(LV.loaded)render()}).catch(()=>null);
 
 /* 服务端的一件 → 界面队列条目（id 沿用各卡页面的路由：st- / bk- / in- / by- / ap- / wv- / sm- / ask- / rv- / cw-） */
-const BD_GRP={release:1,start:2,self:3,chat:4};
+const BD_GRP={release:1,start:2,arch:3,self:4,chat:5};
 function bdItem(x){
   const key=x.task?lvRefKey(x.task,x.project):null, t=key?T(key):null;
   const base={srv:x,grp:BD_GRP[x.group]||9,g:x.group,t,waited:x.waited_minutes||0,lab:x.pill,one:x.sub,act:x.act,ro:!!x.readonly,dev:!!x.dev,title:x.title};
@@ -29,6 +31,7 @@ function bdItem(x){
     case "self": return t?{...base,id:"sm-"+key,kind:"self",f:"self",href:"#/waiting/sm-"+key}:null;
     case "intake": {const p=pol(x.card);return p?{...base,id:p.id,kind:"intake",p,f:"start",href:"#/waiting/"+p.id}:null}
     case "bypass": case "approval": {const p=pol(x.card);return p?{...base,id:p.id,kind:p.kind,p,f:"release",href:"#/waiting/"+p.id}:null}
+    case "arch": {const c=(S.archCards||[]).find(c=>c.code===x.card)||null;return {...base,id:"ar-"+x.card,kind:"arch",c,f:"arch",arch:x.arch||null,href:"#/waiting/ar-"+x.card}}
     case "ask": {const a=(S.askList||[]).find(a=>a.id===x.card||a.code===x.card);return a?{...base,id:"ask-"+a.id,kind:a.mode==="stop"?"ask-stop":"ask-go",a,f:"ask",href:"#/waiting/ask-"+a.id}:null}
   }
   return null;
@@ -48,15 +51,17 @@ function qiHTML(x,sel){
   const w="已等 "+waitTxt(x.waited);
   return `<a class="qi bdq ${sel?"on":""} ${x.ro?"ro":""}" href="${x.href}" data-qid="${esc(x.id)}"><div class="tags"><span class="kt">${esc(x.lab)}</span>${x.t?tyTag(x.t.type):""}</div><b>${esc(x.title)}</b><p class="one2 ${x.dev?"devsub":""}">${esc(x.one)}</p><div class="meta"><span>${esc(w)}</span><span class="bdact ${x.ro?"g":""}">${esc(x.act)}</span></div></a>`;
 }
+/* #/waiting?arch=<架构台项目>：只看这个架构台项目的说明书卡（A2 角标点进来） */
+function bdArchFilter(){const q=CUR&&CUR.qs;return q&&q.get?q.get("arch")||"":""}
 function queueHTML(sel){
-  const q=queue(), gs=bdGroups(q), n=q.length;
-  const line=n?`${n} 件等你 · ${gs.filter(g=>g.items.length).map(g=>`${g.label} ${g.items.length}`).join(" · ")}`:"没有要你出手的事";
-  return `<div class="queue-h"><h1>等你 <span class="count">${n}</span><small class="faint"> 件</small></h1><p class="concl-line">${esc(line)}</p><p class="xs faint">按两道门分组；计数 = 各组件数之和，侧栏角标同口径</p></div>
+  const af=bdArchFilter(), all=queue(), q=af?all.filter(x=>x.arch===af):all, gs=bdGroups(q), n=q.length;
+  const line=esc((af?`只看架构台项目 ${af}：`:"")+(n?`${n} 件等你 · ${gs.filter(g=>g.items.length).map(g=>`${g.label} ${g.items.length}`).join(" · ")}`:"没有要你出手的事"))+(af?` · <a href="#/waiting">看全部 ${all.length} 件</a>`:"");
+  return `<div class="queue-h"><h1>等你 <span class="count">${n}</span><small class="faint"> 件</small></h1><p class="concl-line">${line}</p><p class="xs faint">按两道门分组；计数 = 各组件数之和，侧栏角标同口径</p></div>
     <div class="qlist" id="qlist">${gs.filter(g=>g.items.length).map(g=>`<div class="bdg"><h3>${esc(g.label)} · ${g.items.length} 件${g.note?` <small class="faint">· ${esc(g.note)}</small>`:""}</h3>${g.items.map(x=>qiHTML(x,x.id===sel)).join("")}</div>`).join("")||'<p class="muted sm pad">没有要你出手的事</p>'}</div>`;
 }
 function railHTML(sel){
   const q=queue();
-  const ch={review:"放",start:"始",back:"回",intake:"项",self:"建",chat:"话",bypass:"绕",rule:"批",waiver:"批","ask-stop":"问","ask-go":"问"};
+  const ch={review:"放",start:"始",back:"回",intake:"项",arch:"书",self:"建",chat:"话",bypass:"绕",rule:"批",waiver:"批","ask-stop":"问","ask-go":"问"};
   return `<button class="rail-t" data-act="qopen" title="展开等你">≡<span class="count">${q.length}</span></button>${q.map(x=>`<a class="ri ${x.id===sel?"on":""}" href="${x.href}" title="${esc(x.lab)} · ${esc(x.title)}"><b>${ch[x.kind]||"·"}</b><small>${esc(x.t?String(x.t.ref).replace("media-platform","mp"):(x.p&&x.p.code)||"")}</small><i>${esc(x.waited>=1440?Math.round(x.waited/1440)+" 天":x.waited>=60?Math.floor(x.waited/60)+" 时":x.waited+" 分")}</i></a>`).join("")}`;
 }
 /* 等你首页：所有宽度都是分组列表（不自动跳到第一件）；点一件进它自己的页（卡在等你里打开，任务类的进任务页 / 回开始门页） */
@@ -70,12 +75,52 @@ renderWaiting=function(){
   if(["review","chat","back"].includes(x.kind)){setTimeout(()=>go(x.href,true),0);return waitingPage(x.id,"")}
   let html="";
   if(x.f==="ask")html=askCard(x);
+  else if(x.kind==="arch")html=archCard(x);
   else if(x.kind==="intake")html=intakeCard(x);
   else if(x.kind==="self")html=selfCard(x);
   else if(x.kind==="bypass")html=bypassCard(x);
   else html=approvalCard(x);
   return waitingPage(x.id,html);
 };
+
+/* ── 说明书卡（融合 W4 G10；契约 X6）：方向题格式，人选一个选项；同意且带 after 时执行机去架构台仓库落盘 ── */
+const AR_FILE={added:"新增",modified:"改了",removed:"删了"};
+function arSt(id){return AN[id]||(AN[id]={})}
+function archCard(x){
+  const c=x.c;
+  if(!c)return `<div class="acard"><p class="muted sm pad">卡还没读到，稍等刷新</p></div>`;
+  const a=c.arch||{}, q=(c.questions||[])[0]||{options:[]}, st=arSt(x.id), sug=q.suggestion;
+  const files=(a.files||[]).map(f=>`<details class="fold ar-f"><summary><b>${esc(AR_FILE[f.change]||f.change)}</b> <span class="mono">${esc(f.path)}</span></summary>${f.diff?`<pre class="ar-diff">${esc(f.diff)}</pre>`:'<p class="muted sm">没附 diff</p>'}</details>`).join("");
+  const eff=a.effects?`<div class="card pad"><h3>改了以后</h3><p>${esc(a.effects.text||"")}</p>${a.effects.newViolations!=null?`<p class="sm muted">新增违规 ${esc(a.effects.newViolations)} · 消掉 ${esc(a.effects.resolvedViolations??0)}</p>`:""}</div>`:"";
+  const after=(a.after||[]).length?`<p class="sm">选「同意」后：执行机在架构台仓库${(a.after||[]).map(v=>v==="own"?"登记这些人拥有的文件":"把现在的结构记成新基线").join("，再")}，直接提交到描述分支，提交说明带 ${esc(c.code)}</p>`:"";
+  const ex=a.exec||null;
+  const exLine=ex?(ex.failed?`<p class="errtxt sm">${esc(ex.failed)}</p>`:`<p class="sm okl">已落盘：${esc(ex.branch||"")} @ ${esc(String(ex.commit||"").slice(0,8))}</p>`):"";
+  const main=`<div class="card pad"><h3>情境</h3><p class="ar-sit">${esc(q.situation||a.situation||"")}</p>${a.task?`<p class="sm muted">由 ${esc(a.task)} 引起</p>`:""}${a.deeplink?`<p class="sm"><a href="${esc(a.deeplink)}" target="_blank" rel="noopener">在架构台里看 ↗</a></p>`:""}</div>
+    ${files?`<div class="card pad"><h3>人拥有的文件（${(a.files||[]).length}）</h3>${files}</div>`:""}${eff}
+    <div class="card pad ar-opts-main"><h3>各个选项</h3>${q.options.map(o=>`<div class="ar-oc ${st.pick===o.id?"on":""}"><b>${esc(o.id)} · ${esc(o.label)}</b>${o.effect?`<p><small>会怎样</small>${esc(o.effect)}</p>`:""}${o.pros?`<p><small>好处</small>${esc(o.pros)}</p>`:""}${o.cons?`<p><small>代价</small>${esc(o.cons)}</p>`:""}${o.verify?`<p><small>怎么验</small>${esc(o.verify)}</p>`:""}</div>`).join("")}</div>
+    ${q.wrong_cost?`<div class="card pad"><h3>选错的代价</h3><p>${esc(q.wrong_cost)}</p></div>`:""}${after}${exLine}<p class="sm muted">谁发的：${esc(a.from||"架构台")}${a.source&&a.source.at?` · 出处 ${esc(a.source.at)}`:""}</p>`;
+  const side=`<div class="decide"><div class="dq"><span class="lbl hum">${esc(q.text||"你定")}</span></div><div class="opts">${q.options.map(o=>`<button class="opt ${st.pick===o.id?"on":""}" data-ar="pick" data-id="${esc(x.id)}" data-v="${esc(o.id)}"><span class="rd"></span><span class="grow"><b>${esc(o.label)}</b><small>${esc(o.effect||"")}</small></span></button>`).join("")}</div>
+     ${sug?`<p class="sm muted ar-sug">建议：${esc((q.options.find(o=>o.id===sug.option)||{}).label||sug.option)}——${esc(sug.reason)}（不预选，你来选）</p>`:""}
+     <label class="f">补一句（可选，原样记在卡上）</label><textarea class="ta" data-ar="note" data-id="${esc(x.id)}">${esc(st.note||"")}</textarea></div>
+     ${hintLine(x.id)}${abar(x,"",`<button class="btn human" data-ar="submit" data-id="${esc(x.id)}" data-submit>提交 <kbd>⌘↵</kbd></button>`)}`;
+  return `<div class="acard ar">${cardHead(x,`<h2>${esc(c.title)}</h2>`,`${esc(c.project||"")} · 已等 ${waitTxt(x.waited)}`)}<div class="ac-grid"><div class="ac-main stack">${main}</div><aside class="ac-side ${UI.sheet?"open":""}"><button class="sheet-h" data-act="sheet">你定 <small>${UI.sheet?"收起":"点开"}</small></button>${side}</aside></div></div>`;
+}
+function archSubmit(id){
+  const x=queue().find(i=>i.id===id);if(!x||!x.c)return;const st=arSt(id), c=x.c;
+  if(!st.pick){st.hint="先选一个选项";render();return}
+  const o=((c.questions||[])[0]||{options:[]}).options.find(o=>o.id===st.pick)||{label:st.pick};
+  const next=nextAfter(id), body={decision:"confirm",answers:{q:st.pick}};
+  if((st.note||"").trim())body.text=st.note.trim();
+  const ok=deferCard(c.code,c.project,body,`已决定：${c.title} → ${o.label}`,()=>{S.polDone[id]={d:st.pick};S.handled.unshift({lab:x.lab,text:`${c.title} → ${o.label}`,at:"刚刚"})});
+  if(ok){delete AN[id];go(next?next.href:"#/waiting",true)}
+}
+document.addEventListener("click",e=>{
+  const b=e.target.closest&&e.target.closest("[data-ar]");if(!b)return;
+  e.preventDefault();
+  if(b.dataset.ar==="pick"){const st=arSt(b.dataset.id);st.pick=b.dataset.v;st.hint=null;render()}
+  else if(b.dataset.ar==="submit")archSubmit(b.dataset.id);
+});
+document.addEventListener("input",e=>{const el=e.target;if(el&&el.dataset&&el.dataset.ar==="note")arSt(el.dataset.id).note=el.value});
 
 /* ── 任务列表：一行读看板记录 board.row（状态词 + 为什么 + 并存的事） ──
    gix#10020：顶上按状态分标签页（进行中 默认 / 已合入 / 关了 / 全部，各写数）；进行中页里「要你出手 / 不能合」做二次筛选；
@@ -147,6 +192,11 @@ render=function(){const r=bdRender0.apply(this,arguments);try{bdLabelTables()}ca
 /* ── 样式 ── */
 document.head.insertAdjacentHTML("beforeend",`<style id="bd-css">
 .page.bdw{max-width:920px}
+.ar .ar-sit{white-space:pre-wrap;overflow-wrap:anywhere}
+.ar .ar-diff{font-size:12px;line-height:1.5;max-height:320px;overflow:auto;background:var(--surface-2);border-radius:6px;padding:8px;white-space:pre}
+.ar .ar-oc{border:1px solid var(--line-2);border-radius:8px;padding:8px 10px;margin-top:6px;overflow-wrap:anywhere}.ar .ar-oc.on{border-color:var(--human);background:var(--human-soft)}
+.ar .ar-oc p{margin:3px 0;font-size:13px}.ar .ar-oc small{display:inline-block;min-width:44px;color:var(--fg-3);margin-right:6px}
+.ar .ar-sug{margin:8px 0}
 .bdg{margin:0 0 14px}
 .bdg h3{font-size:13px;font-weight:700;margin:6px 0 6px;color:var(--fg-2)}
 .bdg h3 small{font-weight:400}

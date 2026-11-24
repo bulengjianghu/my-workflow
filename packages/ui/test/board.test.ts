@@ -36,7 +36,7 @@ const tasks = [
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const X: any = (() => {
   const stub: Record<string, unknown> = {
-    document: { head: { insertAdjacentHTML() {} }, querySelectorAll: () => [] },
+    document: { head: { insertAdjacentHTML() {} }, querySelectorAll: () => [], addEventListener() {} },
     esc: (s: unknown) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"),
     waitTxt: (m: number) => `${m} 分钟`,
     tyTag: () => "",

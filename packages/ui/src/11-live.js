@@ -51,7 +51,7 @@ async function loadAll(){
       }));
       const keep={answers:S.answers,polDone:S.polDone,handled:S.handled,notify:S.notify,serverMode:S.serverMode};
       const NS=Object.assign(seed(),keep,{offline:false});
-      NS.tasks=[];NS.asks={};NS.askList=[];NS.pol={};NS.leads=[];NS.rules=[];NS.rel={};NS.startCards=[];NS.backCards=[];
+      NS.tasks=[];NS.asks={};NS.askList=[];NS.pol={};NS.leads=[];NS.rules=[];NS.rel={};NS.startCards=[];NS.backCards=[];NS.archCards=[];
       SCENARIOS.splice(0,SCENARIOS.length);
       for(const k in REVIEW_WAIT)delete REVIEW_WAIT[k];
       let glOk=null;
@@ -63,6 +63,7 @@ async function loadAll(){
           if(PENDING.has(c.code))return;
           if(c.type==="start"){NS.startCards.push(Object.assign({},c,{project:p.project}));return} // P1 开始门卡：12-start-gate.js 渲染
           if(c.type==="back"){NS.backCards.push(Object.assign({},c,{project:p.project}));return} // P2 回开始门：13-back-to-start.js 渲染
+          if(c.type==="arch"){NS.archCards.push(Object.assign({},c,{project:p.project}));return} // 融合 W4 G10 说明书卡：14-board.js 渲染
           if(c.type==="ask"){const tk=c.task?lvRefKey(c.task.ref,p.project):null;const a=lvAsk(c,tk);NS.askList.push(a);
             const t=NS.tasks.find(x=>x.key===tk);if(t&&(!NS.asks[t.num]||(NS.asks[t.num].mode==="go"&&a.mode==="stop")))NS.asks[t.num]=a;return}
           const pol=lvPolicy(c,ME);pol.id={intake:"in-",bypass:"by-",waiver:"wv-",rule:"ap-"}[pol.kind]+c.code;pol.project=p.project;NS.pol[pol.id]=pol;
