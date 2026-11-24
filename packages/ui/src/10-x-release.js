@@ -119,7 +119,7 @@ function rgCardHTML(t,c,i,nAnchor){
   if(c.type==="ask")return `<div class="rgc ask" id="rgc-${c.id}"><div class="rgc-h"><span class="rgn q">?</span><b>${esc(c.what)}</b></div><p class="sm">「${esc(c.actual)}」</p><a class="golink" href="#/waiting/ask-${esc(c.ref)}">去回答 →</a></div>`;
   const anc=`deviation:${c.id}`, decided=c.group==="decided", st=(c.structure||[]).length?c.structure:null;
   // 融合 W2 G7：结构偏离（架构台草图核对）标「结构」；只提示、不拦合入；出处（架构台原文、模块）收在卡底
-  const tag=decided?`<span class="tg ai">智能体自己定的 · 可推翻</span>`:st?`<span class="tg warn">结构和约定的草图对不上 · 只提示</span>`:`<span class="tg warn">和开始时定的不一样</span>`;
+  const tag=decided?`<span class="tg ai">智能体自己定的 · 可推翻</span>`:st?`<span class="tg warn">${st.every(r=>r.code==="sketch.unplanned")?"约定外的连线":"结构和约定的草图对不上"} · 只提示</span>`:`<span class="tg warn">和开始时定的不一样</span>`;
   // 改了什么：GIX 对照出来的「改到了方案没提的地方」标题已经说了，路径清单在证据里；其余写改成什么（智能体没解释的再写原来是什么）
   const scope=!c.explained&&(c.gix||[]).some(x=>x.key==="scope");
   const changed=scope?"":c.actual?row("改成",esc(c.actual))+(!c.explained&&c.agreed?row("原来",esc(c.agreed)):""):c.agreed?row("去掉了",esc(c.agreed)):"";

@@ -186,6 +186,9 @@ export function classifyScope(outside: string[], impact: string[]): DiffItem[] {
   return [{ key: "scope", cls: "substantive", label: "范围变了", what: `改到了方案没提的地方（${fs.length} 个文件）`, agreed: `方案写的影响范围：${impact.join("、") || "—"}`, actual: `还改了：${fs.slice(0, 6).join("、")}${fs.length > 6 ? ` 等 ${fs.length} 个` : ""}` }];
 }
 
+/** 约定外（融合 W3 C-3，负责人 2026-11-24 定要提示）：架构台 sketch-check --sketch --base 多出的一类，code `sketch.unplanned`、键 `unplanned:<从>><到>` */
+export const isUnplanned = (d: Pick<SketchDeviation, "code" | "key">) => d.code === "sketch.unplanned" || d.key.startsWith("unplanned:");
+
 /**
  * 结构和约定对不上（融合 W2 G7；契约 X4）：从架构检查证据里的草图核对结果逐条出差异，key = `sketch:<稳定键>`。
  * error / warning → 实质（进「要你看」，只提示不拦）；info（已认可或只提示）→ 措辞桶。没核成（error 字段）不出差异，放行门另说一句。
@@ -195,9 +198,12 @@ export function classifySketch(sc: (SketchFacts & { evidence_id?: string; check?
   return sc.deviations.map((d) => ({
     key: `sketch:${d.key}`,
     cls: d.severity === "info" ? ("wording" as const) : ("substantive" as const),
-    label: d.severity === "info" ? (d.accepted ? "结构偏差已认可" : "结构提示") : "结构和约定对不上",
+    // 融合 W3 C-3：约定外（代码里多了约定草图没写的模块连线）单独一种说法
+    label: d.severity === "info" ? (d.accepted ? "结构偏差已认可" : "结构提示") : isUnplanned(d) ? "约定外的连线" : "结构和约定对不上",
     what: d.title,
-    agreed: d.modules.length ? `约定的结构涉及：${d.modules.map((m) => m.name).join("、")}` : null,
+    agreed: isUnplanned(d)
+      ? `约定的草图里没有这条连线${d.modules.length >= 2 ? `（「${d.modules[0]!.name}」→「${d.modules[1]!.name}」）` : ""}`
+      : d.modules.length ? `约定的结构涉及：${d.modules.map((m) => m.name).join("、")}` : null,
     actual: d.accepted ? `已认可：${d.accepted}` : d.title,
     anchor: d.anchor,
     sketch: { code: d.code, severity: d.severity, message: d.message, modules: d.modules, relation: d.relation, accepted: d.accepted, evidence_id: sc.evidence_id ?? null, check: sc.check ?? null },

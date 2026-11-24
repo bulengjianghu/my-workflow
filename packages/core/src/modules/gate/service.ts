@@ -444,14 +444,23 @@ export interface ExplainCheck extends LintResult {
 /** gix#10019：按最新方案、开工约定和这次实际改动，算放行门上会出现的偏离卡，缺解释的告诉智能体去补 */
 async function deviationNudgeFor(q: Queryable, task: Task, checks: Array<{ code: string; name: string }>, changedPaths: string[], head: string | null): Promise<string | null> {
   const plan = await latestPlanDoc(q, task.id);
-  if (!plan) return null;
+  // 融合 W2 G7：头提交上架构检查证据里的草图核对结果，结构偏离和别的偏离一样进卡、提醒智能体说明（只提示，不进缺项）
+  const sketch = await sketchCheckOf(q, task.id, head);
+  // 融合 W3（W2 联调 G-4）：还没交方案档案时也提醒草图对不上几处
+  if (!plan) return sketchNudge(sketch);
   const { startOf } = await import("../task/view.ts");
   const start = await startOf(q, task.id);
   const outside = changedPaths.filter((f) => !plan.impact_paths.some((g) => pathHits(g, f)));
-  // 融合 W2 G7：头提交上架构检查证据里的草图核对结果，结构偏离和别的偏离一样进卡、提醒智能体说明（只提示，不进缺项）
-  const sketch = await sketchCheckOf(q, task.id, head);
   const att = attentionFor({ plan, intentHistory: start.intent_history, checksDiff: start.checks_diff, checkNames: new Map(checks.map((c) => [c.code, c.name])), outside, sketch });
   return deviationNudge(plan, att.cards);
+}
+
+/** 没有方案档案时的结构偏离提醒：草图对不上 N 处（没认可的 error / warning），列出键，交方案档案时在 deviations 里说明 */
+export function sketchNudge(sc: { error: string | null; deviations: Array<{ key: string; severity: string }> } | null): string | null {
+  if (!sc || sc.error) return null;
+  const open = sc.deviations.filter((d) => d.severity !== "info");
+  if (!open.length) return null;
+  return `草图对不上 ${open.length} 处（结构偏离，只提示，不挡门）：${open.map((d) => `sketch:${d.key}`).join(" ")}——还没交方案档案；交的时候在 deviations 里逐处说明（covers 写上这些键），或改代码对上约定`;
 }
 
 /** 精简改造 B1：图解核对只作提示——没交 / 读不到 / 没过都不进缺项，只给 note */

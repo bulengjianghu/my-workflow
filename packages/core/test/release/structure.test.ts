@@ -5,7 +5,8 @@ import { COVER_RE, DeviationDecl } from "../../src/modules/plan/brief.ts";
 import { Intent } from "../../src/modules/plan/start.ts";
 import { parseSketchCheck } from "../../src/modules/evidence/sketch.ts";
 import { attentionFor, classifySketch, deviationNudge, structureSummary } from "../../src/modules/task/release.ts";
-import { envErrorReason, releaseStateOf, trustStateOf } from "../../src/modules/task/release-state.ts";
+import { adviceOf, envErrorReason, releaseStateOf, trustStateOf } from "../../src/modules/task/release-state.ts";
+import { sketchNudge } from "../../src/modules/gate/service.ts";
 import { archLinkOf } from "../../src/modules/plan/arch-link.ts";
 import { parseTap } from "../../src/modules/evidence/tap.ts";
 
@@ -283,5 +284,95 @@ describe("集成：结构偏离出现在放行门「和约定对照」、深链�
     }
     const v2 = (await call(env, "task_get", { task: "#51", detail: "full" }, HUMAN)).data;
     expect(v2.brief.arch_link).toBeNull();
+  });
+});
+
+/* ───────── 融合 W3：约定外（C-3）与没有方案档案时的提醒（G-4） ───────── */
+
+/** 架构台 sketch-check --sketch --base 多出的一类（W3 C-3）：代码里多了约定草图没写的模块连线 */
+const UNPLANNED_JSON = JSON.stringify({
+  schemaVersion: 1,
+  kind: "arch.sketch-check",
+  project: "h5player",
+  sketch: { id: "task-h5player-52", mount: "core", file: "/tmp/x.yaml", sha1: "0".repeat(40) },
+  against: { ref: "worktree", commit: "1".repeat(40) },
+  parseIssues: [],
+  deviations: [
+    {
+      key: "unplanned:core.gate>ui.release",
+      code: "sketch.unplanned",
+      severity: "warning",
+      title: "代码里「门的判定」连到了「放行页」，约定的草图里没有这条",
+      message: "head 新增依赖 core.gate -> ui.release，草图没有覆盖",
+      target: { modules: [{ id: "core.gate", name: "门的判定" }, { id: "ui.release", name: "放行页" }] },
+      anchor: "d:core.gate->ui.release",
+      rules: ["X4"],
+    },
+  ],
+  counts: { error: 0, warning: 1, info: 0 },
+  consistent: false,
+});
+
+describe("约定外的连线（W3 C-3，fixture，不依赖架构台真跑）", () => {
+  it("parse / classify：键 unplanned:<从>><到>、标签「约定外的连线」、约定那栏写「约定的草图里没有这条连线」", () => {
+    const sc = { ...parseSketchCheck(UNPLANNED_JSON), evidence_id: "e2", check: "C1" };
+    expect(sc.deviations[0]).toMatchObject({ key: "unplanned:core.gate>ui.release", code: "sketch.unplanned", severity: "warning", anchor: "d:core.gate->ui.release" });
+    const [it0] = classifySketch(sc);
+    expect(it0).toMatchObject({ key: "sketch:unplanned:core.gate>ui.release", cls: "substantive", label: "约定外的连线", agreed: "约定的草图里没有这条连线（「门的判定」→「放行页」）" });
+    expect(COVER_RE.test("sketch:unplanned:core.gate>ui.release")).toBe(true);
+  });
+
+  it("放行门照常出结构偏离卡（只提示、不拦）；建议是专门的说法：要么补进约定，要么撤掉", () => {
+    const sketch = { ...parseSketchCheck(UNPLANNED_JSON), evidence_id: "e2", check: "C1" };
+    const a = attentionFor({ plan: { deviations: [], impact_paths: [] }, intentHistory: [], checksDiff: null, outside: [], sketch });
+    expect(a.cards).toHaveLength(1);
+    const card = a.cards[0]!;
+    expect(card).toMatchObject({ type: "gix", group: "dev", explained: false, gix: [{ key: "sketch:unplanned:core.gate>ui.release" }] });
+    expect(adviceOf(card, null, false, { archLink: true })).toBe(
+      "代码里多了约定没写的连线（「门的判定」→「放行页」）：要么补进约定（回开始门），要么撤掉，点页头「在架构台里看 ↗」能看图；这只是提示，不拦合入。智能体没说为什么，建议追问",
+    );
+    expect(adviceOf({ ...card, explained: true }, null, false)).toMatch(/^代码里多了约定没写的连线.*要么补进约定（回开始门），要么撤掉；这只是提示，不拦合入。智能体说明了为什么/);
+    // 和别的偏离混在一张卡上时，退回通用说法
+    const mixed = { ...card, structure: [...card.structure!, { ...card.structure![0]!, code: "sketch.missing-relation" }] };
+    expect(adviceOf(mixed, null, false)).toMatch(/和约定的草图不一样/);
+    const rs = releaseStateOf({
+      status: "in_progress", mr: { iid: 5, state: "opened" },
+      gate: { state: "pass", mr_iid: 5, head_sha: "a".repeat(40), judged_head_sha: "a".repeat(40), missing: [] },
+      cards: a.cards, checks: [{ code: "C1", name: "架构检查", when: "pre_merge", state: "pass", head_run: null }], checksSummary: { passed: 1, total: 1 }, regressions: [],
+      review: { state: "skipped", text: "免审", rounds: 0, findings: 0, open: 0 } as never, rejects: [], agent: "a", now: null, title: "t",
+    });
+    expect(rs).toMatchObject({ k: "ok", can_merge: true });
+  });
+
+  it("sketchNudge（G-4）：没有方案档案时也给一条「草图对不上 N 处」；info / 没核成 / 没结果不提醒", () => {
+    expect(sketchNudge(parseSketchCheck(UNPLANNED_JSON))).toMatch(/^草图对不上 1 处（结构偏离，只提示，不挡门）：sketch:unplanned:core\.gate>ui\.release——还没交方案档案/);
+    expect(sketchNudge(parseSketchCheck(SKETCH_JSON))).toMatch(/^草图对不上 1 处/);
+    expect(sketchNudge(parseSketchCheck("x"))).toBeNull();
+    expect(sketchNudge(null)).toBeNull();
+    expect(sketchNudge({ error: null, deviations: [{ key: "a:b", severity: "info" }] })).toBeNull();
+  });
+
+  it("集成（G-4）：交方案档案之前判门，attention 里就有「草图对不上 1 处」；检查项命令带 --base \"$GIX_TARGET_REF\"", async () => {
+    seedIssue(env, 52, { title: "门直接连放行页" });
+    const A = agent("s52");
+    await call(env, "task_open", { task: "#52" });
+    await call(env, "task_claim", { task: "#52", sessionId: "s52" }, A);
+    await call(env, "plan_submit", { task: "#52", phase: "start", intent: { statements: [{ part: "goal", text: "门的判定改走缓存", source: { kind: "issue", ref: "#52" } }], readiness: "ready", reason: "x", structure: { sketch: SKETCH } } }, A);
+    const run = { ...ARCH_RUN, commands: [ARCH_RUN.commands[0]!.replace('--sketch "$GIX_SKETCH"', '--sketch "$GIX_SKETCH" --base "$GIX_TARGET_REF"'), ARCH_RUN.commands[1]!] };
+    const up = await call(env, "checks_upsert", { task: "#52", checks: [{ name: "架构检查", category: "architecture", criteria: { text: "不新增违规" }, run }] }, A);
+    const code = up.data.checks.find((c: { category: string }) => c.category === "architecture").code as string;
+    const head = "e".repeat(40);
+    env.deps.ports.gitlab.seedMr(GL, { iid: 520, sha: head, source_branch: "feat/52", target_branch: "main" });
+    env.deps.ports.gitlab.seedMrChanges(GL, 520, ["src/gate.ts"]);
+    await call(env, "round_report", { task: "#52", sessionId: "s52", done: "做完", mr_iid: 520, head_sha: head }, A);
+    const R = env.deps.ports.runner;
+    R.sketchCheckContent = UNPLANNED_JSON;
+    R.script(() => ({ exit_code: 0 }));
+    await call(env, "check_run", { project: "h5player", task: "#52", check: code, wait_seconds: 30 }, A);
+    expect(R.calls.at(-1)!.spec.commands[0]).toContain('--base "$GIX_TARGET_REF"');
+    const g = await call(env, "gate_check", { project: "h5player", mr_iid: 520, auto_fetch: false }, A);
+    expect(JSON.stringify(g.data.missing)).not.toMatch(/sketch/);
+    const nudge = (g.data.attention ?? []).find((x: { kind: string }) => x.kind === "deviation_brief");
+    expect(nudge?.text).toMatch(/^草图对不上 1 处（结构偏离，只提示，不挡门）：sketch:unplanned:core\.gate>ui\.release/);
   });
 });

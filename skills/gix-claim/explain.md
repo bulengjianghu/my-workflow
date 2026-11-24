@@ -42,7 +42,7 @@ ARCH_SOURCE_ROOT_GIX3="$PWD" npm --prefix "$ARCH_DESK" run -s arch -- slice --pr
 - 不要截图，也不要链到架构台：图解里禁外部链接（`explain_lint` 报 `template`）；「在架构台里看」的入口由 GIX 放在放行门页头。
 - 约定里有草图（开始档案 `intent.structure.sketch`）时加 `--sketch`，图上会叠出约定要加 / 改的（目标态样式）和对不上的（黄）。
 - **偏离、「动了哪里」的 `anchor` 指向模块时写 `m:<模块 ID>`**（关系 `r:<关系 ID>`，依赖 `d:<从>-><到>`），就是差异图里 `<g data-anchor="m:…">` 的值（JSON 的 `anchors` 列出了全部），GIX 照旧按字符串核对图解里有没有。
-- 架构检查（`checks.md`「架构检查」）带了草图核对时，放行门会把对不上的每一处自动列成「结构和约定的草图对不上」的卡（只提示、不拦合入），键是 `sketch:<键>`；你在 `deviations` 里说明时 `covers` 写上这些键（键在架构检查证据的 `sketch_check.deviations[].key`，`gate_check` 的偏离说明提醒里也会列出），`anchor` 写同一处的 `m:<模块 ID>`。
+- 架构检查（`checks.md`「架构检查」）带了草图核对时，放行门会把对不上的每一处自动列成「结构和约定的草图对不上」的卡（只提示、不拦合入），键是 `sketch:<键>`；你在 `deviations` 里说明时 `covers` 写上这些键（键在架构检查证据的 `sketch_check.deviations[].key`，`gate_check` 的偏离说明提醒里也会列出，还没交方案档案时提醒「草图对不上 N 处」），`anchor` 写同一处的 `m:<模块 ID>`。约定外的连线（键 `sketch:unplanned:<从>><到>`）也是这样说明：为什么多了这条、是要补进约定（回开始门）还是撤掉。
 - 没有架构描述的项目、或这次没动结构：不画这张图，照上面的判据画图。
 
 ## 写法原则

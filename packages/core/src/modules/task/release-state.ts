@@ -239,9 +239,17 @@ export function adviceOf(
 function structureAdvice(card: Pick<AttnCard, "explained" | "structure">, archLink: boolean): string {
   const refs = card.structure ?? [];
   const open = refs.filter((r) => r.severity !== "info");
+  const see = archLink ? "，点页头「在架构台里看 ↗」能看图" : "";
+  // 融合 W3 C-3：约定外——代码里多了约定没写的连线，给专门的说法
+  const extra = (open.length ? open : refs).filter((r) => r.code === "sketch.unplanned");
+  if (extra.length && extra.length === (open.length ? open : refs).length) {
+    const pairs = extra.map((r) => (r.modules.length >= 2 ? `「${r.modules[0]!.name || r.modules[0]!.id}」→「${r.modules[1]!.name || r.modules[1]!.id}」` : null)).filter(Boolean);
+    const what = pairs.length ? `（${pairs.slice(0, 3).join("、")}${pairs.length > 3 ? ` 等 ${pairs.length} 条` : ""}）` : "";
+    const next = card.explained ? "智能体说明了为什么，能接受就合入，不能接受就打回这处" : "智能体没说为什么，建议追问";
+    return `代码里多了约定没写的连线${what}：要么补进约定（回开始门），要么撤掉${see}；这只是提示，不拦合入。${next}`;
+  }
   const names = [...new Set((open.length ? open : refs).flatMap((r) => r.modules.map((m) => m.name || m.id)))];
   const who = names.length ? `${names.slice(0, 3).map((n) => `「${n}」`).join("")}${names.length > 3 ? ` 等 ${names.length} 个模块` : ""}` : "这处结构";
-  const see = archLink ? "，点页头「在架构台里看 ↗」能看图" : "";
   const next = card.explained ? "智能体说明了为什么，能接受就合入，不能接受就打回这处" : "智能体没说为什么，建议追问：要改回约定，还是回开始门改约定";
   return `${who}和约定的草图不一样${see}；这只是提示，不拦合入。${next}`;
 }
