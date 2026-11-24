@@ -36,7 +36,8 @@ export interface HistoryTask {
   created_via: string | null;
   mergedAt: string | null;
   updatedAt: string | null;
-  mr: { iid: number; url: string | null; head: string | null };
+  /** 合入后自建、还没开合入请求的任务为 null（联调 64 G-3） */
+  mr: { iid: number; url: string | null; head: string | null } | null;
   matched: string[];
   contract: { goal: string | null; done: string[]; items: number };
   deviations: { count: number; structural: number };
@@ -128,10 +129,38 @@ export async function taskHistory(q: Queryable, deps: ServiceDeps, i: HistoryInp
     }
     out.push(await entryOf(q, deps, p, t, raw, state, matched));
   }
+  // 联调 64 G-3：合入后自建（post_merge）、还没开合入请求的任务——它改的是架构台的描述，不在本仓库开合入请求，
+  // 按合入后检查判过期的那几个模块改到的源码路径算「改过」，否则架构台履历永远看不到它（E-8「合入后自建」也就无从标起）
+  if (!truncated) {
+    const pms = (
+      await q.query<Record<string, unknown> & { pm_result: { modules?: Array<{ paths?: string[] }> } | null; pm_at: string | Date | null }>(
+        `select t.*, c.result as pm_result, c.finished_at as pm_at
+           from task t join post_merge_check c on c.new_task_id = t.id
+          where t.project_id = $1 and t.created_via = 'post_merge' and not exists (select 1 from task_mr m where m.task_id = t.id)
+          order by t.no desc`,
+        [p.id],
+      )
+    ).rows;
+    for (const raw of pms) {
+      const t = TaskRow.parse(raw);
+      const state: HistoryState = t.status === "open" ? "open" : "closed";
+      if (!i.states.includes(state)) continue;
+      const at = raw.pm_at ?? t.updated_at;
+      if (since !== null && at && Date.parse(String(at instanceof Date ? at.toISOString() : at)) < since) continue;
+      const files = [...new Set((raw.pm_result?.modules ?? []).flatMap((m) => m.paths ?? []))];
+      const matched = files.filter((f) => i.paths.some((x) => pathMatches(x, f)));
+      if (!matched.length) continue;
+      if (out.length >= i.limit) {
+        truncated = true;
+        break;
+      }
+      out.push(await entryOf(q, deps, p, t, null, state, matched));
+    }
+  }
   return { schemaVersion: 1, kind: "arch.history", tasks: out, truncated, unavailable };
 }
 
-async function entryOf(q: Queryable, deps: ServiceDeps, p: Project, t: TaskRow, c: Cand, state: HistoryState, matched: string[]): Promise<HistoryTask> {
+async function entryOf(q: Queryable, deps: ServiceDeps, p: Project, t: TaskRow, c: Cand | null, state: HistoryState, matched: string[]): Promise<HistoryTask> {
   const contract = await startContractOf(q, t.id);
   const items = contract?.items ?? [];
   const plan = (
@@ -142,7 +171,7 @@ async function entryOf(q: Queryable, deps: ServiceDeps, p: Project, t: TaskRow, 
   ).rows[0];
   const declared = (plan?.deviations ?? []).filter((d) => d.class !== "wording");
   const covered = new Set(declared.flatMap((d) => d.covers ?? []));
-  const sc = await sketchCheckOf(q, t.id, c.head_sha);
+  const sc = c ? await sketchCheckOf(q, t.id, c.head_sha) : null;
   const open = sc && !sc.error ? sc.deviations.filter((d) => d.severity !== "info") : [];
   // 放行门上的偏离 = 智能体说明的偏离 + GIX 对照出、没被哪条说明覆盖的结构偏离（sketch:<键>）
   const uncovered = open.filter((d) => !covered.has(`sketch:${d.key}`));
@@ -151,9 +180,9 @@ async function entryOf(q: Queryable, deps: ServiceDeps, p: Project, t: TaskRow, 
     title: t.title,
     state,
     created_via: t.created_via,
-    mergedAt: iso(c.merged_at),
-    updatedAt: iso(c.mr_updated_at) ?? iso(t.updated_at),
-    mr: { iid: c.mr_iid, url: p.forge === "local" ? `${localBaseUrl(deps, p)}/-/merge_requests/${c.mr_iid}` : null, head: c.head_sha },
+    mergedAt: c ? iso(c.merged_at) : null,
+    updatedAt: (c ? iso(c.mr_updated_at) : null) ?? iso(t.updated_at),
+    mr: c ? { iid: c.mr_iid, url: p.forge === "local" ? `${localBaseUrl(deps, p)}/-/merge_requests/${c.mr_iid}` : null, head: c.head_sha } : null,
     matched,
     contract: {
       goal: contract?.goal_line || items.find((x) => x.part === "goal")?.text || null,

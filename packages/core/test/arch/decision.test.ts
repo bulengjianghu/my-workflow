@@ -223,7 +223,8 @@ describe("X11 架构台记线索 / A2 角标", () => {
     const r = await call(env, "arch_lead_record", lead(), ARCH);
     expect(r.data).toMatchObject({ schemaVersion: 1, kind: "arch.lead-receipt", request_id: "gix3:design:player-v2@3", duplicate: false });
     expect(r.data.lead).toMatch(/^L-\d+$/);
-    expect(r.data.url).toBe("http://127.0.0.1:7331/ui/#/waiting?arch=gix3");
+    // 联调 64 G-4：立项前指线索页上的这一条（「等你」里看不到线索）
+    expect(r.data.url).toBe(`http://127.0.0.1:7331/ui/#/tasks/leads/${r.data.lead}`);
     const l = await call(env, "lead_get", { project: "gix3", lead: r.data.lead }, HUMAN);
     expect(l.data.lead ?? l.data).toMatchObject({ kind: "requirement", source_type: "arch", source_ref: "arch:gix3/design/player-v2@3@abc123", status: "pending", recorder: "agent:arch-desk" });
     const again = await call(env, "arch_lead_record", lead({ text: "又发一次" }), ARCH);
@@ -233,7 +234,7 @@ describe("X11 架构台记线索 / A2 角标", () => {
     const s = await call(env, "arch_lead_get", { request_id: "gix3:design:player-v2@3" }, ARCH);
     expect(s.data).toMatchObject({ kind: "arch.lead-state", lead: r.data.lead, state: "pending" });
     expect(s.data.task).toBeUndefined();
-    expect(s.data.url).toBe("http://127.0.0.1:7331/ui/#/waiting?arch=gix3");
+    expect(s.data.url).toBe(`http://127.0.0.1:7331/ui/#/tasks/leads/${r.data.lead}`);
     // 57 号 C-3：立项后 url 给任务页
     const { seedIssue } = await import("../w1/helpers.ts");
     seedIssue(env, 77, { title: "播放器拆两层", path: "web/gix3" });

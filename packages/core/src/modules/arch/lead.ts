@@ -54,11 +54,12 @@ async function leadOf(q: Queryable, id: string): Promise<Lead> {
   return Lead.parse((await q.query("select * from lead where id = $1", [id])).rows[0]);
 }
 
-const pendingUrl = (deps: ServiceDeps, archProject: string | null) => `${uiBase(deps.config)}/waiting${archProject ? `?arch=${encodeURIComponent(archProject)}` : ""}`;
+/** 立项前的去向：GIX 的线索页并展开这一条（#/tasks/leads/L-n）；原来给「等你」过滤页，可线索不是卡、那里看不到（联调 64 G-4） */
+const leadUrl = (deps: ServiceDeps, code: string) => `${uiBase(deps.config)}/tasks/leads/${encodeURIComponent(code)}`;
 
 async function receiptOf(q: Queryable, deps: ServiceDeps, row: ArchRequestRow, duplicate: boolean): Promise<LeadReceipt> {
   const lead = await leadOf(q, row.lead_id!);
-  return { schemaVersion: 1, kind: "arch.lead-receipt", request_id: row.request_id, lead: lead.code, url: pendingUrl(deps, row.arch_project), duplicate };
+  return { schemaVersion: 1, kind: "arch.lead-receipt", request_id: row.request_id, lead: lead.code, url: leadUrl(deps, lead.code), duplicate };
 }
 
 export async function recordArchLead(ctx: ToolCtx, body: ArchLeadRequest): Promise<LeadReceipt> {
@@ -111,12 +112,12 @@ export async function archLeadState(ctx: ToolCtx, requestId: string): Promise<Le
   const row = await archRequestOf(ctx.deps.db, "lead", requestId);
   if (!row) throw notFound(`架构台记的线索 ${requestId}`, "request_id 照架构台记线索时的原样");
   const lead = await leadOf(ctx.deps.db, row.lead_id!);
-  const out: LeadState = { schemaVersion: 1, kind: "arch.lead-state", request_id: requestId, lead: lead.code, state: lead.status, url: pendingUrl(ctx.deps, row.arch_project) };
+  const out: LeadState = { schemaVersion: 1, kind: "arch.lead-state", request_id: requestId, lead: lead.code, state: lead.status, url: leadUrl(ctx.deps, lead.code) };
   if (lead.merged_into) {
     const t = TaskRow.parse((await ctx.deps.db.query("select * from task where id = $1", [lead.merged_into])).rows[0]);
     const key = (await ctx.deps.db.query<{ key: string }>("select key from project where id = $1", [t.project_id])).rows[0]!.key;
     const taskUrl = taskPageUrl(ctx.deps.config, key, t);
-    // 57 号 C-3：立项后 url 给任务页；立项前给「等你」里只看这个架构台项目的过滤页
+    // 57 号 C-3：立项后 url 给任务页；立项前给线索页上的这一条（联调 64 G-4）
     Object.assign(out, { task: taskRef(key, t), task_state: t.status, task_url: taskUrl, url: taskUrl });
   }
   return out;

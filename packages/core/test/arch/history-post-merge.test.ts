@@ -164,6 +164,16 @@ describe("G11 合入后自建任务", () => {
     expect((await call(env, "arch_pending", { archProject: "h5p" }, ARCH)).data.breakdown.tasks).toBe(1);
   });
 
+  it("联调 64 G-3：合入后自建、还没开合入请求的任务也进履历——按合入后检查判过期的模块改到的源码路径算，mr 为 null", async () => {
+    const h = await call(env, "task_history_by_paths", { project: "h5player", paths: ["src/ui"] }, ARCH);
+    const pm = h.data.tasks.find((x: { created_via: string }) => x.created_via === "post_merge");
+    expect(pm).toMatchObject({ state: "open", mr: null, mergedAt: null, matched: ["src/ui/x.ts"], deviations: { count: 0, structural: 0 } });
+    expect(pm.title).toBe("说明书过期：门的判定、放行门页面（!170 合入后）");
+    // 路径不沾边的不出；只要 merged 的也不出
+    expect((await call(env, "task_history_by_paths", { project: "h5player", paths: ["src/other"] }, ARCH)).data.tasks).toEqual([]);
+    expect((await call(env, "task_history_by_paths", { project: "h5player", paths: ["src/ui"], states: ["merged"] }, ARCH)).data.tasks.some((x: { created_via: string }) => x.created_via === "post_merge")).toBe(false);
+  });
+
   it("同一个合入只判一次、只建一次（再来一次 / 并发）", async () => {
     const n0 = (await env.db.query("select count(*)::int as n from task where created_via = 'post_merge'")).rows[0].n;
     const calls0 = env.deps.ports.arch.staled.length;
