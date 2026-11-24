@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { countLineChanges } from "../../src/forge/line-count.ts";
 import { squeezedChecks } from "../../src/modules/explain/lint.ts";
-import { fallbackOutcome, lintBrief, lintOutcome } from "../../src/modules/plan/brief.ts";
+import { ANCHOR_RE, AreaDecl, DeviationDecl, fallbackOutcome, lintBrief, lintOutcome } from "../../src/modules/plan/brief.ts";
 import type { IntentView } from "../../src/modules/plan/start.ts";
 import { areasOf, attentionOf, classifyChecks, classifyIntent, classifyScope, hardOf, releaseBrief, trustOf } from "../../src/modules/task/release.ts";
 
@@ -126,6 +126,19 @@ describe("结果一句话核对", () => {
     expect(r.ok).toBe(false);
     expect(r.problems.map((p) => p.kind)).toEqual(["anchor", "area"]);
     expect(r.problems[0]!.text).toMatch(/nope/);
+  });
+  it("锚点写法放宽为旧写法的超集（融合契约 X1、裁决 P1）：m: / r: / d: 能过，旧写法仍合法", () => {
+    for (const a of ["self-made", "dedup", "A_1-b", "m:core.plan", "r:rel.plan.gate", "d:core.gate->core.ui", "m:a~b", `m:${"x".repeat(198)}`]) expect(ANCHOR_RE.test(a), a).toBe(true);
+    for (const a of ["", ":m", ".a", "-a", "m core", "m:a/b", `m:${"x".repeat(199)}`, 'm:"x"']) expect(ANCHOR_RE.test(a), a).toBe(false);
+    const dev = { what: "门的判定直接引用了页面", agreed: "b", actual: "c", why: "d", impact: "e", anchor: "m:core.gate" };
+    expect(DeviationDecl.safeParse(dev).success).toBe(true);
+    expect(AreaDecl.safeParse({ name: "门的判定", paths: ["a/**"], anchor: "d:core.gate->core.ui" }).success).toBe(true);
+    expect(DeviationDecl.safeParse({ ...dev, anchor: "m:core gate" }).success).toBe(false);
+    // lintAnchors 照旧按字符串核：图解里有就过，没有就提示
+    const html = `<svg><g data-anchor="m:core.gate"></g><g data-anchor="d:core.gate->core.ui"></g></svg>`;
+    const full = { worst: "w", back_cost: "约 30 分钟", verify: { claim: "c", refs: ["check:C1"] } };
+    const r = lintBrief({ outcome: "门的判定不再碰页面", deviations: [{ ...dev, ...full, class: "substantive" }, { ...dev, ...full, anchor: "m:core.ui", class: "substantive" }], areas: [{ name: "门的判定", paths: ["a/**"], anchor: "d:core.gate->core.ui" }], explainHtml: html });
+    expect(r.problems.filter((p) => p.kind === "anchor").map((p) => p.text)).toEqual([expect.stringMatching(/m:core\.ui/)]);
   });
 });
 

@@ -10,12 +10,15 @@ import { forgeOf } from "../../forge/index.ts";
 
 /**
  * 六状态判定：检查项 × 对象版本（MR 头提交 / 包指纹）→ 通过 / 未通过 / 缺证据 / 证据不完整 / 环境异常 / 冲突，带依据的 evidence id。
- * 单测、人工看绑提交；真机、本机冒烟、回归场景绑包指纹（决策 W2-D2）。
+ * 单测、人工看、架构检查绑提交；真机、本机冒烟、回归场景绑包指纹（决策 W2-D2；架构检查 FX-D3）。
  */
 
-/** 判定对象：单测、人工看绑提交；真机、冒烟、回归场景绑包指纹。登记了执行命令（criteria.run）的检查项一律绑提交（本机 runner 验的是这个提交的代码，决策 R-D4）。 */
+/**
+ * 判定对象：单测、人工看、架构检查绑提交；真机、冒烟、回归场景绑包指纹。登记了执行命令（criteria.run）的检查项一律绑提交（本机 runner 验的是这个提交的代码，决策 R-D4）。
+ * 架构检查（FX-D3）查的是源码结构，没有包：不论带不带 run 都绑提交，绝不落到包指纹。
+ */
 export const subjectKindOf = (c: Pick<CheckRow, "category" | "criteria">): VerdictSubjectKind =>
-  c.category === "unit" || c.category === "manual" || hasRunSpec(c) ? "commit" : "package";
+  c.category === "unit" || c.category === "manual" || c.category === "architecture" || hasRunSpec(c) ? "commit" : "package";
 
 /** 检查项登记了本机 runner 执行命令 */
 export const hasRunSpec = (c: Pick<CheckRow, "criteria">): boolean => !!c.criteria && typeof c.criteria.run === "object" && c.criteria.run !== null;
@@ -65,7 +68,7 @@ export interface CheckVerdict {
 }
 
 const RANK: Record<EvidenceLevel, number> = { self_report: 0, runner: 1, sealed: 2, independent: 3 };
-/** 真机 / 冒烟 / 回归场景类：工具封存即算数（W2-D4） */
+/** 真机 / 冒烟 / 回归场景类：工具封存即算数（W2-D4）。架构检查不在内：它没有封存来源，证据走本机 runner（带 run 才算数）或将来的 CI 作业（独立） */
 const SEALED_OK = new Set<CheckCategory>(["iphone", "android", "local_smoke", "regression"]);
 
 export function countsFor(check: Pick<CheckRow, "category" | "required_level" | "criteria">, level: EvidenceLevel): boolean {
@@ -82,6 +85,7 @@ const MISSING_HINT: Record<CheckCategory, string> = {
   android: "先 verify_register 登记包指纹与断言，再驱动 Remote 跑，跑完把 debugId / runId 交给 evidence_fetch(source=remote)",
   manual: "请人勾选：人用 CLI / 客户端，或在对话里明确确认后智能体调 evidence_fetch(source=manual, quote=人的原话)",
   regression: "按回归场景跑 Remote（先 verify_register）或 L3 冒烟，再调 evidence_fetch 交出作业号 / 报告路径",
+  architecture: "给这条架构检查登记执行命令（checks_upsert 带 run：setup 放 arch gate --preflight，commands 放 arch gate --base <目标分支> --tap <文件> --schema 1，见 gix-claim 的 checks.md），再调 check_run",
 };
 
 const RUNNER_HINT = "这条检查项登记了执行命令：调 check_run 让 GIX 在本机 runner 里按 MR 头提交跑（你不用自己跑、也不用转述结果）";

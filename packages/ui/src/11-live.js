@@ -692,7 +692,7 @@ function renderRules(){
   return `<div class="page"><div class="purpose"><h2>改到哪里，至少要怎么证明。每个合入请求都对照这里。</h2>${fold?"":`<div class="icons"><span><i>▣</i>守下限：规则要求的检查项自动带上、智能体删不掉</span><span><i>◇</i>没有任务的合入也知道该验什么</span><span><i>↺</i>漏网教训落在这里</span><span><i>✎</i>图解按这里的原则写</span></div>`}<button class="tlink" data-act="purpose-fold">${fold?"展开说明":"收起说明"}</button></div>
     <div class="stk">${seg}</div>${body}</div>`;
 }
-const RCAT=[["unit","单测"],["local_smoke","本机冒烟"],["iphone","iPhone 真机"],["android","Android 真机"],["manual","人工看"]];
+const RCAT=[["unit","单测"],["local_smoke","本机冒烟"],["iphone","iPhone 真机"],["android","Android 真机"],["manual","人工看"],["architecture","架构检查"]];
 function openRuleEdit(id){
   const r=S.rules.find(x=>x.id===id); if(!r)return;
   const run=Object.entries(LV_WHEN).find(([,v])=>v===r.when);

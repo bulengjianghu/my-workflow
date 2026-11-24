@@ -779,3 +779,64 @@ ok 1 - ${TEST_FILE} # time=100ms {
     void s2;
   });
 });
+
+describe("架构检查（融合 W1，FX-D3；契约 X3）", () => {
+  /** 契约 X3 §3.10 的写法：预检放 setup（失败 = 环境异常），arch gate 放 commands；这里由假 runner 端口按退出码出结果，不跑真的 arch gate */
+  const GATE = 'ARCH_SOURCE_ROOT_GIX3="$PWD" npm --prefix "$ARCH_DESK" run -s arch -- gate --project gix3 --base origin/main --schema 1';
+  const ARCH_RUN = {
+    setup: [`${GATE} --preflight`],
+    commands: [`mkdir -p .gix && ${GATE} --json --tap .gix/arch-gate.tap`],
+    requires: { bins: ["git", "npm"], env: ["ARCH_DESK"] },
+    tap: ".gix/arch-gate.tap",
+    timeout_sec: 600,
+  };
+  const ARCH = { name: "架构检查：不新增违反架构规矩的依赖、环和没描述的依赖", category: "architecture", criteria: { text: "相对目标分支，不新增违规、环度不升、不新增未描述依赖、人拥有的文件都已登记" } };
+
+  it("登记带 run 的架构检查；执行机按退出码判红绿，证据级别 runner、绑 MR 头提交；门缺项走 kind:check；界面名「架构检查」", async () => {
+    await setup("B-290", 590, sha("a1"), { run: null });
+    // 不带 run：预检说取不到证据（只有本机替跑一条来源）
+    const r0 = await call(checksUpsert, { project: "h5player", task: "B-290", checks: [{ code: "C1", ...ARCH }] });
+    expect(r0.data.probes.find((p: { check: string }) => p.check === "C1")).toMatchObject({ source: "runner", status: "block" });
+    expect(r0.next.text).toMatch(/架构检查没登记执行命令/);
+    // 没证据时绑提交（不落到包指纹），提示登记 arch gate
+    const st0 = (await call(checkStatus, { project: "h5player", task: "B-290", check: "C1" })).data.checks[0];
+    expect(st0).toMatchObject({ category: "architecture", state: "missing", subject_kind: "commit", subject_ref: sha("a1") });
+    expect(st0.hint).toMatch(/arch gate/);
+
+    // 带 run 登记：守卫型，needs_red_first 默认 false；默认证据级别 independent（不是 sealed）
+    const r1 = await call(checksUpsert, { project: "h5player", task: "B-290", checks: [{ code: "C1", ...ARCH, run: ARCH_RUN }] });
+    const c1 = r1.data.checks.find((c: { code: string }) => c.code === "C1");
+    expect(c1).toMatchObject({ category: "architecture", needs_red_first: false, required_level: "independent" });
+    expect(c1.criteria.run).toMatchObject({ setup: ARCH_RUN.setup, commands: ARCH_RUN.commands, tap: ".gix/arch-gate.tap" });
+    expect(r1.data.probes.find((p: { check: string }) => p.check === "C1")).toMatchObject({ source: "runner", status: "ok" });
+
+    // 退出码 1（新增违规）→ 未通过；门上是 kind:check 缺项，归智能体
+    env.deps.ports.runner.script((cmd, phase) => (phase === "run" ? { exit_code: 1, stderr: "新增 1 处违反架构规矩" } : { exit_code: 0 }));
+    const red = await runAndWait("B-290");
+    expect(red.data).toMatchObject({ status: "done", outcome: "fail", commit: sha("a1") });
+    expect(red.data.verdict).toMatchObject({ state: "fail", subject_ref: sha("a1") });
+    expect(env.deps.ports.runner.calls.at(-1)!.spec).toMatchObject({ setup: ARCH_RUN.setup, commands: ARCH_RUN.commands, tap: ".gix/arch-gate.tap" });
+    const g1 = await call(gateCheckTool, { project: "h5player", mr_iid: 590, auto_fetch: false });
+    expect(g1.data.result).not.toBe("pass");
+    expect(g1.data.missing.filter((m: { kind: string }) => m.kind === "check")).toEqual([expect.objectContaining({ kind: "check", ref: "C1", state: "fail", who: "agent" })]);
+
+    // 预检（setup）退出码 2 → 环境异常，不算未通过（契约 §0.3、P3）
+    env.deps.ports.runner.script((cmd, phase) => (phase === "setup" ? { exit_code: 2, stderr: "ARCH_SOURCE_ROOT_GIX3 不是 git 工作树" } : { exit_code: 0 }));
+    expect((await runAndWait("B-290")).data.verdict.state).toBe("env_error");
+
+    // 退出码 0 → 通过；证据来源 / 级别都是 runner；门变绿
+    env.deps.ports.runner.reset();
+    const green = await runAndWait("B-290");
+    expect(green.data.verdict).toMatchObject({ state: "pass", subject_ref: sha("a1") });
+    const ev = (await env.db.query(`select source, level, commit_sha, outcome from evidence where id = $1`, [green.data.evidence_id])).rows[0];
+    expect(ev).toMatchObject({ source: "runner", level: "runner", commit_sha: sha("a1"), outcome: "pass" });
+    const g2 = await call(gateCheckTool, { project: "h5player", mr_iid: 590, auto_fetch: false });
+    expect(g2.data.missing.filter((m: { kind: string }) => m.kind === "check")).toEqual([]);
+    expect(g2.data.result).toBe("pass");
+
+    // 任务视图（放行门「能信吗」、看板用的）带界面名
+    const v = await call(taskGet, { project: "h5player", task: "B-290", detail: "full" });
+    const c = [...v.data.checks.rule, ...v.data.checks.agent].find((x: { code: string }) => x.code === "C1");
+    expect(c).toMatchObject({ category: "architecture", category_label: "架构检查" });
+  });
+});

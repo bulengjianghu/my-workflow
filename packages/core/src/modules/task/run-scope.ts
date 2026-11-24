@@ -13,6 +13,7 @@ const HOW: Record<string, string> = {
   android: "真机平台原始报告（按作业号取）",
   manual: "人工勾选",
   regression: "回归场景报告",
+  architecture: "本机替跑架构检查（arch gate）的原始输出",
 };
 
 export interface ScopeCheck {

@@ -15,7 +15,7 @@
 
 - 带 `code` = 改那一条，不带 = 新增（GIX 分配 C1…）。返回全部检查项与 `rule_added`（GIX 按规则自动补的，`source=rule`：不能删、不能改类别 / 回归场景，判据可改）。
 - **检查项是开始时和人的约定**：新增随便加；删除、放宽判据（降低要求、减少场景或次数、`when` 从合入前挪到合入后）要在方案档案正文里写原因，并作为一条 `deviations`（`covers: ["check:C3"]`）交（`plan.md`）。GIX 拿开工约定（最近一次确认或授权的那版）的基线对照，在放行门首层标出删改（只提示，不挡门）。删除、放宽属于「① 验收删了或改松了」，先按 `back.md` 发 `start_back`，人授权后 GIX 按选项改检查项；只加不减不用回来。
-- 类别：`unit` 自动测试 / `local_smoke` 本机冒烟 / `iphone` / `android` / `manual` 人工看 / `regression` 回归场景（带 `scenario_ref`）。
+- 类别：`unit` 自动测试 / `local_smoke` 本机冒烟 / `iphone` / `android` / `manual` 人工看 / `regression` 回归场景（带 `scenario_ref`）/ `architecture` 架构检查（有架构描述的项目，见下文「架构检查」）。
 - **真机、本机冒烟、回归场景一律 `required_level: "sealed"`**（只认 Remote / 冒烟报告的原始记录）；`when` 默认 `pre_merge`，合入后验收的写 `post_merge`。
 - **判断条件拆成情形 `criteria.cases[]`**（建项时就把「哪种结局被哪个用例证明」写清）：每条 `{ situation: 情形（人话）, expect: 期望, test: 用例名 }`；用例名写法同判据 tests（`<测试文件> › <用例名>`，也认裸用例名）。GIX 建项时就去代码里找用例名，找不到不算对上、只提醒（返回 `cases_unmatched`，先写判据后补测试的正常路径不拦）。
 - **可取证预检（建项当场）**：返回 `probes[]` 逐条说这条的证据从哪来（本机替跑 / CI / 真机 / 冒烟报告 / 人确认）、能不能取到；`status: "block"` = 取不到（本地托管没 CI 的单测没登记 run、项目没登记真机能力等），当场把 `hint` 里怎么办做掉；真取不到就是「① 验收要改」，按 `back.md` 办；`"warn"` = 能取但要留意。取不到的项靠后补，门判时还是会挡。
@@ -40,4 +40,22 @@
 ```
 
 - 命令按项目真实的跑法写（看 `capabilities` 的指南和仓库脚本），不要为 GIX 改测试脚本或输出格式。临时工作区是 MR 头提交的干净检出，**没有** `node_modules`、构建产物：用 `setup` 现装 / 现建；现建太慢的被忽略缓存（如构建目录）才用 `link`（会记进证据，审阅页看得到）。
-- 只用于 `unit` / `local_smoke`。`run` 存进判据：改命令 = 改检查项，旧证据不再算；增改都进审阅页过程时间线。改检查项时不带 `run` = 去掉命令。
+- 只用于 `unit` / `local_smoke` / `architecture`。`run` 存进判据：改命令 = 改检查项，旧证据不再算；增改都进审阅页过程时间线。改检查项时不带 `run` = 去掉命令。
+
+## 架构检查（有架构描述的项目）
+
+项目在架构台有描述（`model/<项目>/`，如 gix3）时，登记一条 `category: "architecture"` 的检查项：相对目标分支不新增违反架构规矩的依赖、环度不升、不新增没描述的依赖、人拥有的文件都已登记。试点期只在负责人点名的任务上登记。命令是架构台的 `arch gate`，**必须带 `run`**（证据只有本机替跑一条来源，不带 `run` 预检报 `block`）：
+
+```jsonc
+{ "name": "架构检查：不新增违反架构规矩的依赖、环和没描述的依赖", "category": "architecture",
+  "criteria": { "text": "相对目标分支，不新增违规、环度不升、不新增未描述依赖、人拥有的文件都已登记" },
+  "run": { "setup": ["ARCH_SOURCE_ROOT_GIX3=\"$PWD\" npm --prefix \"$ARCH_DESK\" run -s arch -- gate --project gix3 --base origin/<目标分支> --schema 1 --preflight"],
+           "commands": ["mkdir -p .gix && ARCH_SOURCE_ROOT_GIX3=\"$PWD\" npm --prefix \"$ARCH_DESK\" run -s arch -- gate --project gix3 --base origin/<目标分支> --schema 1 --json --tap .gix/arch-gate.tap"],
+           "requires": { "bins": ["git", "npm"], "env": ["ARCH_DESK"] },
+           "tap": ".gix/arch-gate.tap", "timeout_sec": 600 } }
+```
+
+- `--base` 写合入请求的目标分支；`--project` 与 `ARCH_SOURCE_ROOT_<项目>`（项目 ID 转大写、非字母数字换 `_`）按项目换。`--schema 1` 必写（钉契约版本）；架构台装在执行机的 `$ARCH_DESK`，命令里不写死路径。
+- **预检放 `setup`**：环境不对（源码根不是 git 工作树、取不到 base、描述加载失败）落成环境异常，不算红。`commands` 里退出码 0 = 通过、非 0 = 未通过（1 = 有新增，2 = 没跑成也按红，人看 stderr）。
+- 守卫型：不写 `needs_red_first`（改前改后都应绿）；`required_level` 不写（替跑证据带 `run` 即算数）。跑法同上面的执行命令：`check_run`，结果只认 GIX 自己跑出的证据。
+- 红了先看 TAP 里每条违规附的原则原文：是代码该改，还是规矩该变；规矩要变不归你定，在对话里问人。

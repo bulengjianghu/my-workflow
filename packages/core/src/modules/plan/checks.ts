@@ -17,19 +17,19 @@ import type { TaskRow } from "../task/repo.ts";
 export const CheckInput = z.object({
   code: z.string().regex(/^C\d+$/).optional().describe("改已有检查项时填它的编号（C1..）；新检查项不填，GIX 分配"),
   name: z.string().min(1),
-  category: CheckCategory.describe("六类：unit 单测 / local_smoke 本机冒烟 / iphone / android / manual 人工看 / regression 回归场景"),
+  category: CheckCategory.describe("七类：unit 单测 / local_smoke 本机冒烟 / iphone / android / manual 人工看 / regression 回归场景 / architecture 架构检查（有架构描述的项目，跑架构台 arch gate）"),
   scenario_ref: z.string().optional().describe("回归场景编号；category=regression 时必填"),
   when: RunWhen.default("pre_merge"),
   required_level: RequiredLevel.optional().describe("证据级别：independent 独立 / sealed 工具封存；不填按类别（真机 / 本机冒烟 / 回归场景 = sealed）"),
   criteria: Criteria.describe("判据：text 文字 + expect 机器可读期望（如 Remote expect）+ tests 单测名"),
   needs_red_first: z.boolean().default(false).describe("是否要求改前红"),
   test_draft: z.string().optional().describe("测试草稿（准备 / 操作 / 判断条件），可选"),
-  run: RunSpec.optional().describe("执行命令（本机 runner，只用于 unit / local_smoke）：登记后用 check_run 让 GIX 在 MR 头提交上跑；不带 run 改检查项 = 去掉命令。见 gix-claim 的 checks.md"),
+  run: RunSpec.optional().describe("执行命令（本机 runner，只用于 unit / local_smoke / architecture）：登记后用 check_run 让 GIX 在 MR 头提交上跑；不带 run 改检查项 = 去掉命令。见 gix-claim 的 checks.md"),
 });
 export type CheckInput = z.infer<typeof CheckInput>;
 
-/** 本机 runner 只接这两类（R-D1）：真机要设备、人工看要人、回归场景走 Remote / L3 */
-const RUNNER_CATEGORIES = new Set(["unit", "local_smoke"]);
+/** 本机 runner 只接这三类（R-D1；架构检查 FX-D3）：真机要设备、人工看要人、回归场景走 Remote / L3 */
+const RUNNER_CATEGORIES = new Set(["unit", "local_smoke", "architecture"]);
 
 /** 合并 run（顶层）与 criteria.run，校验类别；返回要存的判据 */
 function criteriaWithRun(c: CheckInput): Record<string, unknown> {
@@ -39,7 +39,7 @@ function criteriaWithRun(c: CheckInput): Record<string, unknown> {
   const run = c.run ?? (crit.run as CheckInput["run"]);
   if (run) {
     if (!RUNNER_CATEGORIES.has(c.category))
-      throw new GixError("bad_input", `检查项「${c.name}」是 ${c.category}，不能登记执行命令`, "执行命令（本机 runner）只用于 unit 单测 / local_smoke 本机冒烟；真机走 Remote，人工看由人勾选");
+      throw new GixError("bad_input", `检查项「${c.name}」是 ${c.category}，不能登记执行命令`, "执行命令（本机 runner）只用于 unit 单测 / local_smoke 本机冒烟 / architecture 架构检查；真机走 Remote，人工看由人勾选");
     crit.run = run;
   } else delete crit.run;
   return crit;
@@ -47,7 +47,7 @@ function criteriaWithRun(c: CheckInput): Record<string, unknown> {
 
 const runHash = (run: unknown): string | null => (run ? stableHash(run).slice(0, 12) : null);
 
-/** 不填 required_level 时按类别默认：工具出的证据（真机 / 本机冒烟 / 回归场景）要工具封存 */
+/** 不填 required_level 时按类别默认：工具出的证据（真机 / 本机冒烟 / 回归场景）要工具封存；架构检查按 independent（runner 证据带 run 即算数，R-D3；将来 CI 作业是独立证据） */
 const SEALED_BY_DEFAULT = new Set(["iphone", "android", "local_smoke", "regression"]);
 export const defaultLevel = (category: string) => (SEALED_BY_DEFAULT.has(category) ? "sealed" : "independent");
 
