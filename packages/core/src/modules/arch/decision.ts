@@ -19,6 +19,8 @@ import { ARCH_AFTER, type ArchAfter } from "./desk-contract.ts";
  * - 人决定「同意」且请求带 after（own / baseline / review，57 号 C-1）：写事务里只标 queued，提交后由执行机在架构台仓库执行命令、直接提交到描述分支
  *   （提交说明带 GIX-Card: K-n，P4 = A）；结果记回请求行，GET /api/arch/decision/<id> 带出来。执行失败卡上标「落盘失败」，卡不回「等你」。
  * - 同一 request_id 只出一张卡，再来返回原回执（duplicate: true）。
+ * - 65 号 C-3：原请求落盘失败（exec_status = failed）时，同一 request_id 再来 = 照原卡的决定重新排队执行，回执 duplicate: false、requeued: true；
+ *   卡上「再执行一次」按钮（arch_decision_retry，只许人）也走同一个入口。卡上改动和描述分支对不上（exec.error.code = diff）的不重跑：要架构台按新内容另发请求。
  */
 
 export const DECISION_TYPES = ["confirm_owned", "rule_change", "arch_issue"] as const;
@@ -82,6 +84,8 @@ export interface DecisionReceipt {
   decision?: { option: string; label: string | null; words: string | null; by: string; at: string } | null;
   exec?: Record<string, unknown> | null;
   exec_status?: ArchRequestRow["exec_status"];
+  /** 65 号 C-3：原请求落盘失败，这次照原卡的决定重新排队执行了 */
+  requeued?: boolean;
 }
 
 const AFTER_WHAT: Record<ArchAfter, string> = { own: "登记这些人拥有的文件（确认归属）", baseline: "把现在的结构记成新基线", review: "把这些模块的描述记成已复核" };
@@ -203,7 +207,14 @@ export async function receiptOf(q: Queryable, deps: ServiceDeps, row: ArchReques
 export async function requestDecision(ctx: ToolCtx, body: DecisionRequest): Promise<DecisionReceipt> {
   checkSchemaVersion(body.schemaVersion);
   const old = await archRequestOf(ctx.deps.db, "decision", body.request_id);
-  if (old) return receiptOf(ctx.deps.db, ctx.deps, old, true);
+  if (old) {
+    // C-3：落盘失败的请求再来 = 重新执行（不回 duplicate）；diff 对不上的不重跑（同内容再跑还是对不上）
+    if (old.exec_status === "failed" && retryable(old)) {
+      const row = await requeueExec(ctx.deps, old.id, ctx.actor, "resend");
+      if (row) return { ...(await receiptOf(ctx.deps.db, ctx.deps, row, false)), requeued: true };
+    }
+    return receiptOf(ctx.deps.db, ctx.deps, old, true);
+  }
   const { after, question } = normalizeDecision(body);
   const shown = await runnerDiffs(ctx.deps, body);
   const project = await resolveProject(ctx.deps.db, body.repo).catch((e) => {
@@ -307,6 +318,48 @@ export function startExec(deps: ServiceDeps, rowId: string): void {
   inflight.set(rowId, p);
 }
 
+/* ───────── 65 号 C-3：落盘失败后再执行一次 ───────── */
+
+const execErrorCode = (row: Pick<ArchRequestRow, "exec">): string | null => ((row.exec?.error as { code?: unknown } | null | undefined)?.code as string | undefined) ?? null;
+/** diff：卡上给人看的改动和描述分支现在的对不上——同一张卡再跑还是对不上，要架构台按新内容另发请求（新 request_id） */
+export const retryable = (row: Pick<ArchRequestRow, "exec">): boolean => execErrorCode(row) !== "diff";
+
+/**
+ * 把一份落盘失败的请求重新排队并起执行（只有 failed → queued 这一步，并发只有一个成功）。返回排上的行；没排上（不是 failed）返回 null。
+ * how：resend 架构台用同一 request_id 重发 / button 人在卡上点「再执行一次」。
+ */
+export async function requeueExec(deps: ServiceDeps, rowId: string, actor: Actor, how: "resend" | "button"): Promise<ArchRequestRow | null> {
+  const row = await runWrite(deps.db, actor, { action: "arch.decision_retry" }, async (w) => {
+    const r = await w.tx.query<ArchRequestRow>("update arch_request set exec_status = 'queued', updated_at = now() where id = $1 and exec_status = 'failed' returning *", [rowId]);
+    const x = r.rows[0];
+    if (!x) return null;
+    const card = (await w.tx.query<{ code: string; project_id: string }>("select code, project_id from card where id = $1", [x.card_id])).rows[0]!;
+    const n = Number((x.exec as { retries?: unknown } | null)?.retries ?? 0) + 1;
+    await w.tx.query("update card set payload = payload || $2::jsonb where id = $1", [x.card_id, JSON.stringify({ exec: { ok: null, running: true, retry: n, how } })]);
+    w.emit({ action: "arch.decision_retry", projectId: card.project_id, subjectType: "card", subjectId: x.card_id, payload: { card: card.code, request_id: x.request_id, how, retry: n, previous: x.exec?.error ?? null } });
+    return x;
+  });
+  if (row) startExec(deps, row.id);
+  return row;
+}
+
+/** 人在卡上点「再执行一次」：卡要是已决定「同意」、落盘失败、不是 diff 对不上 */
+export async function retryDecision(ctx: ToolCtx, cardCode: string, projectKey?: string | null): Promise<DecisionReceipt> {
+  const r = await ctx.deps.db.query<ArchRequestRow & { card_code: string }>(
+    `select r.*, c.code as card_code from arch_request r join card c on c.id = r.card_id join project p on p.id = c.project_id
+      where r.kind = 'decision' and c.code = $1 and ($2::text is null or p.key = $2)`,
+    [cardCode.trim().toUpperCase(), projectKey ?? null],
+  );
+  if (r.rows.length > 1) throw new GixError("bad_input", `卡号 ${cardCode} 在不止一个项目里`, "带上 project");
+  const row = r.rows[0];
+  if (!row) throw notFound(`说明书卡 ${cardCode}`, "卡号写 K-n，是架构台发来的说明书卡");
+  if (row.exec_status !== "failed") throw new GixError("bad_input", `${row.card_code} 没有落盘失败（现在是 ${row.exec_status}）`, "只有落盘失败的说明书卡能再执行一次");
+  if (!retryable(row)) throw new GixError("bad_input", `${row.card_code} 卡上的改动和描述分支现在的对不上，再执行还是会失败`, "请架构台按现在的改动重新发一份请求（会出一张新卡）");
+  const x = await requeueExec(ctx.deps, row.id, ctx.actor, "button");
+  if (!x) throw new GixError("conflict", `${row.card_code} 已经在重新执行了`, "稍等刷新看结果");
+  return { ...(await receiptOf(ctx.deps.db, ctx.deps, x, false, true)), requeued: true };
+}
+
 const AFTER_SHORT: Record<string, string> = { own: "确认归属", baseline: "接受新基线", review: "描述复核" };
 export function commitMessage(card: Pick<CardRow, "code">, a: { type: DecisionRequest["type"]; title: string; task: string | null; request_id: string; after: string[] }, decidedBy: string): string {
   const what = a.after.map((x) => AFTER_SHORT[x] ?? x).join("、");
@@ -359,12 +412,14 @@ async function execute(deps: ServiceDeps, rowId: string): Promise<void> {
     started_at: started,
     finished_at: deps.now().toISOString(),
     error: rec.error,
+    // C-3：第几次执行（0 = 第一次）
+    retries: Number(((row.exec as { retries?: unknown } | null)?.retries as number | undefined) ?? -1) + 1,
     steps: rec.steps.map((s) => ({ ...s, stdout: s.stdout.slice(-4000), stderr: s.stderr.slice(-4000) })),
   };
   await runWrite(deps.db, EXEC_ACTOR, { action: "arch.decision_exec", projectId: card.project_id }, async (w) => {
     await w.tx.query("update arch_request set exec_status = $2, exec = $3, updated_at = now() where id = $1", [row.id, ok ? "done" : "failed", JSON.stringify(exec)]);
     // X6 §6.5：执行失败卡上标「落盘失败」，卡不改回「等你」（决定已做，失败的是执行）
-    await w.tx.query("update card set payload = payload || $2::jsonb where id = $1", [card.id, JSON.stringify({ exec: ok ? { ok: true, commit: rec.commit, branch: rec.branch } : { ok: false, failed: `落盘失败：${rec.error!.message}` } })]);
+    await w.tx.query("update card set payload = payload || $2::jsonb where id = $1", [card.id, JSON.stringify({ exec: ok ? { ok: true, commit: rec.commit, branch: rec.branch } : { ok: false, failed: `落盘失败：${rec.error!.message}`, code: rec.error!.code, retryable: rec.error!.code !== "diff" } })]);
     w.emit({ action: "arch.decision_exec", projectId: card.project_id, subjectType: "card", subjectId: card.id, payload: { card: card.code, request_id: row.request_id, ok, commit: rec.commit, branch: rec.branch, exit: rec.exit, error: rec.error } });
   });
 }

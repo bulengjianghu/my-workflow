@@ -21,6 +21,15 @@ export interface WaitingGroup {
   note: string | null;
   count: number;
   items: Array<Todo & { project: string }>;
+  /** 65 号 G-6：只有「说明书」组有——架构台记的、还在处理的线索与任务（不是卡，不在这组里列），按架构台项目分；没有为 null */
+  more?: ArchMore | null;
+}
+
+/** 「说明书」组底部那一行：另有 N 条线索 / 任务在处理（口径同 arch_pending 的 leads / tasks） */
+export interface ArchMore {
+  leads: number;
+  tasks: number;
+  by_arch: Record<string, { leads: number; tasks: number }>;
 }
 
 export interface Waiting {
@@ -86,11 +95,75 @@ export async function waitingOf(q: Queryable, deps: ServiceDeps, projectIds: Arr
       }
     }
   }
+  for (const p of projectIds) items.push(...(await failedArchCards(q, now, p)));
+  const more = await archMoreOf(q, deps, projectIds);
   const groups: WaitingGroup[] = TODO_GROUPS.map((g) => {
     const its = items.filter((x) => x.group === g.id).sort((a, b) => b.waited_minutes - a.waited_minutes);
-    return { id: g.id, label: g.label, note: g.note, count: its.length, items: its };
+    return { id: g.id, label: g.label, note: g.note, count: its.length, items: its, ...(g.id === "arch" ? { more } : {}) };
   });
   const total = groups.reduce((n, g) => n + g.count, 0);
   const text = total ? `等你 ${total} 件：${groups.filter((g) => g.count).map((g) => `${g.label} ${g.count}`).join(" · ")}` : "没有要你出手的事";
   return { groups, total, unit: "件", text };
+}
+
+/**
+ * 65 号 C-3：人已经「同意」、执行机落盘失败的说明书卡回到「说明书」组（卡已决定，不算待答；人要点「再执行一次」或看原因）。
+ * 卡上改动和描述分支对不上（diff）的只能等架构台另发请求，按钮写「看原因」。
+ */
+async function failedArchCards(q: Queryable, now: Date, p: { id: string; key: string }): Promise<Array<Todo & { project: string }>> {
+  const rows = (
+    await q.query<{ code: string; title: string; updated_at: string | Date; payload: Record<string, unknown> }>(
+      `select c.code, c.title, r.updated_at, c.payload from card c join arch_request r on r.card_id = c.id
+        where c.project_id = $1 and c.type = 'arch' and r.kind = 'decision' and r.exec_status = 'failed' order by r.updated_at`,
+      [p.id],
+    )
+  ).rows;
+  return rows.map((c) => {
+    const since = iso(c.updated_at);
+    const a = (c.payload.arch as { project?: string; task?: string | null } | undefined) ?? {};
+    const ex = (c.payload.exec as { failed?: string; retryable?: boolean } | undefined) ?? {};
+    const again = ex.retryable !== false;
+    return {
+      id: `ar-${c.code}`, group: "arch", kind: "arch", pill: "说明书 · 落盘失败", act: again ? "再执行一次" : "看原因", title: `${c.code} ${c.title}`,
+      sub: `你已同意，执行机没落成：${(ex.failed ?? "落盘失败").replace(/^落盘失败：/, "").replace(/\s+/g, " ").slice(0, 160)}${again ? "" : "（要架构台按现在的改动重发请求）"}`,
+      readonly: false, dev: false, task: a.task ?? null, card: c.code, since, waited_minutes: Math.max(0, Math.round((now.getTime() - Date.parse(since)) / 60000)),
+      target: { page: "waiting", card: c.code }, arch: a.project ?? null, project: p.key,
+    } as Todo & { project: string };
+  });
+}
+
+/**
+ * 65 号 G-6：架构台记的、还在处理的线索（待立项）和任务（由这些线索立成的、合入后自建的说明书任务，还开着），按架构台项目分。
+ * 口径同 arch 模块 pendingOf 的 leads / tasks（画布角标 = 说明书卡 + 这两样）；这里直接查表，不引 arch 模块。
+ */
+async function archMoreOf(q: Queryable, deps: ServiceDeps, projectIds: Array<{ id: string; key: string }>): Promise<ArchMore | null> {
+  const ids = projectIds.map((p) => p.id);
+  if (!ids.length) return null;
+  const by: ArchMore["by_arch"] = {};
+  const slot = (k: string) => (by[k] ??= { leads: 0, tasks: 0 });
+  const leads = (
+    await q.query<{ arch: string; n: number }>(
+      `select r.arch_project as arch, count(*)::int as n from arch_request r join lead l on l.id = r.lead_id
+        where r.kind = 'lead' and r.project_id = any($1) and l.status = 'pending' and r.arch_project is not null group by r.arch_project`,
+      [ids],
+    )
+  ).rows;
+  for (const r of leads) slot(r.arch).leads += r.n;
+  const map = deps.config.archDesk?.projects ?? {};
+  const tasks = (
+    await q.query<{ id: string; key: string; post_merge: boolean; arch: string | null }>(
+      `select t.id, p.key, t.created_via = 'post_merge' as post_merge,
+              (select r.arch_project from arch_request r join lead l on l.id = r.lead_id where r.kind = 'lead' and l.merged_into = t.id limit 1) as arch
+         from task t join project p on p.id = t.project_id
+        where t.project_id = any($1) and t.status = 'open'
+          and (t.created_via = 'post_merge' or exists (select 1 from arch_request r join lead l on l.id = r.lead_id where r.kind = 'lead' and l.merged_into = t.id))`,
+      [ids],
+    )
+  ).rows;
+  for (const t of tasks) {
+    const k = t.arch ?? map[t.key] ?? t.key;
+    slot(k).tasks += 1;
+  }
+  const n = Object.values(by).reduce((a, x) => ({ leads: a.leads + x.leads, tasks: a.tasks + x.tasks }), { leads: 0, tasks: 0 });
+  return n.leads + n.tasks ? { ...n, by_arch: by } : null;
 }

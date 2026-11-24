@@ -156,7 +156,7 @@ describe("G10 说明书决定卡", () => {
     expect(await raw(env, "card_decide", { card: r3.data.card, decision: "reject", reason: "不要" }, HUMAN)).toMatchObject({ ok: false, code: "bad_input" });
   });
 
-  it("执行失败：卡上标「落盘失败」、exec 带错误，卡不回「等你」", async () => {
+  it("执行失败：卡上标「落盘失败」、exec 带错误；卡还是已决定，但回「说明书」组等人点「再执行一次」（65 号 C-3）", async () => {
     env.deps.ports.arch.applyResult = (rq) => ({ commands: [`npm run arch -- own --project ${rq.archProject}`], steps: [], repo: "fake-arch-desk", branch: "fusion/main", commit: null, exit: null, files: [], error: { code: "outside", message: "卡外还有未确认的改动：rules.yaml" } });
     const r = await call(env, "arch_decision_request", req({ request_id: "gix3:rule_change:000000000005", after: ["own", "baseline"] }), ARCH);
     await call(env, "card_decide", { card: r.data.card, decision: "confirm", answers: { q: "agree" }, via: "ui" }, HUMAN);
@@ -167,7 +167,10 @@ describe("G10 说明书决定卡", () => {
     const c = await call(env, "card_get", { card: r.data.card }, HUMAN);
     expect(c.data.status).toBe("confirmed");
     expect(c.data.arch.exec.failed).toBe("落盘失败：卡外还有未确认的改动：rules.yaml");
-    expect((await waitingArch()).items.map((x: { card: string }) => x.card)).not.toContain(r.data.card);
+    expect(c.data.arch.exec).toMatchObject({ ok: false, code: "outside", retryable: true });
+    const it0 = (await waitingArch()).items.find((x: { card: string }) => x.card === r.data.card);
+    expect(it0).toMatchObject({ id: `ar-${r.data.card}`, kind: "arch", pill: "说明书 · 落盘失败", act: "再执行一次" });
+    expect(it0.sub).toContain("卡外还有未确认的改动");
     const ev = await env.db.query("select payload from event where action = 'arch.decision_exec' order by id desc limit 1");
     expect(ev.rows[0].payload).toMatchObject({ card: r.data.card, ok: false });
   });

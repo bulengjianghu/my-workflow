@@ -7,6 +7,7 @@ import type { ArchAfter } from "../modules/arch/desk-contract.ts";
  * - diff：卡上人拥有的文件没附 diff 时（57 号 C-2），在描述仓库里算 `git diff` 给人看；落盘前 apply 再算一次核对。
  * - stale：G11 合入后在目标分支的新头上跑 `arch stale`（55 号 X10），只读。
  * - archive：G11 合入后对任务都合入了的设计跑 `arch sketch archive <设计>`（X10「合入后尝试归档」，C-8），有改动就提交。
+ * - taskCommits：65 号 C-1，在描述分支上找 / 核对带 `GIX-Task: <任务号>` 的提交（说明书类任务的完成证据），只读。
  * 端口只执行和记录；判「要不要执行」「建不建任务」在 core/modules/arch。
  * 真实现：packages/server/src/adapters/arch-exec.ts（git / npm 子进程，全部带超时）。
  */
@@ -104,10 +105,41 @@ export interface ArchArchiveRequest {
   sourceRoot: string | null;
 }
 
+export interface ArchTaskCommitsRequest {
+  archProject: string;
+  /** 任务号（项目#iid），提交说明里要有一行 `GIX-Task: <任务号>` */
+  task: string;
+  /** 智能体汇报的提交号：只核这些；不给 = 在描述分支上找（最近的若干个） */
+  commits?: string[];
+}
+
+export interface ArchTaskCommit {
+  sha: string;
+  subject: string;
+  /** 提交时间（ISO） */
+  at: string | null;
+  /** 执行机自己做的提交（带 GIX-Card / GIX-Design） */
+  runner: boolean;
+}
+
+export interface ArchTaskCommitsRecord {
+  repo: string | null;
+  /** 描述分支（ARCH_DESK 当前检出的分支） */
+  branch: string | null;
+  /** 在描述分支上、带这一行的提交，新的在前 */
+  commits: ArchTaskCommit[];
+  /** 汇报的提交号里没认的，和原因（不在描述分支上 / 没有这一行 / 仓库里没有） */
+  rejected: Array<{ commit: string; why: string }>;
+  /** 整体没查成（没有 ARCH_DESK 等） */
+  error: string | null;
+}
+
 export interface ArchPort {
   apply(req: ArchApplyRequest): Promise<ArchApplyRecord>;
   diff(req: ArchDiffRequest): Promise<ArchDiffRecord>;
   stale(req: ArchStaleRequest): Promise<ArchStaleRecord>;
   /** 三关不过 = error.code command（不提交）；记录形状同 apply */
   archive(req: ArchArchiveRequest): Promise<ArchApplyRecord>;
+  /** 65 号 C-1：描述分支上带 GIX-Task 的提交（只读） */
+  taskCommits(req: ArchTaskCommitsRequest): Promise<ArchTaskCommitsRecord>;
 }

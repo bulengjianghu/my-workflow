@@ -4,7 +4,7 @@ import { defineModule, defineTool } from "../../tools/define.ts";
 import { GixError, notFound } from "../../tools/result.ts";
 import { resolveProject, resolveTask, taskRef } from "../task/repo.ts";
 import { checkSchemaVersion, gixKeyOfArchProject, uiBase } from "./common.ts";
-import { DecisionRequest, getDecision, requestDecision } from "./decision.ts";
+import { DecisionRequest, getDecision, requestDecision, retryDecision } from "./decision.ts";
 import { taskHistory, type HistoryState } from "./history.ts";
 import { ArchLeadRequest, archLeadState, recordArchLead } from "./lead.ts";
 
@@ -25,7 +25,7 @@ export const archDecisionRequest = defineTool({
   description:
     "架构台请人决定（契约 X6，R1）：确认归属 confirm_owned / 规矩改动审批 rule_change（含接受新基线 after: [baseline]）/ 架构议题 arch_issue（方向题，至少两个选项）。" +
     "GIX 出一张「说明书」卡（不挂任务），进「等你」的「说明书」组；人选「同意」后执行机在架构台仓库执行 after 里的 arch own / arch baseline 并提交到描述分支（提交说明带 GIX-Card: K-n）。" +
-    "同一 request_id 重复发返回原来那张卡（duplicate: true）。返回 X6 §6.4 回执 { card, state, url, duplicate }。",
+    "同一 request_id 重复发返回原来那张卡（duplicate: true）；原请求落盘失败时则照原卡的决定重新执行（duplicate: false、requeued: true，65 号 C-3）。返回 X6 §6.4 回执 { card, state, url, duplicate }。",
   input: DecisionRequest,
   async handler(ctx, i) {
     const r = await requestDecision(ctx, i);
@@ -40,6 +40,20 @@ export const archDecisionGet = defineTool({
   readOnly: true,
   async handler(ctx, i) {
     return { data: await getDecision(ctx, i.request_id) };
+  },
+});
+
+export const archDecisionRetry = defineTool({
+  name: "arch_decision_retry",
+  description:
+    "人在说明书卡上点「再执行一次」（65 号 C-3）：卡已决定「同意」、执行机落盘失败时，照原来的决定重新排队执行（同一 request_id，不另出卡）。" +
+    "卡上改动和描述分支对不上（落盘失败原因是 diff）的不重跑，要架构台按新内容另发请求。只许人调，不暴露给 MCP。",
+  input: z.object({ card: z.string().regex(/^[Kk]-\d+$/).describe("说明书卡号 K-n"), project: z.string().optional().describe("项目 key；卡号只在一个项目里时可省") }),
+  actors: ["human"],
+  expose: { mcp: false },
+  async handler(ctx, i) {
+    const r = await retryDecision(ctx, i.card, i.project ?? null);
+    return { data: r, next: { text: `${r.card} 已重新排队执行，执行机做完后卡上会写结果`, waiting_on: "none" } };
   },
 });
 
@@ -135,7 +149,14 @@ export const archLeadGet = defineTool({
 export async function pendingOf(deps: ServiceDeps, archProject: string) {
   const q = deps.db;
   const cards = Number(
-    (await q.query<{ n: string }>(`select count(*)::int as n from card where type = 'arch' and status = 'pending' and payload->'arch'->>'project' = $1`, [archProject])).rows[0]!.n,
+    // 65 号 C-3：已同意、落盘失败的卡也回「等你」（要人点「再执行一次」），一起算
+    (
+      await q.query<{ n: string }>(
+        `select count(*)::int as n from card c where c.type = 'arch' and c.payload->'arch'->>'project' = $1
+           and (c.status = 'pending' or exists (select 1 from arch_request r where r.card_id = c.id and r.exec_status = 'failed'))`,
+        [archProject],
+      )
+    ).rows[0]!.n,
   );
   const leads = Number(
     (await q.query<{ n: string }>(`select count(*)::int as n from arch_request r join lead l on l.id = r.lead_id where r.kind = 'lead' and r.arch_project = $1 and l.status = 'pending'`, [archProject])).rows[0]!.n,
@@ -177,5 +198,5 @@ export const archPending = defineTool({
 export const module = defineModule({
   name: "arch",
   owner: "W5",
-  tools: [archDecisionRequest, archDecisionGet, taskHistoryByPaths, archSketchGet, archLeadRecord, archLeadGet, archPending],
+  tools: [archDecisionRequest, archDecisionGet, archDecisionRetry, taskHistoryByPaths, archSketchGet, archLeadRecord, archLeadGet, archPending],
 });

@@ -24,4 +24,21 @@ export const ping = defineTool({
   },
 });
 
-export const module = defineModule({ name: "system", owner: "W0", tools: [ping, projectRegister, projectList] });
+/**
+ * 65 号 G-7：界面跟上智能体的动作。GIX 没有推送通道，界面每 10 秒和窗口重新获得焦点时调这个，只取最新一条事件的号（一次 max 查询）；
+ * 号变了（有人做了事、或库重置了）才整页重读。只给人，不暴露给 MCP。
+ */
+export const eventCursor = defineTool({
+  name: "event_cursor",
+  description: "界面用：最新一条事件的号（cursor）和事件数；号变了说明有动静，界面再重读。",
+  input: z.object({}),
+  readOnly: true,
+  actors: ["human"],
+  expose: { mcp: false },
+  async handler(ctx) {
+    const r = await ctx.deps.db.query<{ id: string | null }>("select max(id)::text as id from event");
+    return { data: { cursor: r.rows[0]?.id ?? "0" } };
+  },
+});
+
+export const module = defineModule({ name: "system", owner: "W0", tools: [ping, projectRegister, projectList, eventCursor] });

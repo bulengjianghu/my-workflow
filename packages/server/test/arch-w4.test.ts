@@ -240,6 +240,45 @@ describe("执行机落盘 ArchExec.apply（假 arch + 临时 git 仓库）", () 
   }, 60_000);
 });
 
+describe("65 号 C-1 执行机找 / 核描述分支上带 GIX-Task 的提交（ArchExec.taskCommits，真 git）", () => {
+  it("核汇报的提交号：在描述分支上、有这一行才认；别的分支上的、没这一行的、不存在的、不像提交号的各写原因；不给就找最近的", async () => {
+    const d = makeDesk();
+    const ex = new ArchExec({ env: { ARCH_DESK: d.desk } });
+    const commit = (file: string, msg: string) => {
+      writeFileSync(path.join(d.desk, "model", "gix3", file), `${file}\n`);
+      git(d.root, "add", ".");
+      git(d.root, "commit", "-qm", msg);
+      return git(d.root, "rev-parse", "HEAD");
+    };
+    const good = commit("a.yaml", "说明书：补描述\n\nGIX-Task: gix3#10042");
+    const runner = commit("b.yaml", "说明书：确认归属\n\nGIX-Card: K-3\nGIX-Task: gix3#10042");
+    const other = commit("c.yaml", "说明书：别的任务\n\nGIX-Task: gix3#100421");
+    // 别的分支上的提交
+    git(d.root, "checkout", "-qb", "side");
+    const side = commit("d.yaml", "说明书：在侧分支\n\nGIX-Task: gix3#10042");
+    git(d.root, "checkout", "-q", "fusion/main");
+    try {
+      const found = await ex.taskCommits({ archProject: "gix3", task: "gix3#10042" });
+      expect(found).toMatchObject({ branch: "fusion/main", error: null, rejected: [] });
+      expect(found.commits.map((c) => [c.sha, c.runner, c.subject])).toEqual([[runner, true, "说明书：确认归属"], [good, false, "说明书：补描述"]]);
+      expect(found.commits[0]!.at).toMatch(/^\d{4}-/);
+
+      const chk = await ex.taskCommits({ archProject: "gix3", task: "gix3#10042", commits: [good.slice(0, 10), other, side, "deadbeef", "不是号"] });
+      expect(chk.commits.map((c) => c.sha)).toEqual([good]);
+      expect(chk.rejected).toEqual([
+        { commit: other, why: "提交说明里没有「GIX-Task: gix3#10042」这一行" },
+        { commit: side, why: "不在描述分支 fusion/main 上" },
+        { commit: "deadbeef", why: "描述仓库里没有这个提交" },
+        { commit: "不是号", why: "不是提交号" },
+      ]);
+      expect((await ex.taskCommits({ archProject: "gix3", task: "gix3#9" })).commits).toEqual([]);
+      expect((await new ArchExec({ env: {} }).taskCommits({ archProject: "gix3", task: "gix3#1" })).error).toContain("ARCH_DESK");
+    } finally {
+      rmSync(d.root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("/api/arch/* HTTP 端点 + 说明书卡端到端", () => {
   let env: TestEnv;
   let app: FastifyInstance;

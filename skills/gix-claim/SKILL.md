@@ -1,7 +1,7 @@
 ---
 name: gix-claim
 description: '做 / 继续做一个 GIX 任务（任务 = GitLab issue，编号写 项目#iid）：task_claim 领任务包 → 开始：用人的语言写任务模型、判断信息齐不齐（不齐才找人对齐）→ 自己定做法 → 期间按需报节点、在对话里问人并报「在等人」、要改开工约定就回开始门、交方案档案与图解、增改检查项、回答人的追问、记审核意见、取证 → 建合入请求并登记 → 让合入门变绿（不合入，人在 GitLab 点）。用户说「做 media-platform#104」「做 #104」「继续做 #104」「继续做 media-platform#104」「接手 / 开始做 GIX 任务」「有哪些 GIX 任务 / 领一个」时使用。'
-version: 5.4.1
+version: 5.5.0
 ---
 
 # gix-claim：领任务包 → 开始 → 自己做 → 必须上报的都报 → 让门变绿
@@ -110,6 +110,7 @@ MCP 上只有智能体用得到的工具；规则 / 回归场景、发版、溯�
 | 做着发现小问题 | 范围内顺手改，写进方案 / 汇报；范围外 `lead_record`（`source_type: "during_work"`，`source_ref: "task:<项目#iid>"`，见 `gix-lead`，先看返回的相似线索 / 任务再定新录、改写还是并入） | 只录线索、汇报 `remaining` 提一句，不自己建任务、领任务 |
 | 有证据了 | `evidence_fetch` / `check_run` / `round_report.evidence` | `evidence.md`；只给去哪取，不写结果 |
 | 合入请求建好 / 推了新提交 | `round_report` 带 `mr_iid`、`mr_url`、`source_branch`、`head_sha`、`changed_paths`（本地托管用 `mr_open`） | 第 6、7 节；不登记的合入门不认 |
+| 说明书类任务改完（改在架构台描述仓库，不开合入请求） | 在描述分支提交，提交说明带一行 `GIX-Task: <项目#iid>`；`round_report` 带 `desk_commits: [提交号]` | 第 8 节「说明书类任务怎么收尾」 |
 | 让门变绿 | `gate_check { project, mr_iid }` | 第 6 节；门绿就停手，**不合入** |
 | 这一段结束 / 中断 / 会话要结束 | `round_report` | 见 `gix-report` |
 
@@ -158,8 +159,14 @@ issue、合入请求存在 GIX 本机库，合入在本机仓库做。第 6 节�
 
 架构台（`h5p-arch-desk`）管「一直是 / 将要是」：描述、草图、规矩、讲解；GIX 管「这一次」。两件和你相关的事由 GIX 和执行机做，**你不用、也不要自己做**：
 
-- **说明书卡**（卡类型 `arch`，「等你」的「说明书」组）：架构台改了人拥有的文件（草图、`intent/*.yaml`、`rules.yaml` 等）、改规矩或接受新基线、要人在几个架构方向里选时，经 `arch_decision_request` 发到 GIX。人在 GIX 上决定；选「同意」且请求带 `after` 时，**执行机**在架构台仓库（`runner.env.ARCH_DESK`）执行 `arch own` / `arch baseline` / `arch review`（描述复核：请求带 `after: ["review"]` 和 `modules`），直接提交到描述分支，提交说明带 `GIX-Card: K-n`（`GIX-Task:` 有就带）。人拥有的文件卡上没附 diff 时，执行机在架构台仓库里自己算 `git diff` 显示在卡上，落盘前再算一次，和卡上给人看的不一样就不落盘。所以：不要自己在终端跑 `arch own` / `arch baseline` / `arch review`；不要替人决定说明书卡（人在对话里明确回答了才按 `gix-decide` 用 `via: chat` 代录）。落盘失败卡上写「落盘失败：…」，原因多半是卡外还有没确认的描述改动或 diff 对不上，告诉人，不要自己去改架构台仓库。
+- **说明书卡**（卡类型 `arch`，「等你」的「说明书」组）：架构台改了人拥有的文件（草图、`intent/*.yaml`、`rules.yaml` 等）、改规矩或接受新基线、要人在几个架构方向里选时，经 `arch_decision_request` 发到 GIX。人在 GIX 上决定；选「同意」且请求带 `after` 时，**执行机**在架构台仓库（`runner.env.ARCH_DESK`）执行 `arch own` / `arch baseline` / `arch review`（描述复核：请求带 `after: ["review"]` 和 `modules`），直接提交到描述分支，提交说明带 `GIX-Card: K-n`（`GIX-Task:` 有就带）。人拥有的文件卡上没附 diff 时，执行机在架构台仓库里自己算 `git diff` 显示在卡上，落盘前再算一次，和卡上给人看的不一样就不落盘。所以：不要自己在终端跑 `arch own` / `arch baseline` / `arch review`；不要替人决定说明书卡（人在对话里明确回答了才按 `gix-decide` 用 `via: chat` 代录）。落盘失败卡上写「落盘失败：…」，原因多半是卡外还有没确认的描述改动或 diff 对不上，告诉人，不要自己去改架构台仓库。失败的卡会回到「说明书」组，人修好原因后点「再执行一次」照原来的决定重跑（架构台用同一个 `request_id` 重发也会重跑）；diff 对不上的不能重跑，要架构台按现在的改动另发请求。
 - **合入后检查**（G11）：合入请求合入后，GIX 让执行机在目标分支的新头上跑 `arch stale`，有模块的描述或讲解落后于代码，就以 `agent:gix-post-merge` 录一条线索（来源 `post_merge`）并直接建 issue 和任务（`created_via = post_merge`，进「等你」的「智能体自建」组，人留着或叫停）。同一合入只建一次。你领到这种任务时：线索原话列了过期的模块、原因（讲解 / 描述）、改到的源码和讲解路径；做法是到架构台仓库更新那几个模块的描述 / 讲解（照架构台的规矩和它的 CLAUDE.md），**不改被描述项目的代码**；人拥有的文件要改就让架构台发说明书卡，别自己 `arch own`。同一次合入后，架构台设计拆出来的任务（线索带 `source.design`）都合入了的，执行机再试一次 `arch sketch archive <设计>`：三关不过只记下来，等下次合入再试；归档成功的不再跑。
+- **说明书类任务怎么收尾**（65 号 C-1）：合入后自建的「说明书过期」任务（`created_via = post_merge`），以及架构台设计 / 核对立项出来、改动只落在架构台描述仓库的任务，**没有合入请求**，GIX 以描述分支上的提交为完成证据：
+  1. 到架构台仓库（`$ARCH_DESK`）当前的描述分支上改描述 / 讲解，提交；**提交说明里单独一行写 `GIX-Task: <项目#iid>`**（任务号照 `task_claim` 返回的写，如 `GIX-Task: gix3#10042`；一行一个任务，整行只写这个）。不要写 `GIX-Card:` / `GIX-Design:`，那是执行机自己的提交用的。
+  2. `round_report` 带 `desk_commits: ["<提交号>"]`（可以几个）。GIX 让执行机核：提交在描述分支上、提交说明有这一行，核过任务就转「完成」，返回 `data.desk_close`（`done`、`commit`、没认的 `rejected[]` 和原因）。没认就按原因改（多半是提交说明少了这一行、或提交不在描述分支上），再汇报。
+  3. 合入后自建的任务，你忘了带 `desk_commits` 也行：汇报时、以及 GIX 对账时，执行机会在描述分支上找带这一行的提交（执行机自己落盘的 `GIX-Card` 提交不算）。架构台立项的任务只认你在汇报里明说的提交号（它们可能同时改代码，代码那部分照常开合入请求、走第 6 节）。
+  4. 任务收尾的同一刻，GIX 会对拆出它的设计再试一次 `arch sketch archive`（设计的任务都合入或收尾了才跑），你不用管。
+  - 有合入请求的任务不走这条路，照第 6 节合入。
 - 想知道某块代码以前被哪些任务改过、当时约定了什么、偏离了几处：`task_history_by_paths { project, paths: [路径或 glob] }`（按合入请求实际改到的文件算）。约定里的草图原文：`arch_sketch_get { ref: "<任务号>/plan/<版本>" }`。
 
 ## 不要做

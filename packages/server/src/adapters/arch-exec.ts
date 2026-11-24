@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterArgs, ARCH_CLI, type ArchApplyRecord, type ArchApplyRequest, type ArchArchiveRequest, type ArchDiffRecord, type ArchDiffRequest, type ArchPort, type ArchStaleRecord, type ArchStaleRequest, type ArchStep } from "@gix3/core";
+import { afterArgs, ARCH_CLI, hasTaskTrailer, isRunnerCommit, taskTrailer, type ArchApplyRecord, type ArchApplyRequest, type ArchArchiveRequest, type ArchDiffRecord, type ArchDiffRequest, type ArchPort, type ArchStaleRecord, type ArchStaleRequest, type ArchStep, type ArchTaskCommit, type ArchTaskCommitsRecord, type ArchTaskCommitsRequest } from "@gix3/core";
 
 /**
  * 执行机调架构台（融合 W4；core/ports/arch.ts）：
@@ -15,6 +15,7 @@ import { afterArgs, ARCH_CLI, type ArchApplyRecord, type ArchApplyRequest, type 
  *   同一时间只做一件（进程内排队），git 与命令都带超时。命令失败不提交、不回滚工作区（留给人看）。
  * - diff（57 号 C-2）：卡上没附 diff 的文件在描述仓库里算 `git diff`（未跟踪的新文件对 /dev/null 算），路径相对描述目录；apply 前再算一次核对。
  * - archive（C-8，X10「合入后尝试归档」）：描述目录干净时跑 `arch sketch archive <设计>`，命令改到的文件提交；三关不过（非 0）不提交。
+ * - taskCommits（65 号 C-1）：在描述分支（HEAD）上找 / 核对提交说明里有 `GIX-Task: <任务号>` 一行的提交；只读，不排队。
  * - stale（G11，55 号 X10）：`arch stale --project --base --head --schema 1 --json`，ARCH_SOURCE_ROOT_<项目> 指被描述项目的本机仓库；只读。
  * ARCH_DESK 沿用执行机环境（config.yaml 的 runner.env），没有就退到服务进程环境。
  */
@@ -332,6 +333,59 @@ export class ArchExec implements ArchPort {
     const h = await git(root, ["rev-parse", "HEAD"]);
     rec.commit = h.stdout.trim() || null;
     return rec;
+  }
+
+  /** 65 号 C-1：汇报的提交号逐个核（在仓库里、在描述分支上、有 GIX-Task 这一行）；没给就在描述分支上找最近 20 个 */
+  async taskCommits(req: ArchTaskCommitsRequest): Promise<ArchTaskCommitsRecord> {
+    const r = await this.repo(req.archProject);
+    if ("code" in r) return { repo: r.repo ?? null, branch: null, commits: [], rejected: [], error: r.message };
+    const out: ArchTaskCommitsRecord = { repo: path.basename(r.root), branch: r.branch, commits: [], rejected: [], error: null };
+    const FMT = "--format=%H%x1f%cI%x1f%B%x1e";
+    const parse = (raw: string): Array<ArchTaskCommit & { body: string }> =>
+      raw
+        .split("\x1e")
+        .map((x) => x.replace(/^\n+/, ""))
+        .filter((x) => x.includes("\x1f"))
+        .map((x) => {
+          const [sha, at, body] = x.split("\x1f") as [string, string, string];
+          return { sha: sha.trim(), at: at.trim() || null, subject: body.split("\n")[0]!.trim(), runner: isRunnerCommit(body), body };
+        });
+    const strip = ({ body: _b, ...c }: ArchTaskCommit & { body: string }): ArchTaskCommit => c;
+    if (!req.commits?.length) {
+      const l = await git(r.root, ["log", "HEAD", "--max-count=20", "--fixed-strings", `--grep=${taskTrailer(req.task)}`, FMT]);
+      if (l.code !== 0) return { ...out, error: `git log 没查成：${l.stderr.trim().slice(0, 300)}` };
+      out.commits = parse(l.stdout).filter((c) => hasTaskTrailer(c.body, req.task)).map(strip);
+      return out;
+    }
+    for (const c of [...new Set(req.commits.map((x) => x.trim()))].slice(0, 20)) {
+      if (!/^[0-9a-fA-F]{4,64}$/.test(c)) {
+        out.rejected.push({ commit: c, why: "不是提交号" });
+        continue;
+      }
+      const v = await git(r.root, ["rev-parse", "--verify", "-q", `${c}^{commit}`]);
+      if (v.code !== 0) {
+        out.rejected.push({ commit: c, why: "描述仓库里没有这个提交" });
+        continue;
+      }
+      const sha = v.stdout.trim();
+      const anc = await git(r.root, ["merge-base", "--is-ancestor", sha, "HEAD"]);
+      if (anc.code !== 0) {
+        out.rejected.push({ commit: c, why: `不在描述分支 ${r.branch} 上` });
+        continue;
+      }
+      const l = await git(r.root, ["log", "-1", FMT, sha]);
+      const got = parse(l.stdout)[0];
+      if (!got) {
+        out.rejected.push({ commit: c, why: "读不到提交说明" });
+        continue;
+      }
+      if (!hasTaskTrailer(got.body, req.task)) {
+        out.rejected.push({ commit: c, why: `提交说明里没有「${taskTrailer(req.task)}」这一行` });
+        continue;
+      }
+      out.commits.push(strip(got));
+    }
+    return out;
   }
 
   async stale(req: ArchStaleRequest): Promise<ArchStaleRecord> {

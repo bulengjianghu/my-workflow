@@ -1,5 +1,6 @@
 import { Card, Lead, Project, Task } from "../../domain/entities.ts";
 import type { Queryable } from "../../db/pool.ts";
+import type { ServiceDeps } from "../../context.ts";
 import { GixError, notFound } from "../../tools/result.ts";
 import { z } from "zod";
 
@@ -153,4 +154,32 @@ export async function issuesOf(q: Queryable, taskId: string) {
     [taskId],
   );
   return r.rows;
+}
+
+/**
+ * 65 号 C-1：round_report 之后的钩子。说明书类任务（改动落在架构台描述仓库、没有合入请求）的收尾由 arch 模块登记在这里，
+ * 汇报工具只调 runAfterReport，不直接依赖 arch（同 card/decide 的 registerCardHandler 做法）。
+ * 钩子返回给智能体看的结果（并进 round_report 的 data），没有可说的返回 null；钩子出错只记日志，不影响汇报。
+ */
+export interface AfterReportInput {
+  /** 汇报里给的描述分支提交号（说明书类任务的完成证据） */
+  desk_commits?: string[];
+  /** 汇报人（actorText 写法） */
+  by: string;
+}
+export type AfterReportHook = (deps: ServiceDeps, taskId: string, input: AfterReportInput) => Promise<Record<string, unknown> | null>;
+const AFTER_REPORT: AfterReportHook[] = [];
+export function registerAfterReport(fn: AfterReportHook): void {
+  if (!AFTER_REPORT.includes(fn)) AFTER_REPORT.push(fn);
+}
+export async function runAfterReport(deps: ServiceDeps, taskId: string, input: AfterReportInput): Promise<Record<string, unknown>> {
+  const out: Record<string, unknown> = {};
+  for (const fn of AFTER_REPORT) {
+    try {
+      Object.assign(out, (await fn(deps, taskId, input)) ?? {});
+    } catch (e) {
+      console.error(`[after-report] ${taskId}: ${(e as Error).message}`);
+    }
+  }
+  return out;
 }

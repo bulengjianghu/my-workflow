@@ -4,7 +4,8 @@ import type { ArchStaleRecord } from "../../ports/arch.ts";
 import { runWrite } from "../../write/run-write.ts";
 import { insertLead } from "../lead/index.ts";
 import { intakeDraft } from "../intake/service.ts";
-import { projectById, taskRef } from "../task/repo.ts";
+import { setTaskStatus } from "../../repo/task.ts";
+import { projectById, registerAfterReport, taskRef } from "../task/repo.ts";
 import { designNameOf } from "./desk-contract.ts";
 
 /**
@@ -15,6 +16,8 @@ import { designNameOf } from "./desk-contract.ts";
  * 只对 archDesk.projects 里对应了架构台项目的 GIX 项目做；没对应的项目什么也不记。
  * C-8（59 号裁决，X10「合入后尝试归档」）：同一次合入之后，再对由 R3 拆出（线索 source.design）、任务都已合入的设计跑
  * `arch sketch archive <设计>`；三关不过只记录（arch_design_archive），等下一次合入再试；归档成功的不再跑。
+ * C-1（65 号裁决）：说明书类任务没有合入请求，以描述分支上带 `GIX-Task: <任务号>` 的提交为完成证据——
+ * 智能体在 round_report 里给提交号，或执行机（对账时）在描述分支上查到，任务转 done；同一刻按 C-8 的入口再试一次归档。
  */
 
 /** 合入后检查自建任务的身份：agent:（system: 不会被标成自建，10 号 T4.1） */
@@ -203,14 +206,15 @@ interface DesignLeadRow {
 
 /**
  * 这个架构台项目里，可以试着归档的设计：由架构台记的线索带 source.design（R3），去掉撤回 / 不做的线索后，
- * 每条都已并入任务（立项了）且那个任务有已合入的合入请求；至少一条。`intent:` 开头的不是设计，不归档。
+ * 每条都已并入任务（立项了）且那个任务有已合入的合入请求、或已经 done（C-1：改动落在描述仓库、凭 GIX-Task 提交收尾的）；至少一条。
+ * `intent:` 开头的不是设计，不归档。
  */
 export async function designsReadyToArchive(q: ServiceDeps["db"], projectId: string, archProject: string): Promise<Array<{ design: string; tasks: string[] }>> {
   const rows = (
     await q.query<DesignLeadRow>(
       `select r.body->'source'->>'design' as design, l.status as lead_status, t.id as task_id,
               case when t.id is null then null else p.key || '#' || t.issue_iid end as task_code,
-              exists (select 1 from task_mr m where m.task_id = t.id and m.state = 'merged') as merged
+              (t.status = 'done' or exists (select 1 from task_mr m where m.task_id = t.id and m.state = 'merged')) as merged
          from arch_request r
          join lead l on l.id = r.lead_id
          left join task t on t.id = l.merged_into
@@ -234,19 +238,28 @@ export async function designsReadyToArchive(q: ServiceDeps["db"], projectId: str
   return out.sort((a, b) => a.design.localeCompare(b.design));
 }
 
-export function archiveMessage(projectKey: string, mrIid: number, design: string, tasks: string[]): string {
+/** 是哪件事触发的这次归档：一次合入（G11）或一个说明书类任务收尾（C-1） */
+export interface ArchiveTrigger {
+  mrIid: number | null;
+  /** C-1：收尾的任务号（项目#iid） */
+  task?: string | null;
+}
+
+export function archiveMessage(projectKey: string, by: number | ArchiveTrigger, design: string, tasks: string[]): string {
+  const t: ArchiveTrigger = typeof by === "number" ? { mrIid: by } : by;
+  const when = t.mrIid != null ? `${projectKey} 合入 !${t.mrIid} 后` : `说明书任务 ${t.task ?? ""} 收尾后`;
   return [
     `说明书：设计「${design}」归档（拆出的任务都已合入）`.slice(0, 200),
     "",
-    `${projectKey} 合入 !${mrIid} 后，设计「${design}」拆出的任务都已合入，执行机执行 arch sketch archive 后提交。`,
+    `${when}，设计「${design}」拆出的任务都已合入或收尾，执行机执行 arch sketch archive 后提交。`,
     "",
     `GIX-Design: ${design}`,
-    ...tasks.map((t) => `GIX-Task: ${t}`),
-    `GIX-MR: ${projectKey}!${mrIid}`,
+    ...tasks.map((x) => `GIX-Task: ${x}`),
+    ...(t.mrIid != null ? [`GIX-MR: ${projectKey}!${t.mrIid}`] : []),
   ].join("\n");
 }
 
-export async function archiveDesigns(deps: ServiceDeps, project: Awaited<ReturnType<typeof projectById>>, archProject: string, ev: MergedEvent): Promise<void> {
+export async function archiveDesigns(deps: ServiceDeps, project: Awaited<ReturnType<typeof projectById>>, archProject: string, ev: ArchiveTrigger): Promise<void> {
   const ready = await designsReadyToArchive(deps.db, project.id, archProject);
   if (!ready.length) return;
   const done = new Set(
@@ -256,7 +269,7 @@ export async function archiveDesigns(deps: ServiceDeps, project: Awaited<ReturnT
     if (done.has(d.design)) continue;
     let rec: Awaited<ReturnType<ServiceDeps["ports"]["arch"]["archive"]>>;
     try {
-      rec = await deps.ports.arch.archive({ archProject, design: d.design, message: archiveMessage(project.key, ev.mrIid, d.design, d.tasks), sourceRoot: project.local_repo_path ?? null });
+      rec = await deps.ports.arch.archive({ archProject, design: d.design, message: archiveMessage(project.key, ev, d.design, d.tasks), sourceRoot: project.local_repo_path ?? null });
     } catch (e) {
       rec = { commands: [], steps: [], repo: null, branch: null, commit: null, exit: null, files: [], error: { code: "env", message: `执行机出错：${(e as Error).message}` } };
     }
@@ -270,7 +283,128 @@ export async function archiveDesigns(deps: ServiceDeps, project: Awaited<ReturnT
            note = excluded.note, result = excluded.result, commit_sha = excluded.commit_sha, updated_at = excluded.updated_at`,
         [project.id, archProject, d.design, ok ? "archived" : "failed", ev.mrIid, ok ? null : `没归档成（等下次合入再试）：${rec.error!.message}`, JSON.stringify(result), rec.commit, deps.now().toISOString()],
       );
-      w.emit({ action: "arch.design_archive", projectId: project.id, subjectType: null, subjectId: null, payload: { design: d.design, mr_iid: ev.mrIid, ok, commit: rec.commit, error: rec.error, tasks: d.tasks } });
+      w.emit({ action: "arch.design_archive", projectId: project.id, subjectType: null, subjectId: null, payload: { design: d.design, mr_iid: ev.mrIid, task: ev.task ?? null, ok, commit: rec.commit, error: rec.error, tasks: d.tasks } });
     });
   }
 }
+
+/* ───────── C-1 说明书类任务的收尾（65 号裁决） ───────── */
+
+interface DeskTaskRow {
+  id: string;
+  code: string;
+  project_id: string;
+  project_key: string;
+  status: string;
+  created_via: string | null;
+  from_arch: boolean;
+  has_mr: boolean;
+}
+
+async function deskTaskRow(q: ServiceDeps["db"], taskId: string): Promise<DeskTaskRow | null> {
+  const r = await q.query<DeskTaskRow>(
+    `select t.id, t.code, t.project_id, p.key as project_key, t.status, t.created_via,
+            exists (select 1 from lead l where l.merged_into = t.id and l.source_type = 'arch') as from_arch,
+            exists (select 1 from task_mr m where m.task_id = t.id) as has_mr
+       from task t join project p on p.id = t.project_id where t.id = $1`,
+    [taskId],
+  );
+  return r.rows[0] ?? null;
+}
+
+export interface DeskClose {
+  task: string;
+  /** 是不是说明书类任务（合入后自建，或架构台立项；都没有合入请求） */
+  desk: boolean;
+  done: boolean;
+  /** 认作完成证据的提交 */
+  commit: string | null;
+  branch: string | null;
+  /** 汇报的提交号里没认的 */
+  rejected: Array<{ commit: string; why: string }>;
+  /** 给智能体 / 日志看的一句话 */
+  text: string;
+}
+
+/**
+ * 说明书类任务的收尾：按描述分支上带 `GIX-Task: <任务号>` 的提交判完成。
+ * - 是哪类：`created_via = post_merge`，或由架构台记的线索（source_type = arch，R3 / R4）立成的；且这个任务没有合入请求（有合入请求的走合入后推进）。
+ * - via report：智能体在 round_report 里给了 desk_commits → 逐个核（在描述分支上、有这一行）；合入后自建的任务没给也找一次。
+ *   via runner：对账时执行机自己找，只对合入后自建的任务（架构台立项的任务可能同时改代码，只认智能体明说的提交号）；
+ *   找的时候不算执行机自己做的提交（GIX-Card 落盘、GIX-Design 归档）——那是人确认的一部分改动，不代表智能体做完了。
+ * - 认到了：任务 open → done（task.status 事件写明提交号），再按 C-8 的入口试一次归档。
+ */
+export async function closeDeskTask(deps: ServiceDeps, taskId: string, o: { commits?: string[]; via: "report" | "runner"; by?: string }): Promise<DeskClose> {
+  const d = await deskTaskRow(deps.db, taskId);
+  const ref = d ? taskRef(d.project_key, d) : taskId;
+  const base: DeskClose = { task: ref, desk: false, done: false, commit: null, branch: null, rejected: [], text: "" };
+  if (!d) return { ...base, text: "任务不存在" };
+  const postMerge = d.created_via === "post_merge";
+  if (d.has_mr || (!postMerge && !d.from_arch)) return { ...base, text: "不是说明书类任务（有合入请求，或不是合入后自建 / 架构台立项的），按合入请求收尾" };
+  const desk = { ...base, desk: true };
+  if (d.status !== "open") return { ...desk, done: d.status === "done", text: `任务已是 ${d.status}` };
+  const commits = (o.commits ?? []).map((c) => c.trim()).filter(Boolean);
+  if (!postMerge && !commits.length)
+    return { ...desk, text: o.via === "report" ? "架构台立项的任务改在描述仓库时，汇报要带 desk_commits（描述分支上带 GIX-Task 的提交号）才算收尾" : "架构台立项的任务只认汇报里给的提交号" };
+  const archProject = deps.config.archDesk?.projects?.[d.project_key];
+  if (!archProject) return { ...desk, text: `项目 ${d.project_key} 没对应架构台项目（archDesk.projects），查不了描述分支` };
+  let rec: Awaited<ReturnType<ServiceDeps["ports"]["arch"]["taskCommits"]>>;
+  try {
+    rec = await deps.ports.arch.taskCommits({ archProject, task: ref, ...(commits.length ? { commits } : {}) });
+  } catch (e) {
+    return { ...desk, text: `执行机没查成：${(e as Error).message}` };
+  }
+  const got = desk;
+  got.branch = rec.branch;
+  got.rejected = rec.rejected;
+  if (rec.error) return { ...got, text: `执行机没查成：${rec.error}` };
+  // 明说的提交号：执行机的提交也认（智能体明确说这就是它的收尾）；自己找的：只认非执行机的
+  const hit = commits.length ? rec.commits[0] : rec.commits.find((c) => !c.runner);
+  if (!hit) {
+    const why = rec.rejected.length ? `：${rec.rejected.map((r) => `${r.commit} ${r.why}`).join("；")}` : "";
+    return { ...got, text: commits.length ? `汇报的提交号都没认${why}` : `描述分支 ${rec.branch ?? ""} 上还没有带「GIX-Task: ${ref}」的提交` };
+  }
+  const who = o.via === "report" ? "智能体汇报" : "执行机在描述分支上查到";
+  const reason = `说明书改完：描述分支 ${rec.branch ?? ""} 上的提交 ${hit.sha.slice(0, 8)} 带 GIX-Task: ${ref}（${who}）`;
+  const actor: Actor = o.via === "report" && o.by?.startsWith("agent:") ? { kind: "agent", id: o.by.slice(6) } : { kind: "system", id: "runner" };
+  const moved = await runWrite(deps.db, actor, { action: "arch.desk_task_done", projectId: d.project_id }, async (w) => {
+    const cur = (await w.tx.query<{ id: string; project_id: string; status: "open" | "merged" | "done" | "dropped" | "shelved" }>("select id, project_id, status from task where id = $1 for update", [d.id])).rows[0];
+    if (cur?.status !== "open") return false;
+    await setTaskStatus(w, cur, "done", reason);
+    w.emit({
+      action: "arch.desk_task_done",
+      projectId: d.project_id,
+      subjectType: "task",
+      subjectId: d.id,
+      payload: { task: ref, commit: hit.sha, subject: hit.subject, branch: rec.branch, repo: rec.repo, via: o.via, commits: rec.commits.map((c) => c.sha) },
+    });
+    return true;
+  });
+  if (!moved) return { ...got, done: true, commit: hit.sha, text: "任务已被别处收尾" };
+  // 同一刻按 C-8 的入口再试一次归档（失败只记录，等下一次合入或下一个说明书任务收尾）
+  const project = await projectById(deps.db, d.project_id);
+  await archiveDesigns(deps, project, archProject, { mrIid: null, task: ref }).catch((e) => console.error(`[desk-task] 归档 ${ref}: ${(e as Error).message}`));
+  return { ...got, done: true, commit: hit.sha, text: `${ref} 已完成：${reason}` };
+}
+
+/** 对账时调：这个项目里还开着、没有合入请求的合入后自建任务，让执行机在描述分支上找一次收尾提交 */
+export async function closeDeskTasks(deps: ServiceDeps, projectId: string): Promise<DeskClose[]> {
+  const project = await projectById(deps.db, projectId);
+  if (!deps.config.archDesk?.projects?.[project.key]) return [];
+  const ids = (
+    await deps.db.query<{ id: string }>(
+      `select t.id from task t where t.project_id = $1 and t.status = 'open' and t.created_via = 'post_merge'
+          and not exists (select 1 from task_mr m where m.task_id = t.id) order by t.created_at`,
+      [projectId],
+    )
+  ).rows;
+  const out: DeskClose[] = [];
+  for (const r of ids) out.push(await closeDeskTask(deps, r.id, { via: "runner" }));
+  return out;
+}
+
+registerAfterReport(async (deps, taskId, input) => {
+  const r = await closeDeskTask(deps, taskId, { commits: input.desk_commits, via: "report", by: input.by });
+  if (!r.desk) return input.desk_commits?.length ? { desk_close: r } : null;
+  return { desk_close: r };
+});

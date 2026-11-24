@@ -99,3 +99,18 @@ export function designNameOf(sourceDesign: string | null | undefined): string | 
   const name = s.split("@")[0]!.trim();
   return name || null;
 }
+
+/**
+ * 65 号 C-1：说明书类任务（合入后自建 created_via = post_merge；R3 / R4 立项、改动落在描述仓库的任务）的完成证据，
+ * 是描述分支上提交说明里单独一行 `GIX-Task: <任务号>`（任务号写 `项目#iid`）。智能体照技能 gix-claim 在提交里写这一行。
+ */
+export const taskTrailer = (task: string): string => `GIX-Task: ${task}`;
+/** 提交说明里有没有这一行（整行相等，去掉首尾空白；`h5player#8` 不会认成 `h5player#81`） */
+export function hasTaskTrailer(message: string, task: string): boolean {
+  const want = taskTrailer(task);
+  return message.split(/\r?\n/).some((l) => l.trim() === want);
+}
+/** 执行机自己做的提交（说明书卡落盘带 GIX-Card、归档带 GIX-Design）：扫描时不算智能体的收尾提交 */
+export function isRunnerCommit(message: string): boolean {
+  return message.split(/\r?\n/).some((l) => /^\s*GIX-(Card|Design):/.test(l));
+}

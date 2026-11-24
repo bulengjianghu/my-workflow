@@ -1,4 +1,4 @@
-import type { ArchApplyRecord, ArchApplyRequest, ArchArchiveRequest, ArchDiffRecord, ArchDiffRequest, ArchPort, ArchStaleRecord, ArchStaleRequest } from "../arch.ts";
+import type { ArchApplyRecord, ArchApplyRequest, ArchArchiveRequest, ArchDiffRecord, ArchDiffRequest, ArchPort, ArchStaleRecord, ArchStaleRequest, ArchTaskCommitsRecord, ArchTaskCommitsRequest } from "../arch.ts";
 
 /** 假执行机调架构台：记下调用；stale 默认「没有过期」（count 0），测试可用 staleResult / applyResult 换结果。 */
 export class FakeArch implements ArchPort {
@@ -6,6 +6,10 @@ export class FakeArch implements ArchPort {
   readonly staled: ArchStaleRequest[] = [];
   readonly diffed: ArchDiffRequest[] = [];
   readonly archived: ArchArchiveRequest[] = [];
+  readonly taskCommitted: ArchTaskCommitsRequest[] = [];
+  /** 65 号 C-1：默认描述分支上什么也没有；测试往 deskCommits 里放「描述分支上的提交」（message 全文） */
+  deskCommits: Array<{ sha: string; message: string; at?: string }> = [];
+  taskCommitsResult: ((req: ArchTaskCommitsRequest) => ArchTaskCommitsRecord | Promise<ArchTaskCommitsRecord>) | null = null;
   /** 57 号 C-2：默认每个文件给一份假 diff */
   diffResult: (req: ArchDiffRequest) => ArchDiffRecord | Promise<ArchDiffRecord> = (req) => ({
     files: req.files.map((f) => ({ path: f.path, diff: `--- a/${f.path}\n+++ b/${f.path}\n@@ -1 +1 @@\n-old\n+new\n`, error: null })),
@@ -50,6 +54,23 @@ export class FakeArch implements ArchPort {
   async archive(req: ArchArchiveRequest): Promise<ArchApplyRecord> {
     this.archived.push(req);
     return this.archiveResult(req);
+  }
+  async taskCommits(req: ArchTaskCommitsRequest): Promise<ArchTaskCommitsRecord> {
+    this.taskCommitted.push(req);
+    if (this.taskCommitsResult) return this.taskCommitsResult(req);
+    const want = `GIX-Task: ${req.task}`;
+    const has = (m: string) => m.split("\n").some((l) => l.trim() === want);
+    const of = (c: { sha: string; message: string; at?: string }) => ({ sha: c.sha, subject: c.message.split("\n")[0] ?? "", at: c.at ?? null, runner: /^\s*GIX-(Card|Design):/m.test(c.message) });
+    if (!req.commits?.length) return { repo: "fake-arch-desk", branch: "fusion/main", commits: this.deskCommits.filter((c) => has(c.message)).map(of).reverse(), rejected: [], error: null };
+    const commits = [];
+    const rejected = [];
+    for (const x of req.commits) {
+      const c = this.deskCommits.find((d) => d.sha.startsWith(x));
+      if (!c) rejected.push({ commit: x, why: "描述分支上没有这个提交" });
+      else if (!has(c.message)) rejected.push({ commit: x, why: `提交说明里没有「${want}」这一行` });
+      else commits.push(of(c));
+    }
+    return { repo: "fake-arch-desk", branch: "fusion/main", commits, rejected, error: null };
   }
   async stale(req: ArchStaleRequest): Promise<ArchStaleRecord> {
     this.staled.push(req);

@@ -3,7 +3,7 @@ import type { ToolCtx } from "../../context.ts";
 import { defineModule, defineTool } from "../../tools/define.ts";
 import { runWrite } from "../../write/run-write.ts";
 import { claimCommand, computeNext } from "../task/next.ts";
-import { projectById, resolveTask, taskById, taskRef } from "../task/repo.ts";
+import { projectById, resolveTask, runAfterReport, taskById, taskRef } from "../task/repo.ts";
 import { ensureTaskForIssue, selfMadeOf } from "../task/create.ts";
 import { fetchAfterReport } from "../evidence/service.ts";
 import { advanceAfterMerge } from "../release/acceptance.ts";
@@ -156,11 +156,16 @@ export const roundReport = defineTool({
     review_risk: z.string().max(300).optional().describe("审核修过的、有分量的问题一句人话（如「修过一类并发问题：两个人同时立项可能建出两个任务」）；进审阅页可信度条，没有就不给"),
     log: z.string().optional().describe("执行记录（路径或摘要）"),
     cost: z.record(z.string(), z.unknown()).optional(),
+    desk_commits: z
+      .array(z.string().min(4).max(64))
+      .max(20)
+      .optional()
+      .describe("说明书类任务（合入后自建「更新说明书」、或架构台立项且改动落在描述仓库）的完成证据：架构台描述分支上、提交说明带一行「GIX-Task: <任务号>」的提交号；GIX 让执行机核过后任务转完成"),
   }),
   async handler(ctx, i) {
     rejectRelease(i.task);
     const { t, actor } = await prep(ctx, i);
-    const { project: _p, task: _t, sessionId: _s, ...report } = i;
+    const { project: _p, task: _t, sessionId: _s, desk_commits: deskCommits, ...report } = i;
     for (const f of report.review_findings ?? []) checkConclusion(f);
     const out = await runWrite(ctx.deps.db, actor, { action: "round.report", projectId: t.project_id, requestId: ctx.requestId }, async (w) => {
       const r = await reportRound(w, ctx.deps, t.id, report);
@@ -181,13 +186,17 @@ export const roundReport = defineTool({
       }
     }
     await advanceAfterMerge(ctx.deps, t.id); // F1-8
+    // 65 号 C-1：说明书类任务没有合入请求，凭描述分支上带 GIX-Task 的提交收尾（arch 模块登记的钩子）
+    const after = await runAfterReport(ctx.deps, t.id, { ...(deskCommits?.length ? { desk_commits: deskCommits } : {}), by: `${actor.kind}:${actor.id}` });
+    const desk = (after.desk_close ?? null) as { desk: boolean; done: boolean; text: string } | null;
     const task = await taskById(ctx.deps.db, t.id);
     const p = await projectById(ctx.deps.db, task.project_id);
     const next = await computeNext(ctx.deps.db, task);
     const hasMr = !!(await ctx.deps.db.query("select 1 from task_mr where task_id = $1 limit 1", [t.id])).rows.length;
-    if (!hasMr) next.text = `还没登记合入请求（push 并建合入请求后，汇报带上 mr_iid、head_sha 与 evidence）。${next.text}`;
+    if (desk?.desk) next.text = desk.done ? `${desk.text}。${next.text}` : `说明书类任务不开合入请求：在架构台描述分支上提交、提交说明带一行「GIX-Task: ${taskRef(p.key, task)}」，汇报时把提交号写进 desk_commits（${desk.text}）。${next.text}`;
+    else if (!hasMr) next.text = `还没登记合入请求（push 并建合入请求后，汇报带上 mr_iid、head_sha 与 evidence）。${next.text}`;
     return {
-      data: { task: taskRef(p.key, task), n: out.round.n, report: out.round.report, review_findings: out.findings, auto_fetch: autoFetch, has_mr: hasMr },
+      data: { task: taskRef(p.key, task), n: out.round.n, report: out.round.report, review_findings: out.findings, auto_fetch: autoFetch, has_mr: hasMr, ...(desk ? { desk_close: desk } : {}) },
       next,
     };
   },

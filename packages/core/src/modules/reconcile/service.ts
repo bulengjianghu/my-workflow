@@ -6,7 +6,7 @@ import { runWrite, type WriteScope } from "../../write/run-write.ts";
 import { scanBypass } from "../gate/service.ts";
 import { advanceMergedTasks } from "../release/acceptance.ts";
 import { forgeOf } from "../../forge/index.ts";
-import { schedulePostMerge } from "../arch/post-merge.ts";
+import { closeDeskTasks, schedulePostMerge, type DeskClose } from "../arch/post-merge.ts";
 
 /**
  * 在途对账（G10）：只生成提醒（reminder 表），不进待确认（绕过合入门由 W2 出绕过卡，这里只挂提醒）。
@@ -149,6 +149,13 @@ export async function reconcileProject(deps: ServiceDeps, p: ProjectT, o: Partia
   } catch (e) {
     errors.push({ what: "advance", message: (e as Error).message });
   }
+  // 65 号 C-1：合入后自建的说明书任务没有合入请求，执行机在描述分支上找带 GIX-Task 的提交收尾
+  let deskClosed: DeskClose[] = [];
+  try {
+    deskClosed = (await closeDeskTasks(deps, p.id)).filter((x) => x.done);
+  } catch (e) {
+    errors.push({ what: "desk_task", message: (e as Error).message });
+  }
   // B5：退役的种类也纳入对账范围、但不产生 want → 还开着的自动关闭
   const kinds: ReminderKind[] = ["stuck", ...RETIRED_KINDS];
   const wants: Want[] = [...(await wantStuck(deps, p, cfg))];
@@ -166,7 +173,7 @@ export async function reconcileProject(deps: ServiceDeps, p: ProjectT, o: Partia
     w.emit({ action: "reconcile.run", projectId: p.id, subjectType: "project", subjectId: p.id, payload: { kinds, opened: r.opened.length, resolved: r.resolved.length, errors: errors.length } });
     return r;
   });
-  return { project: p.key, kinds, ...res, open: wants.map((x) => ({ kind: x.kind, key: x.key, ...x.detail })), mr_merged: mr.merged, advanced, bypass_scan: scanned, errors };
+  return { project: p.key, kinds, ...res, open: wants.map((x) => ({ kind: x.kind, key: x.key, ...x.detail })), mr_merged: mr.merged, advanced, desk_closed: deskClosed.map((x) => ({ task: x.task, commit: x.commit })), bypass_scan: scanned, errors };
 }
 
 /** 对账全部项目（定时任务调） */
