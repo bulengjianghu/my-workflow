@@ -21,6 +21,9 @@
 #   GIX3_PORT          端口，默认 7331（只在首次生成 config.yaml 时写入）
 #   GIX3_DATABASE_URL  库，默认 postgres://gix3_app:gix3_app_dev@127.0.0.1:5432/gix3（同上）
 #   GIX3_DB_SCHEMA     schema，默认 public（同上）
+#   GIX3_ARCH_DESK     架构台检出目录（执行机跑架构检查用的 $ARCH_DESK），首次生成 config.yaml 时写进 runner.env；
+#                      已有 config.yaml 的实例手动加（见下面生成的注释），改完 gix3.sh restart
+#   GIX3_ARCH_DESK_URL 架构台页面地址（放行门「在架构台里看」深链），首次生成时写进 archDesk.url；项目对应 archDesk.projects 手动加
 #   GIX3_LABEL         launchd 标签，默认 com.iptco.gix3.server
 #   LAUNCHD_DIR        plist 放哪，默认 ~/Library/LaunchAgents
 #   CLAUDE_SKILLS_DIR  技能装到哪，默认 ~/.claude/skills
@@ -83,6 +86,9 @@ write_home() {
   mkdir -p "$HOME_DIR"/{evidence,explain,logs,backup,bin}
   chmod 700 "$HOME_DIR"
   if [[ ! -e "$HOME_DIR/config.yaml" ]]; then
+    local ARCH_DESK_ENV="" ARCH_DESK_CONF="# archDesk: { url: http://localhost:5720, projects: { gix3: gix3 } }"
+    [[ -n "${GIX3_ARCH_DESK:-}" ]] && ARCH_DESK_ENV=" ARCH_DESK: \"${GIX3_ARCH_DESK}\" "
+    [[ -n "${GIX3_ARCH_DESK_URL:-}" ]] && ARCH_DESK_CONF="archDesk: { url: \"${GIX3_ARCH_DESK_URL}\", projects: {} }"
     ( umask 077
       cat >"$HOME_DIR/config.yaml" <<EOF
 # gix3 服务配置，由 deploy/gix3.sh install 生成；已存在时不覆盖。改完 gix3.sh restart。
@@ -92,6 +98,12 @@ schema: $SCHEMA
 logLevel: info
 gitlab:
   host: gitlab.iptco.me
+# 执行机（本机 runner）环境：每次执行都带上的环境变量，检查项的 run.env 不写死本机路径（融合 W1 收尾 G-7）。
+# 架构检查要 ARCH_DESK = 架构台检出目录；没配时架构检查报「缺环境变量 ARCH_DESK」（环境异常）。
+runner:
+  env: {${ARCH_DESK_ENV}}
+# 架构台（融合 W2 G9）：放行门页头「在架构台里看」的深链；projects = GIX 项目 key → 架构台项目 ID，没列的项目不出深链。
+${ARCH_DESK_CONF}
 EOF
     )
     say "已生成 $HOME_DIR/config.yaml"

@@ -49,13 +49,17 @@
 ```jsonc
 { "name": "架构检查：不新增违反架构规矩的依赖、环和没描述的依赖", "category": "architecture",
   "criteria": { "text": "相对目标分支，不新增违规、环度不升、不新增未描述依赖、人拥有的文件都已登记" },
-  "run": { "setup": ["ARCH_SOURCE_ROOT_GIX3=\"$PWD\" npm --prefix \"$ARCH_DESK\" run -s arch -- gate --project gix3 --base origin/<目标分支> --schema 1 --preflight"],
-           "commands": ["mkdir -p .gix && ARCH_SOURCE_ROOT_GIX3=\"$PWD\" npm --prefix \"$ARCH_DESK\" run -s arch -- gate --project gix3 --base origin/<目标分支> --schema 1 --json --tap .gix/arch-gate.tap"],
+  "run": { "setup": ["ARCH_SOURCE_ROOT_GIX3=\"$PWD\" npm --prefix \"$ARCH_DESK\" run -s arch -- gate --project gix3 --base \"$GIX_TARGET_REF\" --schema 1 --preflight"],
+           "commands": [
+             "mkdir -p .gix && if [ -n \"$GIX_SKETCH\" ]; then ARCH_SOURCE_ROOT_GIX3=\"$PWD\" npm --prefix \"$ARCH_DESK\" run -s arch -- sketch-check --project gix3 --sketch \"$GIX_SKETCH\" --schema 1 --json > .gix/arch-sketch.json || echo \"草图没核成（只影响结构偏离提示）\" >&2; fi",
+             "ARCH_SOURCE_ROOT_GIX3=\"$PWD\" npm --prefix \"$ARCH_DESK\" run -s arch -- gate --project gix3 --base \"$GIX_TARGET_REF\" --schema 1 --json --tap .gix/arch-gate.tap"],
            "requires": { "bins": ["git", "npm"], "env": ["ARCH_DESK"] },
-           "tap": ".gix/arch-gate.tap", "timeout_sec": 600 } }
+           "tap": ".gix/arch-gate.tap", "sketch_check": ".gix/arch-sketch.json", "timeout_sec": 600 } }
 ```
 
-- `--base` 写合入请求的目标分支；`--project` 与 `ARCH_SOURCE_ROOT_<项目>`（项目 ID 转大写、非字母数字换 `_`）按项目换。`--schema 1` 必写（钉契约版本）；架构台装在执行机的 `$ARCH_DESK`，命令里不写死路径。
+- **目标分支用 `"$GIX_TARGET_REF"`**：执行机按合入请求注入（本地托管 = 本机分支名，如 `fusion/main`；GitLab = `origin/<目标分支>`），另注入 `$GIX_TARGET_SHA`（目标分支在本机仓库里的提交，解析不到时不给）；两者都记进证据。不要手写分支名。
+- **草图核对**（第一条命令）：开始档案里有草图（`intent.structure.sketch`）时执行机把它写成临时文件、注入 `$GIX_SKETCH`；`arch sketch-check --sketch` 只提示不判红绿，所以没核成也不让命令失败（`|| echo …`）。`run.sketch_check` 指向它的输出，GIX 读回存进证据，放行门据此列结构偏离卡（只提示、不拦合入）。没有草图时这一条什么也不做。
+- `--project` 与 `ARCH_SOURCE_ROOT_<项目>``--project` 与 `ARCH_SOURCE_ROOT_<项目>`（项目 ID 转大写、非字母数字换 `_`）按项目换。`--schema 1` 必写（钉契约版本）；架构台装在执行机的 `$ARCH_DESK`，命令里不写死路径：它由 GIX 实例的 `config.yaml` 里 `runner.env.ARCH_DESK` 给（部署时由人配，见 `deploy/gix3.sh` 说明）；没配时 `requires.env` 报「缺环境变量 ARCH_DESK」= 环境异常（GIX 那边的事），不是你的红。执行机还会记下 `$ARCH_DESK` 检出的提交（证据 `env_refs`），你不用记。
 - **预检放 `setup`**：环境不对（源码根不是 git 工作树、取不到 base、描述加载失败）落成环境异常，不算红。`commands` 里退出码 0 = 通过、非 0 = 未通过（1 = 有新增，2 = 没跑成也按红，人看 stderr）。
 - 守卫型：不写 `needs_red_first`（改前改后都应绿）；`required_level` 不写（替跑证据带 `run` 即算数）。跑法同上面的执行命令：`check_run`，结果只认 GIX 自己跑出的证据。
-- 红了先看 TAP 里每条违规附的原则原文：是代码该改，还是规矩该变；规矩要变不归你定，在对话里问人。
+- 红了先看 TAP 里每条违规附的原则原文（审阅页的证据里，失败用例下面就显示这句）：是代码该改，还是规矩该变；规矩要变不归你定，在对话里问人。

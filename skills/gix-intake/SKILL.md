@@ -1,7 +1,7 @@
 ---
 name: gix-intake
 description: 把事情变成 GIX 任务（任务 = GitLab issue）：已有 issue 直接 task_open 建任务（不出立项卡）；只有还没 issue 的线索才先看代码、写立项草稿（合并 / 拆分线索、任务模型、范围、轻重缓急、依赖），出立项卡请人确认要不要做、任务理解对不对，确认后 GIX 建 issue 并建任务。用户说「立项 / 给线索 L-n 立项 / 把这几条线索立成任务 / 把 media-platform#104 建成 GIX 任务」，或立项卡被「退回重写」需要重写时使用。
-version: 4.10.0
+version: 4.11.0
 ---
 
 # gix-intake：已有 issue 直接建任务；没 issue 的线索才出立项卡
@@ -77,7 +77,7 @@ version: 4.10.0
 | `options[].effect` | 会怎样：选了以后谁会看到什么，尽量带一个具体例子或时间线（「10:00 出卡 → 14:00 群里 @你 → …」） |
 | `options[].pros` / `cons` | 好处 / 代价：**每个选项都写**，不只建议项；两边用同一把尺子（都说时间、都说打扰、都说风险） |
 | `options[].verify` | **怎么验**：选了这个方向，用哪条验收证明做到了（「恢复后的画面和直播最新进度相差不超过 3 秒 ×5」）。必填；人选定后这条进开工约定和检查项基线 |
-| `options[].verify_category` | 可选：这条验收的检查项类别（unit / local_smoke / iphone / android / manual / regression），不填按 manual 建 |
+| `options[].verify_category` | 可选：这条验收的检查项类别（unit / local_smoke / iphone / android / manual / regression / architecture 架构检查），不填按 manual 建 |
 | `wrong_cost` | 选错的代价：选错有多严重、以后能不能改、改起来贵不贵 |
 | `suggestion` | 建议与理由（照旧，不预选） |
 | `compare_html` | 可选：一屏对比小图（如两条时间线），约定同任务说明图（明暗可读、发 `gix-height`、不超过约 260px 高） |
