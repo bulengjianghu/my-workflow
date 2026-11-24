@@ -1,4 +1,4 @@
-import { plannedUndescribedBrief, type ArchGateFacts } from "../evidence/arch-gate.ts";
+import type { PlannedUndescribedBrief } from "../evidence/arch-gate.ts";
 import { grams, similarity } from "../lead/similar.ts";
 import { fallbackOutcome, type AreaDecl, type DeviationDecl } from "../plan/brief.ts";
 import { PART_LABEL, type ChecksDiff, type IntentStatement, type IntentView } from "../plan/start.ts";
@@ -519,8 +519,8 @@ export function releaseBrief(o: {
   sketch?: (SketchFacts & { evidence_id?: string; check?: string; at?: string }) | null;
   /** 融合 W2 G9：去架构台看这次改动的深链（服务端拼好；没配架构台为 null） */
   archLink?: string | null;
-  /** 融合 W4 补丁 C-1(a)：头提交上架构检查证据里约定内、描述待跟上的新依赖 */
-  archGate?: (ArchGateFacts & { evidence_id?: string; check?: string }) | null;
+  /** 融合 W4 补丁 C-1(a)：头提交上架构检查证据里约定内、描述待跟上的新依赖（调用方用 plannedUndescribedBrief 算好；只用类型，不依赖证据模块） */
+  plannedUndescribed?: PlannedUndescribedBrief | null;
 }) {
   const h = o.intentHistory;
   const att = attentionFor(o);
@@ -555,7 +555,7 @@ export function releaseBrief(o: {
     /** 融合 W2 G9：去架构台的深链（放在页面外框；图解里禁外部链接） */
     arch_link: o.archLink ?? null,
     /** 融合 W4 补丁 C-1(a)：「约定内的新连线，描述待跟上 N 条」（只提示，不拦；没有为 null） */
-    planned_undescribed: plannedUndescribedBrief(o.archGate),
+    planned_undescribed: o.plannedUndescribed ?? null,
   };
 }
 export type ReleaseBrief = ReturnType<typeof releaseBrief>;

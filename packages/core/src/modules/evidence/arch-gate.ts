@@ -36,8 +36,16 @@ export async function archGateOf(q: Queryable, taskId: string, head: string | nu
   return { planned_undescribed: Array.isArray(row.ag.planned_undescribed) ? row.ag.planned_undescribed : [], evidence_id: row.id, check: row.code };
 }
 
+export interface PlannedUndescribedBrief {
+  n: number;
+  text: string;
+  items: PlannedUndescribed[];
+  check: string | null;
+  evidence_id: string | null;
+}
+
 /** 放行门上的那一条提示；没有约定内待跟上的为 null */
-export function plannedUndescribedBrief(ag: (ArchGateFacts & { evidence_id?: string; check?: string }) | null | undefined) {
+export function plannedUndescribedBrief(ag: (ArchGateFacts & { evidence_id?: string; check?: string }) | null | undefined): PlannedUndescribedBrief | null {
   const items = ag?.planned_undescribed ?? [];
   if (!items.length) return null;
   return { n: items.length, text: plannedUndescribedText(items.length), items: items.slice(0, 50), check: ag?.check ?? null, evidence_id: ag?.evidence_id ?? null };
