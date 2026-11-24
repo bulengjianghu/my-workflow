@@ -1,0 +1,272 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createTestEnv, minimalExplainHtml, type TestEnv } from "../../src/testing/index.ts";
+import { agent, call, HUMAN, seedIssue, seedProject } from "../w1/helpers.ts";
+import { COVER_RE, DeviationDecl } from "../../src/modules/plan/brief.ts";
+import { Intent } from "../../src/modules/plan/start.ts";
+import { parseSketchCheck } from "../../src/modules/evidence/sketch.ts";
+import { attentionFor, classifySketch, deviationNudge, structureSummary } from "../../src/modules/task/release.ts";
+import { envErrorReason, releaseStateOf, trustStateOf } from "../../src/modules/task/release-state.ts";
+import { archLinkOf } from "../../src/modules/plan/arch-link.ts";
+import { parseTap } from "../../src/modules/evidence/tap.ts";
+
+/**
+ * 融合 W2 T2.2：结构偏离 G7（covers 的 sketch:<键>、classifySketch、草图核对证据 → 放行门「和约定对照」）、深链 G9（契约 X5），
+ * 以及 W1 收尾：TAP 的 message（G-3）、环境异常的说法（G-1）、$GIX_TARGET_REF 注入（G-8）、$ARCH_DESK 提交（G-6）、head_source（G-4）。
+ */
+
+/** 契约 X4 §4.4 的示例输出（加一条已认可的 info） */
+const SKETCH_JSON = JSON.stringify({
+  schemaVersion: 1,
+  kind: "arch.sketch-check",
+  tool: "arch 0094/1",
+  project: "h5player",
+  generatedAt: "2026-11-24T09:00:00Z",
+  sketch: { id: "task-gix-10031", mount: "core", file: ".gix/sketch.yaml", sha1: "3f1e000000000000000000000000000000000000" },
+  against: { ref: "worktree", commit: "1b2c3d4000000000000000000000000000000000" },
+  parseIssues: [],
+  deviations: [
+    {
+      key: "missing-relation:rel.gate.evidence",
+      code: "sketch.missing-relation",
+      severity: "warning",
+      title: "约定里「门的判定」要向「证据」查询，代码里没有这条交互",
+      message: "草图的关系 rel.gate.evidence（core.gate → core.evidence，queries）在版本里没有",
+      target: { modules: [{ id: "core.gate", name: "门的判定" }, { id: "core.evidence", name: "证据" }], relation: "rel.gate.evidence" },
+      anchor: "m:core.gate",
+      rules: ["X4"],
+      someFutureField: true,
+    },
+    {
+      key: "extra-child:core.ui",
+      code: "sketch.extra-child",
+      severity: "info",
+      title: "页面多了一个子模块（已认可）",
+      message: "core.ui 多了子模块",
+      target: { modules: [{ id: "core.ui", name: "页面" }] },
+      anchor: "m:core.ui",
+      accepted: { reason: "拆分是顺手做的" },
+    },
+  ],
+  counts: { error: 0, warning: 1, info: 1 },
+  consistent: false,
+});
+
+describe("草图核对结果的解析与归类（契约 X4）", () => {
+  it("parseSketchCheck 读契约示例；忽略不认识的字段；读不懂 / 版本不对 / 架构台报错给 error 不抛", () => {
+    const sc = parseSketchCheck(SKETCH_JSON);
+    expect(sc.error).toBeNull();
+    expect(sc.counts).toEqual({ error: 0, warning: 1, info: 1 });
+    expect(sc.deviations[0]).toMatchObject({ key: "missing-relation:rel.gate.evidence", severity: "warning", anchor: "m:core.gate", relation: "rel.gate.evidence", modules: [{ id: "core.gate", name: "门的判定" }, { id: "core.evidence", name: "证据" }] });
+    expect(sc.deviations[1]).toMatchObject({ severity: "info", accepted: "拆分是顺手做的" });
+    expect(parseSketchCheck("not json").error).toMatch(/不是 JSON/);
+    expect(parseSketchCheck(JSON.stringify({ schemaVersion: 2, kind: "arch.sketch-check" })).error).toMatch(/只认 1/);
+    expect(parseSketchCheck(JSON.stringify({ schemaVersion: 1, kind: "arch.sketch-check", error: { code: "sketch_parse", message: "草图解析不了" } })).error).toMatch(/草图解析不了/);
+    expect(parseSketchCheck(null).error).toMatch(/没有输出/);
+    // 不认识的 severity 按 warning
+    expect(parseSketchCheck(JSON.stringify({ schemaVersion: 1, deviations: [{ key: "x:y", severity: "fatal", message: "m" }] })).deviations[0]).toMatchObject({ severity: "warning", title: "m" });
+  });
+
+  it("COVER_RE 收 sketch:<键>（键里有 . : # >）；DeviationDecl 能写", () => {
+    for (const k of ["sketch:missing-relation:rel.gate.ui", "sketch:missing-implementer:if.store.read#core.store", "sketch:contradiction:core", "sketch:x:d:a->b"]) expect(COVER_RE.test(k)).toBe(true);
+    expect(COVER_RE.test("sketch:")).toBe(false);
+    expect(DeviationDecl.safeParse({ what: "w", agreed: "a", actual: "b", why: "y", anchor: "m:core.gate", covers: ["sketch:missing-relation:rel.gate.evidence"] }).success).toBe(true);
+  });
+
+  it("classifySketch：warning / error → 实质、key = sketch:<键>、带锚点；info → 措辞；没核成不出差异", () => {
+    const items = classifySketch({ ...parseSketchCheck(SKETCH_JSON), evidence_id: "e1", check: "C1" });
+    expect(items).toHaveLength(2);
+    expect(items[0]).toMatchObject({ key: "sketch:missing-relation:rel.gate.evidence", cls: "substantive", anchor: "m:core.gate", label: "结构和约定对不上" });
+    expect(items[0]!.sketch).toMatchObject({ check: "C1", evidence_id: "e1", severity: "warning" });
+    expect(items[1]).toMatchObject({ key: "sketch:extra-child:core.ui", cls: "wording", label: "结构偏差已认可" });
+    expect(classifySketch(parseSketchCheck("x"))).toEqual([]);
+    expect(classifySketch(null)).toEqual([]);
+  });
+
+  it("attentionFor：结构偏离成「和约定对照」里的 GIX 卡（锚点、出处），智能体说明 covers 了就并进说明卡；提醒智能体补说明", () => {
+    const sketch = { ...parseSketchCheck(SKETCH_JSON), evidence_id: "e1", check: "C1" };
+    const base = { intentHistory: [], checksDiff: null, outside: [], sketch };
+    const a = attentionFor({ ...base, plan: { deviations: [], impact_paths: [] } });
+    expect(a.cards).toHaveLength(1);
+    expect(a.cards[0]).toMatchObject({ type: "gix", group: "dev", anchor: "m:core.gate", explained: false, auto: true, gix: [{ key: "sketch:missing-relation:rel.gate.evidence" }] });
+    expect(a.cards[0]!.structure![0]).toMatchObject({ code: "sketch.missing-relation", check: "C1" });
+    expect(a.wording.map((w) => w.key)).toEqual(["sketch:extra-child:core.ui"]);
+    expect(deviationNudge({ outcome: "x", deviations: [] }, a.cards)).toMatch(/sketch:missing-relation:rel\.gate\.evidence/);
+
+    const decl = DeviationDecl.parse({ what: "门不直接查证据，改走缓存", agreed: "门查证据", actual: "门查缓存", why: "快", worst: "缓存过期", back_cost: "半天", verify: { claim: "x", refs: ["check:C1"] }, covers: ["sketch:missing-relation:rel.gate.evidence"] });
+    const b = attentionFor({ ...base, plan: { deviations: [decl], impact_paths: [] } });
+    expect(b.cards).toHaveLength(1);
+    // 智能体没写锚点时取差异图里的那个
+    expect(b.cards[0]).toMatchObject({ type: "agent", explained: true, anchor: "m:core.gate", gix: [{ key: "sketch:missing-relation:rel.gate.evidence" }] });
+    expect(b.cards[0]!.structure).toHaveLength(1);
+  });
+
+  it("结构偏离只提示：门通过时结论仍是「可以合」，偏离计进「和约定不一样」", () => {
+    const sketch = { ...parseSketchCheck(SKETCH_JSON), evidence_id: "e1", check: "C1" };
+    const att = attentionFor({ plan: { deviations: [], impact_paths: [] }, intentHistory: [], checksDiff: null, outside: [], sketch });
+    const rs = releaseStateOf({
+      status: "in_progress", mr: { iid: 5, state: "opened" },
+      gate: { state: "pass", mr_iid: 5, head_sha: "a".repeat(40), judged_head_sha: "a".repeat(40), missing: [] },
+      cards: att.cards, checks: [{ code: "C1", name: "架构检查", when: "pre_merge", state: "pass", head_run: null }], checksSummary: { passed: 1, total: 1 }, regressions: [],
+      review: { state: "skipped", text: "免审", rounds: 0, findings: 0, open: 0 } as never, rejects: [], agent: "a", now: null, title: "t",
+    });
+    expect(rs).toMatchObject({ k: "ok", main: "可以合", can_merge: true });
+    expect(rs.sub).toMatch(/1 处和约定不一样/);
+    expect(structureSummary(sketch)).toMatchObject({ ok: false, open: 1, text: "结构有 1 处和约定的草图对不上（只提示，不拦合入）" });
+    expect(structureSummary(parseSketchCheck("x")).text).toMatch(/草图核对没出结果.*不影响合不合/);
+  });
+});
+
+describe("深链（契约 X5）", () => {
+  const cfg = { url: "http://localhost:5720/", projects: { gix: "gix3" } };
+  it("按契约 §5.2 的格式拼：任务号整段编码、sel 原样、sketch 整段编码、v=c、from=gix", () => {
+    const u = archLinkOf(cfg, { projectKey: "gix", taskRef: "gix#10031", head: "1b2c3d4000000000000000000000000000000000", base: "9ad323f000000000000000000000000000000000", modules: ["core.gate", "ui.release", "core.gate"], sel: "d:core.gate->ui.release", sketchRef: "gix#10031/plan/3" });
+    expect(u).toBe(
+      "http://localhost:5720/p/gix3/t/gix%2310031?head=1b2c3d4000000000000000000000000000000000&base=9ad323f000000000000000000000000000000000&m=core.gate,ui.release&sel=d:core.gate-%3Eui.release&v=c&sketch=gix%2310031%2Fplan%2F3&from=gix",
+    );
+  });
+  it("没配架构台、项目没对应、没有头提交：不出深链", () => {
+    expect(archLinkOf(undefined, { projectKey: "gix", taskRef: "gix#1", head: "a" })).toBeNull();
+    expect(archLinkOf(cfg, { projectKey: "other", taskRef: "x#1", head: "a" })).toBeNull();
+    expect(archLinkOf(cfg, { projectKey: "gix", taskRef: "gix#1", head: null })).toBeNull();
+    expect(archLinkOf(cfg, { projectKey: "gix", taskRef: "gix#1", head: "a" })).toBe("http://localhost:5720/p/gix3/t/gix%231?head=a&v=c&from=gix");
+  });
+});
+
+describe("W1 收尾：TAP 的 message、环境异常的说法", () => {
+  it("parseTap 读契约 X3 §3.7 的 TAP：失败用例带 message（单引号 YAML 去引号、'' 还原）", () => {
+    const tap = [
+      "TAP version 13",
+      "1..2",
+      "# Subtest: 违反架构规矩",
+      "    not ok 1 - 门的判定 → 页面：「核心」不可依赖「页面」",
+      "      ---",
+      "      message: '原则：它只做判定、不碰界面吗？（层「核心」的判定，''判定''不画界面）'",
+      "      ...",
+      "    1..1",
+      "not ok 1 - 违反架构规矩",
+      "# Subtest: 环",
+      "    ok 1 - 没有新增的环",
+      "    1..1",
+      "ok 2 - 环",
+    ].join("\n");
+    const cs = parseTap(tap);
+    const bad = cs.find((c) => c.status === "failed")!;
+    expect(bad.name).toBe("违反架构规矩 > 门的判定 → 页面：「核心」不可依赖「页面」");
+    expect(bad.failure!.message).toBe("原则：它只做判定、不碰界面吗？（层「核心」的判定，'判定'不画界面）");
+  });
+
+  it("环境异常单独一种说法：「C2 环境异常（GIX 那边的事）：<原因第一句>」，任务页「要你判断的」和门的一句话都用它", () => {
+    const missing = [{ kind: "check", ref: "C2", state: "env_error", who: "gix", reason: "准备步骤退出码 2：ARCH_SOURCE_ROOT_GIX3=\"$PWD\" npm --prefix \"$ARCH_DESK\" run -s arch -- gate --preflight（缺环境变量 ARCH_DESK：架构台装在哪\n第二行）" }];
+    expect(envErrorReason(missing, { code: "C2", state: "env_error" })).toBe("预检没过：缺环境变量 ARCH_DESK：架构台装在哪");
+    expect(envErrorReason([{ kind: "check", ref: "C2", state: "env_error", reason: "前提不满足：缺环境变量 ARCH_DESK。别的" }], { code: "C2", state: "env_error" })).toBe("前提不满足：缺环境变量 ARCH_DESK");
+    expect(envErrorReason([], { code: "C2", state: "missing" })).toBeUndefined();
+
+    const checks = [{ code: "C2", name: "架构检查", when: "pre_merge", state: "env_error", head_run: null }];
+    const gate = { state: "fail", mr_iid: 5, head_sha: "a".repeat(40), judged_head_sha: "a".repeat(40), missing };
+    const rs = releaseStateOf({
+      status: "in_progress", mr: { iid: 5, state: "opened" }, gate, cards: [], checks, checksSummary: { passed: 0, total: 1 }, regressions: [],
+      review: { state: "skipped", text: "免审", rounds: 0, findings: 0, open: 0 } as never, rejects: [], agent: "a", now: null, title: "t",
+    });
+    expect(rs.headline).toMatch(/^不能合 · C2 环境异常（GIX 那边的事）：预检没过：缺环境变量 ARCH_DESK/);
+    expect(rs.headline).not.toMatch(/在等 GIX 取到结果/);
+    expect(rs.sub).toMatch(/C2 环境异常（GIX 那边的事）/);
+    const tr = trustStateOf({ merged: false, checks, checksFact: { passed: 0, total: 1, tone: "bad" }, review: { state: "skipped", text: "免审", rounds: 0, findings: 0, open: 0 } as never, agent: "a", missing });
+    const iss = tr.issues.find((x) => x.kind === "checks")!;
+    expect(iss.text).toMatch(/C2 环境异常（GIX 那边的事）：预检没过/);
+    expect(iss.text).not.toMatch(/没结果/);
+    expect(iss.who).not.toMatch(/在等 GIX 取到结果/);
+  });
+});
+
+/* ───────── 集成：开始档案存草图 → 执行机拿到草图与目标分支 → 证据存草图核对 → 放行门列结构偏离 + 深链 ───────── */
+
+let env: TestEnv;
+const GL = "web/h5player";
+const ARCH_RUN = {
+  setup: ['ARCH_SOURCE_ROOT_H5PLAYER="$PWD" npm --prefix "$ARCH_DESK" run -s arch -- gate --project h5player --base "$GIX_TARGET_REF" --schema 1 --preflight'],
+  commands: [
+    'mkdir -p .gix && if [ -n "$GIX_SKETCH" ]; then ARCH_SOURCE_ROOT_H5PLAYER="$PWD" npm --prefix "$ARCH_DESK" run -s arch -- sketch-check --project h5player --sketch "$GIX_SKETCH" --schema 1 --json > .gix/arch-sketch.json || true; fi',
+    'ARCH_SOURCE_ROOT_H5PLAYER="$PWD" npm --prefix "$ARCH_DESK" run -s arch -- gate --project h5player --base "$GIX_TARGET_REF" --schema 1 --json --tap .gix/arch-gate.tap',
+  ],
+  requires: { bins: ["git", "npm"], env: ["ARCH_DESK"] },
+  tap: ".gix/arch-gate.tap",
+  sketch_check: ".gix/arch-sketch.json",
+  timeout_sec: 600,
+};
+const SKETCH = "sketch:\n  id: task-h5player-51\n  mount: core\n  relations:\n    - id: rel.gate.evidence\n      from: core.gate\n      to: core.evidence\n";
+
+beforeAll(async () => {
+  env = await createTestEnv("release_structure");
+  await seedProject(env);
+  await env.db.query(`update project set local_repo_path = '/repo/h5player' where key = 'h5player'`);
+});
+afterAll(() => env?.cleanup());
+
+describe("集成：结构偏离出现在放行门「和约定对照」、深链、执行机注入", () => {
+  it("草图存进开始档案（不被 zod 剥掉）、执行机拿到 $GIX_SKETCH 与 $GIX_TARGET_REF，证据带草图核对 / 目标分支 / $ARCH_DESK 提交 / message，task_get 出结构偏离卡和深链", async () => {
+    // zod：structure.sketch 留着；structure 里别的字段（留给 W3）这次不收
+    expect(Intent.parse({ statements: [{ part: "goal", text: "g", source: { kind: "issue" } }], readiness: "ready", reason: "r", structure: { sketch: SKETCH, modules: ["x"] } }).structure).toEqual({ sketch: SKETCH });
+
+    seedIssue(env, 51, { title: "门查证据" });
+    const A = agent("s51");
+    await call(env, "task_open", { task: "#51" });
+    await call(env, "task_claim", { task: "#51", sessionId: "s51" }, A);
+    await call(env, "plan_submit", {
+      task: "#51", phase: "start",
+      intent: { statements: [{ part: "goal", text: "门直接向证据查询", source: { kind: "issue", ref: "#51" } }, { part: "done", text: "C1：架构检查通过", source: { kind: "issue", ref: "#51" } }], readiness: "ready", reason: "x", structure: { sketch: SKETCH } },
+    }, A);
+    const sd = await env.db.query(`select version, intent->'structure'->>'sketch' as s from plan_doc p join task t on t.id = p.task_id where t.issue_iid = 51 and p.phase = 'start'`);
+    expect(sd.rows[0].s).toBe(SKETCH);
+
+    await call(env, "plan_submit", { task: "#51", body: "正文", impact_paths: ["src/**"], outcome: "门的判定改走缓存", explain_html: minimalExplainHtml({ summary: "x" }).replace('<div class="wrap">', '<div class="wrap"><g data-anchor="m:core.gate">门的判定</g>') }, A);
+    const up = await call(env, "checks_upsert", { task: "#51", checks: [{ name: "架构检查", category: "architecture", criteria: { text: "不新增违规" }, run: ARCH_RUN }] }, A);
+    const code = up.data.checks.find((c: { category: string }) => c.category === "architecture").code as string;
+
+    const head = "b".repeat(40);
+    env.deps.ports.gitlab.seedMr(GL, { iid: 510, sha: head, source_branch: "feat/51", target_branch: "release/1.0" });
+    env.deps.ports.gitlab.seedMrChanges(GL, 510, ["src/gate.ts"]);
+    await call(env, "round_report", { task: "#51", sessionId: "s51", done: "做完", mr_iid: 510, head_sha: head }, A);
+
+    const R = env.deps.ports.runner;
+    R.sketchCheckContent = SKETCH_JSON;
+    R.targetSha = "c".repeat(40);
+    R.envRefs = { ARCH_DESK: "d".repeat(40) };
+    R.tapContent = "TAP version 13\n1..1\nnot ok 1 - 门的判定 → 页面\n  ---\n  message: '原则：只做判定'\n  ...\n";
+    R.script((_c, phase) => (phase === "run" ? { exit_code: 0 } : { exit_code: 0 }));
+    const run = await call(env, "check_run", { project: "h5player", task: "#51", check: code, wait_seconds: 30 }, A);
+    expect(run.data.status).toBe("done");
+    const req = R.calls.at(-1)!;
+    // G-8：GitLab 项目注入 origin/<目标分支>；G7：草图原文交给 runner
+    expect(req.targetRef).toBe("origin/release/1.0");
+    expect(req.sketch).toBe(SKETCH);
+
+    const ev = (await env.db.query(`select facts from evidence where id = $1`, [run.data.evidence_id])).rows[0].facts;
+    expect(ev.sketch_check).toMatchObject({ kind: "arch.sketch-check", error: null, counts: { warning: 1 } });
+    expect(ev).toMatchObject({ target_ref: "origin/release/1.0", target_sha: "c".repeat(40), env_refs: { ARCH_DESK: "d".repeat(40) }, head_source: { source: "gitlab" } });
+    // G-3：失败用例带 message
+    expect(ev.cases).toEqual([expect.objectContaining({ status: "failed", message: "原则：只做判定" })]);
+
+    // 门：结构偏离不进缺项，只进偏离说明的提醒
+    const g = await call(env, "gate_check", { project: "h5player", mr_iid: 510, auto_fetch: false }, A);
+    expect(JSON.stringify(g.data.missing)).not.toMatch(/sketch/);
+    const nudge = (g.data.attention ?? []).find((x: { kind: string }) => x.kind === "deviation_brief");
+    expect(nudge?.text).toMatch(/sketch:missing-relation:rel\.gate\.evidence/);
+
+    // 放行门：「和约定对照」里出现结构偏离卡（锚点指向差异图的模块）；深链按配置拼
+    env.deps.config.archDesk = { url: "http://localhost:5720", projects: { h5player: "h5p" } };
+    try {
+      const v = (await call(env, "task_get", { task: "#51", detail: "full" }, HUMAN)).data;
+      const card = v.brief.attention.cards.find((c: { structure?: unknown[] }) => c.structure);
+      expect(card).toMatchObject({ type: "gix", group: "dev", anchor: "m:core.gate", what: "约定里「门的判定」要向「证据」查询，代码里没有这条交互" });
+      expect(v.brief.structure).toMatchObject({ open: 1, check: code });
+      const ver = sd.rows[0].version;
+      expect(v.brief.arch_link).toBe(
+        `http://localhost:5720/p/h5p/t/h5player%2351?head=${head}&base=${"c".repeat(40)}&m=core.gate,core.evidence,core.ui&sel=m:core.gate&v=c&sketch=h5player%2351%2Fplan%2F${ver}&from=gix`,
+      );
+    } finally {
+      delete env.deps.config.archDesk;
+    }
+    const v2 = (await call(env, "task_get", { task: "#51", detail: "full" }, HUMAN)).data;
+    expect(v2.brief.arch_link).toBeNull();
+  });
+});

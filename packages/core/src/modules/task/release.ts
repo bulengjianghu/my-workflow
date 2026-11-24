@@ -3,6 +3,7 @@ import { fallbackOutcome, type AreaDecl, type DeviationDecl } from "../plan/brie
 import { PART_LABEL, type ChecksDiff, type IntentStatement, type IntentView } from "../plan/start.ts";
 import { pathHits } from "../rule/match.ts";
 import type { Regression } from "./runs.ts";
+import type { SketchDeviation, SketchFacts } from "../evidence/sketch.ts";
 
 /**
  * 放行门四层（docs/决策.md RG-D*）：把 task_get 的原始数据换成人决定合不合要的四个答案——
@@ -22,6 +23,22 @@ export interface DiffItem {
   what: string;
   agreed: string | null;
   actual: string | null;
+  /** 图解锚点（结构偏离带架构台给的 m: / r: 锚点，点卡定位到差异图上的模块） */
+  anchor?: string | null;
+  /** 结构偏离（草图核对）的出处：架构台原文、模块、严重度 */
+  sketch?: StructureRef;
+}
+
+/** 结构偏离卡上的出处（融合 W2 G7）：给人看的是 title / 模块 name，原文与 ID 收在出处里 */
+export interface StructureRef {
+  code: string;
+  severity: SketchDeviation["severity"];
+  message: string | null;
+  modules: SketchDeviation["modules"];
+  relation: string | null;
+  accepted: string | null;
+  evidence_id: string | null;
+  check: string | null;
 }
 
 const PART_SUBSTANTIVE = new Set(["goal", "out", "done"]);
@@ -169,6 +186,24 @@ export function classifyScope(outside: string[], impact: string[]): DiffItem[] {
   return [{ key: "scope", cls: "substantive", label: "范围变了", what: `改到了方案没提的地方（${fs.length} 个文件）`, agreed: `方案写的影响范围：${impact.join("、") || "—"}`, actual: `还改了：${fs.slice(0, 6).join("、")}${fs.length > 6 ? ` 等 ${fs.length} 个` : ""}` }];
 }
 
+/**
+ * 结构和约定对不上（融合 W2 G7；契约 X4）：从架构检查证据里的草图核对结果逐条出差异，key = `sketch:<稳定键>`。
+ * error / warning → 实质（进「要你看」，只提示不拦）；info（已认可或只提示）→ 措辞桶。没核成（error 字段）不出差异，放行门另说一句。
+ */
+export function classifySketch(sc: (SketchFacts & { evidence_id?: string; check?: string }) | null | undefined): DiffItem[] {
+  if (!sc || sc.error) return [];
+  return sc.deviations.map((d) => ({
+    key: `sketch:${d.key}`,
+    cls: d.severity === "info" ? ("wording" as const) : ("substantive" as const),
+    label: d.severity === "info" ? (d.accepted ? "结构偏差已认可" : "结构提示") : "结构和约定对不上",
+    what: d.title,
+    agreed: d.modules.length ? `约定的结构涉及：${d.modules.map((m) => m.name).join("、")}` : null,
+    actual: d.accepted ? `已认可：${d.accepted}` : d.title,
+    anchor: d.anchor,
+    sketch: { code: d.code, severity: d.severity, message: d.message, modules: d.modules, relation: d.relation, accepted: d.accepted, evidence_id: sc.evidence_id ?? null, check: sc.check ?? null },
+  }));
+}
+
 const covers = (cv: string[], key: string, item?: DiffItem) =>
   cv.some((c) => c === key || (c === "intent" && key.startsWith("intent")) || (key === "scope" && c.startsWith("file:") && !!item?.actual?.includes(c.slice(5))));
 
@@ -205,6 +240,8 @@ export interface AttnCard {
   explained: boolean;
   /** GIX 从数据里自动判出来的（第 16 条：界面标「GIX 自动判断」） */
   auto?: boolean;
+  /** 结构偏离（融合 W2 G7）：架构台草图核对的出处；有它的卡界面标「结构」，只提示不拦 */
+  structure?: StructureRef[];
   ref?: string;
 }
 export interface WordingItem {
@@ -250,14 +287,18 @@ export function attentionOf(
     cards.push({
       id: `d${i + 1}`, type: "agent", group, what: d.what, agreed: d.agreed, actual: d.actual, why: d.why, impact: d.impact ?? null,
       reach: d.reach ?? null, worst: d.worst ?? null, fallback: d.fallback ?? null, back_cost: d.back_cost ?? null, verify: d.verify ?? null, asked,
-      anchor: d.anchor ?? null, gix: mine.map((x) => ({ key: x.key, label: x.label, what: x.what })), explained: true,
+      anchor: d.anchor ?? mine.find((x) => x.anchor)?.anchor ?? null, gix: mine.map((x) => ({ key: x.key, label: x.label, what: x.what })), explained: true,
+      ...(mine.some((x) => x.sketch) ? { structure: mine.flatMap((x) => (x.sketch ? [x.sketch] : [])) } : {}),
     });
   });
   let g = 0;
   for (const x of items) {
     if (used.has(x)) continue;
     if (x.cls === "substantive")
-      cards.push({ id: `g${++g}`, type: "gix", group: "dev", what: x.what, agreed: x.agreed, actual: x.actual, why: null, impact: null, ...NO_DETAIL, anchor: null, gix: [{ key: x.key, label: x.label, what: x.what }], explained: false, auto: true });
+      cards.push({
+        id: `g${++g}`, type: "gix", group: "dev", what: x.what, agreed: x.agreed, actual: x.actual, why: null, impact: null, ...NO_DETAIL, anchor: x.anchor ?? null,
+        gix: [{ key: x.key, label: x.label, what: x.what }], explained: false, auto: true, ...(x.sketch ? { structure: [x.sketch] } : {}),
+      });
     else wording.push({ key: x.key, label: x.label, what: x.what, agreed: x.agreed, actual: x.actual, by: "gix", ...(x.cls === "unknown" ? { unexplained: true } : {}) });
   }
   asks.forEach((a, i) =>
@@ -440,10 +481,12 @@ export function attentionFor(o: {
   outside: string[];
   asks?: Array<{ code: string; question: string }>;
   answered?: Set<string>;
+  /** 融合 W2 G7：头提交上架构检查证据里的草图核对结果（没有为 null） */
+  sketch?: (SketchFacts & { evidence_id?: string; check?: string }) | null;
 }) {
   const h = o.intentHistory;
   const intentItems = h.length >= 2 ? classifyIntent(h[0]!, h[h.length - 1]!) : [];
-  const items = [...intentItems, ...classifyChecks(o.checksDiff, o.checkNames), ...classifyScope(o.outside, o.plan?.impact_paths ?? [])];
+  const items = [...intentItems, ...classifyChecks(o.checksDiff, o.checkNames), ...classifyScope(o.outside, o.plan?.impact_paths ?? []), ...classifySketch(o.sketch)];
   return attentionOf(items, o.plan?.deviations ?? [], o.asks ?? [], o.answered ?? new Set());
 }
 
@@ -464,6 +507,10 @@ export function releaseBrief(o: {
   /** 当前头提交上回归的检查项（runs.ts） */
   regressions?: Regression[];
   trust: ReturnType<typeof trustOf>;
+  /** 融合 W2 G7：头提交上的草图核对结果 */
+  sketch?: (SketchFacts & { evidence_id?: string; check?: string; at?: string }) | null;
+  /** 融合 W2 G9：去架构台看这次改动的深链（服务端拼好；没配架构台为 null） */
+  archLink?: string | null;
 }) {
   const h = o.intentHistory;
   const att = attentionFor(o);
@@ -493,6 +540,21 @@ export function releaseBrief(o: {
     hard,
     /** gix#10019：不在方案影响范围里的文件数（测试不算）——「动了哪里」和那张偏离卡同一种数法 */
     scope_files: areas ? areas.reduce((x, a) => x + a.out_n, 0) : 0,
+    /** 融合 W2 G7：结构和约定对照的总述（有草图核对证据才有）；偏离只提示，不进门的缺项 */
+    structure: o.sketch ? structureSummary(o.sketch) : null,
+    /** 融合 W2 G9：去架构台的深链（放在页面外框；图解里禁外部链接） */
+    arch_link: o.archLink ?? null,
   };
 }
 export type ReleaseBrief = ReturnType<typeof releaseBrief>;
+
+/** 结构对照一句话：核成了几处对不上 / 一致 / 没核成 */
+export function structureSummary(sc: SketchFacts & { evidence_id?: string; check?: string; at?: string }) {
+  const open = sc.deviations.filter((d) => d.severity !== "info").length;
+  const text = sc.error
+    ? `草图核对没出结果：${sc.error}（结构偏离这次看不到，不影响合不合）`
+    : open
+      ? `结构有 ${open} 处和约定的草图对不上（只提示，不拦合入）`
+      : "结构和约定的草图一致";
+  return { ok: !sc.error && open === 0, open, error: sc.error, text, check: sc.check ?? null, evidence_id: sc.evidence_id ?? null, at: sc.at ?? null, parse_issues: sc.parse_issues.length };
+}

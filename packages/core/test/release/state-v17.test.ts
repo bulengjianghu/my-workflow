@@ -167,7 +167,8 @@ describe("放行状态 releaseStateOf（纯函数）", () => {
     expect(withRun.trust.issues.find((x) => x.kind === "checks")).toMatchObject({ who: "GIX 在跑自动的；C2 在等 GIX 取到结果；C1 要你看过并勾选", human: true });
     // 流水线 lint 失败（归智能体）+ 唯一检查 C2 归 GIX：挡门那件按流水线说，首屏先说流水线没过
     const lintGix = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "failed", reason: "lint 作业失败", who: "agent" }, { kind: "check", ref: "C2", state: "env_error", who: "gix" }] }), checks: [c2ci], checksSummary: { passed: 0, total: 1 } });
-    expect(lintGix.blocker).toMatchObject({ kind: "pipeline", who: "agent", text: "流水线没通过：lint 作业失败；C2「CI 单测」没结果，在等 GIX 取到结果" });
+    // 融合 W1 收尾 G-1：C2 是环境异常（不是缺证据），单独说「环境异常（GIX 那边的事）」，不再说「没结果，在等 GIX 取到结果」
+    expect(lintGix.blocker).toMatchObject({ kind: "pipeline", who: "agent", text: "流水线没通过：lint 作业失败；C2 环境异常（GIX 那边的事）" });
     expect(lintGix.headline).toContain("流水线没通过：lint 作业失败");
     // 流水线 lint 失败 + 唯一没过的本地检查正在跑：首屏照样先说 lint 失败，不只说检查在跑
     const lintRun = releaseStateOf({ ...base, gate: gate({ state: "fail", missing: [{ kind: "pipeline", state: "failed", reason: "lint 作业失败", who: "agent" }, { kind: "check", ref: "C3", state: "missing", who: "agent" }] }), checks: [c3run], checksSummary: { passed: 0, total: 1 } });

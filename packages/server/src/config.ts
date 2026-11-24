@@ -72,6 +72,20 @@ export const ConfigFile = z.object({
         .default({ baseUrl: "https://open.bigmodel.cn/api/anthropic", apiKeyFile: null, model: null }),
     })
     .default({ timeoutMinutes: 20, codexBin: "codex", claudeBin: "claude", codexModel: null, claudeModel: "opus", models: { codex: [], claude: ["opus", "sonnet"], glm: [] }, glm: { baseUrl: "https://open.bigmodel.cn/api/anthropic", apiKeyFile: null, model: null } }),
+  /**
+   * 融合 W1 收尾 G-7：执行机（本机 runner）环境。env 给每次执行加的环境变量（如 ARCH_DESK: ~/…/h5p-arch-desk），
+   * 检查项的 run.env 不写死本机路径，由这里给；值里开头的 ~ 会展开。
+   */
+  runner: z
+    .object({ env: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string()).default({}) })
+    .default({ env: {} }),
+  /**
+   * 融合 W2 G9：架构台（放行门页头「在架构台里看」深链）。url = 架构台页面根地址（如 http://localhost:5720）；
+   * projects = GIX 项目 key → 架构台项目 ID（没列的项目不出深链）。不配就不出深链。
+   */
+  archDesk: z
+    .object({ url: z.string().url(), projects: z.record(z.string(), z.string()).default({}) })
+    .optional(),
   logLevel: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
 });
 export type ConfigFile = z.infer<typeof ConfigFile>;

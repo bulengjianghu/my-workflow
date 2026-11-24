@@ -173,6 +173,9 @@ export const RunSpec = z
     side_effects: z.array(z.string().min(1).max(100)).max(10).optional().describe("副作用标注（如「会出声」）；有标注的命令要人明确同意才跑"),
     junit: RepoRelPath.optional().describe("junit 报告路径（跑完读来展示用例、对情形，不作判定依据）"),
     tap: RepoRelPath.optional().describe("TAP 逐用例报告路径（展示用例、对情形，不作判定依据；与 junit 二选一）"),
+    sketch_check: RepoRelPath.optional().describe(
+      "架构检查用（融合 W2）：arch sketch-check --sketch \"$GIX_SKETCH\" --json 的输出文件路径；跑完读回存进证据，放行门据此标结构偏离（只提示，不作判定依据）",
+    ),
     test_files: z.array(RepoRelPath).max(100).optional().describe("命令涉及的测试文件（记哈希；判据 tests 里的文件自动算上）"),
   })
   .strict();

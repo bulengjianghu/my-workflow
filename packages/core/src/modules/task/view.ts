@@ -16,6 +16,9 @@ import { claimCommand, computeNext } from "./next.ts";
 import { dependencies, issuesOf, projectById, taskRef, type TaskRow } from "./repo.ts";
 import { taskStateOf } from "./state.ts";
 import { releaseBrief, trustOf } from "./release.ts";
+import { sketchCheckOf, type SketchFacts } from "../evidence/sketch.ts";
+import { archLinkOf } from "../plan/arch-link.ts";
+import { agreedSketchOf } from "../plan/start.ts";
 import { adviceOf, devVerifyOf, releaseStateOf, reviewSummaryOf } from "./release-state.ts";
 import { BY_LABEL, effortText, planText, REVIEWER_LABEL, type ReviewBy } from "../review/plan.ts";
 import { missingReasonOf, runScopesOf } from "./run-scope.ts";
@@ -578,6 +581,14 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   const selfReported = await selfReportedOf(q, t.id);
   // 审核 RV-4ef27485 第 2 条：回归只认按现在的有效判定没过的检查（未被门选中的流水线上的失败不算这一版回归）
   const liveRegs = groups.regressions.filter((r) => groups.all.find((c) => c.code === r.check)?.state !== "pass");
+  // 融合 W2 G7 / G9：头提交上的草图核对结果（架构检查证据）与去架构台的深链
+  const sketch = await sketchCheckOf(q, t.id, gate.head_sha ?? head);
+  const archLink = archLinkFor(deps, p.key, ref, {
+    head: gate.head_sha ?? head,
+    base: ("merge_check" in gate ? (gate.merge_check as MrMergeability | null)?.target_sha : null) ?? (await targetShaOf(q, t.id, gate.head_sha ?? head)),
+    sketch,
+    agreed: await agreedSketchOf(q, t.id),
+  });
   const brief = releaseBrief({
     plan: plan ? { version: plan.version, outcome: plan.outcome, summary: plan.summary, deviations: plan.deviations, areas: plan.areas, impact_paths: plan.impact_paths } : null,
     intentHistory: start.intent_history,
@@ -593,6 +604,8 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
       label: b.answer?.label ?? null, at: b.answer?.at ?? null,
     })),
     regressions: liveRegs,
+    sketch,
+    archLink,
     trust: trustOf({
       gate: { state: gate.state, head_sha: gate.head_sha, judged_head_sha: gate.judged_head_sha, target_moved: "target_moved" in gate ? gate.target_moved : null, checks: { passed: groups.pre_merge_summary.passed, total: groups.pre_merge_summary.total } },
       rounds: review.rounds,
@@ -818,4 +831,37 @@ export async function boardFor(
     },
     now,
   );
+}
+
+/* ───────── 融合 W2 G9：去架构台的深链 ───────── */
+
+/** 执行机证据里记的目标分支提交（GIX_TARGET_SHA）：门还没判、取不到合并检查时给深链当 base */
+async function targetShaOf(q: Queryable, taskId: string, head: string | null): Promise<string | null> {
+  if (!head) return null;
+  const r = await q.query<{ sha: string | null }>(
+    `select e.facts->>'target_sha' as sha from evidence e join "check" c on c.id = e.check_id
+      where c.task_id = $1 and e.commit_sha = $2 and e.facts ? 'target_sha' order by e.fetched_at desc limit 1`,
+    [taskId, head],
+  );
+  return r.rows[0]?.sha ?? null;
+}
+
+/** 深链：涉及模块取草图核对里提到的模块，选中第一处没认可的偏离；约定里有草图时带草图引用 `<任务号>/plan/<版本>` */
+function archLinkFor(
+  deps: ServiceDeps,
+  projectKey: string,
+  ref: string,
+  o: { head: string | null; base: string | null | undefined; sketch: SketchFacts | null; agreed: { version: number } | null },
+): string | null {
+  const devs = o.sketch && !o.sketch.error ? o.sketch.deviations : [];
+  const open = devs.filter((d) => d.severity !== "info");
+  return archLinkOf(deps.config.archDesk, {
+    projectKey,
+    taskRef: ref,
+    head: o.head,
+    base: o.base ?? null,
+    modules: devs.flatMap((d) => d.modules.map((m) => m.id)),
+    sel: open.find((d) => d.anchor)?.anchor ?? null,
+    sketchRef: o.agreed ? `${ref}/plan/${o.agreed.version}` : null,
+  });
 }

@@ -14,7 +14,8 @@ import { z } from "zod";
  * 让有架构描述的项目能写 `m:<模块 ID>`（模块）、`r:<关系 ID>`（关系）、`d:<从>-><到>`（依赖）。lintAnchors 照旧按字符串核图解里有没有。
  */
 export const ANCHOR_RE = /^[A-Za-z0-9][A-Za-z0-9_.:>~-]{0,199}$/;
-export const COVER_RE = /^(intent(:(now|goal|out|done|how))?|check:C\d+|scope|file:.+)$/;
+/** covers 写法；`sketch:<键>` 是架构台草图核对的稳定键（契约 X4 §4.3，如 sketch:missing-relation:rel.gate.ui） */
+export const COVER_RE = /^(intent(:(now|goal|out|done|how))?|check:C\d+|scope|file:.+|sketch:.+)$/;
 
 /** 字段上限只作存储保护（第 17 版 X4：不限字数），不是写作要求 */
 const TXT = z.string().min(1).max(4000);
@@ -52,7 +53,7 @@ export const DeviationDecl = z.object({
     .array(z.string().regex(COVER_RE))
     .max(20)
     .optional()
-    .describe("这条说明覆盖 GIX 算出的哪些差异：intent / intent:goal|out|done|now|how / check:C3 / scope / file:<路径>"),
+    .describe("这条说明覆盖 GIX 算出的哪些差异：intent / intent:goal|out|done|now|how / check:C3 / scope / file:<路径> / sketch:<草图核对的键>（结构和约定对不上，键取架构检查证据里的 deviations[].key）"),
   class: z
     .enum(["substantive", "wording", "decided"])
     .default("substantive")

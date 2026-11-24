@@ -18,6 +18,13 @@ const SUBTEST_RE = /^(\s*)#\s*Subtest:\s*(.+?)\s*$/;
 const YAML_START_RE = /^\s*---\s*$/;
 const YAML_END_RE = /^\s*\.\.\.\s*$/;
 const indentOf = (s: string) => s.length - s.trimStart().length;
+/** YAML 标量去引号：'…'（'' → '）、"…"（\" → "）；其余原样（兼容旧写法：尾部逗号也去掉） */
+const unquote = (v: string): string => {
+  const s = v.replace(/,$/, "");
+  if (s.length >= 2 && s.startsWith("'") && s.endsWith("'")) return s.slice(1, -1).replace(/''/g, "'");
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) return s.slice(1, -1).replace(/\\"/g, '"');
+  return v.replace(/^['"]|['"],?$/g, "");
+};
 
 interface ResultLine {
   indent: number;
@@ -95,7 +102,8 @@ export function parseTap(text: string): JunitCase[] {
         yamlErrorName = null;
       } else {
         const msg = /^\s*(?:message|error):\s*(.*)$/.exec(line);
-        if (msg && yamlMessage === null) yamlMessage = msg[1]!.trim().replace(/^['"]|['"],?$/g, "");
+        // 融合 W1 收尾 G-3：单引号 YAML 串里的 '' 还原成 '（arch gate 的原则原文用单引号写）
+        if (msg && yamlMessage === null) yamlMessage = unquote(msg[1]!.trim());
         const name = /^\s*name:\s*(.*)$/.exec(line);
         if (name && yamlErrorName === null) yamlErrorName = name[1]!.trim().replace(/^['"]|['"],?$/g, "");
       }

@@ -21,7 +21,8 @@ export function createPorts(config: ResolvedConfig): Ports {
     remote: new RemoteMediactl({ exportRoot: path.join(config.home, "remote-export") }),
     localSmoke: new LocalSmokeFile(),
     gitLocal: new GitLocalCli(),
-    runner: new LocalRunner(),
+    // 融合 W1 收尾 G-7：执行机环境（如 ARCH_DESK）从 config.yaml 的 runner.env 来，路径里的 ~ 展开
+    runner: new LocalRunner({ env: Object.fromEntries(Object.entries(config.runner.env).map(([k, v]) => [k, expandHome(v)])) }),
     reviewer: new LocalReviewer({
       mcpUrl: `http://127.0.0.1:${config.port}/mcp`,
       token: config.token,

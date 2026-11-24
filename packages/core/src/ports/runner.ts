@@ -20,6 +20,10 @@ export interface RunnerRequest {
   testFiles: string[];
   /** 临时 worktree 的父目录（数据目录下） */
   workRoot: string;
+  /** 融合 W1 收尾 G-8：合入请求目标分支的引用（本地托管 = 分支名，GitLab = origin/<分支>），注入成 $GIX_TARGET_REF；解析得到时另注入 $GIX_TARGET_SHA */
+  targetRef?: string | null;
+  /** 融合 W2 G7：约定里的草图原文；有就写成临时文件（worktree 外），路径注入成 $GIX_SKETCH */
+  sketch?: string | null;
 }
 
 export interface RunnerStep {
@@ -65,6 +69,12 @@ export interface RunnerRecord {
   junit: { path: string; xml: string | null; truncated: boolean } | null;
   /** TAP 逐用例报告（node --test / vitest --reporter=tap 重定向成的文件；gix#10002） */
   tap: { path: string; content: string | null; truncated: boolean } | null;
+  /** 融合 W2 G7：spec.sketch_check 指的草图核对 JSON（arch sketch-check --json 的输出） */
+  sketch_check?: { path: string; content: string | null; truncated: boolean } | null;
+  /** 融合 W1 收尾 G-8：注入的目标分支与它在本机仓库里的提交（解析不到为 null） */
+  target?: { ref: string; sha: string | null } | null;
+  /** 融合 W1 收尾 G-6：requires.env 里指向 git 目录的变量 → 该目录 HEAD 提交（不是 git 目录的不记） */
+  env_refs?: Record<string, string>;
   /** 前提不满足（仓库 / 提交 / worktree / 软链 / shell_init / 缺命令 / 缺环境变量 / 缺文件）：有值即环境异常 */
   env_error: string | null;
 }

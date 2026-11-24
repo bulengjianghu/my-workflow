@@ -20,6 +20,7 @@ import { startContractOf } from "../plan/contract.ts";
 import { hasRunSpec, judgeCheck, persistVerdict, subjectKindOf, type CheckVerdict } from "../verdict/service.ts";
 import { latestPlanDoc } from "../plan/service.ts";
 import { attentionFor, deviationNudge } from "../task/release.ts";
+import { sketchCheckOf } from "../evidence/sketch.ts";
 import { pathHits } from "../rule/match.ts";
 import { lintForTask, readExplainFile } from "../explain/service.ts";
 import { blocking, lintSummary, type LintResult } from "../explain/lint.ts";
@@ -249,7 +250,7 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
   if (explain.note) attention.push({ kind: "explain", ref: explain.check ? `图解 v${explain.check.plan_version}` : "图解", text: explain.note });
 
   // gix#10019：偏离说明缺什么只告诉智能体（放行门页面上不再出现格式提示）；只提示、不挡门
-  const nudge = await deviationNudgeFor(deps.db, task, checks, changedPaths).catch(() => null);
+  const nudge = await deviationNudgeFor(deps.db, task, checks, changedPaths, head).catch(() => null);
   if (nudge) attention.push({ kind: "deviation_brief", ref: "偏离说明", text: nudge });
 
   // 流水线已在取证前选好（见上，r4 H2）
@@ -440,13 +441,15 @@ export interface ExplainCheck extends LintResult {
 }
 
 /** gix#10019：按最新方案、开工约定和这次实际改动，算放行门上会出现的偏离卡，缺解释的告诉智能体去补 */
-async function deviationNudgeFor(q: Queryable, task: Task, checks: Array<{ code: string; name: string }>, changedPaths: string[]): Promise<string | null> {
+async function deviationNudgeFor(q: Queryable, task: Task, checks: Array<{ code: string; name: string }>, changedPaths: string[], head: string | null): Promise<string | null> {
   const plan = await latestPlanDoc(q, task.id);
   if (!plan) return null;
   const { startOf } = await import("../task/view.ts");
   const start = await startOf(q, task.id);
   const outside = changedPaths.filter((f) => !plan.impact_paths.some((g) => pathHits(g, f)));
-  const att = attentionFor({ plan, intentHistory: start.intent_history, checksDiff: start.checks_diff, checkNames: new Map(checks.map((c) => [c.code, c.name])), outside });
+  // 融合 W2 G7：头提交上架构检查证据里的草图核对结果，结构偏离和别的偏离一样进卡、提醒智能体说明（只提示，不进缺项）
+  const sketch = await sketchCheckOf(q, task.id, head);
+  const att = attentionFor({ plan, intentHistory: start.intent_history, checksDiff: start.checks_diff, checkNames: new Map(checks.map((c) => [c.code, c.name])), outside, sketch });
   return deviationNudge(plan, att.cards);
 }
 

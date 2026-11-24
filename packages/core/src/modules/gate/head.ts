@@ -11,8 +11,8 @@ import { forgeOf } from "../../forge/index.ts";
  */
 
 export interface HeadSource {
-  /** gitlab = GitLab 实时；gix_record = GitLab 不通时用 GIX 记录回退 */
-  source: "gitlab" | "gix_record";
+  /** gitlab = GitLab 实时；gix_record = GitLab 不通时用 GIX 记录回退；local = 本地托管（本机仓库实时，融合 W1 收尾 G-4） */
+  source: "gitlab" | "gix_record" | "local";
   /** 回退时：取自哪条记录 */
   record?: "gate_decision" | "task_mr";
   recorded_at?: string | null;

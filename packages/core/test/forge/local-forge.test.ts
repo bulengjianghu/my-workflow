@@ -34,6 +34,9 @@ describe("按项目选托管端", () => {
     expect(forgeOf(env.deps, mp)).toBe(env.deps.ports.gitlab);
     expect(localWorkGuide(mp, { issue_iid: 1, no: 1 })).toBeNull();
     expect(localWorkGuide(gix, { issue_iid: 10001, no: 10001 })).toMatchObject({ branch: "gix/10001", target_branch: "feat/gix3", worktree: "/tmp/gix-wt/gix-10001" });
+    // 融合 W1 收尾 G-5：分支名 = <项目 key>/<号>（这里项目 key 恰好是 gix）；建过合入请求的沿用登记的分支
+    expect(localWorkGuide({ ...gix, key: "gix3" }, { issue_iid: 10001, no: 10001 })).toMatchObject({ branch: "gix3/10001", worktree: "/tmp/gix-wt/gix3-10001" });
+    expect(localWorkGuide({ ...gix, key: "gix3" }, { issue_iid: 10001, no: 10001 }, "gix/10001")).toMatchObject({ branch: "gix/10001" });
   });
 
   it("禁止本地托管的项目不能改成 local；local 必须有本机仓库；不给 forge 时保持原设置", async () => {
