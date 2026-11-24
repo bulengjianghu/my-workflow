@@ -116,19 +116,31 @@ describe("草图核对结果的解析与归类（契约 X4）", () => {
   });
 });
 
-describe("深链（契约 X5）", () => {
+describe("深链（契约 X5，W2 裁决 D1 / D2 / D4）", () => {
   const cfg = { url: "http://localhost:5720/", projects: { gix: "gix3" } };
-  it("按契约 §5.2 的格式拼：任务号整段编码、sel 原样、sketch 整段编码、v=c、from=gix", () => {
-    const u = archLinkOf(cfg, { projectKey: "gix", taskRef: "gix#10031", head: "1b2c3d4000000000000000000000000000000000", base: "9ad323f000000000000000000000000000000000", modules: ["core.gate", "ui.release", "core.gate"], sel: "d:core.gate->ui.release", sketchRef: "gix#10031/plan/3" });
+  const back = "http://127.0.0.1:7331/ui/#/tasks/gix-10031";
+  it("hash 路由、参数在 # 之后；任务号整段编码、sel 原样、sketch 整段编码、不带 v、带 back", () => {
+    const u = archLinkOf(cfg, { projectKey: "gix", taskRef: "gix#10031", head: "1b2c3d4000000000000000000000000000000000", base: "9ad323f000000000000000000000000000000000", modules: ["core.gate", "ui.release", "core.gate"], sel: "d:core.gate->ui.release", sketchRef: "gix#10031/plan/3", back });
     expect(u).toBe(
-      "http://localhost:5720/p/gix3/t/gix%2310031?head=1b2c3d4000000000000000000000000000000000&base=9ad323f000000000000000000000000000000000&m=core.gate,ui.release&sel=d:core.gate-%3Eui.release&v=c&sketch=gix%2310031%2Fplan%2F3&from=gix",
+      "http://localhost:5720/#/p/gix3/t/gix%2310031?head=1b2c3d4000000000000000000000000000000000&base=9ad323f000000000000000000000000000000000&m=core.gate,ui.release&sel=d:core.gate-%3Eui.release&sketch=gix%2310031%2Fplan%2F3&from=gix&back=http%3A%2F%2F127.0.0.1%3A7331%2Fui%2F%23%2Ftasks%2Fgix-10031",
     );
+    expect(u).not.toMatch(/[?&]v=/);
+    // 架构台按 URL 的 hash 解析：# 之后的查询参数解得回原值
+    const hash = new URL(u!).hash;
+    const qs = new URLSearchParams(hash.slice(hash.indexOf("?") + 1));
+    expect(hash.slice(0, hash.indexOf("?"))).toBe("#/p/gix3/t/gix%2310031");
+    expect(qs.get("back")).toBe(back);
+    expect(qs.get("sketch")).toBe("gix#10031/plan/3");
+  });
+  it("base 取不到就省略；back 不是 http(s) 就不带；根地址写成 …/# 也认", () => {
+    expect(archLinkOf(cfg, { projectKey: "gix", taskRef: "gix#1", head: "a" })).toBe("http://localhost:5720/#/p/gix3/t/gix%231?head=a&from=gix");
+    expect(archLinkOf(cfg, { projectKey: "gix", taskRef: "gix#1", head: "a", base: null, back: "javascript:alert(1)" })).toBe("http://localhost:5720/#/p/gix3/t/gix%231?head=a&from=gix");
+    expect(archLinkOf({ ...cfg, url: "http://localhost:5720/#/" }, { projectKey: "gix", taskRef: "gix#1", head: "a" })).toBe("http://localhost:5720/#/p/gix3/t/gix%231?head=a&from=gix");
   });
   it("没配架构台、项目没对应、没有头提交：不出深链", () => {
     expect(archLinkOf(undefined, { projectKey: "gix", taskRef: "gix#1", head: "a" })).toBeNull();
     expect(archLinkOf(cfg, { projectKey: "other", taskRef: "x#1", head: "a" })).toBeNull();
     expect(archLinkOf(cfg, { projectKey: "gix", taskRef: "gix#1", head: null })).toBeNull();
-    expect(archLinkOf(cfg, { projectKey: "gix", taskRef: "gix#1", head: "a" })).toBe("http://localhost:5720/p/gix3/t/gix%231?head=a&v=c&from=gix");
   });
 });
 
@@ -259,9 +271,11 @@ describe("集成：结构偏离出现在放行门「和约定对照」、深链�
       const card = v.brief.attention.cards.find((c: { structure?: unknown[] }) => c.structure);
       expect(card).toMatchObject({ type: "gix", group: "dev", anchor: "m:core.gate", what: "约定里「门的判定」要向「证据」查询，代码里没有这条交互" });
       expect(v.brief.structure).toMatchObject({ open: 1, check: code });
+      // 卡上的建议是结构专用的说法：哪个模块、去架构台看图、不拦合入
+      expect(card.advice).toMatch(/^「门的判定」.*和约定的草图不一样，点页头「在架构台里看 ↗」能看图；这只是提示，不拦合入/);
       const ver = sd.rows[0].version;
       expect(v.brief.arch_link).toBe(
-        `http://localhost:5720/p/h5p/t/h5player%2351?head=${head}&base=${"c".repeat(40)}&m=core.gate,core.evidence,core.ui&sel=m:core.gate&v=c&sketch=h5player%2351%2Fplan%2F${ver}&from=gix`,
+        `http://localhost:5720/#/p/h5p/t/h5player%2351?head=${head}&base=${"c".repeat(40)}&m=core.gate,core.evidence,core.ui&sel=m:core.gate&sketch=h5player%2351%2Fplan%2F${ver}&from=gix&back=${encodeURIComponent(`${env.deps.config.reviewBaseUrl ?? env.deps.config.publicUrl}/ui/#/tasks/h5player-51`)}`,
       );
     } finally {
       delete env.deps.config.archDesk;

@@ -15,7 +15,7 @@ import { parseJunit, type JunitCase } from "../evidence/junit.ts";
 import { parseTap } from "../evidence/tap.ts";
 import { parseSketchCheck } from "../evidence/sketch.ts";
 import { agreedSketchOf } from "../plan/start.ts";
-import { forgeOf } from "../../forge/index.ts";
+import { forgeOf, targetRefFor } from "../../forge/index.ts";
 import { caseResultsSummary, mapCaseResults } from "../evidence/cases.ts";
 import { CheckCase } from "../../domain/entities.ts";
 import { getCheck, getCheckById, loadTask, type CheckRow } from "../evidence/repo.ts";
@@ -455,9 +455,7 @@ export async function targetRefOf(ctx: ToolCtx, project: Project, mrIid: number 
     } catch {
       branch = null;
     }
-  branch = branch || project.default_branch || null;
-  if (!branch) return null;
-  return project.forge === "local" ? branch : `origin/${branch}`;
+  return targetRefFor(project, branch || project.default_branch);
 }
 
 async function execute(ctx0: ToolCtx, project: Project, task: Task, check0: CheckRow, row: RunRow, spec: RunSpec): Promise<void> {
