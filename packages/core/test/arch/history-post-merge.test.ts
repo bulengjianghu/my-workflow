@@ -3,7 +3,8 @@ import { createTestEnv, type TestEnv } from "../../src/testing/index.ts";
 import { runWrite } from "../../src/write/run-write.ts";
 import { upsertProject } from "../../src/repo/project.ts";
 import { reconcileAll } from "../../src/modules/reconcile/service.ts";
-import { awaitPostMerge, parseStale, postMergeCheck } from "../../src/modules/arch/post-merge.ts";
+import { archiveMessage, awaitPostMerge, designsReadyToArchive, parseStale, postMergeCheck } from "../../src/modules/arch/post-merge.ts";
+import { designNameOf } from "../../src/modules/arch/desk-contract.ts";
 import { pathMatches } from "../../src/modules/arch/history.ts";
 import type { ArchStaleRequest } from "../../src/ports/arch.ts";
 import { call, raw, HUMAN, agent, seedIssue } from "../w1/helpers.ts";
@@ -85,6 +86,8 @@ describe("R2 履历 / 约定草图", () => {
       areas: [{ name: "门的判定", anchor: "m:core.gate" }, { name: "说明" }],
       url: "http://127.0.0.1:7331/ui/#/tasks/h5player-61",
     });
+    // E-8：每条带 created_via
+    expect(h.data.tasks.map((x: { created_via: string }) => x.created_via)).toEqual(["open", "open"]);
     expect(h.data.tasks[1]).toMatchObject({ task: "h5player#62", state: "open", matched: ["src/gate/cache.ts"], contract: { goal: null, done: [], items: 0 } });
 
     // glob、states、since、limit
@@ -108,6 +111,11 @@ describe("R2 履历 / 约定草图", () => {
     expect(await raw(env, "arch_sketch_get", { ref: "h5player#61/plan/99" }, ARCH)).toMatchObject({ ok: false, code: "not_found" });
     expect(await raw(env, "arch_sketch_get", { ref: "h5player#999/plan/1" }, ARCH)).toMatchObject({ ok: false, code: "not_found" });
     expect(await raw(env, "arch_sketch_get", { ref: "nonsense" }, ARCH)).toMatchObject({ ok: false, code: "bad_input" });
+    // D-3：版本在、没有草图 → yaml: null（不是 not_found）
+    await call(env, "plan_submit", { task: "#61", phase: "start", intent: { statements: [{ part: "goal", text: "门查证据先走缓存", source: { kind: "issue", ref: "#61" } }], readiness: "ready", reason: "去掉草图" } }, A);
+    const noSk = (await env.db.query("select max(version)::int as v from plan_doc p join task t on t.id = p.task_id where t.issue_iid = 61 and p.phase = 'start'")).rows[0].v as number;
+    expect(noSk).toBeGreaterThan(startV);
+    expect((await call(env, "arch_sketch_get", { ref: `h5player#61/plan/${noSk}` }, ARCH)).data).toMatchObject({ version: noSk, yaml: null });
   });
 
   it("路径匹配：glob 照 areas.paths；不是 glob 的路径也当目录前缀", () => {
@@ -198,5 +206,71 @@ describe("G11 合入后自建任务", () => {
     expect(parseStale(null)).toEqual({ error: "arch stale 没有输出 JSON" });
     expect(parseStale({ schemaVersion: 1, kind: "arch.stale", error: { code: "base", message: "x" } })).toMatchObject({ error: expect.stringContaining("没判成") });
     expect(parseStale({ schemaVersion: 1, modules: [{ id: "a", reasons: ["explainer"] }, { name: "缺 id" }] })).toEqual({ count: 1, modules: [{ id: "a", name: "a", reasons: ["explainer"], explainers: [], paths: [] }], base: null, head: null });
+  });
+});
+
+describe("C-8 合入后尝试归档（X10，59 号裁决）", () => {
+  const lead = (rid: string, design: string) =>
+    call(env, "arch_lead_record", { schemaVersion: 1, request_id: rid, type: "design", project: "h5player", title: rid, text: "按设计拆任务", source: { archProject: "h5p", design } }, ARCH);
+  const mergeInto = async (leadCode: string, iid: number) =>
+    env.deps.db.query("update lead set status = 'merged', merged_into = (select id from task where issue_iid = $2) where code = $1", [leadCode, iid]);
+
+  it("设计名：去掉 @<版本>；intent: 开头的不是设计", () => {
+    expect(designNameOf("player-v2@3")).toBe("player-v2");
+    expect(designNameOf("player-v2@sketch")).toBe("player-v2");
+    expect(designNameOf("player-v2")).toBe("player-v2");
+    expect(designNameOf("intent:sk-1")).toBeNull();
+    expect(designNameOf("")).toBeNull();
+    expect(archiveMessage("h5player", 9, "player-v2", ["h5player#81"])).toContain("GIX-Design: player-v2\nGIX-Task: h5player#81\nGIX-MR: h5player!9");
+  });
+
+  it("R3 拆出的任务都合入了才归档；归档成功的不再跑；三关不过只记录，下次合入再试；撤回的线索不算；还有没立项 / 没合入的不归档", async () => {
+    env.deps.ports.arch.staleResult = (req: ArchStaleRequest) => ({ step: { command: "stale", exit_code: 0, timed_out: false, spawn_error: null, duration_ms: 1, stdout: "", stderr: "" }, json: { schemaVersion: 1, kind: "arch.stale", project: req.archProject, count: 0, modules: [] }, arch_desk_commit: null, env_error: null });
+    // 设计 player-v2：两条线索 → #81（合入）、#82（还开着）；一条撤回的
+    const l1 = (await lead("h5p:design:pv2-a", "player-v2@3")).data.lead;
+    const l2 = (await lead("h5p:design:pv2-b", "player-v2@3")).data.lead;
+    const l3 = (await lead("h5p:design:pv2-c", "player-v2@3")).data.lead;
+    await env.db.query("update lead set status = 'withdrawn' where code = $1", [l3]);
+    await taskWithMr(81, 281, { state: "merged", files: ["a"], mergedAt: "2026-11-24T01:00:00Z" });
+    await taskWithMr(82, 282, { state: "opened", files: ["b"] });
+    await mergeInto(l1, 81);
+    await mergeInto(l2, 82);
+    // 设计 cache-v1：一条线索还没立项；intent: 的不算设计
+    await lead("h5p:design:cache-a", "cache-v1@1");
+    const l5 = (await lead("h5p:intent:x", "intent:sk-9")).data.lead;
+    await taskWithMr(85, 285, { state: "merged", files: ["c"], mergedAt: "2026-11-24T01:00:00Z" });
+    await mergeInto(l5, 85);
+    expect(await designsReadyToArchive(env.db, projectId, "h5p")).toEqual([]);
+
+    const ar = env.deps.ports.arch.archived;
+    await postMergeCheck(env.deps, { projectId, mrIid: 290, taskId: null, base: sha("1"), head: sha("2") });
+    expect(ar).toHaveLength(0);
+
+    // #82 合入 → player-v2 齐了；第一次三关不过 → 只记录
+    await env.db.query("update task_mr set state = 'merged', merged_at = now() where mr_iid = 282");
+    expect(await designsReadyToArchive(env.db, projectId, "h5p")).toEqual([{ design: "player-v2", tasks: ["h5player#81", "h5player#82"] }]);
+    env.deps.ports.arch.archiveResult = (rq) => ({ commands: [`npm run arch -- sketch archive ${rq.design} --project ${rq.archProject}`], steps: [], repo: "d", branch: "fusion/main", commit: null, exit: 1, files: [], error: { code: "command", message: "三关没过：描述还没跟上" } });
+    await postMergeCheck(env.deps, { projectId, mrIid: 291, taskId: null, base: sha("2"), head: sha("3") });
+    expect(ar).toHaveLength(1);
+    expect(ar[0]).toMatchObject({ archProject: "h5p", design: "player-v2", sourceRoot: "/repo/h5player" });
+    expect(ar[0]!.message).toContain("GIX-MR: h5player!291");
+    let row = (await env.db.query("select * from arch_design_archive where design = 'player-v2'")).rows[0];
+    expect(row).toMatchObject({ status: "failed", attempts: 1, last_mr_iid: 291, arch_project: "h5p" });
+    expect(row.note).toContain("三关没过：描述还没跟上");
+    // 同一合入再来：不重复试
+    await postMergeCheck(env.deps, { projectId, mrIid: 291, taskId: null, base: sha("2"), head: sha("3") });
+    expect(ar).toHaveLength(1);
+
+    // 下一次合入再试 → 成功
+    env.deps.ports.arch.archiveResult = (rq) => ({ commands: [], steps: [], repo: "d", branch: "fusion/main", commit: "c".repeat(40), exit: 0, files: [`model/${rq.archProject}/designs/${rq.design}/design.yaml`], error: null });
+    await postMergeCheck(env.deps, { projectId, mrIid: 292, taskId: null, base: sha("3"), head: sha("4") });
+    expect(ar).toHaveLength(2);
+    row = (await env.db.query("select * from arch_design_archive where design = 'player-v2'")).rows[0];
+    expect(row).toMatchObject({ status: "archived", attempts: 2, last_mr_iid: 292, commit_sha: "c".repeat(40), note: null });
+    // 归档成功的不再跑
+    await postMergeCheck(env.deps, { projectId, mrIid: 293, taskId: null, base: sha("4"), head: sha("5") });
+    expect(ar).toHaveLength(2);
+    const ev = await env.db.query("select payload from event where action = 'arch.design_archive' order by id");
+    expect(ev.rows.map((r: { payload: { ok: boolean } }) => r.payload.ok)).toEqual([false, true]);
   });
 });

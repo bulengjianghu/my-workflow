@@ -32,6 +32,8 @@ export interface HistoryTask {
   task: string;
   title: string;
   state: HistoryState;
+  /** E-8：任务怎么来的（open / claim / intake / card / post_merge）；post_merge = 合入后自建（架构台履历与图解来历标「合入后自建」） */
+  created_via: string | null;
   mergedAt: string | null;
   updatedAt: string | null;
   mr: { iid: number; url: string | null; head: string | null };
@@ -148,6 +150,7 @@ async function entryOf(q: Queryable, deps: ServiceDeps, p: Project, t: TaskRow, 
     task: taskRef(p.key, t),
     title: t.title,
     state,
+    created_via: t.created_via,
     mergedAt: iso(c.merged_at),
     updatedAt: iso(c.mr_updated_at) ?? iso(t.updated_at),
     mr: { iid: c.mr_iid, url: p.forge === "local" ? `${localBaseUrl(deps, p)}/-/merge_requests/${c.mr_iid}` : null, head: c.head_sha },

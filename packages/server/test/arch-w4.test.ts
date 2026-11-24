@@ -299,6 +299,20 @@ describe("/api/arch/* HTTP 端点 + 说明书卡端到端", () => {
     expect((await inject({ method: "GET", url: "/api/arch/history?project=gix3&paths=src" })).json()).toEqual({ schemaVersion: 1, kind: "arch.history", tasks: [], truncated: false, unavailable: 0 });
   });
 
+  it("D-3 草图端点口径：任务或版本不存在 404；版本在但没有草图 200 + yaml: null", async () => {
+    env.deps.ports.gitlab.seedIssue("x/gix3", { iid: 5, title: "没有草图的任务", labels: [] });
+    expect((await tool("task_open", { project: "gix3", task: "#5" })).ok).toBe(true);
+    expect((await tool("task_claim", { project: "gix3", task: "#5", sessionId: "s5" }, "agent:s5")).ok).toBe(true);
+    const ps = await tool("plan_submit", { project: "gix3", task: "#5", phase: "start", intent: { statements: [{ part: "goal", text: "g", source: { kind: "issue", ref: "#5" } }], readiness: "ready", reason: "r" } }, "agent:s5");
+    expect(ps.ok).toBe(true);
+    const v = (await env.db.query("select max(p.version)::int as v from plan_doc p join task t on t.id = p.task_id where t.issue_iid = 5 and p.phase = 'start'")).rows[0].v as number;
+    const ok = await inject({ method: "GET", url: `/api/arch/sketch?ref=${encodeURIComponent(`gix3#5/plan/${v}`)}` });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toMatchObject({ schemaVersion: 1, kind: "arch.sketch", task: "gix3#5", version: v, yaml: null });
+    expect((await inject({ method: "GET", url: `/api/arch/sketch?ref=${encodeURIComponent(`gix3#5/plan/${v + 50}`)}` })).statusCode).toBe(404);
+    expect((await inject({ method: "GET", url: `/api/arch/sketch?ref=${encodeURIComponent("gix3#999/plan/1")}` })).statusCode).toBe(404);
+  });
+
   it("决定请求 → 回执（X6 §6.4）→ 「等你」说明书组；重复发 duplicate；人同意 → 执行机在架构台仓库提交、提交说明带卡号；GET 带决定与落盘", async () => {
     const r = await inject({ method: "POST", url: "/api/arch/decision", payload: decision() });
     expect(r.statusCode).toBe(200);

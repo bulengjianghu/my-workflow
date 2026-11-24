@@ -5,6 +5,7 @@ import { runWrite } from "../../write/run-write.ts";
 import { insertLead } from "../lead/index.ts";
 import { intakeDraft } from "../intake/service.ts";
 import { projectById, taskRef } from "../task/repo.ts";
+import { designNameOf } from "./desk-contract.ts";
 
 /**
  * G11 合入后自建任务（55 号 §3 / X10，C6）：合入事件后让执行机在目标分支的新头上跑 `arch stale`，
@@ -12,6 +13,8 @@ import { projectById, taskRef } from "../task/repo.ts";
  * 线索标「已决定做」，立项不出卡直接建 issue 和任务，任务 created_via = post_merge（智能体自建，进「等你」的「智能体自建」组，人留着或叫停）。
  * 同一个合入（项目 + 合入请求号）只判一次、只建一次：post_merge_check 唯一约束兜底。
  * 只对 archDesk.projects 里对应了架构台项目的 GIX 项目做；没对应的项目什么也不记。
+ * C-8（59 号裁决，X10「合入后尝试归档」）：同一次合入之后，再对由 R3 拆出（线索 source.design）、任务都已合入的设计跑
+ * `arch sketch archive <设计>`；三关不过只记录（arch_design_archive），等下一次合入再试；归档成功的不再跑。
  */
 
 /** 合入后检查自建任务的身份：agent:（system: 不会被标成自建，10 号 T4.1） */
@@ -105,6 +108,15 @@ export async function postMergeCheck(deps: ServiceDeps, ev: MergedEvent): Promis
   );
   const id = ins.rows[0]?.id;
   if (!id) return;
+  try {
+    await staleCheck(deps, ev, project, archProject, id);
+  } finally {
+    // C-8：同一合入只试一次（跟着占行走）；不管过期检查判没判成都试，失败只记录
+    await archiveDesigns(deps, project, archProject, ev).catch((e) => console.error(`[post-merge] 归档 ${project.key}!${ev.mrIid}: ${(e as Error).message}`));
+  }
+}
+
+async function staleCheck(deps: ServiceDeps, ev: MergedEvent, project: Awaited<ReturnType<typeof projectById>>, archProject: string, id: string): Promise<void> {
   if (!project.local_repo_path) return finish(deps, id, "skipped", `项目 ${project.key} 没登记本机仓库，执行机没法跑 arch stale`, null);
   if (!ev.head || !ev.base) return finish(deps, id, "skipped", "取不到合入前后的提交", null);
 
@@ -177,4 +189,88 @@ async function createStaleTask(deps: ServiceDeps, id: string, project: Awaited<R
       payload: { mr_iid: ev.mrIid, head, count: f.count, modules: f.modules.map((m) => m.id), lead: lead.code, task: task ? taskRef(project.key, task) : null },
     });
   });
+}
+
+/* ───────── C-8 合入后尝试归档 ───────── */
+
+interface DesignLeadRow {
+  design: string;
+  lead_status: string;
+  task_id: string | null;
+  task_code: string | null;
+  merged: boolean;
+}
+
+/**
+ * 这个架构台项目里，可以试着归档的设计：由架构台记的线索带 source.design（R3），去掉撤回 / 不做的线索后，
+ * 每条都已并入任务（立项了）且那个任务有已合入的合入请求；至少一条。`intent:` 开头的不是设计，不归档。
+ */
+export async function designsReadyToArchive(q: ServiceDeps["db"], projectId: string, archProject: string): Promise<Array<{ design: string; tasks: string[] }>> {
+  const rows = (
+    await q.query<DesignLeadRow>(
+      `select r.body->'source'->>'design' as design, l.status as lead_status, t.id as task_id,
+              case when t.id is null then null else p.key || '#' || t.issue_iid end as task_code,
+              exists (select 1 from task_mr m where m.task_id = t.id and m.state = 'merged') as merged
+         from arch_request r
+         join lead l on l.id = r.lead_id
+         left join task t on t.id = l.merged_into
+         left join project p on p.id = t.project_id
+        where r.kind = 'lead' and r.project_id = $1 and r.arch_project = $2 and coalesce(r.body->'source'->>'design', '') <> ''`,
+      [projectId, archProject],
+    )
+  ).rows;
+  const by = new Map<string, DesignLeadRow[]>();
+  for (const r of rows) {
+    const d = designNameOf(r.design);
+    if (!d) continue;
+    by.set(d, [...(by.get(d) ?? []), r]);
+  }
+  const out: Array<{ design: string; tasks: string[] }> = [];
+  for (const [design, rs] of by) {
+    const live = rs.filter((r) => r.lead_status !== "withdrawn" && r.lead_status !== "rejected");
+    if (!live.length || !live.every((r) => r.task_id && r.merged)) continue;
+    out.push({ design, tasks: [...new Set(live.map((r) => r.task_code!).filter(Boolean))].sort() });
+  }
+  return out.sort((a, b) => a.design.localeCompare(b.design));
+}
+
+export function archiveMessage(projectKey: string, mrIid: number, design: string, tasks: string[]): string {
+  return [
+    `说明书：设计「${design}」归档（拆出的任务都已合入）`.slice(0, 200),
+    "",
+    `${projectKey} 合入 !${mrIid} 后，设计「${design}」拆出的任务都已合入，执行机执行 arch sketch archive 后提交。`,
+    "",
+    `GIX-Design: ${design}`,
+    ...tasks.map((t) => `GIX-Task: ${t}`),
+    `GIX-MR: ${projectKey}!${mrIid}`,
+  ].join("\n");
+}
+
+export async function archiveDesigns(deps: ServiceDeps, project: Awaited<ReturnType<typeof projectById>>, archProject: string, ev: MergedEvent): Promise<void> {
+  const ready = await designsReadyToArchive(deps.db, project.id, archProject);
+  if (!ready.length) return;
+  const done = new Set(
+    (await deps.db.query<{ design: string }>("select design from arch_design_archive where arch_project = $1 and status = 'archived'", [archProject])).rows.map((r) => r.design),
+  );
+  for (const d of ready) {
+    if (done.has(d.design)) continue;
+    let rec: Awaited<ReturnType<ServiceDeps["ports"]["arch"]["archive"]>>;
+    try {
+      rec = await deps.ports.arch.archive({ archProject, design: d.design, message: archiveMessage(project.key, ev.mrIid, d.design, d.tasks), sourceRoot: project.local_repo_path ?? null });
+    } catch (e) {
+      rec = { commands: [], steps: [], repo: null, branch: null, commit: null, exit: null, files: [], error: { code: "env", message: `执行机出错：${(e as Error).message}` } };
+    }
+    const ok = !rec.error;
+    const result = { commands: rec.commands, exit: rec.exit, branch: rec.branch, files: rec.files, error: rec.error, stderr: rec.steps.at(-1)?.stderr.slice(-2000) ?? null, tasks: d.tasks };
+    await runWrite(deps.db, POST_MERGE_ACTOR, { action: "arch.design_archive", projectId: project.id }, async (w) => {
+      await w.tx.query(
+        `insert into arch_design_archive(project_id, arch_project, design, status, attempts, last_mr_iid, note, result, commit_sha, created_at, updated_at)
+         values ($1,$2,$3,$4,1,$5,$6,$7,$8,$9,$9)
+         on conflict (arch_project, design) do update set status = excluded.status, attempts = arch_design_archive.attempts + 1, last_mr_iid = excluded.last_mr_iid,
+           note = excluded.note, result = excluded.result, commit_sha = excluded.commit_sha, updated_at = excluded.updated_at`,
+        [project.id, archProject, d.design, ok ? "archived" : "failed", ev.mrIid, ok ? null : `没归档成（等下次合入再试）：${rec.error!.message}`, JSON.stringify(result), rec.commit, deps.now().toISOString()],
+      );
+      w.emit({ action: "arch.design_archive", projectId: project.id, subjectType: null, subjectId: null, payload: { design: d.design, mr_iid: ev.mrIid, ok, commit: rec.commit, error: rec.error, tasks: d.tasks } });
+    });
+  }
 }
