@@ -13,6 +13,7 @@ import { archiveRaw } from "../evidence/archive.ts";
 import { stableHash, stableJson } from "../evidence/hash.ts";
 import { parseJunit, type JunitCase } from "../evidence/junit.ts";
 import { parseTap } from "../evidence/tap.ts";
+import { archGateFactsOf } from "../evidence/arch-gate.ts";
 import { parseSketchCheck } from "../evidence/sketch.ts";
 import { agreedSketchOf } from "../plan/start.ts";
 import { forgeOf, targetRefFor } from "../../forge/index.ts";
@@ -515,6 +516,8 @@ async function execute(ctx0: ToolCtx, project: Project, task: Task, check0: Chec
     // 融合 W2 G7：草图核对的 JSON（检查项 run.sketch_check 指的文件）存档并压进 facts.sketch_check
     const sketchArch = rec.sketch_check?.content ? archiveRaw(dataDir, rec.sketch_check.content) : null;
     const sketchCheck = rec.sketch_check ? parseSketchCheck(rec.sketch_check.content) : null;
+    // 融合 W4 补丁 C-1(a)：架构检查的 gate JSON（stdout）里约定内、描述待跟上的新依赖，存进 facts.arch_gate，放行门只提示
+    const archGate = check0.category === "architecture" ? archGateFactsOf(rec.steps) : null;
     // 情形 ↔ 用例：判据里的每条情形，到逐用例清单里找它的用例，一条情形一个结果（找不到 = 没对上，不改整体结论）
     const caseDefs = Array.isArray(check0.criteria.cases) ? CheckCase.array().safeParse(check0.criteria.cases) : null;
     const caseResults = caseDefs?.success ? mapCaseResults(caseDefs.data, all) : [];
@@ -594,6 +597,7 @@ async function execute(ctx0: ToolCtx, project: Project, task: Task, check0: Chec
           // 融合 W1 收尾 G-6（契约 §0.1 P10）：requires.env 里指向 git 目录的变量（如 $ARCH_DESK）检出的提交，只记不钉；环境异常时也记
           ...(rec.env_refs && Object.keys(rec.env_refs).length ? { env_refs: rec.env_refs } : {}),
           ...(sketchCheck ? { sketch_check: sketchCheck, sketch_check_ref: sketchArch?.rawRef ?? null } : {}),
+          ...(archGate ? { arch_gate: archGate } : {}),
         },
         job_ref: `runner:${runCode(row.id)}`,
       });

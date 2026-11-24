@@ -302,6 +302,43 @@ describe("集成：结构偏离出现在放行门「和约定对照」、深链�
   });
 });
 
+describe("融合 W4 补丁 C-1(a)：gate JSON 的 plannedUndescribed → 证据 → 放行门一条提示（fixture）", () => {
+  it("执行机从 gate 的 stdout 取出约定内、描述待跟上的新依赖，存进 facts.arch_gate；task_get 的 brief 给「约定内的新连线，描述待跟上 N 条」，不进缺项", async () => {
+    seedIssue(env, 54, { title: "门查缓存" });
+    const A = agent("s54");
+    await call(env, "task_open", { task: "#54" });
+    await call(env, "task_claim", { task: "#54", sessionId: "s54" }, A);
+    await call(env, "plan_submit", { task: "#54", phase: "start", intent: { statements: [{ part: "goal", text: "门查缓存", source: { kind: "issue", ref: "#54" } }, { part: "done", text: "C1：架构检查通过", source: { kind: "issue", ref: "#54" } }], readiness: "ready", reason: "x", structure: { sketch: SKETCH } } }, A);
+    await call(env, "plan_submit", { task: "#54", body: "正文", impact_paths: ["src/**"], outcome: "门查缓存", explain_html: minimalExplainHtml({ summary: "x" }) }, A);
+    const up = await call(env, "checks_upsert", { task: "#54", checks: [{ name: "架构检查", category: "architecture", criteria: { text: "不新增违规" }, run: ARCH_RUN }] }, A);
+    const code = up.data.checks.find((c: { category: string }) => c.category === "architecture").code as string;
+    const head = "9".repeat(40);
+    env.deps.ports.gitlab.seedMr(GL, { iid: 540, sha: head, source_branch: "feat/54", target_branch: "release/1.0" });
+    env.deps.ports.gitlab.seedMrChanges(GL, 540, ["src/gate.ts"]);
+    await call(env, "round_report", { task: "#54", sessionId: "s54", done: "做完", mr_iid: 540, head_sha: head }, A);
+    const R = env.deps.ports.runner;
+    R.reset();
+    const GATE = JSON.stringify({ schemaVersion: 1, kind: "arch.gate", project: "h5player", ok: true, plannedUndescribed: [{ from: "core.gate", to: "core.evidence", relation: "rel.gate.evidence" }, { from: "core.gate", to: "core.cache" }, { from: 1 }] });
+    R.script((cmd, phase) => (phase === "run" && cmd.includes("-- gate ") ? { exit_code: 0, stdout: GATE } : { exit_code: 0, stdout: "" }));
+    const run = await call(env, "check_run", { project: "h5player", task: "#54", check: code, wait_seconds: 30 }, A);
+    expect(run.data.status).toBe("done");
+    const ev = (await env.db.query(`select facts, outcome from evidence where id = $1`, [run.data.evidence_id])).rows[0];
+    expect(ev.outcome).toBe("pass");
+    expect(ev.facts.arch_gate).toEqual({ planned_undescribed: [{ from: "core.gate", to: "core.evidence", relation: "rel.gate.evidence" }, { from: "core.gate", to: "core.cache", relation: null }] });
+    const v = (await call(env, "task_get", { task: "#54", detail: "full" }, HUMAN)).data;
+    expect(v.brief.planned_undescribed).toMatchObject({ n: 2, text: "约定内的新连线，描述待跟上 2 条", check: code });
+    const g = await call(env, "gate_check", { project: "h5player", mr_iid: 540, auto_fetch: false }, A);
+    expect(JSON.stringify(g.data.missing)).not.toMatch(/描述待跟上|plannedUndescribed/);
+  });
+
+  it("gate JSON 没有这个字段 → 空；不是 gate 的 JSON / 不是 JSON → 不认识（null）", async () => {
+    const { parsePlannedUndescribed } = await import("../../src/modules/arch/desk-contract.ts");
+    expect(parsePlannedUndescribed(JSON.stringify({ schemaVersion: 1, kind: "arch.gate" }))).toEqual([]);
+    expect(parsePlannedUndescribed(JSON.stringify({ kind: "arch.sketch-check" }))).toBeNull();
+    expect(parsePlannedUndescribed("ok 1")).toBeNull();
+  });
+});
+
 /* ───────── 融合 W3：约定外（C-3）与没有方案档案时的提醒（G-4） ───────── */
 
 /** 架构台 sketch-check --sketch --base 多出的一类（W3 C-3）：代码里多了约定草图没写的模块连线 */
@@ -335,6 +372,10 @@ describe("约定外的连线（W3 C-3，fixture，不依赖架构台真跑）", 
     const [it0] = classifySketch(sc);
     expect(it0).toMatchObject({ key: "sketch:unplanned:core.gate>ui.release", cls: "substantive", label: "约定外的连线", agreed: "约定的草图里没有这条连线（「门的判定」→「放行页」）" });
     expect(COVER_RE.test("sketch:unplanned:core.gate>ui.release")).toBe(true);
+    // 联调 54 G-4：「改成」写偏离的 message（代码实际做了什么），不照抄标题；没有 message 时退回标题
+    expect(it0!.actual).toBe("head 新增依赖 core.gate -> ui.release，草图没有覆盖");
+    const noMsg = classifySketch({ ...sc, deviations: sc.deviations.map((d) => ({ ...d, message: null })) });
+    expect(noMsg[0]!.actual).toBe("代码里「门的判定」连到了「放行页」，约定的草图里没有这条");
   });
 
   it("放行门照常出结构偏离卡（只提示、不拦）；建议是专门的说法：要么补进约定，要么撤掉", () => {

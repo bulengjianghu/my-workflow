@@ -17,6 +17,7 @@ import { dependencies, issuesOf, projectById, taskRef, type TaskRow } from "./re
 import { taskStateOf } from "./state.ts";
 import { releaseBrief, trustOf } from "./release.ts";
 import { sketchCheckOf, type SketchFacts } from "../evidence/sketch.ts";
+import { archGateOf } from "../evidence/arch-gate.ts";
 import { archLinkOf } from "../plan/arch-link.ts";
 import { agreedSketchOf } from "../plan/start.ts";
 import { adviceOf, devVerifyOf, releaseStateOf, reviewSummaryOf } from "./release-state.ts";
@@ -607,6 +608,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     regressions: liveRegs,
     sketch,
     archLink,
+    archGate: await archGateOf(q, t.id, gate.head_sha ?? head),
     trust: trustOf({
       gate: { state: gate.state, head_sha: gate.head_sha, judged_head_sha: gate.judged_head_sha, target_moved: "target_moved" in gate ? gate.target_moved : null, checks: { passed: groups.pre_merge_summary.passed, total: groups.pre_merge_summary.total } },
       rounds: review.rounds,

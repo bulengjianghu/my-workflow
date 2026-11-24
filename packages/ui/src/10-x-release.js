@@ -157,7 +157,7 @@ function rgJudgeHTML(t,b){
   const regs=rgRegressHTML(t,b);
   const ckIss=issues.some(x=>x.kind==="checks");
   const n=dev.length+dec.length+issues.length+pend.length;
-  const head=merged?`<h2>合入时留下的 · ${n} 件</h2><span class="xs faint">已合入，能追问</span>`:`<h2>要你判断的 · ${n} 件</h2><span class="xs faint">和开始时定的不一样的地方都没回开始门问过你；偏离只提示、不拦合入，合不合由你定</span>`;
+  const head=merged?`<h2>合入时留下的 · ${n} 件</h2><span class="xs faint">已合入，能追问</span>`:`<h2>要你判断的 · ${n} 件</h2><span class="xs faint">${dev.length?"和开始时定的不一样的地方都没回开始门问过你；偏离只提示、不拦合入，":""}合不合由你定</span>`;
   const body=n?[
     ...pend.map(p=>`<div class="rgc"><div class="rgc-t"><span class="tg warn">回开始门 · 待你授权</span></div><div class="rgc-h"><span class="rgn none">?</span><b>${esc(p.title)}</b></div><p class="sm muted">不挡合入；按原约定合入时自动作废</p><a class="golink" href="#/back/${esc(t.key)}/${esc(p.code)}">去授权 →</a></div>`),
     ...dev.map(c=>rgCardHTML(t,c,0,nums.get(c.id))),
@@ -166,7 +166,9 @@ function rgJudgeHTML(t,b){
   ].join(""):`<p class="sm okt">✓ ${merged?"合入时和开始时定的一致，没有留下要你判断的":"没有要你判断的：和开始时定的一致，检查和审核都没问题"}</p>`;
   // 融合 W2 G7：草图核对没出结果时说一句（结构偏离这次看不到，不影响合不合）
   const stn=b.structure&&b.structure.error?`<p class="xs faint">${esc(b.structure.text)}</p>`:"";
-  return `<section class="card rgjudge" id="rg-judge"><div class="rgr-h">${head}</div>${body}${stn}</section>`;
+  // 融合 W4 补丁 C-1(a)：约定草图覆盖到、描述里还没有的新连线——只提示，不拦；合入后由「说明书过期」自建任务接上
+  const pun=b.planned_undescribed&&b.planned_undescribed.n?`<p class="xs faint rgpun">${esc(b.planned_undescribed.text)}（只提示，不拦合入；合入后会自建任务更新说明书）</p>`:"";
+  return `<section class="card rgjudge" id="rg-judge"><div class="rgr-h">${head}</div>${body}${stn}${pun}</section>`;
 }
 function rgDiagramHTML(t){
   return `<section class="rgmain card" id="explain"><div class="rgt-h"><h3 class="rgh3">方案图解</h3><span class="xs faint">画在任务图解的同一副骨架上，每个节点写这次怎么解决的</span>${t.x&&t.x.file?`<a class="tlink xs sp" href="#/explain/${t.key}">看完整方案图解 ›</a>`:""}</div>${rgExplainHTML(t)}</section>`;

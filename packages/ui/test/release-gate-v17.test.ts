@@ -197,6 +197,22 @@ describe("④ 要你判断的：改成 → 为什么 → 最坏 → 建议（gix
     expect(ev).toContain("改过 1 次，你已授权：验收 20 秒改 15 秒");
     expect(ev).toContain('href="#/back/gix-10011/K-3"');
   });
+  it("联调 54 G-4：偏离全撤掉后不再说「都没回开始门问过你」；有偏离时照旧说", () => {
+    const issue = rs({ k: "blocked", trust: { line: "x", ok: false, issues: [{ kind: "checks", text: "C1「并入」没过", who: "codex 在修" }] } });
+    const none = X.rgJudgeHTML(task(issue, brief([])), brief([]));
+    expect(none).toContain("要你判断的 · 1 件");
+    expect(none).not.toContain("都没回开始门问过你");
+    expect(none).toContain("合不合由你定");
+    const b = brief([card({ id: "d3" })]);
+    expect(X.rgJudgeHTML(task(rs(), b), b)).toContain("和开始时定的不一样的地方都没回开始门问过你");
+  });
+  it("融合 W4 补丁 C-1(a)：约定内、描述待跟上的新连线只给一条提示", () => {
+    const b = { ...brief([]), planned_undescribed: { n: 2, text: "约定内的新连线，描述待跟上 2 条", items: [] } };
+    const j = X.rgJudgeHTML(task(rs({ dev: false, deviations: { n: 0, unverified: 0, authorized: 0, decided: 0 } }), b), b);
+    expect(j).toContain("约定内的新连线，描述待跟上 2 条（只提示，不拦合入");
+    const b0 = { ...brief([]), planned_undescribed: { n: 0, text: "约定内的新连线，描述待跟上 0 条", items: [] } };
+    expect(X.rgJudgeHTML(task(rs(), b0), b0)).not.toContain("描述待跟上");
+  });
   it("没有要判断的：一句「没有要你判断的」", () => {
     const b = brief([]);
     expect(X.rgJudgeHTML(task(rs({ dev: false, deviations: { n: 0, unverified: 0, authorized: 0, decided: 0 } }), b), b)).toContain("没有要你判断的");

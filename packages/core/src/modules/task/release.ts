@@ -1,3 +1,4 @@
+import { plannedUndescribedBrief, type ArchGateFacts } from "../evidence/arch-gate.ts";
 import { grams, similarity } from "../lead/similar.ts";
 import { fallbackOutcome, type AreaDecl, type DeviationDecl } from "../plan/brief.ts";
 import { PART_LABEL, type ChecksDiff, type IntentStatement, type IntentView } from "../plan/start.ts";
@@ -204,7 +205,8 @@ export function classifySketch(sc: (SketchFacts & { evidence_id?: string; check?
     agreed: isUnplanned(d)
       ? `约定的草图里没有这条连线${d.modules.length >= 2 ? `（「${d.modules[0]!.name}」→「${d.modules[1]!.name}」）` : ""}`
       : d.modules.length ? `约定的结构涉及：${d.modules.map((m) => m.name).join("、")}` : null,
-    actual: d.accepted ? `已认可：${d.accepted}` : d.title,
+    // 联调 54 G-4：约定外的「改成」写代码实际做了什么（偏离的 message：「代码里新增了 A → B 的依赖（1 处）」），不照抄标题
+    actual: d.accepted ? `已认可：${d.accepted}` : isUnplanned(d) ? (d.message ?? d.title) : d.title,
     anchor: d.anchor,
     sketch: { code: d.code, severity: d.severity, message: d.message, modules: d.modules, relation: d.relation, accepted: d.accepted, evidence_id: sc.evidence_id ?? null, check: sc.check ?? null },
   }));
@@ -517,6 +519,8 @@ export function releaseBrief(o: {
   sketch?: (SketchFacts & { evidence_id?: string; check?: string; at?: string }) | null;
   /** 融合 W2 G9：去架构台看这次改动的深链（服务端拼好；没配架构台为 null） */
   archLink?: string | null;
+  /** 融合 W4 补丁 C-1(a)：头提交上架构检查证据里约定内、描述待跟上的新依赖 */
+  archGate?: (ArchGateFacts & { evidence_id?: string; check?: string }) | null;
 }) {
   const h = o.intentHistory;
   const att = attentionFor(o);
@@ -550,6 +554,8 @@ export function releaseBrief(o: {
     structure: o.sketch ? structureSummary(o.sketch) : null,
     /** 融合 W2 G9：去架构台的深链（放在页面外框；图解里禁外部链接） */
     arch_link: o.archLink ?? null,
+    /** 融合 W4 补丁 C-1(a)：「约定内的新连线，描述待跟上 N 条」（只提示，不拦；没有为 null） */
+    planned_undescribed: plannedUndescribedBrief(o.archGate),
   };
 }
 export type ReleaseBrief = ReturnType<typeof releaseBrief>;

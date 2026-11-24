@@ -65,12 +65,23 @@ function railHTML(sel){
   return `<button class="rail-t" data-act="qopen" title="展开等你">≡<span class="count">${q.length}</span></button>${q.map(x=>`<a class="ri ${x.id===sel?"on":""}" href="${x.href}" title="${esc(x.lab)} · ${esc(x.title)}"><b>${ch[x.kind]||"·"}</b><small>${esc(x.t?String(x.t.ref).replace("media-platform","mp"):(x.p&&x.p.code)||"")}</small><i>${esc(x.waited>=1440?Math.round(x.waited/1440)+" 天":x.waited>=60?Math.floor(x.waited/60)+" 时":x.waited+" 分")}</i></a>`).join("")}`;
 }
 /* 等你首页：所有宽度都是分组列表（不自动跳到第一件）；点一件进它自己的页（卡在等你里打开，任务类的进任务页 / 回开始门页） */
+/* 联调 54 G-3：直达的卡（地址里带着卡，比如刚出的 #/waiting/st-K-4）不在本地缓存里时先拉一次再画；
+   每张卡只拉一次，拉过还没有才说「已经处理了 / 等你里没有」。界面上刚处理掉的（polDone）不拉 */
+const BD_REFETCHED=new Set();
+function bdRefetch(id){
+  if(BD_REFETCHED.has(id)||(S.polDone&&S.polDone[id])||!LV.loaded)return false;
+  BD_REFETCHED.add(id);
+  Promise.resolve().then(()=>reload()).catch(()=>null);
+  return true;
+}
 const bdRenderWaiting0=renderWaiting;
 renderWaiting=function(){
   const id=CUR.parts[1];
   if(!id){const q=queue();if(!q.length)return waitingPage(null,emptyHTML());return `<div class="page bdw">${queueHTML(null)}</div>`}
+  const x0=queue().find(i=>i.id===id);
+  if((!x0||(x0.kind==="arch"&&!x0.c))&&bdRefetch(id))return waitingPage(null,`<div class="page"><p class="muted sm pad">在读这件事…</p></div>`);
   if(id.startsWith("st-"))return bdRenderWaiting0();
-  const x=queue().find(i=>i.id===id);
+  const x=x0;
   if(!x)return bdRenderWaiting0();
   if(["review","chat","back"].includes(x.kind)){setTimeout(()=>go(x.href,true),0);return waitingPage(x.id,"")}
   let html="";

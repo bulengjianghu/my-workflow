@@ -48,6 +48,10 @@ function load(qs = "") {
     api: () => new Promise(() => {}),
     render: () => "r",
     renderWaiting: () => "base",
+    reload: () => {
+      stub.__reloads = Number(stub.__reloads ?? 0) + 1;
+      return Promise.resolve();
+    },
     LV: { waiting: W, loaded: true },
     S: { polDone: {}, answers: {}, tasks: [], startCards: [], backCards: [], askList: [], archCards: [K7], handled: [], pol: { "in-K-4": { id: "in-K-4", code: "K-4", kind: "intake" } } },
     T: () => null,
@@ -78,7 +82,7 @@ function load(qs = "") {
     for (const f of listeners.click ?? []) f({ target: el, preventDefault() {} });
   };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return { X: (ctx as any).__X, S: stub.S as any, AN: stub.AN as any, deferred, click, CUR: stub.CUR as any };
+  return { X: (ctx as any).__X, S: stub.S as any, AN: stub.AN as any, deferred, click, CUR: stub.CUR as any, reloads: () => Number(stub.__reloads ?? 0) };
 }
 
 describe("等你 · 说明书组", () => {
@@ -140,5 +144,28 @@ describe("等你 · 说明书组", () => {
     expect(X.archCard(X.queue().find((i: { id: string }) => i.id === "ar-K-7"))).toContain("已落盘：fusion/main @ abcdef01");
     S.archCards[0].arch.exec = { ok: false, failed: "落盘失败：卡外还有未确认的改动：rules.yaml" };
     expect(X.archCard(X.queue().find((i: { id: string }) => i.id === "ar-K-7"))).toContain("落盘失败：卡外还有未确认的改动：rules.yaml");
+  });
+});
+
+describe("联调 54 G-3：直达的卡不在本地缓存里时先拉一次", () => {
+  it("#/waiting/st-K-99 不在队列里 → 先显示「在读」并拉一次；同一张再画不重复拉，交给原来的页（「已经处理了」）", async () => {
+    const { X, CUR, reloads } = load();
+    CUR.parts = ["waiting", "st-K-99"];
+    expect(X.renderWaiting()).toContain("在读这件事");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(reloads()).toBe(1);
+    expect(X.renderWaiting()).toBe("base");
+    expect(reloads()).toBe(1);
+  });
+  it("在队列里的卡不拉；界面上刚处理掉的（polDone）不拉", async () => {
+    const { X, CUR, S, reloads } = load();
+    CUR.parts = ["waiting", "ar-K-7"];
+    expect(X.renderWaiting()).toContain("K-7");
+    S.polDone["in-K-5"] = true;
+    CUR.parts = ["waiting", "in-K-5"];
+    expect(X.renderWaiting()).toBe("base");
+    await Promise.resolve();
+    expect(reloads()).toBe(0);
   });
 });

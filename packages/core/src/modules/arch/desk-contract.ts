@@ -1,0 +1,83 @@
+/**
+ * 和架构台对齐的调法，集中在这一处（融合 W4 补丁 fx-g6；59 号裁决）。
+ * 架构台那一侧（fx-a8）定稿的字段名 / 命令签名和这里不一样时，只改这个文件：
+ * - 执行机跑的架构台命令（`npm --prefix "$ARCH_DESK" run -s arch -- <args>` 的 args）：own / baseline / review / stale / sketch archive；
+ * - X6 `after` 认哪些动作；
+ * - X3 `arch gate --json` 里「约定内、描述待跟上」的新依赖（C-1(a)）的字段名和形状；
+ * - X11 `source.design` 怎么换成 `sketch archive` 要的设计名（C-6 / C-8）。
+ * 检查项里的 gate 命令写在技能 `skills/gix-claim/checks.md`（人和智能体照抄），不在这里。
+ */
+
+/** X6 `after`：人同意后执行机按序跑的命令（57 号 C-1 加 review） */
+export const ARCH_AFTER = ["own", "baseline", "review"] as const;
+export type ArchAfter = (typeof ARCH_AFTER)[number];
+
+/** 执行机调架构台的命令参数（不含 `npm --prefix "$ARCH_DESK" run -s arch --`） */
+export const ARCH_CLI = {
+  /** X6 确认归属：只登记卡上的文件（相对描述目录，逗号分隔） */
+  own: (project: string, files: string[]): string[] => ["own", "--project", project, ...(files.length ? ["--files", files.join(",")] : [])],
+  /** X6 接受新基线 */
+  baseline: (project: string): string[] => ["baseline", "--project", project],
+  /** X6 描述复核（57 号 C-1）：按当前描述算 hash 写进 reviewed.yaml，口径同 desk.review.confirm */
+  review: (project: string, modules: string[]): string[] => ["review", "--project", project, "--modules", modules.join(",")],
+  /** X10 合入后过期检查（只读） */
+  stale: (project: string, base: string, head: string): string[] => ["stale", "--project", project, "--base", base, "--head", head, "--schema", "1", "--json"],
+  /** X10「合入后尝试归档」（C-8）：三关都过才执行；项目也可由设计推出，这里照样带上 */
+  sketchArchive: (project: string, design: string): string[] => ["sketch", "archive", design, "--project", project],
+};
+
+/** X6 一个 after 动作对应的命令参数 */
+export function afterArgs(a: ArchAfter, req: { archProject: string; files: Array<{ path: string }>; modules?: string[] }): string[] {
+  if (a === "own") return ARCH_CLI.own(req.archProject, req.files.map((f) => f.path));
+  if (a === "baseline") return ARCH_CLI.baseline(req.archProject);
+  return ARCH_CLI.review(req.archProject, req.modules ?? []);
+}
+
+/** X3（C-1(a)）：gate JSON 里约定草图覆盖到、描述里还没有的新依赖；不判红，放行门只提示 */
+export const PLANNED_UNDESCRIBED_FIELD = "plannedUndescribed";
+export interface PlannedUndescribed {
+  from: string;
+  to: string;
+  relation: string | null;
+}
+
+/**
+ * 从 `arch gate --json` 的输出里取约定内、描述待跟上的新依赖。
+ * 不是 arch.gate 的 JSON 返回 null（不认识）；是 gate 但没有这个字段返回 []。
+ */
+export function parsePlannedUndescribed(raw: string | null | undefined): PlannedUndescribed[] | null {
+  if (!raw || !raw.trim()) return null;
+  let j: unknown;
+  try {
+    j = JSON.parse(raw.trim());
+  } catch {
+    return null;
+  }
+  if (!j || typeof j !== "object" || Array.isArray(j)) return null;
+  const o = j as Record<string, unknown>;
+  if (o.kind !== "arch.gate") return null;
+  const list = o[PLANNED_UNDESCRIBED_FIELD];
+  if (!Array.isArray(list)) return [];
+  return list.slice(0, 500).flatMap((x): PlannedUndescribed[] => {
+    if (!x || typeof x !== "object") return [];
+    const e = x as Record<string, unknown>;
+    const from = typeof e.from === "string" ? e.from.slice(0, 200) : null;
+    const to = typeof e.to === "string" ? e.to.slice(0, 200) : null;
+    if (!from || !to) return [];
+    return [{ from, to, relation: typeof e.relation === "string" ? e.relation.slice(0, 200) : null }];
+  });
+}
+
+/** 放行门上的提示（只提示，不拦） */
+export const plannedUndescribedText = (n: number) => `约定内的新连线，描述待跟上 ${n} 条`;
+
+/**
+ * X11 `source.design`（C-6：`<设计>@<版本>` / `<设计>@sketch` / `intent:<草图 ID>`）→ `sketch archive` 要的设计名。
+ * `intent:` 指的是持久草图，不是设计，返回 null（不归档）。
+ */
+export function designNameOf(sourceDesign: string | null | undefined): string | null {
+  const s = (sourceDesign ?? "").trim();
+  if (!s || s.startsWith("intent:")) return null;
+  const name = s.split("@")[0]!.trim();
+  return name || null;
+}
