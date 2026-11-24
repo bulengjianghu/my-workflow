@@ -147,6 +147,23 @@ describe("等你 · 说明书组", () => {
   });
 });
 
+describe("57 号 C-1 / C-2：描述复核与执行机算的 diff", () => {
+  it("after 含 review：写「把这些模块的描述记成已复核」并列模块；没附 diff 时显示执行机算的那份，算不出写原因", () => {
+    const { X, S } = load();
+    const a = S.archCards[0].arch;
+    a.after = ["review"];
+    a.modules = ["core.gate", "core.cache"];
+    a.files = [{ path: "intent/strata.yaml", change: "modified", diff: null, runner_diff: "@@ -1 +1 @@\n-a\n+<c>\n" }, { path: "rules.yaml", change: "modified", diff: null, runner_diff: null, runner_diff_error: "没有 ARCH_DESK" }];
+    const h = X.archCard(X.queue().find((i: { id: string }) => i.id === "ar-K-7"));
+    expect(h).toContain("把这些模块的描述记成已复核");
+    expect(h).toContain("要复核的模块（2）");
+    expect(h).toContain("core.gate、core.cache");
+    expect(h).toContain("执行机在描述仓库里算的改动");
+    expect(h).toContain("+&lt;c&gt;");
+    expect(h).toContain("没附 diff，执行机也没算出来：没有 ARCH_DESK");
+  });
+});
+
 describe("联调 54 G-3：直达的卡不在本地缓存里时先拉一次", () => {
   it("#/waiting/st-K-99 不在队列里 → 先显示「在读」并拉一次；同一张再画不重复拉，交给原来的页（「已经处理了」）", async () => {
     const { X, CUR, reloads } = load();

@@ -1,9 +1,27 @@
-import type { ArchApplyRecord, ArchApplyRequest, ArchPort, ArchStaleRecord, ArchStaleRequest } from "../arch.ts";
+import type { ArchApplyRecord, ArchApplyRequest, ArchArchiveRequest, ArchDiffRecord, ArchDiffRequest, ArchPort, ArchStaleRecord, ArchStaleRequest } from "../arch.ts";
 
 /** 假执行机调架构台：记下调用；stale 默认「没有过期」（count 0），测试可用 staleResult / applyResult 换结果。 */
 export class FakeArch implements ArchPort {
   readonly applied: ArchApplyRequest[] = [];
   readonly staled: ArchStaleRequest[] = [];
+  readonly diffed: ArchDiffRequest[] = [];
+  readonly archived: ArchArchiveRequest[] = [];
+  /** 57 号 C-2：默认每个文件给一份假 diff */
+  diffResult: (req: ArchDiffRequest) => ArchDiffRecord | Promise<ArchDiffRecord> = (req) => ({
+    files: req.files.map((f) => ({ path: f.path, diff: `--- a/${f.path}\n+++ b/${f.path}\n@@ -1 +1 @@\n-old\n+new\n`, error: null })),
+    error: null,
+  });
+  /** C-8：默认归档成功 */
+  archiveResult: (req: ArchArchiveRequest) => ArchApplyRecord | Promise<ArchApplyRecord> = (req) => ({
+    commands: [`npm run arch -- sketch archive ${req.design} --project ${req.archProject}`],
+    steps: [],
+    repo: "fake-arch-desk",
+    branch: "fusion/main",
+    commit: "a".repeat(40),
+    exit: 0,
+    files: [`model/${req.archProject}/designs/${req.design}/design.yaml`],
+    error: null,
+  });
   staleResult: (req: ArchStaleRequest) => ArchStaleRecord | Promise<ArchStaleRecord> = (req) => ({
     step: { command: `arch stale --project ${req.archProject}`, exit_code: 0, timed_out: false, spawn_error: null, duration_ms: 1, stdout: "", stderr: "" },
     json: { schemaVersion: 1, kind: "arch.stale", project: req.archProject, base: req.base, head: req.head, count: 0, modules: [] },
@@ -24,6 +42,14 @@ export class FakeArch implements ArchPort {
   async apply(req: ArchApplyRequest): Promise<ArchApplyRecord> {
     this.applied.push(req);
     return this.applyResult(req);
+  }
+  async diff(req: ArchDiffRequest): Promise<ArchDiffRecord> {
+    this.diffed.push(req);
+    return this.diffResult(req);
+  }
+  async archive(req: ArchArchiveRequest): Promise<ArchApplyRecord> {
+    this.archived.push(req);
+    return this.archiveResult(req);
   }
   async stale(req: ArchStaleRequest): Promise<ArchStaleRecord> {
     this.staled.push(req);

@@ -34,6 +34,12 @@ if (process.env.FAKE_ARCH_LOG) fs.appendFileSync(process.env.FAKE_ARCH_LOG, JSON
 if (process.env.FAKE_ARCH_FAIL === cmd) { console.error(cmd + " 失败了"); process.exit(1); }
 const dir = path.join(process.cwd(), "model", String(project));
 if (cmd === "own") { fs.writeFileSync(path.join(dir, "owned.json"), JSON.stringify({ files: (opt("files") ?? "").split(",") }) + "\\n"); console.log("已写入 owned.json"); }
+else if (cmd === "review") { fs.writeFileSync(path.join(dir, "reviewed.yaml"), "modules: [" + (opt("modules") ?? "") + "]\\n"); console.log("已写入 reviewed.yaml"); }
+else if (cmd === "sketch" && rest[0] === "archive") {
+  if (process.env.FAKE_ARCHIVE_FAIL) { console.error("三关没过：还有任务没合入"); process.exit(1); }
+  fs.mkdirSync(path.join(dir, "designs"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "designs", rest[1] + ".yaml"), "status: implemented\\n"); console.log("已归档");
+}
 else if (cmd === "baseline") { fs.writeFileSync(path.join(dir, "baseline.json"), JSON.stringify({ violations: 0 }) + "\\n"); console.log("已写入 baseline.json"); }
 else if (cmd === "stale") {
   const n = Number(process.env.FAKE_STALE_COUNT ?? "0");
@@ -167,6 +173,60 @@ describe("执行机落盘 ArchExec.apply（假 arch + 临时 git 仓库）", () 
     } finally {
       git(d.root, "checkout", "-q", "fusion/main");
     }
+  }, 60_000);
+
+  it("57 号 C-1：after 含 review → 跑 review --project --modules（逗号分隔），只复核不带文件也行，写出的 reviewed.yaml 提交", async () => {
+    const r = await ex.apply({ archProject: "gix3", after: ["review"], modules: ["core.gate", "core.cache"], files: [], message: MSG, sourceRoot: null });
+    expect(r.error).toBeNull();
+    expect(r.commands).toEqual(["npm run arch -- review --project gix3 --modules core.gate,core.cache"]);
+    expect(readFileSync(path.join(d.desk, "model", "gix3", "reviewed.yaml"), "utf8")).toBe("modules: [core.gate,core.cache]\n");
+    expect(git(d.root, "log", "-1", "--format=%B")).toContain("GIX-Card: K-7");
+    expect(git(d.root, "status", "--porcelain")).toBe("");
+  }, 60_000);
+
+  it("57 号 C-2：卡上没附 diff → diff() 在描述仓库里算（改过的 / 新建的 / 没改的）；落盘前重算，和给人看的不一样就不落盘", async () => {
+    const strata = path.join(d.desk, "model", "gix3", "intent", "strata.yaml");
+    writeFileSync(strata, "core:\n  mayDependOn: [ domain, ports, cache ]\n");
+    writeFileSync(path.join(d.desk, "model", "gix3", "intent", "new.yaml"), "a: 1\n");
+    const dd = await ex.diff({ archProject: "gix3", files: [{ path: "intent/strata.yaml", change: "modified" }, { path: "intent/new.yaml", change: "added" }, { path: "rules.yaml", change: "modified" }] });
+    expect(dd.error).toBeNull();
+    expect(dd.files.map((x) => x.error)).toEqual([null, null, "描述分支的工作区里这个文件没有改动"]);
+    expect(dd.files[0]!.diff).toContain("+++ b/intent/strata.yaml");
+    expect(dd.files[0]!.diff).toContain("+  mayDependOn: [ domain, ports, cache ]");
+    expect(dd.files[1]!.diff).toContain("+a: 1");
+    expect(dd.files[1]!.diff).toContain("intent/new.yaml");
+    expect(dd.files[2]).toEqual({ path: "rules.yaml", diff: null, error: "描述分支的工作区里这个文件没有改动" });
+    // 出卡后又改了 → 不落盘
+    const head = git(d.root, "rev-parse", "HEAD");
+    writeFileSync(strata, "core:\n  mayDependOn: [ domain, x ]\n");
+    const bad = await ex.apply({ archProject: "gix3", after: ["own"], files: [{ path: "intent/strata.yaml", change: "modified", shown_diff: dd.files[0]!.diff! }, { path: "intent/new.yaml", change: "added", shown_diff: dd.files[1]!.diff! }], message: MSG, sourceRoot: null });
+    expect(bad.error).toMatchObject({ code: "diff", message: expect.stringContaining("出卡之后又改过") });
+    expect(git(d.root, "rev-parse", "HEAD")).toBe(head);
+    // 和给人看的一样 → 落盘
+    writeFileSync(strata, "core:\n  mayDependOn: [ domain, ports, cache ]\n");
+    const ok = await ex.apply({ archProject: "gix3", after: ["own"], files: [{ path: "intent/strata.yaml", change: "modified", shown_diff: dd.files[0]!.diff! }, { path: "intent/new.yaml", change: "added", shown_diff: dd.files[1]!.diff! }], message: MSG, sourceRoot: null });
+    expect(ok.error).toBeNull();
+    expect(ok.files).toEqual(expect.arrayContaining(["packages/h5p-arch-desk/model/gix3/intent/strata.yaml", "packages/h5p-arch-desk/model/gix3/intent/new.yaml"]));
+    expect(git(d.root, "status", "--porcelain")).toBe("");
+  }, 60_000);
+
+  it("C-8 archive：描述目录干净才跑 sketch archive <设计> --project；改到的提交；三关不过不提交；描述目录有没提交的改动先不归档", async () => {
+    const head = git(d.root, "rev-parse", "HEAD");
+    const failing = new ArchExec({ env: { ARCH_DESK: d.desk, FAKE_ARCH_LOG: d.log, FAKE_ARCHIVE_FAIL: "1" } });
+    const f = await failing.archive({ archProject: "gix3", design: "offline-cache", message: "说明书：归档\n\nGIX-Design: offline-cache\n", sourceRoot: null });
+    expect(f.error).toMatchObject({ code: "command", message: expect.stringContaining("三关没过") });
+    expect(f.commands).toEqual(["npm run arch -- sketch archive offline-cache --project gix3"]);
+    expect(git(d.root, "rev-parse", "HEAD")).toBe(head);
+    writeFileSync(path.join(d.desk, "model", "gix3", "rules.yaml"), "rules: [x]\n");
+    const dirty = await ex.archive({ archProject: "gix3", design: "offline-cache", message: "m\n", sourceRoot: null });
+    expect(dirty.error).toMatchObject({ code: "outside" });
+    git(d.root, "checkout", "--", ".");
+    const ok = await ex.archive({ archProject: "gix3", design: "offline-cache", message: "说明书：归档\n\nGIX-Design: offline-cache\n", sourceRoot: "/src/gix3" });
+    expect(ok.error).toBeNull();
+    expect(ok.files).toEqual(["packages/h5p-arch-desk/model/gix3/designs/offline-cache.yaml"]);
+    expect(ok.commit).toBe(git(d.root, "rev-parse", "HEAD"));
+    expect(git(d.root, "log", "-1", "--format=%B")).toContain("GIX-Design: offline-cache");
+    expect(d.calls().at(-1)).toMatchObject({ cmd: "sketch", rest: ["archive", "offline-cache", "--project", "gix3"], src: "/src/gix3" });
   }, 60_000);
 
   it("stale：在被描述项目的仓库里跑，ARCH_SOURCE_ROOT_<项目> 指它，读回 JSON 并记下架构台提交", async () => {

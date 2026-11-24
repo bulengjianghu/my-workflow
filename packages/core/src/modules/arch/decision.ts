@@ -11,11 +11,12 @@ import { createCard } from "../card/create.ts";
 import { registerCardAfterCommit, registerCardHandler, type DecideInput } from "../card/decide.ts";
 import { CardRow, resolveProject } from "../task/repo.ts";
 import { archCardUrl, archRequestOf, checkSchemaVersion, isUniqueViolation, iso, type ArchRequestRow } from "./common.ts";
+import { ARCH_AFTER, type ArchAfter } from "./desk-contract.ts";
 
 /**
  * G10 说明书决定卡（R1；契约 X6；55 号 §1）：架构台请人决定——确认归属 / 规矩改动审批 / 架构议题。
  * - 卡不挂任务（X6 task 只记在卡上），进「等你」的「说明书」组；卡面是方向题格式：情境 → 各选项的做法、会怎样、代价、怎么验 → 选错代价 → 建议不预选。
- * - 人决定「同意」且请求带 after（own / baseline）：写事务里只标 queued，提交后由执行机在架构台仓库执行命令、直接提交到描述分支
+ * - 人决定「同意」且请求带 after（own / baseline / review，57 号 C-1）：写事务里只标 queued，提交后由执行机在架构台仓库执行命令、直接提交到描述分支
  *   （提交说明带 GIX-Card: K-n，P4 = A）；结果记回请求行，GET /api/arch/decision/<id> 带出来。执行失败卡上标「落盘失败」，卡不回「等你」。
  * - 同一 request_id 只出一张卡，再来返回原回执（duplicate: true）。
  */
@@ -57,7 +58,8 @@ export const DecisionRequest = z
       .object({ newViolations: z.number().optional(), resolvedViolations: z.number().optional(), cyclicity: z.unknown().optional(), text: z.string().max(4000).optional() })
       .passthrough()
       .optional(),
-    after: z.array(z.enum(["own", "baseline"])).max(2).optional(),
+    after: z.array(z.enum(ARCH_AFTER)).max(ARCH_AFTER.length).optional().describe("人同意后执行机按序跑：own 确认归属 / baseline 接受新基线 / review 描述复核（要带 modules）"),
+    modules: z.array(z.string().min(1).max(200)).max(200).optional().describe("after 含 review 时复核哪些模块（模块 ID）"),
     options: z.array(IssueOption).max(6).optional(),
     wrong_cost: z.string().max(4000).optional(),
     suggestion: z.object({ option: z.string(), reason: z.string().min(1).max(4000) }).optional(),
@@ -82,8 +84,9 @@ export interface DecisionReceipt {
   exec_status?: ArchRequestRow["exec_status"];
 }
 
-const DEFAULT_OPTIONS = (type: DecisionRequest["type"], after: string[]) => {
-  const what = after.map((a) => (a === "own" ? "登记这些人拥有的文件（确认归属）" : "把现在的结构记成新基线")).join("，再");
+const AFTER_WHAT: Record<ArchAfter, string> = { own: "登记这些人拥有的文件（确认归属）", baseline: "把现在的结构记成新基线", review: "把这些模块的描述记成已复核" };
+const DEFAULT_OPTIONS = (type: DecisionRequest["type"], after: ArchAfter[]) => {
+  const what = after.map((a) => AFTER_WHAT[a]).join("，再");
   return [
     {
       id: "agree",
@@ -103,16 +106,19 @@ const DEFAULT_OPTIONS = (type: DecisionRequest["type"], after: string[]) => {
 };
 
 /** 请求按 type 补齐、核对（不碰库） */
-export function normalizeDecision(r: DecisionRequest): { after: Array<"own" | "baseline">; question: CardQuestion } {
+export function normalizeDecision(r: DecisionRequest): { after: ArchAfter[]; question: CardQuestion } {
   const files = r.files ?? [];
-  if (r.type !== "arch_issue" && !files.length) throw new GixError("bad_input", `${DECISION_TYPE_LABEL[r.type]}要列出改了哪些人拥有的文件（files）`, "files: [{ path, change, diff }]，path 相对描述目录");
+  const review = (r.after ?? []).includes("review");
+  if (review && !(r.modules ?? []).length) throw new GixError("bad_input", "描述复核（after 含 review）要列出复核哪些模块（modules）", "modules: [\"<模块 ID>\", …]");
+  // 57 号 C-1：只做描述复核的请求可以不带文件
+  if (r.type !== "arch_issue" && !files.length && !review) throw new GixError("bad_input", `${DECISION_TYPE_LABEL[r.type]}要列出改了哪些人拥有的文件（files）`, "files: [{ path, change, diff }]，path 相对描述目录");
   if (r.type === "rule_change" && !r.effects) throw new GixError("bad_input", "规矩改动审批要写改了之后的影响（effects）", "effects: { newViolations, resolvedViolations, cyclicity, text }");
   if (r.type === "arch_issue") {
     if ((r.options ?? []).length < 2) throw new GixError("bad_input", "架构议题至少要两个选项（options）", "每个选项写 id / label 做法 / effect 会怎样 / cons 代价 / verify 怎么验；可以有一个「先不改」");
     if (!r.wrong_cost?.trim()) throw new GixError("bad_input", "架构议题要写选错的代价（wrong_cost）", "选错有多严重、以后能不能改回");
     if ((r.after ?? []).length) throw new GixError("bad_input", "架构议题不执行命令（after 要为空）", "裁决写进 ADR 或描述，由后续任务做");
   }
-  const after = r.type === "arch_issue" ? [] : r.after?.length ? [...new Set(r.after)] : (["own"] as Array<"own" | "baseline">);
+  const after: ArchAfter[] = r.type === "arch_issue" ? [] : r.after?.length ? [...new Set(r.after)] : ["own"];
   const options = r.type === "arch_issue" || r.options?.length ? (r.options ?? []).map((o) => ({ id: o.id, label: o.label, effect: o.effect, pros: o.pros, cons: o.cons, verify: o.verify })) : DEFAULT_OPTIONS(r.type, after);
   if (r.type !== "arch_issue" && r.options?.length && !options.some((o) => o.id === "agree"))
     throw new GixError("bad_input", "自带选项时要有一个 id 为 agree 的「同意」", "人选 agree 时执行机才执行 after 里的命令");
@@ -128,6 +134,26 @@ export function normalizeDecision(r: DecisionRequest): { after: Array<"own" | "b
       ...(r.wrong_cost ? { wrong_cost: r.wrong_cost } : {}),
     },
   };
+}
+
+/**
+ * 57 号 C-2：卡上人拥有的文件没附 diff（架构台只有指纹、没有登记时的原文）时，执行机在描述仓库里自己算 `git diff`，
+ * 存进卡（runner_diff）给人看；算不出写 runner_diff_error。落盘前执行机再算一次，和这份不一样就不落盘（apply 的 shown_diff）。
+ */
+async function runnerDiffs(deps: ServiceDeps, r: DecisionRequest): Promise<Map<string, { runner_diff: string | null; runner_diff_error: string | null }>> {
+  const out = new Map<string, { runner_diff: string | null; runner_diff_error: string | null }>();
+  const need = (r.files ?? []).filter((f) => !f.diff?.trim());
+  if (r.type === "arch_issue" || !need.length) return out;
+  try {
+    const d = await deps.ports.arch.diff({ archProject: r.project, files: need.map((f) => ({ path: f.path, change: f.change })) });
+    for (const f of need) {
+      const x = d.files.find((y) => y.path === f.path);
+      out.set(f.path, { runner_diff: x?.diff ?? null, runner_diff_error: x?.diff != null ? null : (x?.error ?? d.error ?? "执行机没算出 diff") });
+    }
+  } catch (e) {
+    for (const f of need) out.set(f.path, { runner_diff: null, runner_diff_error: `执行机没算出 diff：${(e as Error).message}` });
+  }
+  return out;
 }
 
 /** 卡面用的「在架构台里看」：架构台根（archDesk.url）+ X5 的 path/query；没配架构台根就不给 */
@@ -178,6 +204,7 @@ export async function requestDecision(ctx: ToolCtx, body: DecisionRequest): Prom
   const old = await archRequestOf(ctx.deps.db, "decision", body.request_id);
   if (old) return receiptOf(ctx.deps.db, ctx.deps, old, true);
   const { after, question } = normalizeDecision(body);
+  const shown = await runnerDiffs(ctx.deps, body);
   const project = await resolveProject(ctx.deps.db, body.repo).catch((e) => {
     if (e instanceof GixError && e.code === "not_found") throw new GixError("bad_input", `GIX 里没有项目 ${body.repo}`, "repo 填被描述项目在 GIX 里的项目 key（gix3.sh project add 登记的）");
     throw e;
@@ -201,9 +228,10 @@ export async function requestDecision(ctx: ToolCtx, body: DecisionRequest): Prom
             task: body.task ?? null,
             title: body.title,
             situation: body.situation,
-            files: (body.files ?? []).map((f) => ({ path: f.path, change: f.change, diff: f.diff ?? null })),
+            files: (body.files ?? []).map((f) => ({ path: f.path, change: f.change, diff: f.diff ?? null, ...(shown.get(f.path) ?? {}) })),
             effects: body.effects ?? null,
             after,
+            modules: body.modules ?? [],
             anchors: body.anchors ?? [],
             deeplink: deeplinkUrl(ctx.deps, body),
             source: body.source ?? null,
@@ -278,8 +306,9 @@ export function startExec(deps: ServiceDeps, rowId: string): void {
   inflight.set(rowId, p);
 }
 
+const AFTER_SHORT: Record<string, string> = { own: "确认归属", baseline: "接受新基线", review: "描述复核" };
 export function commitMessage(card: Pick<CardRow, "code">, a: { type: DecisionRequest["type"]; title: string; task: string | null; request_id: string; after: string[] }, decidedBy: string): string {
-  const what = a.after.map((x) => (x === "own" ? "确认归属" : "接受新基线")).join("、");
+  const what = a.after.map((x) => AFTER_SHORT[x] ?? x).join("、");
   return [
     `说明书：${what} · ${a.title}`.slice(0, 200),
     "",
@@ -297,7 +326,10 @@ async function execute(deps: ServiceDeps, rowId: string): Promise<void> {
   const row = claimed.rows[0];
   if (!row) return;
   const card = CardRow.parse((await deps.db.query("select * from card where id = $1", [row.card_id])).rows[0]);
-  const a = card.payload.arch as { type: DecisionRequest["type"]; title: string; task: string | null; request_id: string; after: Array<"own" | "baseline">; project: string; files: Array<{ path: string; change: "added" | "modified" | "removed"; diff: string | null }> };
+  const a = card.payload.arch as {
+    type: DecisionRequest["type"]; title: string; task: string | null; request_id: string; after: ArchAfter[]; project: string; modules?: string[];
+    files: Array<{ path: string; change: "added" | "modified" | "removed"; diff: string | null; runner_diff?: string | null }>;
+  };
   const project = (await deps.db.query<{ local_repo_path: string | null }>("select local_repo_path from project where id = $1", [card.project_id])).rows[0];
   const started = deps.now().toISOString();
   let rec: ArchApplyRecord;
@@ -305,7 +337,8 @@ async function execute(deps: ServiceDeps, rowId: string): Promise<void> {
     rec = await deps.ports.arch.apply({
       archProject: a.project,
       after: a.after,
-      files: a.files.map((f) => ({ path: f.path, change: f.change, ...(f.diff ? { diff: f.diff } : {}) })),
+      files: a.files.map((f) => ({ path: f.path, change: f.change, ...(f.diff ? { diff: f.diff } : typeof f.runner_diff === "string" ? { shown_diff: f.runner_diff } : {}) })),
+      ...(a.modules?.length ? { modules: a.modules } : {}),
       message: commitMessage(card, a, card.decided_by ?? ""),
       sourceRoot: project?.local_repo_path ?? null,
     });

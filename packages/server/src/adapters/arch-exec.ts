@@ -3,16 +3,18 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { ArchApplyRecord, ArchApplyRequest, ArchPort, ArchStaleRecord, ArchStaleRequest, ArchStep } from "@gix3/core";
+import { afterArgs, ARCH_CLI, type ArchApplyRecord, type ArchApplyRequest, type ArchArchiveRequest, type ArchDiffRecord, type ArchDiffRequest, type ArchPort, type ArchStaleRecord, type ArchStaleRequest, type ArchStep } from "@gix3/core";
 
 /**
  * 执行机调架构台（融合 W4；core/ports/arch.ts）：
  * - apply（G10，契约 X6 §6.5，P4 = A）：在 $ARCH_DESK 所在仓库、当前检出的分支（描述分支）上
  *   ① 确认卡上的改动在工作区里（已在 = 照用；不在但 diff 能干净打上 = 打上；都不行 = 不执行）；
  *   ② 卡外的描述文件（model/<项目>/ 下）有未提交改动 = 不执行（P8：own 加 --files 前的兜底）；
- *   ③ 按序跑 `npm --prefix "$ARCH_DESK" run -s arch -- own|baseline --project <项目>`（own 带 --files，只登记卡上的文件）；
+ *   ③ 按序跑 `npm --prefix "$ARCH_DESK" run -s arch -- own|baseline|review …`（参数见 core 的 desk-contract.ts：own 带 --files 只登记卡上的文件，review 带 --modules）；
  *   ④ 卡上的文件 + 命令改到的文件一起提交，提交人「GIX 执行机」，提交说明由 core 给（带 GIX-Card: K-n）。
  *   同一时间只做一件（进程内排队），git 与命令都带超时。命令失败不提交、不回滚工作区（留给人看）。
+ * - diff（57 号 C-2）：卡上没附 diff 的文件在描述仓库里算 `git diff`（未跟踪的新文件对 /dev/null 算），路径相对描述目录；apply 前再算一次核对。
+ * - archive（C-8，X10「合入后尝试归档」）：描述目录干净时跑 `arch sketch archive <设计>`，命令改到的文件提交；三关不过（非 0）不提交。
  * - stale（G11，55 号 X10）：`arch stale --project --base --head --schema 1 --json`，ARCH_SOURCE_ROOT_<项目> 指被描述项目的本机仓库；只读。
  * ARCH_DESK 沿用执行机环境（config.yaml 的 runner.env），没有就退到服务进程环境。
  */
@@ -24,6 +26,8 @@ export interface ArchExecOptions {
   bash?: string;
   ownTimeoutSec?: number;
   baselineTimeoutSec?: number;
+  reviewTimeoutSec?: number;
+  archiveTimeoutSec?: number;
   staleTimeoutSec?: number;
   /** 提交人（缺省「GIX 执行机」） */
   committer?: { name: string; email: string };
@@ -106,7 +110,7 @@ export class ArchExec implements ArchPort {
   private queue: Promise<unknown> = Promise.resolve();
 
   constructor(o: ArchExecOptions = {}) {
-    this.o = { env: {}, bash: "/bin/bash", ownTimeoutSec: 300, baselineTimeoutSec: 1800, staleTimeoutSec: 300, committer: { name: "GIX 执行机", email: "gix-runner@localhost" }, ...o };
+    this.o = { env: {}, bash: "/bin/bash", ownTimeoutSec: 300, baselineTimeoutSec: 1800, reviewTimeoutSec: 300, archiveTimeoutSec: 600, staleTimeoutSec: 300, committer: { name: "GIX 执行机", email: "gix-runner@localhost" }, ...o };
   }
 
   private archDesk(): string | null {
@@ -136,25 +140,67 @@ export class ArchExec implements ArchPort {
     return this.serial(() => this.apply0(req));
   }
 
-  private async apply0(req: ArchApplyRequest): Promise<ArchApplyRecord> {
-    const rec: ArchApplyRecord = { commands: [], steps: [], repo: null, branch: null, commit: null, exit: null, files: [], error: null };
-    const fail = (code: NonNullable<ArchApplyRecord["error"]>["code"], message: string) => ({ ...rec, error: { code, message } });
+  /** 架构台仓库：$ARCH_DESK 的 git 顶层、当前分支（描述分支）、描述目录（相对仓库根） */
+  private async repo(archProject: string): Promise<{ desk: string; root: string; branch: string; modelRel: string } | { code: "env"; message: string; repo?: string }> {
     const desk0 = this.archDesk();
-    if (!desk0) return fail("env", "执行机环境没有 ARCH_DESK（config.yaml 的 runner.env 里配架构台检出目录）");
-    if (!existsSync(path.join(desk0, "package.json"))) return fail("env", `ARCH_DESK=${desk0} 下没有 package.json，不是架构台包目录`);
+    if (!desk0) return { code: "env", message: "执行机环境没有 ARCH_DESK（config.yaml 的 runner.env 里配架构台检出目录）" };
+    if (!existsSync(path.join(desk0, "package.json"))) return { code: "env", message: `ARCH_DESK=${desk0} 下没有 package.json，不是架构台包目录` };
     // git 顶层给的是真实路径（macOS /var → /private/var）：两边都按真实路径算相对位置
     const desk = realpathSync(desk0);
     const top = await git(desk, ["rev-parse", "--show-toplevel"]);
-    if (top.code !== 0) return fail("env", `ARCH_DESK=${desk} 不在 git 仓库里：${top.stderr.trim()}`);
+    if (top.code !== 0) return { code: "env", message: `ARCH_DESK=${desk} 不在 git 仓库里：${top.stderr.trim()}` };
     const root = realpathSync(top.stdout.trim());
-    rec.repo = path.basename(root);
     const br = await git(root, ["symbolic-ref", "--short", "-q", "HEAD"]);
-    if (br.code !== 0 || !br.stdout.trim()) return fail("env", "架构台仓库当前不在分支上（游离 HEAD），不知道描述分支是哪个");
-    rec.branch = br.stdout.trim();
+    if (br.code !== 0 || !br.stdout.trim()) return { code: "env", message: "架构台仓库当前不在分支上（游离 HEAD），不知道描述分支是哪个", repo: path.basename(root) };
     const mr0 = path.resolve(desk, this.o.env.ARCH_MODEL_ROOT ?? process.env.ARCH_MODEL_ROOT ?? "model");
     const modelRoot = existsSync(mr0) ? realpathSync(mr0) : mr0;
-    const modelRel = path.relative(root, path.join(modelRoot, req.archProject)).split(path.sep).join("/");
-    if (modelRel.startsWith("..")) return fail("env", `描述目录 ${modelRoot} 不在架构台仓库里`);
+    const modelRel = path.relative(root, path.join(modelRoot, archProject)).split(path.sep).join("/");
+    if (modelRel.startsWith("..")) return { code: "env", message: `描述目录 ${modelRoot} 不在架构台仓库里`, repo: path.basename(root) };
+    return { desk, root, branch: br.stdout.trim(), modelRel };
+  }
+
+  /** 一个描述文件相对描述分支 HEAD 的 diff（路径相对描述目录）；没有改动为 ""；算不出抛错 */
+  private async fileDiff(root: string, modelRel: string, rel: string): Promise<string> {
+    const full = `${modelRel}/${rel}`;
+    const tracked = await git(root, ["ls-files", "--error-unmatch", "--", full]);
+    if (tracked.code === 0) {
+      const d = await git(root, ["diff", "--no-color", "--no-ext-diff", `--relative=${modelRel}`, "HEAD", "--", full]);
+      if (d.code !== 0) throw new Error(d.stderr.trim().slice(0, 300) || `git diff 退出码 ${d.code}`);
+      return d.stdout;
+    }
+    if (!existsSync(path.join(root, full))) return "";
+    // 未跟踪的新文件：对 /dev/null 算（退出码 1 = 有差异）
+    const d = await git(path.join(root, modelRel), ["diff", "--no-color", "--no-ext-diff", "--no-index", "--", "/dev/null", rel]);
+    if (d.code !== 0 && d.code !== 1) throw new Error(d.stderr.trim().slice(0, 300) || `git diff 退出码 ${d.code}`);
+    return d.stdout;
+  }
+
+  async diff(req: ArchDiffRequest): Promise<ArchDiffRecord> {
+    const r = await this.repo(req.archProject);
+    if ("code" in r) return { files: req.files.map((f) => ({ path: f.path, diff: null, error: r.message })), error: r.message };
+    const files: ArchDiffRecord["files"] = [];
+    for (const f of req.files) {
+      try {
+        const d = await this.fileDiff(r.root, r.modelRel, f.path);
+        files.push(d.trim() ? { path: f.path, diff: d.slice(0, 400_000), error: null } : { path: f.path, diff: null, error: "描述分支的工作区里这个文件没有改动" });
+      } catch (e) {
+        files.push({ path: f.path, diff: null, error: `git diff 没算成：${(e as Error).message}` });
+      }
+    }
+    return { files, error: null };
+  }
+
+  private async apply0(req: ArchApplyRequest): Promise<ArchApplyRecord> {
+    const rec: ArchApplyRecord = { commands: [], steps: [], repo: null, branch: null, commit: null, exit: null, files: [], error: null };
+    const fail = (code: NonNullable<ArchApplyRecord["error"]>["code"], message: string) => ({ ...rec, error: { code, message } });
+    const r = await this.repo(req.archProject);
+    if ("code" in r) {
+      rec.repo = r.repo ?? null;
+      return fail("env", r.message);
+    }
+    const { desk, root, modelRel } = r;
+    rec.repo = path.basename(root);
+    rec.branch = r.branch;
     const cardPaths = req.files.map((f) => `${modelRel}/${f.path}`);
 
     // ① 卡上的改动在不在工作区
@@ -165,6 +211,16 @@ export class ArchExec implements ArchPort {
         if (!f.diff?.trim()) {
           const has = existsSync(abs);
           if ((f.change === "removed") === has) return fail("diff", `卡上说 ${f.path} ${f.change === "removed" ? "删掉了" : "改了"}，描述分支的工作区里对不上`);
+          // 57 号 C-2：卡上那份是执行机出卡时算给人看的，落盘前再算一次，不一样就不落盘（人看到的不是要提交的）
+          if (f.shown_diff !== undefined) {
+            let now: string;
+            try {
+              now = (await this.fileDiff(root, modelRel, f.path)).slice(0, 400_000);
+            } catch (e) {
+              return fail("diff", `落盘前重算 ${f.path} 的 diff 没算成：${(e as Error).message}`);
+            }
+            if (now !== f.shown_diff) return fail("diff", `${f.path} 在出卡之后又改过，和卡上给人看的 diff 不一样了；请架构台重发请求`);
+          }
           continue;
         }
         const pf = path.join(tmp, "p.diff");
@@ -196,10 +252,10 @@ export class ArchExec implements ArchPort {
     // ③ 按序执行
     const env = this.env({ ARCH_DESK: desk, ...(req.sourceRoot ? { [sourceRootVar(req.archProject)]: req.sourceRoot } : {}) });
     for (const a of req.after) {
-      const args = [a, "--project", req.archProject, ...(a === "own" && req.files.length ? ["--files", req.files.map((f) => f.path).join(",")] : [])];
+      const args = afterArgs(a, req);
       const shown = `npm run arch -- ${args.join(" ")}`;
       rec.commands.push(shown);
-      const o = await this.arch(args, { cwd: desk, env, timeoutSec: a === "own" ? this.o.ownTimeoutSec : this.o.baselineTimeoutSec });
+      const o = await this.arch(args, { cwd: desk, env, timeoutSec: a === "own" ? this.o.ownTimeoutSec : a === "review" ? this.o.reviewTimeoutSec : this.o.baselineTimeoutSec });
       rec.steps.push(stepOf(shown, o));
       rec.exit = o.code;
       if (o.code !== 0) return fail(o.spawnError || o.code === 126 || o.code === 127 ? "env" : "command", `${shown} ${o.timedOut ? "超时" : `退出码 ${o.code ?? "无"}`}：${(o.stderr || o.stdout).trim().slice(-500)}`);
@@ -230,6 +286,54 @@ export class ArchExec implements ArchPort {
     return rec;
   }
 
+  archive(req: ArchArchiveRequest): Promise<ArchApplyRecord> {
+    return this.serial(() => this.archive0(req));
+  }
+
+  /** C-8：描述目录干净才跑（不把别人没提交的描述改动混进来）；命令改到的文件提交到描述分支 */
+  private async archive0(req: ArchArchiveRequest): Promise<ArchApplyRecord> {
+    const rec: ArchApplyRecord = { commands: [], steps: [], repo: null, branch: null, commit: null, exit: null, files: [], error: null };
+    const fail = (code: NonNullable<ArchApplyRecord["error"]>["code"], message: string) => ({ ...rec, error: { code, message } });
+    const r = await this.repo(req.archProject);
+    if ("code" in r) {
+      rec.repo = r.repo ?? null;
+      return fail("env", r.message);
+    }
+    const { desk, root, modelRel } = r;
+    rec.repo = path.basename(root);
+    rec.branch = r.branch;
+    const st0 = await git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+    const dirty0 = porcelainPaths(st0.stdout).filter((p) => p.startsWith(`${modelRel}/`));
+    if (dirty0.length) return fail("outside", `描述目录有未提交的改动，先不归档：${dirty0.slice(0, 10).map((p) => p.slice(modelRel.length + 1)).join("、")}`);
+    const args = ARCH_CLI.sketchArchive(req.archProject, req.design);
+    const shown = `npm run arch -- ${args.join(" ")}`;
+    rec.commands.push(shown);
+    const env = this.env({ ARCH_DESK: desk, ...(req.sourceRoot ? { [sourceRootVar(req.archProject)]: req.sourceRoot } : {}) });
+    const o = await this.arch(args, { cwd: desk, env, timeoutSec: this.o.archiveTimeoutSec });
+    rec.steps.push(stepOf(shown, o));
+    rec.exit = o.code;
+    if (o.code !== 0) return fail(o.spawnError || o.code === 126 || o.code === 127 ? "env" : "command", `${shown} ${o.timedOut ? "超时" : `退出码 ${o.code ?? "无"}`}：${(o.stderr || o.stdout).trim().slice(-500)}`);
+    const st1 = await git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+    const paths = porcelainPaths(st1.stdout).filter((p) => p.startsWith(`${modelRel}/`)).sort();
+    if (!paths.length) return rec;
+    const add = await git(root, ["add", "-A", "--", ...paths]);
+    if (add.code !== 0) return fail("commit", `git add 失败：${add.stderr.trim().slice(0, 500)}`);
+    const staged = await git(root, ["diff", "--cached", "--name-only", "--", ...paths]);
+    rec.files = staged.stdout.split("\n").map((x) => x.trim()).filter(Boolean);
+    if (!rec.files.length) return rec;
+    const mf = path.join(mkdtempSync(path.join(tmpdir(), "gix3-arch-msg-")), "msg");
+    writeFileSync(mf, req.message.endsWith("\n") ? req.message : `${req.message}\n`);
+    try {
+      const c = await git(root, ["-c", `user.name=${this.o.committer.name}`, "-c", `user.email=${this.o.committer.email}`, "commit", "--no-verify", "-q", "-F", mf, "--only", "--", ...rec.files]);
+      if (c.code !== 0) return fail("commit", `提交失败：${(c.stderr || c.stdout).trim().slice(0, 500)}`);
+    } finally {
+      rmSync(path.dirname(mf), { recursive: true, force: true });
+    }
+    const h = await git(root, ["rev-parse", "HEAD"]);
+    rec.commit = h.stdout.trim() || null;
+    return rec;
+  }
+
   async stale(req: ArchStaleRequest): Promise<ArchStaleRecord> {
     const desk = this.archDesk();
     const base: ArchStaleRecord = { step: null, json: null, arch_desk_commit: null, env_error: null };
@@ -237,7 +341,7 @@ export class ArchExec implements ArchPort {
     if (!existsSync(path.join(desk, "package.json"))) return { ...base, env_error: `ARCH_DESK=${desk} 下没有 package.json` };
     const h = await git(desk, ["rev-parse", "HEAD"]);
     const commit = h.code === 0 && /^[0-9a-f]{40}$/.test(h.stdout.trim()) ? h.stdout.trim() : null;
-    const args = ["stale", "--project", req.archProject, "--base", req.base, "--head", req.head, "--schema", "1", "--json"];
+    const args = ARCH_CLI.stale(req.archProject, req.base, req.head);
     const env = this.env({ ARCH_DESK: desk, [sourceRootVar(req.archProject)]: req.repoPath });
     const o = await this.arch(args, { cwd: req.repoPath, env, timeoutSec: this.o.staleTimeoutSec });
     const step = stepOf(`npm run arch -- ${args.join(" ")}`, o);

@@ -103,6 +103,7 @@ export interface LeadState {
   task?: string;
   task_state?: string;
   task_url?: string;
+  /** 57 号 C-3：立项前 =「等你」过滤页（?arch=<架构台项目>），立项后 = 任务页 */
   url: string;
 }
 
@@ -114,7 +115,9 @@ export async function archLeadState(ctx: ToolCtx, requestId: string): Promise<Le
   if (lead.merged_into) {
     const t = TaskRow.parse((await ctx.deps.db.query("select * from task where id = $1", [lead.merged_into])).rows[0]);
     const key = (await ctx.deps.db.query<{ key: string }>("select key from project where id = $1", [t.project_id])).rows[0]!.key;
-    Object.assign(out, { task: taskRef(key, t), task_state: t.status, task_url: taskPageUrl(ctx.deps.config, key, t) });
+    const taskUrl = taskPageUrl(ctx.deps.config, key, t);
+    // 57 号 C-3：立项后 url 给任务页；立项前给「等你」里只看这个架构台项目的过滤页
+    Object.assign(out, { task: taskRef(key, t), task_state: t.status, task_url: taskUrl, url: taskUrl });
   }
   return out;
 }

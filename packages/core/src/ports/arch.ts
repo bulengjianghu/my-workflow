@@ -1,8 +1,12 @@
+import type { ArchAfter } from "../modules/arch/desk-contract.ts";
+
 /**
  * 执行机调架构台（融合 W4）：两件事都在跑 GIX 的这台机器上做，架构台检出目录沿用执行机环境 `runner.env.ARCH_DESK`。
- * - apply：G10 说明书决定卡人决定「同意」后，在架构台仓库执行 `arch own` / `arch baseline`（契约 X6 §6.5），
+ * - apply：G10 说明书决定卡人决定「同意」后，在架构台仓库执行 `arch own` / `arch baseline` / `arch review`（契约 X6 §6.5；命令参数见 modules/arch/desk-contract.ts），
  *   直接提交到描述分支（ARCH_DESK 当前检出的分支），提交说明带 `GIX-Card: K-n`（P4 = A）。
+ * - diff：卡上人拥有的文件没附 diff 时（57 号 C-2），在描述仓库里算 `git diff` 给人看；落盘前 apply 再算一次核对。
  * - stale：G11 合入后在目标分支的新头上跑 `arch stale`（55 号 X10），只读。
+ * - archive：G11 合入后对任务都合入了的设计跑 `arch sketch archive <设计>`（X10「合入后尝试归档」，C-8），有改动就提交。
  * 端口只执行和记录；判「要不要执行」「建不建任务」在 core/modules/arch。
  * 真实现：packages/server/src/adapters/arch-exec.ts（git / npm 子进程，全部带超时）。
  */
@@ -24,13 +28,17 @@ export interface ArchOwnedFile {
   change: "added" | "modified" | "removed";
   /** unified diff（可以只有 @@ 块，没有 ---/+++ 头） */
   diff?: string;
+  /** 57 号 C-2：卡上没附 diff、执行机出卡时算给人看的那份；落盘前再算一次，不一样就不落盘 */
+  shown_diff?: string;
 }
 
 export interface ArchApplyRequest {
   /** 架构台项目 ID */
   archProject: string;
   /** 按序执行；空 = 不执行（调用方不会这样调） */
-  after: Array<"own" | "baseline">;
+  after: ArchAfter[];
+  /** after 含 review 时复核哪些模块（57 号 C-1） */
+  modules?: string[];
   /** 卡上的文件：只登记这些（P8）；卡外的描述文件有未提交改动就不执行 */
   files: ArchOwnedFile[];
   /** 提交说明全文（首行 + 空行 + GIX-Card 等） */
@@ -75,7 +83,31 @@ export interface ArchStaleRecord {
   env_error: string | null;
 }
 
+export interface ArchDiffRequest {
+  archProject: string;
+  files: Array<{ path: string; change: "added" | "modified" | "removed" }>;
+}
+
+export interface ArchDiffRecord {
+  /** 每个文件：diff 原文（路径相对描述目录）；算不出时 diff 为 null、error 写原因 */
+  files: Array<{ path: string; diff: string | null; error: string | null }>;
+  /** 整体没算成（没有 ARCH_DESK 等） */
+  error: string | null;
+}
+
+export interface ArchArchiveRequest {
+  archProject: string;
+  /** 设计 ID（source.design 去掉 @<版本>） */
+  design: string;
+  /** 提交说明全文 */
+  message: string;
+  sourceRoot: string | null;
+}
+
 export interface ArchPort {
   apply(req: ArchApplyRequest): Promise<ArchApplyRecord>;
+  diff(req: ArchDiffRequest): Promise<ArchDiffRecord>;
   stale(req: ArchStaleRequest): Promise<ArchStaleRecord>;
+  /** 三关不过 = error.code command（不提交）；记录形状同 apply */
+  archive(req: ArchArchiveRequest): Promise<ArchApplyRecord>;
 }

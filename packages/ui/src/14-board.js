@@ -101,13 +101,17 @@ function archCard(x){
   const c=x.c;
   if(!c)return `<div class="acard"><p class="muted sm pad">卡还没读到，稍等刷新</p></div>`;
   const a=c.arch||{}, q=(c.questions||[])[0]||{options:[]}, st=arSt(x.id), sug=q.suggestion;
-  const files=(a.files||[]).map(f=>`<details class="fold ar-f"><summary><b>${esc(AR_FILE[f.change]||f.change)}</b> <span class="mono">${esc(f.path)}</span></summary>${f.diff?`<pre class="ar-diff">${esc(f.diff)}</pre>`:'<p class="muted sm">没附 diff</p>'}</details>`).join("");
+  // 57 号 C-2：架构台没附 diff 时，执行机出卡时在描述仓库里算的那份（落盘前再核一次，不一样就不落盘）
+  const fdiff=f=>f.diff?`<pre class="ar-diff">${esc(f.diff)}</pre>`:f.runner_diff?`<p class="xs faint">执行机在描述仓库里算的改动（落盘前会再核一次，和这里不一样就不落盘）</p><pre class="ar-diff">${esc(f.runner_diff)}</pre>`:f.runner_diff_error?`<p class="errtxt sm">没附 diff，执行机也没算出来：${esc(f.runner_diff_error)}</p>`:'<p class="muted sm">没附 diff</p>';
+  const files=(a.files||[]).map(f=>`<details class="fold ar-f"><summary><b>${esc(AR_FILE[f.change]||f.change)}</b> <span class="mono">${esc(f.path)}</span></summary>${fdiff(f)}</details>`).join("");
+  const mods=(a.modules||[]).length?`<div class="card pad"><h3>要复核的模块（${a.modules.length}）</h3><p class="mono sm">${a.modules.map(esc).join("、")}</p></div>`:"";
   const eff=a.effects?`<div class="card pad"><h3>改了以后</h3><p>${esc(a.effects.text||"")}</p>${a.effects.newViolations!=null?`<p class="sm muted">新增违规 ${esc(a.effects.newViolations)} · 消掉 ${esc(a.effects.resolvedViolations??0)}</p>`:""}</div>`:"";
-  const after=(a.after||[]).length?`<p class="sm">选「同意」后：执行机在架构台仓库${(a.after||[]).map(v=>v==="own"?"登记这些人拥有的文件":"把现在的结构记成新基线").join("，再")}，直接提交到描述分支，提交说明带 ${esc(c.code)}</p>`:"";
+  const AR_AFTER={own:"登记这些人拥有的文件",baseline:"把现在的结构记成新基线",review:"把这些模块的描述记成已复核"};
+  const after=(a.after||[]).length?`<p class="sm">选「同意」后：执行机在架构台仓库${(a.after||[]).map(v=>AR_AFTER[v]||v).join("，再")}，直接提交到描述分支，提交说明带 ${esc(c.code)}</p>`:"";
   const ex=a.exec||null;
   const exLine=ex?(ex.failed?`<p class="errtxt sm">${esc(ex.failed)}</p>`:`<p class="sm okl">已落盘：${esc(ex.branch||"")} @ ${esc(String(ex.commit||"").slice(0,8))}</p>`):"";
   const main=`<div class="card pad"><h3>情境</h3><p class="ar-sit">${esc(q.situation||a.situation||"")}</p>${a.task?`<p class="sm muted">由 ${esc(a.task)} 引起</p>`:""}${a.deeplink?`<p class="sm"><a href="${esc(a.deeplink)}" target="_blank" rel="noopener">在架构台里看 ↗</a></p>`:""}</div>
-    ${files?`<div class="card pad"><h3>人拥有的文件（${(a.files||[]).length}）</h3>${files}</div>`:""}${eff}
+    ${files?`<div class="card pad"><h3>人拥有的文件（${(a.files||[]).length}）</h3>${files}</div>`:""}${mods}${eff}
     <div class="card pad ar-opts-main"><h3>各个选项</h3>${q.options.map(o=>`<div class="ar-oc ${st.pick===o.id?"on":""}"><b>${esc(o.id)} · ${esc(o.label)}</b>${o.effect?`<p><small>会怎样</small>${esc(o.effect)}</p>`:""}${o.pros?`<p><small>好处</small>${esc(o.pros)}</p>`:""}${o.cons?`<p><small>代价</small>${esc(o.cons)}</p>`:""}${o.verify?`<p><small>怎么验</small>${esc(o.verify)}</p>`:""}</div>`).join("")}</div>
     ${q.wrong_cost?`<div class="card pad"><h3>选错的代价</h3><p>${esc(q.wrong_cost)}</p></div>`:""}${after}${exLine}<p class="sm muted">谁发的：${esc(a.from||"架构台")}${a.source&&a.source.at?` · 出处 ${esc(a.source.at)}`:""}</p>`;
   const side=`<div class="decide"><div class="dq"><span class="lbl hum">${esc(q.text||"你定")}</span></div><div class="opts">${q.options.map(o=>`<button class="opt ${st.pick===o.id?"on":""}" data-ar="pick" data-id="${esc(x.id)}" data-v="${esc(o.id)}"><span class="rd"></span><span class="grow"><b>${esc(o.label)}</b><small>${esc(o.effect||"")}</small></span></button>`).join("")}</div>

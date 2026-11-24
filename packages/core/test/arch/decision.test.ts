@@ -172,6 +172,43 @@ describe("G10 说明书决定卡", () => {
     expect(ev.rows[0].payload).toMatchObject({ card: r.data.card, ok: false });
   });
 
+  it("57 号 C-1：after 含 review 要带 modules；只复核可以不带文件；同意后执行机带 modules 跑，提交说明写「描述复核」", async () => {
+    expect(await raw(env, "arch_decision_request", req({ request_id: "gix3:confirm_owned:rv0", type: "confirm_owned", effects: undefined, files: undefined, after: ["review"] }), ARCH)).toMatchObject({ ok: false, code: "bad_input" });
+    const r = await call(env, "arch_decision_request", req({ request_id: "gix3:confirm_owned:rv1", type: "confirm_owned", effects: undefined, files: undefined, after: ["review"], modules: ["core.gate", "core.cache"] }), ARCH);
+    const c = await call(env, "card_get", { card: r.data.card }, HUMAN);
+    expect(c.data.arch).toMatchObject({ after: ["review"], modules: ["core.gate", "core.cache"], files: [] });
+    expect(c.data.questions[0].options[0].effect).toContain("把这些模块的描述记成已复核");
+    env.deps.ports.arch.applyResult = (rq) => ({ commands: [`npm run arch -- review --project ${rq.archProject}`], steps: [], repo: "fake-arch-desk", branch: "fusion/main", commit: "b".repeat(40), exit: 0, files: [], error: null });
+    await call(env, "card_decide", { card: r.data.card, decision: "confirm", answers: { q: "agree" }, via: "ui" }, HUMAN);
+    await awaitArchExec();
+    const ap = env.deps.ports.arch.applied.at(-1)!;
+    expect(ap).toMatchObject({ after: ["review"], modules: ["core.gate", "core.cache"], files: [] });
+    expect(ap.message.split("\n")[0]).toBe("说明书：描述复核 · 允许「门的判定」读「证据」");
+    expect(ap.message).toContain(`GIX-Card: ${r.data.card}`);
+  });
+
+  it("57 号 C-2：确认归属的文件没附 diff → 出卡时执行机在描述仓库里算 diff 存进卡；落盘时把那份交给执行机核对；算不出写原因", async () => {
+    const before = env.deps.ports.arch.diffed.length;
+    const r = await call(env, "arch_decision_request", req({ request_id: "gix3:confirm_owned:df1", type: "confirm_owned", effects: undefined, files: [{ path: "intent/strata.yaml", change: "modified" }, { path: "rules.yaml", change: "modified", diff: "@@ -1 +1 @@\n-a\n+b\n" }] }), ARCH);
+    expect(env.deps.ports.arch.diffed.slice(before)).toEqual([{ archProject: "gix3", files: [{ path: "intent/strata.yaml", change: "modified" }] }]);
+    const c = await call(env, "card_get", { card: r.data.card }, HUMAN);
+    expect(c.data.arch.files[0]).toMatchObject({ path: "intent/strata.yaml", diff: null, runner_diff: expect.stringContaining("+++ b/intent/strata.yaml"), runner_diff_error: null });
+    expect(c.data.arch.files[1]).toMatchObject({ path: "rules.yaml", diff: "@@ -1 +1 @@\n-a\n+b\n" });
+    expect(c.data.arch.files[1].runner_diff).toBeUndefined();
+    env.deps.ports.arch.applyResult = () => ({ commands: [], steps: [], repo: "x", branch: "fusion/main", commit: null, exit: 0, files: [], error: null });
+    await call(env, "card_decide", { card: r.data.card, decision: "confirm", answers: { q: "agree" }, via: "ui" }, HUMAN);
+    await awaitArchExec();
+    const ap = env.deps.ports.arch.applied.at(-1)!;
+    expect(ap.files[0]).toEqual({ path: "intent/strata.yaml", change: "modified", shown_diff: c.data.arch.files[0].runner_diff });
+    expect(ap.files[1]).toEqual({ path: "rules.yaml", change: "modified", diff: "@@ -1 +1 @@\n-a\n+b\n" });
+    // 算不出（没有 ARCH_DESK 等）：卡照出，写原因
+    env.deps.ports.arch.diffResult = (rq) => ({ files: rq.files.map((f) => ({ path: f.path, diff: null, error: "执行机环境没有 ARCH_DESK" })), error: "执行机环境没有 ARCH_DESK" });
+    const r2 = await call(env, "arch_decision_request", req({ request_id: "gix3:confirm_owned:df2", type: "confirm_owned", effects: undefined, files: [{ path: "intent/strata.yaml", change: "modified", diff: "" }] }), ARCH);
+    const c2 = await call(env, "card_get", { card: r2.data.card }, HUMAN);
+    expect(c2.data.arch.files[0]).toMatchObject({ runner_diff: null, runner_diff_error: "执行机环境没有 ARCH_DESK" });
+    await call(env, "card_decide", { card: r2.data.card, decision: "confirm", answers: { q: "disagree" }, via: "ui" }, HUMAN);
+  });
+
   it("查不存在的请求：not_found", async () => {
     expect(await raw(env, "arch_decision_get", { request_id: "nope" }, ARCH)).toMatchObject({ ok: false, code: "not_found" });
   });
@@ -196,6 +233,17 @@ describe("X11 架构台记线索 / A2 角标", () => {
     const s = await call(env, "arch_lead_get", { request_id: "gix3:design:player-v2@3" }, ARCH);
     expect(s.data).toMatchObject({ kind: "arch.lead-state", lead: r.data.lead, state: "pending" });
     expect(s.data.task).toBeUndefined();
+    expect(s.data.url).toBe("http://127.0.0.1:7331/ui/#/waiting?arch=gix3");
+    // 57 号 C-3：立项后 url 给任务页
+    const { seedIssue } = await import("../w1/helpers.ts");
+    seedIssue(env, 77, { title: "播放器拆两层", path: "web/gix3" });
+    await call(env, "task_open", { project: "gix3", task: "#77" });
+    await env.db.query("update lead set status = 'merged', merged_into = (select t.id from task t join project p on p.id = t.project_id where p.key = 'gix3' and t.issue_iid = 77) where code = $1", [r.data.lead]);
+    const s2 = await call(env, "arch_lead_get", { request_id: "gix3:design:player-v2@3" }, ARCH);
+    expect(s2.data).toMatchObject({ state: "merged", task: "gix3#77" });
+    expect(s2.data.url).toBe(s2.data.task_url);
+    expect(s2.data.url).toContain("/ui/#/tasks/gix3-77");
+    await env.db.query("update lead set status = 'pending', merged_into = null where code = $1", [r.data.lead]);
     expect(await raw(env, "arch_lead_record", lead({ request_id: "v9", schemaVersion: 9 }), ARCH)).toMatchObject({ ok: false, code: "unsupported_version" });
     expect(await raw(env, "arch_lead_get", { request_id: "nope" }, ARCH)).toMatchObject({ ok: false, code: "not_found" });
   });
