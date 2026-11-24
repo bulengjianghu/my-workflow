@@ -12,10 +12,19 @@
 /* ── 数据：多读一份「等你」 ── */
 const bdLoad0=loadAll;
 loadAll=function(){
-  return Promise.all([bdLoad0(),api("waiting_list",{}).then(j=>j.data).catch(()=>null)]).then(([,w])=>{LV.waiting=w||null});
+  return Promise.all([bdLoad0(),api("waiting_list",{}).then(j=>j.data).catch(()=>null)]).then(([,w])=>{LV.waiting=w||null;return bdArchMissing()});
 };
 /* 首次加载在 11-live 里就发出去了（那时这一层还没挂上）：这里补读一次「等你」再画 */
-api("waiting_list",{}).then(j=>{LV.waiting=j.data;if(LV.loaded)render()}).catch(()=>null);
+api("waiting_list",{}).then(j=>{LV.waiting=j.data;return bdArchMissing()}).then(()=>{if(LV.loaded)render()}).catch(()=>null);
+/* 65 号 C-3：已同意、落盘失败的说明书卡也在「说明书」组里（卡已决定，card_list 默认只给待答的）——缺哪张补读哪张 */
+function bdArchMissing(){
+  const w=LV.waiting;if(!w||!LV.loaded)return Promise.resolve();
+  const have=new Set((S.archCards||[]).map(c=>c.code)), need=[];
+  (w.groups||[]).forEach(g=>(g.items||[]).forEach(x=>{if(x.kind==="arch"&&x.card&&!have.has(x.card))need.push(x)}));
+  return Promise.all(need.map(x=>api("card_get",{project:x.project,card:x.card}).then(j=>{
+    const cs=S.archCards||(S.archCards=[]);if(!cs.some(c=>c.code===x.card))cs.push(Object.assign({},j.data,{project:x.project}));
+  }).catch(()=>null)));
+}
 
 /* 服务端的一件 → 界面队列条目（id 沿用各卡页面的路由：st- / bk- / in- / by- / ap- / wv- / sm- / ask- / rv- / cw-） */
 const BD_GRP={release:1,start:2,arch:3,self:4,chat:5};
@@ -53,11 +62,18 @@ function qiHTML(x,sel){
 }
 /* #/waiting?arch=<架构台项目>：只看这个架构台项目的说明书卡（A2 角标点进来） */
 function bdArchFilter(){const q=CUR&&CUR.qs;return q&&q.get?q.get("arch")||"":""}
+/* 65 号 G-6：「说明书」组底部「另有 N 条线索 / 任务在处理 ↗」（角标把它们算进去了，这里不列成卡）；按架构台项目过滤时只算这个项目的 */
+function bdMore(g,af){const m=g&&g.more;if(!m)return null;const v=af?(m.by_arch||{})[af]:m;return v&&(v.leads||v.tasks)?v:null}
+function bdMoreHTML(v){
+  const parts=[v.leads?`<a href="#/tasks/leads">${v.leads} 条线索</a>`:"",v.tasks?`<a href="#/tasks">${v.tasks} 个任务</a>`:""].filter(Boolean);
+  return `<p class="sm muted bdmore">另有 ${parts.join(" / ")}在处理 ↗ <small class="faint">架构台记的、还没立项的线索和在做的说明书任务；角标把它们也算进去了</small></p>`;
+}
+function bdAnyMore(){return !!bdMore(((LV.waiting&&LV.waiting.groups)||[]).find(g=>g.id==="arch"),bdArchFilter())}
 function queueHTML(sel){
   const af=bdArchFilter(), all=queue(), q=af?all.filter(x=>x.arch===af):all, gs=bdGroups(q), n=q.length;
   const line=esc((af?`只看架构台项目 ${af}：`:"")+(n?`${n} 件等你 · ${gs.filter(g=>g.items.length).map(g=>`${g.label} ${g.items.length}`).join(" · ")}`:"没有要你出手的事"))+(af?` · <a href="#/waiting">看全部 ${all.length} 件</a>`:"");
   return `<div class="queue-h"><h1>等你 <span class="count">${n}</span><small class="faint"> 件</small></h1><p class="concl-line">${line}</p><p class="xs faint">按两道门分组；计数 = 各组件数之和，侧栏角标同口径</p></div>
-    <div class="qlist" id="qlist">${gs.filter(g=>g.items.length).map(g=>`<div class="bdg"><h3>${esc(g.label)} · ${g.items.length} 件${g.note?` <small class="faint">· ${esc(g.note)}</small>`:""}</h3>${g.items.map(x=>qiHTML(x,x.id===sel)).join("")}</div>`).join("")||'<p class="muted sm pad">没有要你出手的事</p>'}</div>`;
+    <div class="qlist" id="qlist">${gs.filter(g=>g.items.length||bdMore(g,af)).map(g=>{const mo=bdMore(g,af);return `<div class="bdg"><h3>${esc(g.label)} · ${g.items.length} 件${g.note?` <small class="faint">· ${esc(g.note)}</small>`:""}</h3>${g.items.map(x=>qiHTML(x,x.id===sel)).join("")}${mo?bdMoreHTML(mo):""}</div>`}).join("")||'<p class="muted sm pad">没有要你出手的事</p>'}</div>`;
 }
 function railHTML(sel){
   const q=queue();
@@ -77,7 +93,7 @@ function bdRefetch(id){
 const bdRenderWaiting0=renderWaiting;
 renderWaiting=function(){
   const id=CUR.parts[1];
-  if(!id){const q=queue();if(!q.length)return waitingPage(null,emptyHTML());return `<div class="page bdw">${queueHTML(null)}</div>`}
+  if(!id){const q=queue();if(!q.length&&!bdAnyMore())return waitingPage(null,emptyHTML());return `<div class="page bdw">${queueHTML(null)}</div>`}
   const x0=queue().find(i=>i.id===id);
   if((!x0||(x0.kind==="arch"&&!x0.c))&&bdRefetch(id))return waitingPage(null,`<div class="page"><p class="muted sm pad">在读这件事…</p></div>`);
   if(id.startsWith("st-"))return bdRenderWaiting0();
@@ -108,13 +124,19 @@ function archCard(x){
   const eff=a.effects?`<div class="card pad"><h3>改了以后</h3><p>${esc(a.effects.text||"")}</p>${a.effects.newViolations!=null?`<p class="sm muted">新增违规 ${esc(a.effects.newViolations)} · 消掉 ${esc(a.effects.resolvedViolations??0)}</p>`:""}</div>`:"";
   const AR_AFTER={own:"登记这些人拥有的文件",baseline:"把现在的结构记成新基线",review:"把这些模块的描述记成已复核"};
   const after=(a.after||[]).length?`<p class="sm">选「同意」后：执行机在架构台仓库${(a.after||[]).map(v=>AR_AFTER[v]||v).join("，再")}，直接提交到描述分支，提交说明带 ${esc(c.code)}</p>`:"";
-  const ex=a.exec||null;
-  const exLine=ex?(ex.failed?`<p class="errtxt sm">${esc(ex.failed)}</p>`:`<p class="sm okl">已落盘：${esc(ex.branch||"")} @ ${esc(String(ex.commit||"").slice(0,8))}</p>`):"";
+  const ex=a.exec||null, decided=!!(c.status&&c.status!=="pending");
+  // 65 号 C-3：落盘失败 → 「再执行一次」（diff 对不上的不能重跑，要架构台另发）；重新排队后显示「在重新执行」
+  const again=!!(ex&&ex.failed&&ex.retryable!==false);
+  const exLine=ex?(ex.running?`<p class="sm muted">在重新执行（第 ${esc(ex.retry||1)} 次）…执行机做完后这里会写结果</p>`:ex.failed?`<p class="errtxt sm">${esc(ex.failed)}</p>${ex.retryable===false?'<p class="sm muted">卡上的改动和描述分支现在的对不上，照这张卡再执行还是会失败：要架构台按现在的改动重新发一份请求（会出一张新卡）</p>':""}`:`<p class="sm okl">已落盘：${esc(ex.branch||"")} @ ${esc(String(ex.commit||"").slice(0,8))}</p>`):"";
   const main=`<div class="card pad"><h3>情境</h3><p class="ar-sit">${esc(q.situation||a.situation||"")}</p>${a.task?`<p class="sm muted">由 ${esc(a.task)} 引起</p>`:""}${a.deeplink?`<p class="sm"><a href="${esc(a.deeplink)}" target="_blank" rel="noopener">在架构台里看 ↗</a></p>`:""}</div>
     ${files?`<div class="card pad"><h3>人拥有的文件（${(a.files||[]).length}）</h3>${files}</div>`:""}${mods}${eff}
     <div class="card pad ar-opts-main"><h3>各个选项</h3>${q.options.map(o=>`<div class="ar-oc ${st.pick===o.id?"on":""}"><b>${esc(o.id)} · ${esc(o.label)}</b>${o.effect?`<p><small>会怎样</small>${esc(o.effect)}</p>`:""}${o.pros?`<p><small>好处</small>${esc(o.pros)}</p>`:""}${o.cons?`<p><small>代价</small>${esc(o.cons)}</p>`:""}${o.verify?`<p><small>怎么验</small>${esc(o.verify)}</p>`:""}</div>`).join("")}</div>
     ${q.wrong_cost?`<div class="card pad"><h3>选错的代价</h3><p>${esc(q.wrong_cost)}</p></div>`:""}${after}${exLine}<p class="sm muted">谁发的：${esc(a.from||"架构台")}${a.source&&a.source.at?` · 出处 ${esc(a.source.at)}`:""}</p>`;
-  const side=`<div class="decide"><div class="dq"><span class="lbl hum">${esc(q.text||"你定")}</span></div><div class="opts">${q.options.map(o=>`<button class="opt ${st.pick===o.id?"on":""}" data-ar="pick" data-id="${esc(x.id)}" data-v="${esc(o.id)}"><span class="rd"></span><span class="grow"><b>${esc(o.label)}</b><small>${esc(o.effect||"")}</small></span></button>`).join("")}</div>
+  const picked=decided?((q.options.find(o=>o.id===(c.decided&&c.decided.answers&&c.decided.answers.q))||{}).label||"同意"):null;
+  const side=decided?`<div class="decide"><div class="dq"><span class="lbl hum">你已决定：${esc(picked)}</span></div>
+     ${ex&&ex.failed?`<p class="sm">执行机没落成，原因写在左边。${again?"修好原因后点「再执行一次」，照你原来的决定重跑，不用重新决定。":"这张卡不能再执行。"}</p>`:""}</div>
+     ${abar(x,"",again?`<button class="btn human" data-ar="retry" data-id="${esc(x.id)}">再执行一次</button>`:"")}`
+    :`<div class="decide"><div class="dq"><span class="lbl hum">${esc(q.text||"你定")}</span></div><div class="opts">${q.options.map(o=>`<button class="opt ${st.pick===o.id?"on":""}" data-ar="pick" data-id="${esc(x.id)}" data-v="${esc(o.id)}"><span class="rd"></span><span class="grow"><b>${esc(o.label)}</b><small>${esc(o.effect||"")}</small></span></button>`).join("")}</div>
      ${sug?`<p class="sm muted ar-sug">建议：${esc((q.options.find(o=>o.id===sug.option)||{}).label||sug.option)}——${esc(sug.reason)}（不预选，你来选）</p>`:""}
      <label class="f">补一句（可选，原样记在卡上）</label><textarea class="ta" data-ar="note" data-id="${esc(x.id)}">${esc(st.note||"")}</textarea></div>
      ${hintLine(x.id)}${abar(x,"",`<button class="btn human" data-ar="submit" data-id="${esc(x.id)}" data-submit>提交 <kbd>⌘↵</kbd></button>`)}`;
@@ -129,11 +151,23 @@ function archSubmit(id){
   const ok=deferCard(c.code,c.project,body,`已决定：${c.title} → ${o.label}`,()=>{S.polDone[id]={d:st.pick};S.handled.unshift({lab:x.lab,text:`${c.title} → ${o.label}`,at:"刚刚"})});
   if(ok){delete AN[id];go(next?next.href:"#/waiting",true)}
 }
+/* 65 号 C-3：人点「再执行一次」才重跑（arch_decision_retry 只许人）；同一张卡在途时不重复发 */
+const BD_RETRY=new Set();
+function archRetry(id){
+  const x=queue().find(i=>i.id===id);if(!x||!x.c||BD_RETRY.has(id))return;
+  if(S.offline){toast("GIX 服务连不上，暂时不能再执行",{bad:true});return}
+  BD_RETRY.add(id);
+  return api("arch_decision_retry",{card:x.c.code,project:x.c.project})
+    .then(()=>{toast(`${x.c.code} 已重新排队执行`,{line2:"执行机做完后卡上会写结果"});return reload()})
+    .catch(e=>toast(`没能再执行：${e.message}`,{bad:true,line2:e.hint||""}))
+    .finally(()=>BD_RETRY.delete(id));
+}
 document.addEventListener("click",e=>{
   const b=e.target.closest&&e.target.closest("[data-ar]");if(!b)return;
   e.preventDefault();
   if(b.dataset.ar==="pick"){const st=arSt(b.dataset.id);st.pick=b.dataset.v;st.hint=null;render()}
   else if(b.dataset.ar==="submit")archSubmit(b.dataset.id);
+  else if(b.dataset.ar==="retry")archRetry(b.dataset.id);
 });
 document.addEventListener("input",e=>{const el=e.target;if(el&&el.dataset&&el.dataset.ar==="note")arSt(el.dataset.id).note=el.value});
 
@@ -212,6 +246,7 @@ document.head.insertAdjacentHTML("beforeend",`<style id="bd-css">
 .ar .ar-oc{border:1px solid var(--line-2);border-radius:8px;padding:8px 10px;margin-top:6px;overflow-wrap:anywhere}.ar .ar-oc.on{border-color:var(--human);background:var(--human-soft)}
 .ar .ar-oc p{margin:3px 0;font-size:13px}.ar .ar-oc small{display:inline-block;min-width:44px;color:var(--fg-3);margin-right:6px}
 .ar .ar-sug{margin:8px 0}
+.bdmore{margin:6px 2px 0}.bdmore a{font-weight:600}
 .bdg{margin:0 0 14px}
 .bdg h3{font-size:13px;font-weight:700;margin:6px 0 6px;color:var(--fg-2)}
 .bdg h3 small{font-weight:400}

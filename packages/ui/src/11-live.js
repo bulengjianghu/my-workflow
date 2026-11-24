@@ -386,14 +386,17 @@ function clickGitlab(t){
   if(t.mrUrl)window.open(t.mrUrl,"_blank","noopener");
   toast(`${t.mrUrl?"已在新标签页打开":"去 GitLab 打开"} 合入请求 ${t.mr}`,{line2:"在 GitLab 点合入后，GIX 对账同步成「已合入」"});
 }
-/* 本地托管合入（LF-D7）：人点了就让 GIX 在本机仓库合入（mr_merge 再核一遍门与头提交），不用 5 秒撤销——合入后撤不回 */
+/* 本地托管合入（LF-D7）：人点了、在确认条上确认后让 GIX 在本机仓库合入（mr_merge 再核一遍门与头提交），不用 5 秒撤销——合入后撤不回 */
 function mergeLocal(t){
   if(S.offline){toast("GIX 服务连不上，合入暂时禁用",{bad:true});return}
   if(!t.mrIid){toast("这个任务还没有合入请求",{bad:true});return}
-  if(!confirm(`在本机仓库把 ${t.mr} 合进目标分支？合入后不能撤销。`))return;
-  api("mr_merge",{project:t.repo,mr_iid:t.mrIid})
-    .then(j=>{toast(`已合入 ${t.mr}`,{line2:j.next&&j.next.text||""});return reload()})
-    .catch(e=>toast(`合入没成：${e.message}`,{bad:true,line2:e.hint||""}));
+  // 65 号 G-8：原生 window.confirm 在内嵌浏览器里不弹、直接当取消；改用页面内的确认条（15-follow.js）
+  return confirmBar(`在本机仓库把 ${t.mr} 合进目标分支？合入后不能撤销。`,{ok:"合入",danger:true}).then(ok=>{
+    if(!ok)return;
+    return api("mr_merge",{project:t.repo,mr_iid:t.mrIid})
+      .then(j=>{toast(`已合入 ${t.mr}`,{line2:j.next&&j.next.text||""});return reload()})
+      .catch(e=>toast(`合入没成：${e.message}`,{bad:true,line2:e.hint||""}));
+  });
 }
 /* 「打回」（S7，取代「要改」）：先选理由（方向不对 / 看不懂 / 证据不足 / 其他）再写一句。5 秒撤销窗口到期后只调 review_reject：
    服务端在同一事务里记打回、记一条人的审核意见并重判门（门变红「等智能体处理你的意见」），另在合入请求上写备注；界面随后刷新任务视图 */
