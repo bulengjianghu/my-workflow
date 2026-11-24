@@ -1,6 +1,6 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import { allTools, installHooks, type AnyToolDef, type ServiceDeps } from "@gix3/core";
-import { bearer, tokenOk } from "./auth.ts";
+import { actorFromHeaders, bearer, tokenOk } from "./auth.ts";
 import { archTokenFree, registerArchRoutes } from "./routes/arch.ts";
 import { registerExplainRoutes } from "./routes/explain.ts";
 import { registerLocalForgeRoutes } from "./routes/local-forge.ts";
@@ -52,7 +52,7 @@ export async function createApp(o: AppOptions): Promise<FastifyInstance> {
   });
 
   registerToolRoutes(app, o.deps, tools);
-  registerArchRoutes(app, o.deps, tools);
+  registerArchRoutes(app, o.deps, tools, actorFromHeaders);
   registerMcpRoute(app, o.deps, tools);
   registerExplainRoutes(app, o.deps);
   registerLocalForgeRoutes(app, o.deps);

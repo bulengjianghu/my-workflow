@@ -1,6 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { ARCH_DESK_ACTOR, ARCH_SCHEMA_VERSIONS, invokeTool, statusOf, type AnyToolDef, type ServiceDeps } from "@gix3/core";
-import { actorFromHeaders } from "../auth.ts";
+import { ARCH_DESK_ACTOR, ARCH_SCHEMA_VERSIONS, invokeTool, statusOf, type Actor, type AnyToolDef, type ServiceDeps } from "@gix3/core";
 
 /**
  * 架构台 → GIX 的 HTTP 端点（融合 W4，55 号）。和 MCP 工具一一对应，走同一份工具实现（invokeTool），只是外形照契约：
@@ -8,6 +7,7 @@ import { actorFromHeaders } from "../auth.ts";
  * 版本不支持 400 并带 supported。
  * 只收本机（loopback）请求，不要令牌（架构台开发服务器只有 GIX_URL）；带了跨站 Origin 的浏览器请求拒掉（防别的网页借浏览器调本机）。
  * 没带 x-gix3-actor 时身份记作 agent:arch-desk。
+ * 请求头 → 调用方的解析由 app.ts 注入（actorOf），本文件不反向引用 app 一侧的 auth.ts（fx-g7 破 W4 新环，决策 FX-I43）。
  */
 
 const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
@@ -23,7 +23,10 @@ function err(reply: FastifyReply, status: number, code: string, message: string,
   return reply.code(status).send({ schemaVersion: 1, kind: "arch.error", error: { code, message, hint }, ...extra });
 }
 
-export function registerArchRoutes(app: FastifyInstance, deps: ServiceDeps, tools: readonly AnyToolDef[]): void {
+/** 从请求头解析调用方；解析不出（没带或不合法）回 null */
+export type ArchActorOf = (headers: FastifyRequest["headers"]) => Actor | null;
+
+export function registerArchRoutes(app: FastifyInstance, deps: ServiceDeps, tools: readonly AnyToolDef[], actorOf: ArchActorOf): void {
   const tool = (name: string) => {
     const t = tools.find((x) => x.name === name);
     if (!t) throw new Error(`架构台端点要的工具没挂：${name}`);
@@ -41,7 +44,7 @@ export function registerArchRoutes(app: FastifyInstance, deps: ServiceDeps, tool
       const v = input.schemaVersion;
       if ((o.version === "required" || v !== undefined) && !(ARCH_SCHEMA_VERSIONS as readonly unknown[]).includes(typeof v === "string" ? Number(v) : v))
         return err(reply, 400, "unsupported_version", `不支持的 schemaVersion：${v === undefined ? "（没给）" : JSON.stringify(v)}；GIX 支持 ${ARCH_SCHEMA_VERSIONS.join("、")}`, `带 schemaVersion: ${ARCH_SCHEMA_VERSIONS[ARCH_SCHEMA_VERSIONS.length - 1]}`, { supported: [...ARCH_SCHEMA_VERSIONS] });
-      const actor = actorFromHeaders(req.headers) ?? ARCH_DESK_ACTOR;
+      const actor = actorOf(req.headers) ?? ARCH_DESK_ACTOR;
       const env = await invokeTool(def, { deps, actor, requestId: req.id }, input);
       if (env.ok) return reply.code(200).send(env.data);
       return err(reply, statusOf(env.code), env.code, env.message, env.hint, env.code === "unsupported_version" ? { supported: [...ARCH_SCHEMA_VERSIONS] } : {});
