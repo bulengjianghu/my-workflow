@@ -9,7 +9,11 @@ import { z } from "zod";
  * gix#10019：缺什么只告诉智能体（这里和判门的 deviation_brief 提醒），放行门页面上不再摆「这一版方案没按新格式写」。
  */
 
-export const ANCHOR_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+/**
+ * 锚点写法（融合契约 X1，裁决 P1）：旧写法（字母数字 _ -，64 字以内）的超集，另收 `.` `:` `>` `~`、长度到 200，
+ * 让有架构描述的项目能写 `m:<模块 ID>`（模块）、`r:<关系 ID>`（关系）、`d:<从>-><到>`（依赖）。lintAnchors 照旧按字符串核图解里有没有。
+ */
+export const ANCHOR_RE = /^[A-Za-z0-9][A-Za-z0-9_.:>~-]{0,199}$/;
 export const COVER_RE = /^(intent(:(now|goal|out|done|how))?|check:C\d+|scope|file:.+)$/;
 
 /** 字段上限只作存储保护（第 17 版 X4：不限字数），不是写作要求 */
@@ -43,7 +47,7 @@ export const DeviationDecl = z.object({
     .max(64)
     .optional()
     .describe("回开始门问过人、人已授权的：填人答过的那张卡号（K-n）。没回来问就改的不填，放行门会标「没回开始门问你」"),
-  anchor: z.string().regex(ANCHOR_RE).optional().describe("图解里对应元素的 data-anchor（字母数字 _ -）：偏离要标在方案图解上"),
+  anchor: z.string().regex(ANCHOR_RE).optional().describe("图解里对应元素的 data-anchor（字母数字开头，可含 _ - . : > ~，200 字以内；有架构描述的项目指向模块写 m:<模块 ID>）：偏离要标在方案图解上"),
   covers: z
     .array(z.string().regex(COVER_RE))
     .max(20)
@@ -59,7 +63,7 @@ export type DeviationDecl = z.infer<typeof DeviationDecl>;
 export const AreaDecl = z.object({
   name: z.string().min(1).max(400).describe("这一块一句人话，如「记线索时先查重」"),
   paths: z.array(z.string().min(1)).min(1).max(30).describe("这一块的路径 glob"),
-  anchor: z.string().regex(ANCHOR_RE).optional().describe("图解里对应元素的 data-anchor"),
+  anchor: z.string().regex(ANCHOR_RE).optional().describe("图解里对应元素的 data-anchor（写法同偏离的 anchor，可写 m:<模块 ID>）"),
   hard: z.string().max(1000).optional().describe("难撤回的说明（GIX 也按路径判：迁移、对外接口、技能）"),
 });
 export type AreaDecl = z.infer<typeof AreaDecl>;
