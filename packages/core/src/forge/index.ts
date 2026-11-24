@@ -35,11 +35,12 @@ export async function forgeById(deps: ServiceDeps, projectId: string): Promise<G
  * 本地托管项目领任务时给的做法约定（LF-D5：多智能体并发，各任务各用自己的分支和 worktree，不碰别人的、不碰目标分支）。
  * gitlab 项目返回 null。
  */
-export function localWorkGuide(project: Project, task: { issue_iid: number | null; no: number }) {
+export function localWorkGuide(project: Project, task: { issue_iid: number | null; no: number }, existingBranch?: string | null) {
   if (project.forge !== "local" || !project.local_repo_path) return null;
   const n = task.issue_iid ?? task.no;
   const repo = project.local_repo_path.replace(/\/$/, "");
-  const branch = `gix/${n}`;
+  // 融合 W1 收尾 G-5：分支名带项目 key（<项目 key>/<号>，不再写死 gix/）；已经建过合入请求的任务沿用它登记的分支，不让「继续做」换分支
+  const branch = existingBranch || `${project.key}/${n}`;
   const worktree = `${repo.replace(/\/[^/]+$/, "")}/gix-wt/${project.key}-${n}`;
   return {
     kind: "local" as const,

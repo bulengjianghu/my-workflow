@@ -201,7 +201,7 @@ async function assemblePackage(q: Queryable, deps: ServiceDeps, task: TaskRow, r
     /** K2 能力目录摘要（CI / Remote / 本机冒烟 / 人工）；全文用 capabilities 工具取 */
     capabilities: await capabilitySummaries(q, task.project_id, p.key),
     /** LF-D5：托管端；本地托管项目附分支 / worktree / 建合入请求 / 合入的约定 */
-    forge: ((g) => (g ? { ...g, rules: undefined } : { kind: "gitlab" as const }))(localWorkGuide(p, task)),
+    forge: ((g) => (g ? { ...g, rules: undefined } : { kind: "gitlab" as const }))(localWorkGuide(p, task, (mrs.find((m) => m.state === "opened") ?? mrs[mrs.length - 1])?.source_branch ?? null)),
     must_report: MUST_REPORT,
     /** 省掉的全文怎么取 */
     more: { ...MORE } as Record<string, string>,
