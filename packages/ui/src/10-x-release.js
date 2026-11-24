@@ -47,7 +47,9 @@ function rgTopHTML(t,from){
   const mr=t.mr?`合入请求 ${extA(t.mr,t.mrUrl)}`:"还没有合入请求";
   const nxt=from?nextAfter("rv-"+t.key):null;
   const gl=t.glFail?`<p class="watchl">⚠ 门的结果没写到 GitLab：${esc(t.glFail)}（下次判定再写）</p>`:"";
-  return `<header class="rghead" id="concl"><div class="trow">${tyTag(t.type)}<h1><span class="ref">${esc(t.ref)}</span> ${esc(t.title)}</h1><span class="meta">${esc(t.repo)} · ${mr} · issue ${t.issueUrl?`<a class="ext" href="${esc(t.issueUrl)}" target="_blank" rel="noopener">↗</a>`:"—"}${nxt?` · <a class="nextone" href="${nxt.href}">下一件 →</a>`:""}</span></div></header>
+  // 融合 W2 G9：去架构台的深链只放在页面外框（图解里禁外部链接），地址由服务端按配置拼好
+  const b=rgB(t), arch=b&&b.arch_link?` · ${extA("在架构台里看",b.arch_link)}`:"";
+  return `<header class="rghead" id="concl"><div class="trow">${tyTag(t.type)}<h1><span class="ref">${esc(t.ref)}</span> ${esc(t.title)}</h1><span class="meta">${esc(t.repo)} · ${mr} · issue ${t.issueUrl?`<a class="ext" href="${esc(t.issueUrl)}" target="_blank" rel="noopener">↗</a>`:"—"}${arch}${nxt?` · <a class="nextone" href="${nxt.href}">下一件 →</a>`:""}</span></div></header>
     <div class="rgstrip card" id="rgstrip"><div class="rgs-l">${rgVerdict(rs)}</div><div class="rgs-r">${rgActions(t,rs)}</div></div>
     ${rgRejAllHTML(t)}${qThread(t,"task:all")}${gl}`;
 }
@@ -115,8 +117,9 @@ function rgCardHTML(t,c,i,nAnchor){
   const hl=RG.hl[t.key]===c.id;
   const row=(k,v,cls)=>v?`<dt>${k}</dt><dd class="${cls||""}">${v}</dd>`:"";
   if(c.type==="ask")return `<div class="rgc ask" id="rgc-${c.id}"><div class="rgc-h"><span class="rgn q">?</span><b>${esc(c.what)}</b></div><p class="sm">「${esc(c.actual)}」</p><a class="golink" href="#/waiting/ask-${esc(c.ref)}">去回答 →</a></div>`;
-  const anc=`deviation:${c.id}`, decided=c.group==="decided";
-  const tag=decided?`<span class="tg ai">智能体自己定的 · 可推翻</span>`:`<span class="tg warn">和开始时定的不一样</span>`;
+  const anc=`deviation:${c.id}`, decided=c.group==="decided", st=(c.structure||[]).length?c.structure:null;
+  // 融合 W2 G7：结构偏离（架构台草图核对）标「结构」；只提示、不拦合入；出处（架构台原文、模块）收在卡底
+  const tag=decided?`<span class="tg ai">智能体自己定的 · 可推翻</span>`:st?`<span class="tg warn">结构和约定的草图对不上 · 只提示</span>`:`<span class="tg warn">和开始时定的不一样</span>`;
   // 改了什么：GIX 对照出来的「改到了方案没提的地方」标题已经说了，路径清单在证据里；其余写改成什么（智能体没解释的再写原来是什么）
   const scope=!c.explained&&(c.gix||[]).some(x=>x.key==="scope");
   const changed=scope?"":c.actual?row("改成",esc(c.actual))+(!c.explained&&c.agreed?row("原来",esc(c.agreed)):""):c.agreed?row("去掉了",esc(c.agreed)):"";
@@ -124,7 +127,8 @@ function rgCardHTML(t,c,i,nAnchor){
   // 旧写法只有「影响」总述，不冒充「最坏」
   const worst=c.worst?row("最坏",esc(c.worst)):c.impact?row("影响",esc(c.impact)):"";
   const done=(rgRS(t)||{}).k==="merged";
-  const advice=c.advice||(done?"":!c.explained?"智能体没说为什么，建议追问：为什么改、会不会出事":"");
+  const advice=c.advice||(done?"":!c.explained?(st?"智能体没说为什么，建议追问：结构为什么和约定的不一样、要不要改回或回开始门改约定":"智能体没说为什么，建议追问：为什么改、会不会出事"):"");
+  const src=st?`<p class="xs faint rgsrc">出处：架构检查${st[0].check?" "+esc(st[0].check):""} 的草图核对 · ${st.map(x=>esc(x.message||x.code)).join("；")}</p>`:"";
   const back=c.back, label=decided?"推翻":"打回这处";
   const consequence=c.back_cost||"智能体撤出这处改动、重跑检查，大概多久看这处改动大小；其余改动不动";
   const act=done?`<div class="rgc-a">${c.anchor?`<button class="tlink xs" data-act="rg-card" data-key="${t.key}" data-id="${c.id}" data-anchor="${esc(c.anchor)}">⌖ 在图上看</button>`:""}${qBtn(t,anc)}</div>`
@@ -135,7 +139,7 @@ function rgCardHTML(t,c,i,nAnchor){
     <div class="rgc-t">${tag}</div>
     <div class="rgc-h">${c.anchor?`<span class="rgn">${nAnchor}</span>`:`<span class="rgn none">·</span>`}<b>${esc(c.what)}</b></div>
     <dl class="rgdl">${changed}${row("为什么",why)}${worst}${row("建议",advice?esc(advice):"","rgadv")}</dl>
-    ${act}</div>${qThread(t,anc)}`;
+    ${src}${act}</div>${qThread(t,anc)}`;
 }
 /* 能信吗里有问题的（检查没过 / 没验到、审核没收尾 / 免审）各成一件；回归挂在检查那一件下面 */
 function rgIssueHTML(t,b,x,regs){
@@ -160,7 +164,9 @@ function rgJudgeHTML(t,b){
     ...issues.map(x=>rgIssueHTML(t,b,x,x.kind==="checks"||(!ckIss&&x.kind==="review")?regs:"")),
     ...dec.map(c=>rgCardHTML(t,c,0,nums.get(c.id))),
   ].join(""):`<p class="sm okt">✓ ${merged?"合入时和开始时定的一致，没有留下要你判断的":"没有要你判断的：和开始时定的一致，检查和审核都没问题"}</p>`;
-  return `<section class="card rgjudge" id="rg-judge"><div class="rgr-h">${head}</div>${body}</section>`;
+  // 融合 W2 G7：草图核对没出结果时说一句（结构偏离这次看不到，不影响合不合）
+  const stn=b.structure&&b.structure.error?`<p class="xs faint">${esc(b.structure.text)}</p>`:"";
+  return `<section class="card rgjudge" id="rg-judge"><div class="rgr-h">${head}</div>${body}${stn}</section>`;
 }
 function rgDiagramHTML(t){
   return `<section class="rgmain card" id="explain"><div class="rgt-h"><h3 class="rgh3">方案图解</h3><span class="xs faint">画在任务图解的同一副骨架上，每个节点写这次怎么解决的</span>${t.x&&t.x.file?`<a class="tlink xs sp" href="#/explain/${t.key}">看完整方案图解 ›</a>`:""}</div>${rgExplainHTML(t)}</section>`;

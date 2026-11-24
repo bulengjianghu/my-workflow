@@ -275,7 +275,7 @@ export async function confirmContract(
     revisions: Revision[];
     answers: Record<string, string>;
     line: string;
-    base: Pick<StoredIntent, "worth" | "cost" | "lint" | "plain" | "no_explain"> | null;
+    base: Pick<StoredIntent, "worth" | "cost" | "lint" | "plain" | "no_explain" | "structure"> | null;
     /** gix#10014：卡上的任务图解跟着进确认后的那版开始档案（开工约定页直接显示） */
     explain?: { path: string; sha256: string | null } | null;
     /** gix#10016：人在卡上确认的审法（confirmedReview 算好的）；null = 卡上没有这块（旧卡）→ 按预填规则补 */
@@ -339,6 +339,8 @@ export async function confirmContract(
       line,
       ...(o.base?.worth ? { worth: o.base.worth } : {}),
       ...(o.base?.cost ? { cost: o.base.cost } : {}),
+      // 融合 W2 G7：结构约定（草图原文）随约定存档，确认追加的这版档案照样带着（W3 G3 再加逐条改写）
+      ...(o.base?.structure ? { structure: o.base.structure } : {}),
       // 三句人话原样存（不随方向改写）；选了方向后「打算怎么改」显示所选方向的那句话（direction[].change），界面合成（14-D10）
       // gix#10017：三句人话里指回的 s 编号换成这版档案的条文位置（删掉的条去掉）
       ...(o.base?.plain ? { plain: reindexPlainRefs(o.base.plain, items.map((it) => it.id))! } : {}),
@@ -391,7 +393,7 @@ export async function confirmStartCard(w: WriteScope, deps: ServiceDeps, card: C
   return confirmContract(w, deps, task, {
     card, final, revisions: i.revisions, answers: i.answers, line: String(card.payload.line ?? task.title),
     base: doc?.intent
-      ? { worth: doc.intent.worth, cost: doc.intent.cost, lint: doc.intent.lint, plain: "plain" in p ? p.plain ?? undefined : doc.intent.plain, no_explain: "no_explain" in p ? p.no_explain ?? undefined : doc.intent.no_explain }
+      ? { worth: doc.intent.worth, cost: doc.intent.cost, lint: doc.intent.lint, plain: "plain" in p ? p.plain ?? undefined : doc.intent.plain, no_explain: "no_explain" in p ? p.no_explain ?? undefined : doc.intent.no_explain, structure: doc.intent.structure }
       : null,
     explain: shown?.explain_path ? { path: shown.explain_path, sha256: shown.explain_sha256 } : null,
     review: await confirmedReview(w.tx, deps, task.id, card, i.review),

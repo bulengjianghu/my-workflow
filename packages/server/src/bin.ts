@@ -27,6 +27,7 @@ try {
         renewMinutes: config.renewMinutes,
         cliEnv: cliEnvOf(config),
         reconcile: { unpushedHours: config.reconcile.unpushedHours, stuckHours: config.reconcile.stuckHours, bypassEveryHours: config.reconcile.bypassEveryHours },
+        ...(config.archDesk ? { archDesk: { url: config.archDesk.url, projects: config.archDesk.projects } } : {}),
         ...(config.pricing ? { pricing: { models: { ...DEFAULT_PRICING.models, ...config.pricing.models }, remoteRunCny: config.pricing.remoteRunCny } } : {}),
       }),
       now: () => new Date(),

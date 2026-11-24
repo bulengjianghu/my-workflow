@@ -226,6 +226,8 @@ export async function authorizeBack(w: WriteScope, deps: ServiceDeps, card: Card
       line: c.goal_line,
       ...(base?.worth ? { worth: base.worth } : {}),
       ...(base?.cost ? { cost: base.cost } : {}),
+      // 融合 W2 G7：结构约定（草图原文）跟着约定走
+      ...(base?.structure ? { structure: base.structure } : {}),
       // gix#10014（14-D4）：授权追加的那版开始档案也带着三句人话、不画图的理由和图（撤销后重开的开始门卡、开工约定页都按它显示）
       // gix#10017：约定视图里的编号是约定条文 id，写进这版档案时换成条文位置（删掉的去掉）
       ...(c.plain ? { plain: reindexPlainRefs(c.plain, items.map((it) => it.id))! } : {}),

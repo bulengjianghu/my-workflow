@@ -23,6 +23,12 @@ export class FakeRunner implements RunnerPort {
   testFileSha: Record<string, string> = {};
   junitXml: string | null = null;
   tapContent: string | null = null;
+  /** 融合 W2 G7：spec.sketch_check 指的文件内容（arch sketch-check --json 的输出） */
+  sketchCheckContent: string | null = null;
+  /** 融合 W1 收尾 G-8：目标分支解析出的提交（null = 本机仓库里解析不到） */
+  targetSha: string | null = null;
+  /** 融合 W1 收尾 G-6：requires.env 变量 → 检出提交 */
+  envRefs: Record<string, string> = {};
 
   script(fn: (cmd: string, phase: "setup" | "run", req: RunnerRequest) => FakeStepOutcome): this {
     this.fn = fn;
@@ -47,6 +53,9 @@ export class FakeRunner implements RunnerPort {
     this.testFileSha = {};
     this.junitXml = null;
     this.tapContent = null;
+    this.sketchCheckContent = null;
+    this.targetSha = null;
+    this.envRefs = {};
     this.release();
   }
 
@@ -66,6 +75,9 @@ export class FakeRunner implements RunnerPort {
       test_files: [...new Set([...(req.spec.test_files ?? []), ...req.testFiles])].sort().map((p) => ({ path: p, sha256: this.testFileSha[p] ?? null })),
       junit: req.spec.junit ? { path: req.spec.junit, xml: this.junitXml, truncated: false } : null,
       tap: req.spec.tap ? { path: req.spec.tap, content: this.tapContent, truncated: false } : null,
+      sketch_check: req.spec.sketch_check ? { path: req.spec.sketch_check, content: this.sketchCheckContent, truncated: false } : null,
+      target: req.targetRef ? { ref: req.targetRef, sha: this.targetSha } : null,
+      env_refs: Object.fromEntries((req.spec.requires?.env ?? []).filter((k) => k in this.envRefs).map((k) => [k, this.envRefs[k]!])),
       env_error: this.envError,
     };
     if (this.envError) return rec;

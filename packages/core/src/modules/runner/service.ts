@@ -13,6 +13,9 @@ import { archiveRaw } from "../evidence/archive.ts";
 import { stableHash, stableJson } from "../evidence/hash.ts";
 import { parseJunit, type JunitCase } from "../evidence/junit.ts";
 import { parseTap } from "../evidence/tap.ts";
+import { parseSketchCheck } from "../evidence/sketch.ts";
+import { agreedSketchOf } from "../plan/start.ts";
+import { forgeOf } from "../../forge/index.ts";
 import { caseResultsSummary, mapCaseResults } from "../evidence/cases.ts";
 import { CheckCase } from "../../domain/entities.ts";
 import { getCheck, getCheckById, loadTask, type CheckRow } from "../evidence/repo.ts";
@@ -443,10 +446,28 @@ function crashRecord(commit: string, at: string, err: unknown): RunnerRecord {
   };
 }
 
+/** 合入请求的目标分支写成 runner 能直接用的引用：本地托管 = 本机分支名；GitLab = origin/<分支>（取不到 MR 时用项目默认分支） */
+export async function targetRefOf(ctx: ToolCtx, project: Project, mrIid: number | null): Promise<string | null> {
+  let branch: string | null = null;
+  if (mrIid)
+    try {
+      branch = (await forgeOf(ctx.deps, project).getMr(project.gitlab_path, mrIid))?.target_branch ?? null;
+    } catch {
+      branch = null;
+    }
+  branch = branch || project.default_branch || null;
+  if (!branch) return null;
+  return project.forge === "local" ? branch : `origin/${branch}`;
+}
+
 async function execute(ctx0: ToolCtx, project: Project, task: Task, check0: CheckRow, row: RunRow, spec: RunSpec): Promise<void> {
   const ctx: ToolCtx = { ...ctx0, actor: RUNNER_ACTOR, requestId: null };
   const dataDir = ctx.deps.config.dataDir;
   let rec: RunnerRecord;
+  // 融合 W1 收尾 G-8：目标分支注入成 $GIX_TARGET_REF（本地托管 = 分支名，GitLab = origin/<分支>），runner 再解析出 $GIX_TARGET_SHA
+  const targetRef = await targetRefOf(ctx, project, row.mr_iid);
+  // 融合 W2 G7：约定里有草图时交给 runner 写成临时文件（$GIX_SKETCH），架构检查的命令拿它跑 arch sketch-check
+  const agreed = check0.category === "architecture" ? await agreedSketchOf(ctx.deps.db, task.id).catch(() => null) : null;
   try {
     rec = await ctx.deps.ports.runner.run({
       runId: row.id,
@@ -456,6 +477,8 @@ async function execute(ctx0: ToolCtx, project: Project, task: Task, check0: Chec
       spec,
       testFiles: testFilesOf(check0),
       workRoot: path.join(dataDir, "runner"),
+      targetRef,
+      sketch: agreed?.sketch ?? null,
     });
   } catch (e) {
     rec = crashRecord(row.commit_sha, ctx.deps.now().toISOString(), e);
@@ -489,7 +512,11 @@ async function execute(ctx0: ToolCtx, project: Project, task: Task, check0: Chec
       } catch {
         all = [];
       }
-    const cases = all.slice(0, 500).map((c) => ({ name: c.name, status: c.status, file: c.classname }));
+    // 融合 W1 收尾 G-3：失败用例带上报告里的 message（arch gate 的 TAP 在这里放第一条原则原文），审阅页在失败用例下显示
+    const cases = all.slice(0, 500).map((c) => ({ name: c.name, status: c.status, file: c.classname, ...(c.failure?.message ? { message: c.failure.message.slice(0, 2000) } : {}) }));
+    // 融合 W2 G7：草图核对的 JSON（检查项 run.sketch_check 指的文件）存档并压进 facts.sketch_check
+    const sketchArch = rec.sketch_check?.content ? archiveRaw(dataDir, rec.sketch_check.content) : null;
+    const sketchCheck = rec.sketch_check ? parseSketchCheck(rec.sketch_check.content) : null;
     // 情形 ↔ 用例：判据里的每条情形，到逐用例清单里找它的用例，一条情形一个结果（找不到 = 没对上，不改整体结论）
     const caseDefs = Array.isArray(check0.criteria.cases) ? CheckCase.array().safeParse(check0.criteria.cases) : null;
     const caseResults = caseDefs?.success ? mapCaseResults(caseDefs.data, all) : [];
@@ -515,6 +542,9 @@ async function execute(ctx0: ToolCtx, project: Project, task: Task, check0: Chec
         test_files: rec.test_files,
         junit: rec.junit ? { path: rec.junit.path, ref: junitArch?.rawRef ?? null, sha256: junitArch?.sha256 ?? null, truncated: rec.junit.truncated } : null,
         tap: rec.tap ? { path: rec.tap.path, ref: tapArch?.rawRef ?? null, sha256: tapArch?.sha256 ?? null, truncated: rec.tap.truncated } : null,
+        sketch_check: rec.sketch_check ? { path: rec.sketch_check.path, ref: sketchArch?.rawRef ?? null, sha256: sketchArch?.sha256 ?? null, truncated: rec.sketch_check.truncated } : null,
+        target: rec.target ?? null,
+        env_refs: rec.env_refs ?? {},
         env_error: rec.env_error,
         judge: { outcome: j.outcome, reason: j.reason },
       }),
@@ -538,7 +568,8 @@ async function execute(ctx0: ToolCtx, project: Project, task: Task, check0: Chec
         facts: {
           reason: j.reason,
           summary: sumText,
-          head_source: row.head_source ?? { source: "gitlab" },
+          // 融合 W1 收尾 G-4：没有回退记录时按项目的代码平台写来源（本地托管不再写成 gitlab）
+          head_source: row.head_source ?? { source: project.forge === "local" ? "local" : "gitlab" },
           run: runCode(row.id),
           mr_iid: row.mr_iid,
           commands: spec.commands,
@@ -560,6 +591,11 @@ async function execute(ctx0: ToolCtx, project: Project, task: Task, check0: Chec
           ...(caseResults.length ? { case_results: caseResults } : {}),
           junit_ref: junitArch?.rawRef ?? null,
           tap_ref: tapArch?.rawRef ?? null,
+          // 融合 W1 收尾 G-8：注入的目标分支与它当时的提交
+          ...(rec.target ? { target_ref: rec.target.ref, target_sha: rec.target.sha } : {}),
+          // 融合 W1 收尾 G-6（契约 §0.1 P10）：requires.env 里指向 git 目录的变量（如 $ARCH_DESK）检出的提交，只记不钉；环境异常时也记
+          ...(rec.env_refs && Object.keys(rec.env_refs).length ? { env_refs: rec.env_refs } : {}),
+          ...(sketchCheck ? { sketch_check: sketchCheck, sketch_check_ref: sketchArch?.rawRef ?? null } : {}),
         },
         job_ref: `runner:${runCode(row.id)}`,
       });

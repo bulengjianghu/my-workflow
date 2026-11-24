@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { RunnerPort, RunnerRecord, RunnerRequest, RunnerStep } from "@gix3/core";
 import { withRepoLock } from "./repo-lock.ts";
@@ -63,12 +63,17 @@ export interface LocalRunnerOptions {
   defaultSetupTimeoutSec?: number;
   /** bash 路径（测试可改） */
   bash?: string;
+  /**
+   * 融合 W1 收尾 G-7：执行机环境（config.yaml 的 runner.env），给每次执行加的环境变量，如 ARCH_DESK=<架构台检出目录>。
+   * 检查项的 run.env 不写死本机路径（契约 §0.3），由这里给；优先级低于检查项的 run.env。
+   */
+  env?: Record<string, string>;
 }
 
 export class LocalRunner implements RunnerPort {
   private readonly o: Required<LocalRunnerOptions>;
   constructor(o: LocalRunnerOptions = {}) {
-    this.o = { defaultTimeoutSec: 600, defaultSetupTimeoutSec: 900, bash: "/bin/bash", ...o };
+    this.o = { defaultTimeoutSec: 600, defaultSetupTimeoutSec: 900, bash: "/bin/bash", env: {}, ...o };
   }
 
   /** 跑一段 shell：独立进程组，超时先 TERM 再 KILL 整组 */
@@ -163,8 +168,13 @@ export class LocalRunner implements RunnerPort {
       test_files: [],
       junit: null,
       tap: null,
+      sketch_check: null,
+      target: null,
+      env_refs: {},
       env_error: null,
     };
+    // 融合 W2 G7：约定里的草图写成 worktree 外的临时文件（不弄脏被验提交），跑完删掉
+    const sketchFile = req.sketch ? path.join(req.workRoot, `${req.runId}.sketch.yaml`) : null;
     const done = (envError?: string) => {
       if (envError && !rec.env_error) rec.env_error = envError;
       rec.finished_at = new Date().toISOString();
@@ -224,10 +234,29 @@ export class LocalRunner implements RunnerPort {
         rec.linked.push({ path: p, target: realpathSync(src), mtime });
       }
 
-      // 4. 环境
-      for (const k of spec.requires?.env ?? []) if (!(k in (spec.env ?? {})) && !process.env[k]) return done(`缺环境变量 ${k}`);
-      const env: NodeJS.ProcessEnv = { ...process.env, ...(spec.env ?? {}), GIX3_RUNNER: "1", GIX3_RUN_ID: req.runId };
+      // 4. 环境：服务进程环境 < 执行机环境（runner.env，G-7）< 检查项 run.env；GIX 注入的变量（目标分支、草图）最后写，不让检查项覆盖
+      const gixEnv: Record<string, string> = {};
+      if (req.targetRef) {
+        gixEnv.GIX_TARGET_REF = req.targetRef;
+        const ts = await git(["-C", repo, "rev-parse", "--verify", "--quiet", `${req.targetRef}^{commit}`]);
+        const sha = ts.ok ? ts.stdout.trim() || null : null;
+        rec.target = { ref: req.targetRef, sha };
+        if (sha) gixEnv.GIX_TARGET_SHA = sha;
+      }
+      if (sketchFile) {
+        writeFileSync(sketchFile, req.sketch!, "utf8");
+        gixEnv.GIX_SKETCH = sketchFile;
+      }
+      const env: NodeJS.ProcessEnv = { ...process.env, ...this.o.env, ...(spec.env ?? {}), ...gixEnv, GIX3_RUNNER: "1", GIX3_RUN_ID: req.runId };
       delete env.GIX3_TOKEN;
+      for (const k of spec.requires?.env ?? []) if (env[k] === undefined || (env[k] === "" && !(k in (spec.env ?? {})))) return done(`缺环境变量 ${k}（检查项 run.env、执行机环境 runner.env、服务进程环境里都没有）`);
+      // G-6（契约 §0.1 P10）：requires.env 里指向 git 目录的变量记下检出的提交（如 $ARCH_DESK），只记不钉；setup 失败（环境异常）时也留着
+      for (const k of spec.requires?.env ?? []) {
+        const v = env[k];
+        if (!v || !path.isAbsolute(v) || !existsSync(v)) continue;
+        const h = await git(["-C", v, "rev-parse", "HEAD"]);
+        if (h.ok && /^[0-9a-f]{40}$/.test(h.stdout.trim())) rec.env_refs![k] = h.stdout.trim();
+      }
       const init = spec.shell_init?.trim() ? `${spec.shell_init.trim()}\n` : "";
       const bins = (spec.requires?.bins ?? []).map((b) => `command -v ${b} >/dev/null 2>&1 || { echo "缺命令：${b}" >&2; exit 127; }`).join("\n");
       const probeScript =
@@ -282,10 +311,26 @@ export class LocalRunner implements RunnerPort {
           rec.tap = { path: spec.tap, content: null, truncated: false };
         }
       }
+      if (spec.sketch_check) {
+        const sp = path.join(wt, spec.sketch_check);
+        try {
+          const st5 = statSync(sp);
+          const buf = readFileSync(sp);
+          rec.sketch_check = { path: spec.sketch_check, content: buf.subarray(0, JUNIT_MAX).toString("utf8"), truncated: st5.size > JUNIT_MAX };
+        } catch {
+          rec.sketch_check = { path: spec.sketch_check, content: null, truncated: false };
+        }
+      }
       const st3 = await git(["-C", wt, "status", "--porcelain", "--untracked-files=no"]);
       rec.worktree.dirty_after = st3.ok ? st3.stdout.split("\n").map((l) => l.slice(3).trim()).filter(Boolean) : [];
       return done();
     } finally {
+      if (sketchFile)
+        try {
+          rmSync(sketchFile, { force: true });
+        } catch {
+          /* 临时文件，删不掉不要紧 */
+        }
       const rm = await withRepoLock(repo, () => git(["-C", repo, "worktree", "remove", "--force", wt], WORKTREE_TIMEOUT));
       if (!rm.ok) {
         try {

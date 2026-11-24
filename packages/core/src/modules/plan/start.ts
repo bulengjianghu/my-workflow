@@ -78,6 +78,20 @@ export const Plain = z.object({
 });
 export type Plain = z.infer<typeof Plain>;
 
+/**
+ * 结构约定（融合 W2 G7，契约 X4）：开始档案里随约定存档的架构台草图原文（`sketch:` 顶层键的 YAML）。
+ * 必须写进 schema——zod 默认剥掉不认识的字段。modules / links 等其余部分留给 W3（G1），这里只收 sketch。
+ */
+export const IntentStructure = z.object({
+  sketch: z
+    .string()
+    .min(1)
+    .max(200_000)
+    .optional()
+    .describe("架构台草图原文（YAML，`sketch:` 顶层键，写法见架构台 docs/04 §3.10）：约定这次在结构上要加 / 改 / 删什么"),
+});
+export type IntentStructure = z.infer<typeof IntentStructure>;
+
 export const Intent = z.object({
   statements: z.array(IntentStatement).min(1).describe("任务模型：现在 → 做完 → 不做 → 怎么算做到 →（复杂时）大致怎么做"),
   readiness: z
@@ -94,6 +108,9 @@ export const Intent = z.object({
     .string()
     .optional()
     .describe("不画任务图解时写一句为什么；交了图解就不写"),
+  structure: IntentStructure.optional().describe(
+    "结构约定（有架构描述的项目、改结构的任务才写）：sketch = 架构台草图原文；执行机跑架构检查时把它交给 arch sketch-check 核对，放行门据此标结构偏离（只提示）",
+  ),
 });
 export type Intent = z.infer<typeof Intent>;
 
@@ -207,6 +224,19 @@ export const StoredIntent = Intent.extend({
   review: ConfiguredReview.nullable().optional(),
 });
 export type StoredIntent = z.infer<typeof StoredIntent>;
+
+/**
+ * 约定里的草图（融合 W2 G7）：最新一版开始档案（= 基线）里的 intent.structure.sketch；没有为 null。
+ * version 是那版开始档案的版本号——深链的 sketch 引用写 `<任务号>/plan/<版本>`（契约 X5）。
+ */
+export async function agreedSketchOf(q: Queryable, taskId: string): Promise<{ version: number; sketch: string } | null> {
+  const r = await q.query<{ version: number; sketch: string | null }>(
+    `select version, intent->'structure'->>'sketch' as sketch from plan_doc where task_id = $1 and phase = 'start' order by version desc limit 1`,
+    [taskId],
+  );
+  const row = r.rows[0];
+  return row?.sketch ? { version: row.version, sketch: row.sketch } : null;
+}
 
 export const PlanDocRow = PlanDoc.extend({
   phase: z.enum(["start", "plan"]).default("plan"),
