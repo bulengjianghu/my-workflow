@@ -178,6 +178,8 @@ describe("G10 说明书决定卡", () => {
     const c = await call(env, "card_get", { card: r.data.card }, HUMAN);
     expect(c.data.arch).toMatchObject({ after: ["review"], modules: ["core.gate", "core.cache"], files: [] });
     expect(c.data.questions[0].options[0].effect).toContain("把这些模块的描述记成已复核");
+    // 联调 64 G-5：只复核的卡，问题问模块描述，不说「人拥有的文件」
+    expect(c.data.questions[0].text).toBe("这些模块的描述改动，复核通过吗？");
     env.deps.ports.arch.applyResult = (rq) => ({ commands: [`npm run arch -- review --project ${rq.archProject}`], steps: [], repo: "fake-arch-desk", branch: "fusion/main", commit: "b".repeat(40), exit: 0, files: [], error: null });
     await call(env, "card_decide", { card: r.data.card, decision: "confirm", answers: { q: "agree" }, via: "ui" }, HUMAN);
     await awaitArchExec();

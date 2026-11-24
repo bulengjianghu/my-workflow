@@ -122,7 +122,8 @@ export function normalizeDecision(r: DecisionRequest): { after: ArchAfter[]; que
   const options = r.type === "arch_issue" || r.options?.length ? (r.options ?? []).map((o) => ({ id: o.id, label: o.label, effect: o.effect, pros: o.pros, cons: o.cons, verify: o.verify })) : DEFAULT_OPTIONS(r.type, after);
   if (r.type !== "arch_issue" && r.options?.length && !options.some((o) => o.id === "agree"))
     throw new GixError("bad_input", "自带选项时要有一个 id 为 agree 的「同意」", "人选 agree 时执行机才执行 after 里的命令");
-  const text = { confirm_owned: "这些人拥有的文件改动，确认吗？", rule_change: "这条规矩改动，批不批？", arch_issue: r.title }[r.type];
+  // 联调 64 G-5：只做描述复核（没带文件）的卡，问的是模块描述，不是人拥有的文件
+  const text = r.type === "confirm_owned" && review && !files.length ? "这些模块的描述改动，复核通过吗？" : { confirm_owned: "这些人拥有的文件改动，确认吗？", rule_change: "这条规矩改动，批不批？", arch_issue: r.title }[r.type];
   return {
     after,
     question: {
