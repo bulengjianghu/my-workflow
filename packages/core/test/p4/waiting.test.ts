@@ -100,6 +100,10 @@ describe("board（纯函数）：任务阶段、门结论、当前待办分开",
     const at = new Date(2026, 10, 18, 15, 30).toISOString();
     const m2 = boardOf(input({ status: "merged", has_open_mr: false, merged_mr: { iid: 10008, at }, release: releaseStateOf({ ...rsBase, status: "merged", mr: { iid: 10008, state: "merged" } }) }), now);
     expect(m2.row.line).toBe("11-18 合入 · !10008");
+    // 联调 64 收尾复走 G-10：说明书类任务没有合入请求、凭描述提交收尾——写「完成」和收尾的那句，不写「合入请求没记下」
+    const d = boardOf(input({ status: "done", has_open_mr: false, status_reason: "说明书改完：描述分支 fusion/walk 上的提交 bf215e82 带 GIX-Task: gix3#10004（智能体汇报）" } as never), now);
+    expect(d.stage.k).toBe("merged");
+    expect(d.row).toMatchObject({ g: "merged", label: "完成", line: "说明书改完：描述分支 fusion/walk 上的提交 bf215e82 带 GIX-Task: gix3#10004（智能体汇报）" });
     expect(m2.row.line).not.toMatch(/合入前检查|验的是|和约定/);
     expect(boardOf(input({ status: "merged", merged_mr: { iid: 7, at: null } }), now).row.line).toBe("已合入 · !7（合入时间没记下）");
     const s = boardOf(input({ status: "dropped", status_reason: "智能体自建，人叫停：范围外", self: { by: "agent:x", at: null, ack: { at: "t", by: "me" } } }), now);

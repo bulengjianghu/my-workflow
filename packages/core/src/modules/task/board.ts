@@ -180,6 +180,8 @@ function stopped(o: BoardInput) {
 
 function rowOf(o: BoardInput, stage: TaskBoard["stage"], rs: ReleaseState | null, chat: BoardInput["chat"] | null, backPending: boolean): { g: RowG; label: string; line: string } {
   if (stage.k === "closed") return { g: "closed", label: stage.label, line: o.status_reason ?? "" };
+  // 联调 64 收尾复走 G-10：说明书类任务没有合入请求，凭描述分支上带 GIX-Task 的提交收尾（65 号 C-1）——不说「已合入」「合入请求没记下」，写收尾的那句
+  if (stage.k === "merged" && o.status === "done" && !o.merged_mr && !o.has_open_mr) return { g: "merged", label: "完成", line: o.status_reason || "完成（没有合入请求）" };
   if (stage.k === "merged") return { g: "merged", label: o.status === "done" ? "已合入 · 完成" : "已合入", line: mergedLine(o.merged_mr ?? null) };
   if (stage.k === "start") {
     const sp = o.start.pending!;
