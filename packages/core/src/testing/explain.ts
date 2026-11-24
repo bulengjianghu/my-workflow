@@ -5,6 +5,7 @@ import { saveExplain } from "../modules/plan/explain.ts";
 
 /**
  * 测试用最小图解（K3）：一屏版、0 个检查项、照模板结构（summary / compare / proof + 数据块 + 高度回报），能过 explain_lint。
+ * 高度按页面的 scrollHeight 回报（加载、尺寸变化时）——以前写死 h:1，审阅页里的 iframe 只有 1px 高（W2 联调 G-3）。
  * checks 给了就在「怎么证明的」里写成可点引用（编号要在任务里存在）。
  */
 export function minimalExplainHtml(o: { summary?: string; checks?: string[]; size?: "一屏版" } = {}): string {
@@ -12,7 +13,7 @@ export function minimalExplainHtml(o: { summary?: string; checks?: string[]; siz
   const block = { schema: "gix-explain/1", size: o.size ?? "一屏版", type: "需求", attention: [], checks: checks.map((id) => ({ id })), gaps: [], refs: checks.map((id) => ({ ref: `check:${id}`, label: id })), scope_files: [] };
   const proof = checks.length ? checks.map((id) => `<a href="#" data-ref="check:${id}">${id}</a> 自动测试：改后的行为`).join("；") : "只改文档，项目规则对这类改动不要求检查";
   return `<!doctype html><html><head><meta charset="utf-8"><title>图解</title>
-<script>parent.postMessage({type:'gix-height',h:1},'*');parent.postMessage({type:'gix-ref'},'*');</script>
+<script>function gixH(){parent.postMessage({type:'gix-height',h:Math.ceil(document.documentElement.scrollHeight)},'*')}addEventListener('load',gixH);addEventListener('resize',gixH);parent.postMessage({type:'gix-ref'},'*');</script>
 <script type="application/json" id="gix-explain">${JSON.stringify(block)}</script></head>
 <body><div class="wrap">
 <p class="verdict" data-part="summary">${o.summary ?? "设置里多了一个入口，点进去能看到版本号。"}</p>

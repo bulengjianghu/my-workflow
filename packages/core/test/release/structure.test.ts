@@ -7,7 +7,7 @@ import { parseSketchCheck } from "../../src/modules/evidence/sketch.ts";
 import { attentionFor, classifySketch, deviationNudge, structureSummary } from "../../src/modules/task/release.ts";
 import { adviceOf, envErrorReason, releaseStateOf, trustStateOf } from "../../src/modules/task/release-state.ts";
 import { sketchNudge } from "../../src/modules/gate/service.ts";
-import { archLinkOf } from "../../src/modules/plan/arch-link.ts";
+import { archLinkOf, SKETCH_YAML_MAX_URL } from "../../src/modules/plan/arch-link.ts";
 import { parseTap } from "../../src/modules/evidence/tap.ts";
 
 /**
@@ -137,6 +137,21 @@ describe("深链（契约 X5，W2 裁决 D1 / D2 / D4）", () => {
     expect(archLinkOf(cfg, { projectKey: "gix", taskRef: "gix#1", head: "a" })).toBe("http://localhost:5720/#/p/gix3/t/gix%231?head=a&from=gix");
     expect(archLinkOf(cfg, { projectKey: "gix", taskRef: "gix#1", head: "a", base: null, back: "javascript:alert(1)" })).toBe("http://localhost:5720/#/p/gix3/t/gix%231?head=a&from=gix");
     expect(archLinkOf({ ...cfg, url: "http://localhost:5720/#/" }, { projectKey: "gix", taskRef: "gix#1", head: "a" })).toBe("http://localhost:5720/#/p/gix3/t/gix%231?head=a&from=gix");
+  });
+  it("C-1 (a)：X7 接通前额外带 sketchYaml（编码后的草图原文），架构台解得回原文；拼上后超过 SKETCH_YAML_MAX_URL 就不拼", () => {
+    const yaml = "sketch:\n  id: t-1\n  mount: core # 注释 & ?=#\n";
+    const u = archLinkOf(cfg, { projectKey: "gix", taskRef: "gix#1", head: "a", sketchRef: "gix#1/plan/2", sketchYaml: yaml, back })!;
+    const hash = new URL(u).hash;
+    const qs = new URLSearchParams(hash.slice(hash.indexOf("?") + 1));
+    expect(qs.get("sketchYaml")).toBe(yaml);
+    expect(qs.get("sketch")).toBe("gix#1/plan/2");
+    expect(qs.get("back")).toBe(back);
+    expect(SKETCH_YAML_MAX_URL).toBe(8000);
+    const big = `sketch:\n${"  # 很长的草图\n".repeat(400)}`;
+    const v = archLinkOf(cfg, { projectKey: "gix", taskRef: "gix#1", head: "a", sketchRef: "gix#1/plan/2", sketchYaml: big, back })!;
+    expect(v).not.toContain("sketchYaml=");
+    expect(v.length).toBeLessThan(SKETCH_YAML_MAX_URL);
+    expect(new URLSearchParams(new URL(v).hash.split("?")[1]).get("sketch")).toBe("gix#1/plan/2");
   });
   it("没配架构台、项目没对应、没有头提交：不出深链", () => {
     expect(archLinkOf(undefined, { projectKey: "gix", taskRef: "gix#1", head: "a" })).toBeNull();
@@ -277,7 +292,7 @@ describe("集成：结构偏离出现在放行门「和约定对照」、深链�
       expect(card.advice).toMatch(/^「门的判定」.*和约定的草图不一样，点页头「在架构台里看 ↗」能看图；这只是提示，不拦合入/);
       const ver = sd.rows[0].version;
       expect(v.brief.arch_link).toBe(
-        `http://localhost:5720/#/p/h5p/t/h5player%2351?head=${head}&base=${"c".repeat(40)}&m=core.gate,core.evidence,core.ui&sel=m:core.gate&sketch=h5player%2351%2Fplan%2F${ver}&from=gix&back=${encodeURIComponent(`${env.deps.config.reviewBaseUrl ?? env.deps.config.publicUrl}/ui/#/tasks/h5player-51`)}`,
+        `http://localhost:5720/#/p/h5p/t/h5player%2351?head=${head}&base=${"c".repeat(40)}&m=core.gate,core.evidence,core.ui&sel=m:core.gate&sketch=h5player%2351%2Fplan%2F${ver}&sketchYaml=${encodeURIComponent(SKETCH)}&from=gix&back=${encodeURIComponent(`${env.deps.config.reviewBaseUrl ?? env.deps.config.publicUrl}/ui/#/tasks/h5player-51`)}`,
       );
     } finally {
       delete env.deps.config.archDesk;
@@ -342,6 +357,15 @@ describe("约定外的连线（W3 C-3，fixture，不依赖架构台真跑）", 
       review: { state: "skipped", text: "免审", rounds: 0, findings: 0, open: 0 } as never, rejects: [], agent: "a", now: null, title: "t",
     });
     expect(rs).toMatchObject({ k: "ok", can_merge: true });
+  });
+
+  it("G-3：测试桩图解按 scrollHeight 回报高度（不再写死 h:1），照样过 explain_lint", async () => {
+    const h = minimalExplainHtml({ summary: "x" });
+    expect(h).toContain("gix-height");
+    expect(h).toContain("document.documentElement.scrollHeight");
+    expect(h).not.toMatch(/h:1\b/);
+    const { lintExplain } = await import("../../src/modules/explain/lint.ts");
+    expect(lintExplain(h, { glossary: [] }).ok).toBe(true);
   });
 
   it("sketchNudge（G-4）：没有方案档案时也给一条「草图对不上 N 处」；info / 没核成 / 没结果不提醒", () => {

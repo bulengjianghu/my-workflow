@@ -852,7 +852,7 @@ function archLinkFor(
   deps: ServiceDeps,
   projectKey: string,
   ref: string,
-  o: { head: string | null; base: string | null | undefined; sketch: SketchFacts | null; agreed: { version: number } | null; back: string | null },
+  o: { head: string | null; base: string | null | undefined; sketch: SketchFacts | null; agreed: { version: number; sketch: string } | null; back: string | null },
 ): string | null {
   const devs = o.sketch && !o.sketch.error ? o.sketch.deviations : [];
   const open = devs.filter((d) => d.severity !== "info");
@@ -864,6 +864,8 @@ function archLinkFor(
     modules: devs.flatMap((d) => d.modules.map((m) => m.id)),
     sel: open.find((d) => d.anchor)?.anchor ?? null,
     sketchRef: o.agreed ? `${ref}/plan/${o.agreed.version}` : null,
+    // 49 号裁决 C-1 (a)：X7 接通前额外带草图原文（超长不带）
+    sketchYaml: o.agreed?.sketch ?? null,
     back: o.back,
   });
 }
