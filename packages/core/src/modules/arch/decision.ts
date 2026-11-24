@@ -278,14 +278,21 @@ export async function getDecision(ctx: ToolCtx, requestId: string): Promise<Deci
 
 const EXEC_ACTOR: Actor = { kind: "system", id: "runner" };
 const inflight = new Map<string, Promise<void>>();
+/** 人决定后、还没查到请求行起执行的那一小段（afterDecided 里先读库再 startExec）；awaitArchExec 也要等它，否则会早退 */
+const starting = new Set<Promise<void>>();
 
 /** 测试 / 查询等执行机落完（最多 ms 毫秒） */
 export async function awaitArchExec(requestRowId?: string, ms = 30_000): Promise<void> {
-  const ps = requestRowId ? [inflight.get(requestRowId)].filter(Boolean) : [...inflight.values()];
-  if (!ps.length) return;
-  let t: NodeJS.Timeout | undefined;
-  await Promise.race([Promise.all(ps), new Promise<void>((r) => (t = setTimeout(r, ms)))]);
-  if (t) clearTimeout(t);
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const ps = [...starting, ...(requestRowId ? [inflight.get(requestRowId)].filter((p): p is Promise<void> => !!p) : [...inflight.values()])];
+    if (!ps.length) return;
+    const left = deadline - Date.now();
+    if (left <= 0) return;
+    let t: NodeJS.Timeout | undefined;
+    await Promise.race([Promise.all(ps), new Promise<void>((r) => (t = setTimeout(r, left)))]);
+    if (t) clearTimeout(t);
+  }
 }
 
 /** 写事务里（card.decide 同一事务）：人选了 agree 且有 after → queued；其余 → none，exec 记 null（X6 §6.5） */
@@ -302,11 +309,14 @@ async function onDecided(w: WriteScope, _deps: ServiceDeps, card: CardRow, _i: D
 
 /** 提交后：起执行（不等） */
 function afterDecided(deps: ServiceDeps, card: CardRow): void {
-  void (async () => {
+  const p: Promise<void> = (async () => {
     const row = (await deps.db.query<ArchRequestRow>("select * from arch_request where card_id = $1", [card.id])).rows[0];
     if (!row || row.exec_status !== "queued") return;
     startExec(deps, row.id);
-  })().catch((e) => console.error(`[arch.exec] ${card.code}: ${(e as Error).message}`));
+  })()
+    .catch((e) => console.error(`[arch.exec] ${card.code}: ${(e as Error).message}`))
+    .finally(() => starting.delete(p));
+  starting.add(p);
 }
 
 /** 起一次执行（已在跑就不重复起）；服务重启后留在 queued 的也可以再调 */
