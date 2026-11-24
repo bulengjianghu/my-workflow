@@ -2,7 +2,17 @@ import type { Actor } from "./domain/actor.ts";
 import type { Db } from "./db/pool.ts";
 import type { Ports } from "./ports/index.ts";
 import type { PricingConfig } from "./modules/trail/pricing.ts";
-import type { ArchDeskConfig } from "./modules/plan/arch-link.ts";
+
+/**
+ * 架构台根地址与项目对应（融合 W2 G9；契约 X5）。类型归地基：方案档案的深链（modules/plan/arch-link.ts）反过来引用它，
+ * 地基不依赖业务模块。
+ */
+export interface ArchDeskConfig {
+  /** 架构台页面根地址，如 http://localhost:5720 */
+  url: string;
+  /** GIX 项目 key → 架构台项目 ID；没列的项目没有架构描述，不出深链 */
+  projects: Record<string, string>;
+}
 
 /** 服务层需要的配置（由 server 从 ~/.gix3/config.yaml 组装；测试直接给）。 */
 export interface CoreConfig {

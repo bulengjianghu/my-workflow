@@ -6,12 +6,9 @@
  * 由服务端拼（架构台根地址从配置读，智能体不拼）；只放在页面外框，图解里照旧禁外部链接。
  */
 
-export interface ArchDeskConfig {
-  /** 架构台页面根地址，如 http://localhost:5720 */
-  url: string;
-  /** GIX 项目 key → 架构台项目 ID；没列的项目没有架构描述，不出深链 */
-  projects: Record<string, string>;
-}
+import type { ArchDeskConfig } from "../../context.ts";
+
+export type { ArchDeskConfig };
 
 /** m / sel 里的 `:` `,` 原样保留（与契约示例一致），其余按 encodeURIComponent */
 const encLoose = (v: string) => encodeURIComponent(v).replace(/%3A/gi, ":").replace(/%2C/gi, ",");
