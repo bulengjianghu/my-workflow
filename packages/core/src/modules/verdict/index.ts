@@ -8,7 +8,7 @@ import { judgeCheck, resolveSubject } from "./service.ts";
 export const checkStatus = defineTool({
   name: "check_status",
   description:
-    "看检查项的六状态（通过 / 未通过 / 缺证据 / 证据不完整 / 环境异常 / 冲突）及依据的证据编号、原因和补证据指引。判定对象：单测与人工看 = MR 头提交；真机 / 冒烟 / 回归场景 = 被测包指纹。不给 mr_iid / package_fingerprint 时用任务登记的 MR 与最近登记的包。只读，不会去取新证据（取证用 evidence_fetch）。",
+    "看检查项的六状态（通过 / 未通过 / 缺证据 / 证据不完整 / 环境异常 / 冲突）及依据的证据编号、原因和补证据指引。判定对象：单测、人工看与架构检查 = MR 头提交；真机 / 冒烟 / 回归场景 = 被测包指纹。不给 mr_iid / package_fingerprint 时用任务登记的 MR 与最近登记的包。只读，不会去取新证据（取证用 evidence_fetch）。",
   input: z.object({
     project: z.string(),
     task: z.string(),

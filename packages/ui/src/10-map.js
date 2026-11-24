@@ -9,7 +9,7 @@ const LV_SRC={conversation:"对话",meeting:"会议",document:"文档",gitlab_is
 const LV_SRC_R=Object.fromEntries(Object.entries(LV_SRC).map(([a,b])=>[b,a]));
 const LV_LEADST={pending:"wait",merged:"merged",parked:"shelf",withdrawn:"gone",rejected:"no"};
 const LV_WHEN={pre_merge:"合入前",post_merge:"合入后",release:"发版时"};
-const LV_CAT={unit:"单测",local_smoke:"本机冒烟",iphone:"iPhone 真机",android:"Android 真机",manual:"人工看",regression:"回归场景"};
+const LV_CAT={unit:"单测",local_smoke:"本机冒烟",iphone:"iPhone 真机",android:"Android 真机",manual:"人工看",regression:"回归场景",architecture:"架构检查"};
 const LV_CHAIN={line:"根因代码",commit:"提交",mr:"合入请求",issue:"issue",task:"任务",check:"当时的检查项",stop:"止于"};
 
 const lvPad=n=>String(n).padStart(2,"0");

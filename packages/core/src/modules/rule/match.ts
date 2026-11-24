@@ -11,6 +11,7 @@ export const CATEGORY_LABEL: Record<CheckCategory, string> = {
   android: "Android 真机",
   manual: "人工看",
   regression: "回归场景",
+  architecture: "架构检查",
 };
 
 export const normScenario = (s: string): string => s.replace(/^\s*↺\s*/, "").trim().toUpperCase();

@@ -33,7 +33,7 @@ const SOURCE_LABEL: Record<string, string> = {
   manual: "人确认",
 };
 
-const sourceOf = (c: CheckRow): string => (hasRunSpec(c) ? "runner" : c.category === "unit" ? "ci" : c.category === "iphone" || c.category === "android" ? "remote" : c.category === "manual" ? "manual" : "local_smoke");
+const sourceOf = (c: CheckRow): string => (hasRunSpec(c) || c.category === "architecture" ? "runner" : c.category === "unit" ? "ci" : c.category === "iphone" || c.category === "android" ? "remote" : c.category === "manual" ? "manual" : "local_smoke");
 
 /** 有没有登记某类能力（指南读不到也算登记过——预检只管「有没有这条来源」） */
 async function hasCapability(q: Queryable, projectId: string, kind: CapabilityKind): Promise<boolean> {
@@ -81,7 +81,10 @@ export async function probeChecks(q: Queryable, ports: { gitLocal: { fileAt(repo
     let detail = "";
     let hint = "";
     if (src === "runner") {
-      if (!local) {
+      if (!hasRunSpec(c)) {
+        // 架构检查（FX-D3）只有本机替跑一条来源：没登记命令就取不到证据
+        [status, detail, hint] = ["block", "架构检查没登记执行命令，替跑跑不了，证据取不到", "checks_upsert 带 run：setup 放 arch gate --preflight，commands 放 arch gate --base <目标分支> --tap <文件> --schema 1（gix-claim 的 checks.md）"];
+      } else if (!local) {
         [status, detail, hint] = ["block", "这条登记了替跑命令，但项目没登记本机仓库，替跑跑不了", "人在 GIX 上补登记本机仓库路径（gix3 project add … --repo …）"];
       } else detail = `在合入请求头提交的临时副本里替跑（命令 ${String((c.criteria.run as { commands?: string[] }).commands?.length ?? "?")} 条）`;
     } else if (src === "ci") {

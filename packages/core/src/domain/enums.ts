@@ -27,8 +27,8 @@ export const Severity = z.enum(["normal", "severe", "online_regression"]);
 /** 任务关联 issue 的角色 */
 export const IssueRole = z.enum(["main", "related", "parent"]);
 export const MrState = z.enum(["opened", "merged", "closed"]);
-/** 检查项六类：单测 / 本机冒烟 / iPhone 真机 / Android 真机 / 人工看 / 回归场景 */
-export const CheckCategory = z.enum(["unit", "local_smoke", "iphone", "android", "manual", "regression"]);
+/** 检查项七类：单测 / 本机冒烟 / iPhone 真机 / Android 真机 / 人工看 / 回归场景 / 架构检查（FX-D3，迁移 1060） */
+export const CheckCategory = z.enum(["unit", "local_smoke", "iphone", "android", "manual", "regression", "architecture"]);
 /** 何时：合入前 / 合入后验收 */
 export const RunWhen = z.enum(["pre_merge", "post_merge"]);
 /** 检查项要求的证据级别：独立 / 工具封存（自述永不够） */

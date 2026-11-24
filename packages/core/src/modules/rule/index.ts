@@ -42,7 +42,7 @@ export const ruleList = defineTool({
 
 const RuleBody = {
   paths: z.array(z.string().min(1)).min(1).optional().describe("改到哪里：glob，如 src/fhls/background*"),
-  must_have: z.array(MustHave).optional().describe("必须有：[{category, scenario?}]，category 六类之一，回归场景填 scenario 编号如 B-07"),
+  must_have: z.array(MustHave).optional().describe("必须有：[{category, scenario?}]，category 七类之一（含 architecture 架构检查），回归场景填 scenario 编号如 B-07"),
   run_when: RunWhen.optional().describe("什么时候验：pre_merge 合入前 / post_merge 合入后验收"),
   reason: z.string().min(1).describe("为什么这么定 / 为什么改"),
 };
