@@ -11,7 +11,7 @@ import { resolveExplain } from "../plan/explain.ts";
 import { intentCounts, type StoredIntent } from "../plan/start.ts";
 import { normalizeIntent } from "../plan/intent-lint.ts";
 import { AskOption, AskReversible, askTemplateHint, createAsk, type OptionNote } from "./ask.ts";
-import { checkDecideCaller, decideCard } from "./decide.ts";
+import { checkDecideCaller, decideCard, runCardAfterCommit } from "./decide.ts";
 import { Revision, revokeContract, startContractOf } from "../plan/contract.ts";
 import { ReviewPlan } from "../review/plan.ts";
 import { BackInput, backsOf, openBack } from "../plan/back.ts";
@@ -113,6 +113,8 @@ async function cardView(q: Queryable, c: CardRow, now: Date) {
         }
       : null,
     start_contract: t && (c.type === "start" || c.type === "intake" || c.type === "back") ? await startContractOf(q, t.id) : null,
+    /** 融合 W4 G10 说明书卡：架构台的请求（种类、情境、人拥有的文件与 diff、影响、执行机要跑的命令、在架构台里看）与执行机落盘结果 */
+    arch: c.type === "arch" ? { ...((c.payload.arch as Record<string, unknown>) ?? {}), exec: c.payload.exec ?? null } : null,
     /** P2 回开始门：五种情况的哪一种、改前（约定里现在写的）、每个选项的改后、状态（待答 / 已授权 · 选了什么 / 已作废） */
     back: c.type === "back" && t ? ((await backsOf(q, t.id, now)).find((b) => b.code === c.code) ?? null) : null,
     explain_url: c.explain_url,
@@ -201,6 +203,7 @@ export const cardDecideTool = defineTool({
     checkDecideCaller(ctx.actor, i);
     const c = await resolveCard(ctx.deps.db, i.card, i.project);
     const out = await runWrite(ctx.deps.db, ctx.actor, { action: "card.decide", projectId: c.project_id, requestId: ctx.requestId }, (w) => decideCard(w, ctx.deps, c, i));
+    runCardAfterCommit(ctx.deps, out.card);
     const taskId = c.task_id ?? (out.effects.task_id as string | undefined) ?? null;
     const task = taskId ? await taskById(ctx.deps.db, taskId) : null;
     const p = await projectById(ctx.deps.db, c.project_id);
@@ -218,6 +221,11 @@ export const cardDecideTool = defineTool({
         waiting_on: "agent",
         command: `继续做 ${taskRef(p.key, task)}`,
       };
+    } else if (c.type === "arch") {
+      // 融合 W4 G10：说明书卡（不挂任务）；同意且请求带 after 时执行机去架构台仓库落盘
+      const ar = c.payload.arch as { after?: string[] } | undefined;
+      const run = out.card.answers?.q === "agree" && (ar?.after ?? []).length > 0;
+      next = { text: run ? `已决定 ${c.code}：执行机正在架构台仓库执行 ${(ar!.after ?? []).map((a) => `arch ${a}`).join("、")} 并提交到描述分支（提交说明带 GIX-Card: ${c.code}）` : `已决定 ${c.code}，不用执行命令；架构台据此撤回或照议题的裁决写进描述`, waiting_on: "none" };
     } else if (task && i.decision === "confirm") next = { ...next, text: `已确认 ${c.code}，成为开工约定（你确认过的）· ${next.text}` };
     return { data: { card: c.code, status: out.card.status, task: task ? taskRef(p.key, task) : null, effects: out.effects }, next };
   },

@@ -6,6 +6,7 @@ import { GitLocalCli } from "./git-local-cli.ts";
 import { LocalSmokeFile } from "./local-smoke-file.ts";
 import { LocalRunner } from "./local-runner.ts";
 import { LocalReviewer } from "./local-reviewer.ts";
+import { ArchExec } from "./arch-exec.ts";
 import { RemoteMediactl } from "./remote-mediactl.ts";
 import { unimplementedPorts } from "./unimplemented.ts";
 
@@ -14,6 +15,8 @@ import { unimplementedPorts } from "./unimplemented.ts";
  * - gitlab-http.ts（W2）、remote-mediactl.ts（W2）、local-smoke-file.ts（W2）、git-local-cli.ts（W3）
  * 各自写好后在这里替换对应字段。
  */
+const runnerEnv = (config: ResolvedConfig) => Object.fromEntries(Object.entries(config.runner.env).map(([k, v]) => [k, expandHome(v)]));
+
 export function createPorts(config: ResolvedConfig): Ports {
   return {
     ...unimplementedPorts(),
@@ -22,7 +25,9 @@ export function createPorts(config: ResolvedConfig): Ports {
     localSmoke: new LocalSmokeFile(),
     gitLocal: new GitLocalCli(),
     // 融合 W1 收尾 G-7：执行机环境（如 ARCH_DESK）从 config.yaml 的 runner.env 来，路径里的 ~ 展开
-    runner: new LocalRunner({ env: Object.fromEntries(Object.entries(config.runner.env).map(([k, v]) => [k, expandHome(v)])) }),
+    runner: new LocalRunner({ env: runnerEnv(config) }),
+    // 融合 W4：执行机调架构台（说明书卡落盘、合入后过期检查），ARCH_DESK 同样从 runner.env 来
+    arch: new ArchExec({ env: runnerEnv(config) }),
     reviewer: new LocalReviewer({
       mcpUrl: `http://127.0.0.1:${config.port}/mcp`,
       token: config.token,

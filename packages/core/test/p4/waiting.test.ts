@@ -171,7 +171,7 @@ describe("waiting_list：按两道门分组，计数 = 各组之和", () => {
     const intake = (await call(env, "intake_draft", { ...intakeBase, kind: "requirement", title: "倍速 0.75", leads: [l] }, agent("U"))).data.card;
     tick(5);
     const w = (await call(env, "waiting_list", {}, HUMAN)).data;
-    expect(w.groups.map((g: { label: string }) => g.label)).toEqual(["放行门", "开始门", "智能体自建", "停在对话里等你"]);
+    expect(w.groups.map((g: { label: string }) => g.label)).toEqual(["放行门", "开始门", "说明书", "智能体自建", "停在对话里等你"]);
     const by = Object.fromEntries(w.groups.map((g: { id: string; items: Array<{ task: string | null; card: string | null; act: string; kind: string; readonly: boolean }> }) => [g.id, g.items]));
     expect(by.release).toEqual([]);
     expect(by.start.map((x: { kind: string; act: string; task: string | null }) => `${x.kind}:${x.act}:${x.task}`).sort()).toEqual(["back:去授权:h5player#603", "intake:看立项:null", "start:看验收:h5player#601"]);

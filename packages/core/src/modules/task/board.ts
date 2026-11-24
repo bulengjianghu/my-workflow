@@ -10,20 +10,22 @@ import type { ReleaseState } from "./release-state.ts";
  * 纯函数，view.ts 取数后调；界面只渲染。
  */
 
-export type TodoGroup = "release" | "start" | "self" | "chat";
+export type TodoGroup = "release" | "start" | "arch" | "self" | "chat";
 export const TODO_GROUPS: Array<{ id: TodoGroup; label: string; note: string | null }> = [
   { id: "release", label: "放行门", note: "检查没过、冲突、在跑的不在这里，你不用做什么" },
   { id: "start", label: "开始门", note: null },
+  // 融合 W4 G10：架构台发来的说明书决定（确认归属 / 规矩改动 / 架构议题），不挂任务
+  { id: "arch", label: "说明书", note: "架构台发来的：人拥有的文件改动、规矩改动、架构议题" },
   { id: "self", label: "智能体自建", note: null },
   { id: "chat", label: "停在对话里等你", note: "只读：回答在智能体自己的对话里，GIX 只记一笔" },
 ];
 
 export interface Todo {
-  /** 全局唯一：rel-<任务> / st-<K-n> / bk-<K-n> / sm-<任务> / cw-<任务> / in-<K-n> / by-<K-n> / ap-<K-n> / ask-<K-n> */
+  /** 全局唯一：rel-<任务> / st-<K-n> / bk-<K-n> / sm-<任务> / cw-<任务> / in-<K-n> / by-<K-n> / ap-<K-n> / ask-<K-n> / ar-<K-n>（说明书） */
   id: string;
   group: TodoGroup;
   /** release 放行门 / start 开始门卡 / back 回开始门 / self 自建 / chat 对话里等你 / intake 立项卡 / bypass 绕过 / approval 审批 / ask 旧发问卡 */
-  kind: "release" | "start" | "back" | "self" | "chat" | "intake" | "bypass" | "approval" | "ask";
+  kind: "release" | "start" | "back" | "self" | "chat" | "intake" | "bypass" | "approval" | "ask" | "arch";
   /** 行首小标签 */
   pill: string;
   /** 按钮：动作词（审查偏离 / 去合入 / 看验收 / 去授权 / 看对话位置 / 去处理 / 看立项） */
@@ -42,6 +44,8 @@ export interface Todo {
   waited_minutes: number;
   /** 界面跳到哪（task 任务页 / start 开始门卡 / back 回开始门页 / waiting 等你里的卡） */
   target: { page: "task" | "start" | "back" | "waiting"; task?: string | null; card?: string | null };
+  /** 说明书卡：架构台项目 ID（「等你」按 ?arch= 过滤、角标按它数） */
+  arch?: string | null;
 }
 
 export type StageK = "start" | "rewrite" | "doing" | "review" | "merged" | "closed";

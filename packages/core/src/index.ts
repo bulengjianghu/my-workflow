@@ -20,3 +20,5 @@ export { forgeOf, LocalForge, localBaseUrl, LOCAL_IID_BASE, type LocalMrRow } fr
 export { reconcileAll, reconcileProject, DEFAULT_RECONCILE, type ReconcileOptions } from "./modules/reconcile/service.ts";
 export { DEFAULT_PRICING, type PricingConfig, type ModelPrice } from "./modules/trail/pricing.ts";
 export { codeSnippet, safeRepoPath, SNIPPET_MAX_LINES, type CodeSnippet } from "./modules/view/code.ts";
+export { ARCH_DESK_ACTOR, ARCH_SCHEMA_VERSIONS } from "./modules/arch/common.ts";
+export { awaitArchExec } from "./modules/arch/decision.ts";

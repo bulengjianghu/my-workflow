@@ -8,6 +8,7 @@ import { taskView } from "./view.ts";
  * 「等你」（第 17 版 X2；落地文档 P4；决策 P4-D*）：服务端按两道门分组，界面只渲染。
  *   放行门（可以合 → 审查偏离 / 去合入；不能合但卡在人身上 → 去处理；绕过、审批卡 → 去处理）
  *   开始门（立项卡 → 看立项；issue 开始门卡 → 看验收；回开始门 → 去授权；旧发问卡 → 去处理）
+ *   说明书（融合 W4 G10：架构台发来的决定请求 → 去决定）
  *   智能体自建（去处理：留着或叫停）
  *   停在对话里等你（只读，看对话位置）
  * 任务上的条目直接取每个任务看板记录的 todo（task/board.ts，任务列表和角标也读它）；不挂任务的卡（立项、绕过、审批）在这里补。
@@ -47,7 +48,7 @@ export async function waitingOf(q: Queryable, deps: ServiceDeps, projectIds: Arr
         `select c.code, c.type, c.title, c.created_at, c.payload, c.reason, t.status as task_status,
                 case when t.id is null then null when t.code like '#%' then $2 || t.code else t.code end as task_ref
            from card c left join task t on t.id = c.task_id
-          where c.project_id = $1 and c.status = 'pending' and c.type in ('intake', 'bypass', 'approval', 'ask')
+          where c.project_id = $1 and c.status = 'pending' and c.type in ('intake', 'bypass', 'approval', 'ask', 'arch')
           order by c.created_at, c.no`,
         [p.id, p.key],
       )
@@ -64,6 +65,14 @@ export async function waitingOf(q: Queryable, deps: ServiceDeps, projectIds: Arr
           ...base, id: `in-${c.code}`, group: "start", kind: "intake", pill: c.payload.rewrite ? "立项卡 · 重写回来" : "立项卡", act: "看立项",
           title: `${c.code} ${c.title}`, sub: `${leads.length ? `线索 ${leads.join("、")} · ` : ""}${(c.payload.line as string | undefined) ?? draft.summary ?? "要不要做、任务理解对不对"}`,
           target: { page: "waiting", card: c.code },
+        });
+      } else if (c.type === "arch") {
+        const a = (c.payload.arch as { type_label?: string; situation?: string; project?: string; task?: string | null; files?: unknown[] } | undefined) ?? {};
+        const files = (a.files ?? []).length;
+        items.push({
+          ...base, id: `ar-${c.code}`, group: "arch", kind: "arch", pill: `说明书 · ${a.type_label ?? "决定"}`, act: "去决定", title: `${c.code} ${c.title}`,
+          sub: `${a.task ? `由 ${a.task} 引起 · ` : ""}${files ? `${files} 个人拥有的文件 · ` : ""}${(a.situation ?? "架构台请你决定").replace(/\s+/g, " ").slice(0, 120)}`,
+          target: { page: "waiting", card: c.code }, arch: a.project ?? null,
         });
       } else if (c.type === "bypass") {
         items.push({ ...base, id: `by-${c.code}`, group: "release", kind: "bypass", pill: "绕过", act: "去处理", title: `${c.code} ${c.title}`, sub: "放行门的例外 · 没过门就合入了，核对一次", target: { page: "waiting", card: c.code } });

@@ -1,6 +1,7 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import { allTools, installHooks, type AnyToolDef, type ServiceDeps } from "@gix3/core";
 import { bearer, tokenOk } from "./auth.ts";
+import { archTokenFree, registerArchRoutes } from "./routes/arch.ts";
 import { registerExplainRoutes } from "./routes/explain.ts";
 import { registerLocalForgeRoutes } from "./routes/local-forge.ts";
 import { registerMcpRoute } from "./routes/mcp.ts";
@@ -34,6 +35,8 @@ export async function createApp(o: AppOptions): Promise<FastifyInstance> {
 
   app.addHook("onRequest", async (req, reply) => {
     if (isPublic(req.url)) return;
+    // 融合 W4（55 号 §0）：架构台调的 /api/arch/* 只收本机请求、不要令牌（路由里再判本机与跨站 Origin）
+    if (archTokenFree(req)) return;
     const got = bearer(req.headers.authorization);
     if (tokenOk(o.token, got)) return;
     return reply.code(401).send({ ok: false, code: "unauthorized", message: "缺少或错误的令牌", hint: "带 Authorization: Bearer <~/.gix3/token 的内容>" });
@@ -49,6 +52,7 @@ export async function createApp(o: AppOptions): Promise<FastifyInstance> {
   });
 
   registerToolRoutes(app, o.deps, tools);
+  registerArchRoutes(app, o.deps, tools);
   registerMcpRoute(app, o.deps, tools);
   registerExplainRoutes(app, o.deps);
   registerLocalForgeRoutes(app, o.deps);

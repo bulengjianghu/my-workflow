@@ -7,8 +7,8 @@ import { z } from "zod";
 
 /** 需求 / 缺陷 */
 export const TaskKind = z.enum(["requirement", "defect"]);
-/** 线索来源：对话 / 会议 / 文档 / GitLab issue / 客户反馈 / 合入请求审核 / 执行中发现 */
-export const LeadSourceType = z.enum(["conversation", "meeting", "document", "gitlab_issue", "customer_feedback", "mr_review", "during_work"]);
+/** 线索来源：对话 / 会议 / 文档 / GitLab issue / 客户反馈 / 合入请求审核 / 执行中发现 / 架构台（融合 W4 X11）/ 合入后检查（融合 W4 G11） */
+export const LeadSourceType = z.enum(["conversation", "meeting", "document", "gitlab_issue", "customer_feedback", "mr_review", "during_work", "arch", "post_merge"]);
 /** 线索状态：待立项 / 已并入 / 先放着 / 已撤回 / 不做 */
 export const LeadStatus = z.enum(["pending", "merged", "parked", "withdrawn", "rejected"]);
 /** 任务存的事实（K1，X1）：进行中 / 已合入 / 完成 / 不做 / 先放着 */
@@ -36,9 +36,9 @@ export const RequiredLevel = z.enum(["independent", "sealed"]);
 export const ActiveStatus = z.enum(["active", "void"]);
 export const RuleStatus = z.enum(["active", "retired"]);
 /** 卡（K1，X2；P1 加 start）：立项（只用于没 issue 的线索）/ 发问（智能体发起）/ 审批（改规则、发版豁免、归因后的规则变更）/ 绕过 / 开始门确认（任务理解有推断或方向取舍时，迁移 1013） */
-export const CardType = z.enum(["intake", "ask", "approval", "bypass", "start", "back"]);
-/** 卡的对象 */
-export const CardSubjectType = z.enum(["intake", "ask", "rule_change", "waiver", "merge_request", "start", "back"]);
+export const CardType = z.enum(["intake", "ask", "approval", "bypass", "start", "back", "arch"]);
+/** 卡的对象（融合 W4 G10：arch_decision = 架构台的说明书决定请求，卡类型 arch「说明书」，迁移 1070） */
+export const CardSubjectType = z.enum(["intake", "ask", "rule_change", "waiver", "merge_request", "start", "back", "arch_decision"]);
 /** 出卡原因：首次 / 其他 */
 export const CardReason = z.enum(["first", "other"]);
 /** 卡状态：待确认 / 已确认 / 要改 / 先放着 / 不做 / 已作废 */

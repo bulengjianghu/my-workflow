@@ -34,6 +34,8 @@ export type Envelope<T = unknown> = OkEnvelope<T> | ErrEnvelope;
  */
 export const ERROR_STATUS: Record<string, number> = {
   bad_input: 400,
+  /** 融合 W4：架构台请求的 schemaVersion 不支持（55 号 §0） */
+  unsupported_version: 400,
   unauthorized: 401,
   forbidden: 403,
   not_found: 404,

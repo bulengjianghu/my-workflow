@@ -12,6 +12,7 @@ export const CARD_TYPE_LABEL: Record<string, string> = {
   approval: "审批卡",
   bypass: "绕过卡",
   back: "回开始门",
+  arch: "说明书",
 };
 
 /** 「做 #312」/「继续做 #312」指令（原型第 4 版 Z13） */

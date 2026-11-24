@@ -38,6 +38,24 @@ export function registerCardHandler(subject: CardSubjectType, fn: CardHandler): 
   handlers.set(subject, [...(handlers.get(subject) ?? []), fn]);
 }
 
+/**
+ * 事务提交之后的动作（融合 W4 G10：说明书卡人决定后让执行机落盘——跑命令不能占着写事务）。
+ * card_decide 在写事务提交后按卡对象依次调；只发起，不等；抛错只记日志，不影响拍板结果。
+ */
+export type CardAfterCommit = (deps: ServiceDeps, card: CardRow) => void;
+const afterCommit = new Map<CardSubjectType, CardAfterCommit[]>();
+export function registerCardAfterCommit(subject: CardSubjectType, fn: CardAfterCommit): void {
+  afterCommit.set(subject, [...(afterCommit.get(subject) ?? []), fn]);
+}
+export function runCardAfterCommit(deps: ServiceDeps, card: CardRow): void {
+  for (const h of afterCommit.get(card.subject_type) ?? [])
+    try {
+      h(deps, card);
+    } catch (e) {
+      console.error(`[card.after_commit] ${card.code}: ${(e as Error).message}`);
+    }
+}
+
 const STATUS_OF: Record<Decision, string> = { confirm: "confirmed", revise: "revise", shelve: "parked", reject: "rejected" };
 const ALLOWED: Record<string, Decision[]> = {
   intake: ["confirm", "revise", "shelve", "reject"],
@@ -48,6 +66,8 @@ const ALLOWED: Record<string, Decision[]> = {
   start: ["confirm", "revise"],
   // P2 回开始门：只有授权（选一个选项）；不答就按原约定做，合入时自动作废
   back: ["confirm"],
+  // 融合 W4 G10 说明书卡：选一个选项（同意 / 不同意，或议题的方向）；不同意也是一个选项，不走驳回
+  arch: ["confirm"],
 };
 const DECISION_LABEL: Record<Decision, string> = { confirm: "确认 / 回答", revise: "要改 / 退回重写", shelve: "先放着", reject: "不做 / 驳回" };
 
