@@ -77,6 +77,23 @@ describe("偏离卡的建议 adviceOf", () => {
   });
 });
 
+describe("结构偏离卡的建议（融合 W2）", () => {
+  const ref = (severity: "error" | "warning" | "info", mods: Array<[string, string]>) => ({
+    code: "sketch.missing-relation", severity, message: "x", modules: mods.map(([id, name]) => ({ id, name })), relation: null, accepted: severity === "info" ? "认可" : null, evidence_id: null, check: "C1",
+  });
+  it("说清哪个模块偏了约定、有深链时指到页头、写明不拦合入；没解释的建议追问改回还是改约定", () => {
+    const c = card({ explained: false, why: null, structure: [ref("warning", [["core.gate", "门的判定"], ["core.evidence", "证据"]]), ref("info", [["core.ui", "界面"]])] });
+    const a = adviceOf(c, { state: "none" }, false, { archLink: true })!;
+    expect(a).toBe("「门的判定」「证据」和约定的草图不一样，点页头「在架构台里看 ↗」能看图；这只是提示，不拦合入。智能体没说为什么，建议追问：要改回约定，还是回开始门改约定");
+    // 没深链：不提页头；验证状态不左右结构卡的建议（偏离不拦合入）
+    expect(adviceOf(c, { state: "failed" }, false)).not.toMatch(/架构台/);
+    expect(adviceOf(card({ structure: [ref("error", [["a", "A"], ["b", "B"], ["c", "C"], ["d", "D"]])] }), { state: "none" }, false, { archLink: true })).toMatch(/^「A」「B」「C」 等 4 个模块和约定的草图不一样.*智能体说明了为什么，能接受就合入/);
+    // 已合入、自己定的：照旧
+    expect(adviceOf(c, null, true)).toBeNull();
+    expect(adviceOf({ ...c, group: "decided" }, null, false)).toBe("知会：不同意就推翻这处");
+  });
+});
+
 describe("审核 RV-bae1c855 第 1 轮意见", () => {
   const fact = (o = {}) => ({ passed: 1, total: 1, tone: "ok", ...o });
   it("第 2 条：判据改过、头提交上只有旧判据的通过 → 不算这一版验过，建议追问", () => {

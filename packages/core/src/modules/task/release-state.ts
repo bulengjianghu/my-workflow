@@ -213,9 +213,15 @@ export function devVerifyOf(card: AttnCard, checks: CheckLite[], head: string | 
  * 偏离卡上的「建议」（gix#10019 s11）：GIX 按智能体有没有解释、这一版验没验过算，不冒充智能体的话。
  * 已合入的不给建议（要撤走「回退怎么做」）。
  */
-export function adviceOf(card: Pick<AttnCard, "explained" | "group" | "why" | "worst" | "impact">, v: Pick<DevVerify, "state"> | null, merged: boolean): string | null {
+export function adviceOf(
+  card: Pick<AttnCard, "explained" | "group" | "why" | "worst" | "impact" | "structure">,
+  v: Pick<DevVerify, "state"> | null,
+  merged: boolean,
+  o: { archLink?: boolean } = {},
+): string | null {
   if (merged) return null;
   if (card.group === "decided") return "知会：不同意就推翻这处";
+  if (card.structure?.length) return structureAdvice(card, !!o.archLink);
   if (!card.explained) return "智能体没说为什么，建议追问：为什么改、会不会出事";
   // 审核 RV-bae1c855 第 7 条：旧写法只有「影响」不算写了最坏
   const worst = !!card.worst;
@@ -224,6 +230,20 @@ export function adviceOf(card: Pick<AttnCard, "explained" | "group" | "why" | "w
   if (st === "running") return "这一版的验证还在跑，等结果再定";
   if (st !== "verified") return "这一版没有验证记录，建议追问怎么证明没问题";
   return worst ? "这一版验过了；上面的最坏情况能接受就合入，不能接受就打回这处" : "这一版验过了；智能体没写最坏会怎样，拿不准就追问";
+}
+
+/**
+ * 结构偏离卡的建议（融合 W2，裁决 44「其他发现」）：说清哪个模块偏了约定、去哪儿看图、偏离不拦合入。
+ * 模块取没认可的偏离涉及的模块名（最多 3 个）；有深链时指到页头「在架构台里看 ↗」。
+ */
+function structureAdvice(card: Pick<AttnCard, "explained" | "structure">, archLink: boolean): string {
+  const refs = card.structure ?? [];
+  const open = refs.filter((r) => r.severity !== "info");
+  const names = [...new Set((open.length ? open : refs).flatMap((r) => r.modules.map((m) => m.name || m.id)))];
+  const who = names.length ? `${names.slice(0, 3).map((n) => `「${n}」`).join("")}${names.length > 3 ? ` 等 ${names.length} 个模块` : ""}` : "这处结构";
+  const see = archLink ? "，点页头「在架构台里看 ↗」能看图" : "";
+  const next = card.explained ? "智能体说明了为什么，能接受就合入，不能接受就打回这处" : "智能体没说为什么，建议追问：要改回约定，还是回开始门改约定";
+  return `${who}和约定的草图不一样${see}；这只是提示，不拦合入。${next}`;
 }
 
 /**

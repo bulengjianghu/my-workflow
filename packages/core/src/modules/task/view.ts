@@ -588,6 +588,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     base: ("merge_check" in gate ? (gate.merge_check as MrMergeability | null)?.target_sha : null) ?? (await targetShaOf(q, t.id, gate.head_sha ?? head)),
     sketch,
     agreed: await agreedSketchOf(q, t.id),
+    back: releasePageUrl(deps.config, p.key, t),
   });
   const brief = releaseBrief({
     plan: plan ? { version: plan.version, outcome: plan.outcome, summary: plan.summary, deviations: plan.deviations, areas: plan.areas, impact_paths: plan.impact_paths } : null,
@@ -661,7 +662,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   for (const c of brief.attention.cards as Array<Record<string, unknown> & (typeof brief.attention.cards)[number]>) {
     if (c.group !== "ask") c.verified = devVerifyOf(c, checkLite, gate.head_sha);
     // gix#10019：卡上的「建议」由 GIX 按有没有解释、这一版验没验算（已合入不给）
-    if (c.group === "dev" || c.group === "decided") c.advice = adviceOf(c, c.verified as never, releaseState.k === "merged");
+    if (c.group === "dev" || c.group === "decided") c.advice = adviceOf(c, c.verified as never, releaseState.k === "merged", { archLink: !!archLink });
     const rj = liveRejects.find((r) => r.anchor?.ref === c.id);
     c.back = rj ? { id: rj.id, state: rj.finding?.conclusion === "open" ? "open" : "done", consequence: rj.consequence, at: rj.at, text: rj.text } : null;
   }
@@ -851,7 +852,7 @@ function archLinkFor(
   deps: ServiceDeps,
   projectKey: string,
   ref: string,
-  o: { head: string | null; base: string | null | undefined; sketch: SketchFacts | null; agreed: { version: number } | null },
+  o: { head: string | null; base: string | null | undefined; sketch: SketchFacts | null; agreed: { version: number } | null; back: string | null },
 ): string | null {
   const devs = o.sketch && !o.sketch.error ? o.sketch.deviations : [];
   const open = devs.filter((d) => d.severity !== "info");
@@ -863,5 +864,15 @@ function archLinkFor(
     modules: devs.flatMap((d) => d.modules.map((m) => m.id)),
     sel: open.find((d) => d.anchor)?.anchor ?? null,
     sketchRef: o.agreed ? `${ref}/plan/${o.agreed.version}` : null,
+    back: o.back,
   });
+}
+
+/**
+ * 深链的 `back`（W2 裁决 D2）：本任务放行门页面（任务审阅页）的绝对地址，用服务自身的对外地址拼——
+ * 和合入门写到 GitLab 的审阅页链接同一个口径（reviewBaseUrl，没配用 publicUrl）；都推不出 http(s) 地址就不带。
+ */
+function releasePageUrl(config: ServiceDeps["config"], projectKey: string, t: Pick<TaskRow, "code" | "issue_iid">): string | null {
+  const base = config.reviewBaseUrl || config.publicUrl;
+  return base && /^https?:\/\//i.test(base) ? taskPageUrl({ publicUrl: base }, projectKey, t) : null;
 }

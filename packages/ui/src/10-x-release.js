@@ -127,7 +127,7 @@ function rgCardHTML(t,c,i,nAnchor){
   // 旧写法只有「影响」总述，不冒充「最坏」
   const worst=c.worst?row("最坏",esc(c.worst)):c.impact?row("影响",esc(c.impact)):"";
   const done=(rgRS(t)||{}).k==="merged";
-  const advice=c.advice||(done?"":!c.explained?(st?"智能体没说为什么，建议追问：结构为什么和约定的不一样、要不要改回或回开始门改约定":"智能体没说为什么，建议追问：为什么改、会不会出事"):"");
+  const advice=c.advice||(done||c.explained?"":"智能体没说为什么，建议追问：为什么改、会不会出事");
   const src=st?`<p class="xs faint rgsrc">出处：架构检查${st[0].check?" "+esc(st[0].check):""} 的草图核对 · ${st.map(x=>esc(x.message||x.code)).join("；")}</p>`:"";
   const back=c.back, label=decided?"推翻":"打回这处";
   const consequence=c.back_cost||"智能体撤出这处改动、重跑检查，大概多久看这处改动大小；其余改动不动";

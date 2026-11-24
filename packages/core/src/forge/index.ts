@@ -17,6 +17,13 @@ export function forgeOf(deps: ServiceDeps, project: Project): GitLabPort {
 
 export const isLocalForge = (project: Pick<Project, "forge">): boolean => project.forge === "local";
 
+/**
+ * 目标分支写成本机 git 能直接用的引用（融合 W1 收尾 G-8；W2 裁决「本地托管的目标分支口径」）：
+ * 本地托管 = 本机分支名；GitLab = `origin/<分支>`。执行机注入的 `$GIX_TARGET_REF` 和门回退到本机算改动文件都用它，口径一致。
+ */
+export const targetRefFor = (project: Pick<Project, "forge">, branch: string | null | undefined): string | null =>
+  branch ? (isLocalForge(project) ? branch : `origin/${branch}`) : null;
+
 /** 给人看的托管端名字（提示文字用） */
 export const forgeName = (project: Pick<Project, "forge">): string => (project.forge === "local" ? "GIX 本地托管" : "GitLab");
 

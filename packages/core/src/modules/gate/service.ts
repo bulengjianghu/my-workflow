@@ -26,7 +26,7 @@ import { lintForTask, readExplainFile } from "../explain/service.ts";
 import { blocking, lintSummary, type LintResult } from "../explain/lint.ts";
 import { publishGate, reviewPageUrl, writePending, type GitlabSync } from "./gitlab.ts";
 import { headNote, resolveMrHead } from "./head.ts";
-import { forgeName, forgeOf, isLocalForge, mergeWhere, resolveMrPipeline, type MrPipelinePick } from "../../forge/index.ts";
+import { forgeName, forgeOf, isLocalForge, mergeWhere, resolveMrPipeline, targetRefFor, type MrPipelinePick } from "../../forge/index.ts";
 import type { GlPipeline, MrMergeability } from "../../ports/index.ts";
 
 /** 合入门（G8）与绕过核对。 */
@@ -183,7 +183,8 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
       // R-D12：GitLab 不通且头提交已回退到本机存在的提交 → 改动文件按本机 git diff <目标分支>...<头提交> 算
       if (!headSource || !project.local_repo_path) throw e;
       changesFrom = "local";
-      return deps.ports.gitLocal.changedFiles(project.local_repo_path, `origin/${project.default_branch || "main"}`, head);
+      // 目标分支的引用和执行机注入的 $GIX_TARGET_REF 同一个口径（本地托管用分支名，GitLab 用 origin/<分支>）
+      return deps.ports.gitLocal.changedFiles(project.local_repo_path, targetRefFor(project, merge.view?.target_branch || project.default_branch || "main")!, head);
     });
     if (ch === null) throw new Error(`GitLab 没返回 MR !${i.mr_iid} 的改动`);
     changedPaths = ch;
