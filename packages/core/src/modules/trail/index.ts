@@ -4,6 +4,7 @@ import { runWrite } from "../../write/run-write.ts";
 import { projectById, resolveTask, taskById, taskRef } from "../task/repo.ts";
 import { reportTrail, sessionTask, trailView } from "./service.ts";
 import { chatWaitOf, recordChatWait } from "./chat.ts";
+import { agreedSketchOf } from "../plan/start.ts";
 
 /** 执行记录（K2，X6）：trail_report = MCP 手动兜底 + HTTP `POST /api/trail`（Claude Code hook 自动报）。 */
 
@@ -104,4 +105,30 @@ export const chatWait = defineTool({
   },
 });
 
-export const module = defineModule({ name: "trail", owner: "W3", tools: [trailReport, chatWait] });
+/**
+ * 回合结束钩子取数（融合 W3 T3.2 hook，deploy/hooks/arch-turn.mjs）：按会话 id 找领取时登记的任务，
+ * 给出架构台项目 ID（GIX 配置 archDesk.projects 对应；没配为 null）和约定里的草图原文（最新一版开始档案的 intent.structure.sketch；没有为 null）。
+ * 只给钩子用：不进 MCP 工具表；只读。
+ */
+export const archTurnContext = defineTool({
+  name: "arch_turn_context",
+  description: "回合结束钩子用：按会话 id 给出这个会话在做的任务、对应的架构台项目 ID 和约定草图原文（只读；智能体不用调）",
+  input: z.object({ session_id: z.string().min(1).describe("会话 id（Claude Code 的 session_id）") }),
+  readOnly: true,
+  expose: { mcp: false, http: true },
+  http: { method: "POST", path: "/api/arch-turn" },
+  async handler(ctx, i) {
+    const m = await sessionTask(ctx.deps.db, i.session_id);
+    if (!m) return { data: { mapped: false, task: null, arch_project: null, sketch: null } as Record<string, unknown>, next: { text: "这个会话没领过 GIX 任务", waiting_on: "none" } };
+    const task = await taskById(ctx.deps.db, m.task_id);
+    const key = (await projectById(ctx.deps.db, task.project_id)).key;
+    const arch = ctx.deps.config.archDesk?.projects?.[key] ?? null;
+    const sk = arch ? await agreedSketchOf(ctx.deps.db, task.id) : null;
+    return {
+      data: { mapped: true, task: taskRef(key, task), arch_project: arch, sketch: sk?.sketch ?? null, sketch_version: sk?.version ?? null },
+      next: { text: arch ? `架构台项目 ${arch}${sk ? `，约定草图在开始档案 v${sk.version}` : "，约定里没有草图"}` : `项目 ${key} 没对应架构台项目（archDesk.projects）`, waiting_on: "none" },
+    };
+  },
+});
+
+export const module = defineModule({ name: "trail", owner: "W3", tools: [trailReport, chatWait, archTurnContext] });
