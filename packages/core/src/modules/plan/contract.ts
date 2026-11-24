@@ -16,6 +16,7 @@ import { INTENT_PARTS, insertStartDoc, mapPlainRefs, PlanDocRow, reindexPlainRef
 import { checkPlan, configuredText, normalizePlan, reviewerOptions, samePlan, unrunnable, type ConfiguredReview, type ReviewPlan } from "../review/plan.ts";
 import { executorFamily, resolvedDefault } from "../review/executor.ts";
 import { stableJson } from "../evidence/hash.ts";
+import { isStructId, landingOf, structureAfter, structureItems } from "./structure.ts";
 
 /**
  * 开工约定（P1，第 17 版 S5–S8）：开始门的确认、按修订确认、撤销确认都是**追加**——
@@ -82,7 +83,14 @@ export type StartContract = {
   review_text?: string | null;
   /** 审法是人配的，或人在开始门 / 立项卡上确认过这份（和之后条文有没有被智能体改无关）：智能体不能自己改审法、不能自己免审 */
   review_locked?: boolean;
+  /** 融合 W3 G1：架构落点（动到的模块、约定的连线、草图在不在 / 跟没跟上人的改写）；不改结构的任务为 null */
+  landing?: ReturnType<typeof landingOf>;
 };
+
+/** 开始档案 → 卡上全部条文：任务模型条文 s1.. + 结构条文 a1..（融合 W3 G1） */
+export function cardItemsOf(i: Pick<StoredIntent, "statements" | "structure">): CardItem[] {
+  return [...itemsOfStatements(i.statements), ...(structureItems(i.structure) as CardItem[])];
+}
 
 /** 任务模型 → 卡上条文（id 按顺序 s1..） */
 export function itemsOfStatements(ss: IntentStatement[]): CardItem[] {
@@ -106,7 +114,9 @@ export function hardAuto(paths: string[]): string[] {
 export function costBlock(cost: StartCost | undefined | null, paths: string[]) {
   const auto = hardAuto(paths);
   if (!cost && !auto.length) return null;
-  return { size: cost?.size ?? null, hard: cost?.hard ?? [], hard_auto: auto, hold: cost?.hold ?? null, drop: cost?.drop ?? null };
+  // 融合 W3 G2：结构上难撤回的由智能体按架构台的判定声明（hard_arch），卡上单列、标「架构台判」；GIX 只按路径补 hard_auto
+  const arch = (cost?.hard_arch ?? []).filter((h) => !(cost?.hard ?? []).includes(h));
+  return { size: cost?.size ?? null, hard: cost?.hard ?? [], hard_auto: auto, hard_arch: arch, hold: cost?.hold ?? null, drop: cost?.drop ?? null };
 }
 
 /** 新旧两版卡的差异：只露出改了什么（S5 退回重写） */
@@ -154,7 +164,8 @@ export async function openStartCard(
   o: { direction?: CardQuestion | null; questions?: CardQuestion[]; revokedFrom?: { card: string | null; seq: number } | null; prefill?: Record<string, unknown> | null; explainUrl?: string | null; explainVersion?: number | null },
 ): Promise<CardRow> {
   const intent = doc.intent!;
-  const items = itemsOfStatements(intent.statements);
+  // 融合 W3 G1：结构条文（a1..）跟在任务模型条文后面，同样逐条标对错、改写
+  const items = cardItemsOf(intent);
   const prevR = await w.tx.query("select * from card where task_id = $1 and type = 'start' and status in ('pending', 'revise') order by no desc", [task.id]);
   const prevs = prevR.rows.map((x) => CardRow.parse(x));
   const prev = prevs[0] ?? null;
@@ -183,6 +194,8 @@ export async function openStartCard(
       readiness: intent.readiness,
       reason: intent.reason,
       items,
+      // 融合 W3 G1：架构落点（动到哪些模块、约定的连线、有没有草图）；不改结构的任务为 null，开始门不出这一块
+      landing: landingOf(intent.structure),
       rewrite: prev ? rewriteOf(prev, items) : null,
       revoked_from: o.revokedFrom ?? null,
       prefill: o.prefill ?? null,
@@ -331,22 +344,26 @@ export async function confirmContract(
     const opt = q.options.find((x) => x.id === o.answers[q.id]);
     if (opt) line = opt.line?.trim() || `${line}（方向：${opt.label}）`;
   }
+  // 融合 W3 G3：结构条文（a1..）不写进 statements，回写到结构里对应那一项（人改写的记 human / revisions；草图原文不动）
+  const stmts = items.filter((it) => !isStructId(it.id));
+  const cardStruct = ((o.card.payload.items as CardItem[] | undefined) ?? []).filter((x) => isStructId(x.id)).map((x) => x.id);
+  const structure = structureAfter(o.base?.structure, items.filter((it) => isStructId(it.id)), { card: o.card.code, ids: cardStruct });
   const doc = await insertStartDoc(w, deps, task, {
     intent: {
-      statements: items.map((it) => ({ part: it.part, text: it.text, source: docSource(it, o.card.code), ...(it.gist ? { gist: it.gist } : {}) })),
+      statements: stmts.map((it) => ({ part: it.part, text: it.text, source: docSource(it, o.card.code), ...(it.gist ? { gist: it.gist } : {}) })),
       readiness: "ready",
       reason: `${o.card.code} 人确认${revisedN ? `（按修订，改了 ${revisedN} 条）` : ""}`,
       line,
       ...(o.base?.worth ? { worth: o.base.worth } : {}),
       ...(o.base?.cost ? { cost: o.base.cost } : {}),
-      // 融合 W2 G7：结构约定（草图原文）随约定存档，确认追加的这版档案照样带着（W3 G3 再加逐条改写）
-      ...(o.base?.structure ? { structure: o.base.structure } : {}),
+      // 融合 W2 G7 / W3 G3：结构约定（落点、连线、草图原文）随约定存档在这同一事务追加的这版档案里，人改写过的结构条文已回写
+      ...(structure ? { structure } : {}),
       // 三句人话原样存（不随方向改写）；选了方向后「打算怎么改」显示所选方向的那句话（direction[].change），界面合成（14-D10）
       // gix#10017：三句人话里指回的 s 编号换成这版档案的条文位置（删掉的条去掉）
-      ...(o.base?.plain ? { plain: reindexPlainRefs(o.base.plain, items.map((it) => it.id))! } : {}),
+      ...(o.base?.plain ? { plain: reindexPlainRefs(o.base.plain, stmts.map((it) => it.id))! } : {}),
       ...(o.base?.no_explain?.trim() && !o.explain ? { no_explain: o.base.no_explain.trim() } : {}),
       // 出处核对结果按条文序号记：没删条文时序号不变（方向验收追加在末尾），带过去，定位不了的仍标「待补到行」
-      lint: o.revisions.some((r) => r.mode === "del") ? null : (o.base?.lint ?? null),
+      lint: o.revisions.some((r) => r.mode === "del" && !isStructId(r.id)) ? null : (o.base?.lint ?? null),
       // gix#10016：审法随约定定下来
       // 旧卡（卡上没有这块）给的是 null：存 null = 按今天的规则审，不悄悄套用项目默认
       ...(o.review !== undefined ? { review: o.review } : {}),
@@ -422,9 +439,11 @@ export async function revokeContract(w: WriteScope, deps: ServiceDeps, task0: Ta
   const doc = (await startDocs(w.tx, task.id)).find((d) => d.version === bound.doc_version)!;
   const dirIds = new Set((bound.items as ContractItem[]).filter((x) => x.id.startsWith("dir:")).map((x) => x.text));
   // 档案条文和定下时的条文一一按位置对应（确认 / 授权时按条文顺序写的档案）；对不上的旧数据退回按文字去掉方向验收
-  const aligned = doc.intent!.statements.length === bound.items.length;
-  const statements = aligned ? doc.intent!.statements.filter((_, k) => !bound.items[k]!.id.startsWith("dir:")) : doc.intent!.statements.filter((s) => !dirIds.has(s.text));
-  const keptIds = aligned ? bound.items.filter((x) => !x.id.startsWith("dir:")).map((x) => x.id) : [];
+  // 融合 W3：结构条文（a1..）不在档案 statements 里（在 structure 里，新卡由它重新派生），对位置时先去掉
+  const boundS = bound.items.filter((x) => !isStructId(x.id));
+  const aligned = doc.intent!.statements.length === boundS.length;
+  const statements = aligned ? doc.intent!.statements.filter((_, k) => !boundS[k]!.id.startsWith("dir:")) : doc.intent!.statements.filter((s) => !dirIds.has(s.text));
+  const keptIds = aligned ? boundS.filter((x) => !x.id.startsWith("dir:")).map((x) => x.id) : [];
   // 一句话回到选方向之前那句（确认时按所选方向改写过）
   const line0 = (lastCard?.payload.line as string | undefined) ?? doc.intent!.line;
   // gix#10014：三句人话、图和不画图的理由按撤销前约定实际显示的那份（可能来自确认后照抄重交的新版；审核 RV-c66bd78b 第 1 条）
@@ -457,7 +476,7 @@ const iso = (x: string | Date) => (x instanceof Date ? x.toISOString() : new Dat
 /** 没确认过的开始档案 → 条文（来历：智能体定的 = ai；其余 = 开工时智能体的理解 agent；和上一次确认文本相同的仍算 you） */
 function itemsOfDoc(d: PlanDocRow, confirmed: ContractItem[]): ContractItem[] {
   const youKey = new Set(confirmed.filter((x) => x.origin === "you").map((x) => `${x.part}\u0000${x.text}`));
-  return itemsOfStatements(d.intent!.statements).map((x) => ({
+  return cardItemsOf(d.intent!).map((x) => ({
     ...x,
     origin: x.source.kind === "agent" ? "ai" : youKey.has(`${x.part}\u0000${x.text}`) ? "you" : "agent",
   }));
@@ -477,6 +496,21 @@ const STATUS_LABEL: Record<StartContract["status"], string> = {
  * - 否则按最新开始档案：有待确认的开始门卡 → pending，没有 → unreviewed（ready 直接开工、没人看过）。
  */
 export async function startContractOf(q: Queryable, taskId: string): Promise<StartContract | null> {
+  const c = await contractOf(q, taskId);
+  if (!c) return c;
+  // 融合 W3 G1：约定对应那版档案的架构落点（不改结构的任务为 null，开工约定页不出这一块）
+  if (c.doc_version === null) return { ...c, landing: null };
+  const r = await q.query<{ version: number; s: StoredIntent["structure"] | null }>(
+    "select version, intent->'structure' as s from plan_doc where task_id = $1 and phase = 'start' and version >= $2 order by version",
+    [taskId, c.doc_version],
+  );
+  const st = r.rows.find((x) => x.version === c.doc_version)?.s ?? null;
+  // 人改写过结构条文后，智能体照抄条文、只换草图重交了一版（约定不变）：落点按约定，草图按最新那版，不再算「没跟上」
+  const later = [...r.rows].reverse().find((x) => x.version > c.doc_version! && x.s?.sketch && x.s.sketch !== st?.sketch)?.s ?? null;
+  return { ...c, landing: landingOf(st && later ? { ...st, sketch: later.sketch, revisions: undefined } : st) };
+}
+
+async function contractOf(q: Queryable, taskId: string): Promise<StartContract | null> {
   const recs = (
     await q.query(
       `select s.seq, s.kind, s.card_id, c.code as card_code, s.doc_version, s.goal_line, s.items, s.direction, s.revisions, s.reason, s.by, s.at
@@ -573,7 +607,7 @@ const itemKey = (x: { part: string; text: string }) => `${x.part}\u0000${x.text}
 
 /** 新档案的条文（去掉智能体定的）和确认 / 授权时的条文（去掉智能体定的）一字不差 */
 function sameItems(d: PlanDocRow, bound: ContractItem[]): boolean {
-  const a = itemsOfStatements(d.intent?.statements ?? []).filter((x) => x.source.kind !== "agent").map(itemKey).sort();
+  const a = cardItemsOf({ statements: d.intent?.statements ?? [], structure: d.intent?.structure }).filter((x) => x.source.kind !== "agent").map(itemKey).sort();
   const b = bound.filter((x) => x.origin !== "ai").map(itemKey).sort();
   return a.length === b.length && a.every((k, i) => k === b[i]);
 }

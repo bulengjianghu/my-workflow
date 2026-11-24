@@ -24,7 +24,7 @@ export interface IntentProblem {
   /** source：出了问题的那一段出处；term：命中的词 */
   ref?: string;
   word?: string;
-  /** 出处问题的类别：dir 只到目录 / noline 没有行号 / partial 路径不完整 / missing 主干上找不到 / ambiguous 对上多个 / range 行号超出 / format 写法不对 / nopath 没有文件路径 */
+  /** 出处问题的类别：dir 只到目录 / noline 没有行号 / partial 路径不完整 / missing 主干上找不到（design：草图里找不到）/ ambiguous 对上多个 / range 行号超出 / format 写法不对 / nopath 没有文件路径 / nosketch 指约定草图却没交草图 */
   code?: string;
   detail: string;
 }
@@ -177,6 +177,25 @@ async function repoProblem(seg: CodeSeg, repo: RepoView): Promise<CodeSeg["probl
   return null;
 }
 
+/* ───────── 架构设计出处（融合 W3 G4） ───────── */
+
+/**
+ * design 出处写 `<设计>#<部分>`：约定草图写 `sketch#<模块或关系 ID>`，架构台描述写 `<项目>#<模块 ID>`。
+ * 只核写法；出处指约定草图时再核这次交的草图里有没有这个 ID（按原文找，不解析 YAML）。定位不了的和代码出处一样按推断算。
+ */
+export function designProblem(ref: string | undefined, sketch: string | null): { code: "format" | "nosketch" | "missing"; detail: string } | null {
+  const r = String(ref ?? "").trim();
+  const m = /^([^\s#]+)#(\S.*)$/.exec(r);
+  if (!m) return { code: "format", detail: `架构设计出处「${r || "（没写）"}」写法不对：写 <设计>#<部分>，约定草图写 sketch#<模块或关系 ID>，架构台描述写 <项目>#<模块 ID>` };
+  if (m[1] !== "sketch") return null;
+  if (!sketch) return { code: "nosketch", detail: `出处「${r}」指约定草图，但这版开始档案没交草图（intent.structure.sketch）：补上草图，或改写出处` };
+  const id = m[2]!.trim();
+  // 连线写 <从>><到> 时两端都要在草图里
+  const ids = id.includes(">") ? id.split(">").map((x) => x.trim()).filter(Boolean) : [id];
+  const gone = ids.filter((x) => !sketch.includes(x));
+  return gone.length ? { code: "missing", detail: `出处「${r}」里的 ${gone.join("、")} 在这次交的草图里找不到：核对 ID，或先把它写进草图` } : null;
+}
+
 /* ───────── 术语 ───────── */
 
 const OPEN = /[（(]/;
@@ -266,6 +285,11 @@ export async function lintIntent(i: Intent, o: { glossary: readonly GlossaryEntr
   const problems: IntentProblem[] = [];
   for (let k = 0; k < ss.length; k++) {
     const s = ss[k]!;
+    if (s.source.kind === "design") {
+      const p = designProblem(s.source.ref, i.structure?.sketch ?? null);
+      if (p) problems.push({ i: k, at: at(ss, k), kind: "source", ref: s.source.ref ?? "", code: p.code, detail: p.detail });
+      continue;
+    }
     if (s.source.kind !== "code") continue;
     for (const seg of parseCodeRef(s.source.ref)) {
       let p = seg.problem ?? (o.repo && seg.path ? await repoProblem(seg, o.repo) : null);

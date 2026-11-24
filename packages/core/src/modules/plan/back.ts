@@ -12,6 +12,7 @@ import { CardRow, lockTask, projectById, type TaskRow } from "../task/repo.ts";
 import { CheckInput, upsertChecks } from "./checks.ts";
 import { startContractOf, type ContractItem, type StartContract } from "./contract.ts";
 import { INTENT_PARTS, insertStartDoc, reindexPlainRefs, startDocs } from "./start.ts";
+import { isStructId, structureAfter } from "./structure.ts";
 import { BY_LABEL, checkPlan, normalizePlan, planTextFull, ReviewPlan, reviewerOptions, unrunnable, type ConfiguredReview } from "../review/plan.ts";
 import { stableJson } from "../evidence/hash.ts";
 import { executorFamily, resolvedDefault } from "../review/executor.ts";
@@ -218,19 +219,22 @@ export async function authorizeBack(w: WriteScope, deps: ServiceDeps, card: Card
   const docs = await startDocs(w.tx, task.id);
   const base = docs.find((d) => d.version === c.doc_version)?.intent ?? docs[docs.length - 1]?.intent ?? null;
   const ex = c.explain_version ? docs.find((d) => d.version === c.explain_version) ?? null : null;
+  // 融合 W3 G3：结构条文（a1..）回写到结构里对应那一项，不进 statements
+  const stmts = items.filter((it) => !isStructId(it.id));
+  const structure = structureAfter(base?.structure, items.filter((it) => isStructId(it.id)), { card: card.code, ids: c.items.filter((x) => isStructId(x.id)).map((x) => x.id) });
   const doc = await insertStartDoc(w, deps, task, {
     intent: {
-      statements: items.map((it) => ({ part: it.part, text: it.text, source: it.source ?? { kind: "human", ref: card.code }, ...(it.gist ? { gist: it.gist } : {}) })),
+      statements: stmts.map((it) => ({ part: it.part, text: it.text, source: it.source ?? { kind: "human", ref: card.code }, ...(it.gist ? { gist: it.gist } : {}) })),
       readiness: "ready",
       reason: `${card.code} 回开始门授权（${BACK_CASE_LABEL[card.payload.case as BackCase] ?? ""}）`,
       line: c.goal_line,
       ...(base?.worth ? { worth: base.worth } : {}),
       ...(base?.cost ? { cost: base.cost } : {}),
       // 融合 W2 G7：结构约定（草图原文）跟着约定走
-      ...(base?.structure ? { structure: base.structure } : {}),
+      ...(structure ? { structure } : {}),
       // gix#10014（14-D4）：授权追加的那版开始档案也带着三句人话、不画图的理由和图（撤销后重开的开始门卡、开工约定页都按它显示）
       // gix#10017：约定视图里的编号是约定条文 id，写进这版档案时换成条文位置（删掉的去掉）
-      ...(c.plain ? { plain: reindexPlainRefs(c.plain, items.map((it) => it.id))! } : {}),
+      ...(c.plain ? { plain: reindexPlainRefs(c.plain, stmts.map((it) => it.id))! } : {}),
       ...(c.no_explain ? { no_explain: c.no_explain } : {}),
       lint: null,
       // gix#10016：审法跟着约定走；这个选项改了审法就按它（来历「你配的」，人授权的）；旧任务没有审法存 null（按今天的规则审）

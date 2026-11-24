@@ -1,4 +1,5 @@
 import { AreaDecl, DeviationDecl } from "./brief.ts";
+import { IntentStructure } from "./structure.ts";
 import { z } from "zod";
 import type { ServiceDeps } from "../../context.ts";
 import type { Queryable } from "../../db/pool.ts";
@@ -17,7 +18,7 @@ import { resolvedDefault } from "../review/executor.ts";
  */
 
 export const INTENT_PARTS = ["now", "goal", "out", "done", "how"] as const;
-export const SOURCE_KINDS = ["issue", "lead", "code", "rule", "human", "inferred", "agent"] as const;
+export const SOURCE_KINDS = ["issue", "lead", "code", "rule", "human", "inferred", "agent", "design"] as const;
 export const PART_LABEL: Record<(typeof INTENT_PARTS)[number], string> = { now: "现在", goal: "做完", out: "不做", done: "怎么算做到", how: "大致怎么做" };
 
 export const IntentStatement = z.object({
@@ -27,9 +28,9 @@ export const IntentStatement = z.object({
     kind: z
       .enum(SOURCE_KINDS)
       .describe(
-        "来源：issue 原文 / lead 线索 / code 代码事实 / rule 规则 / human 人说的 / inferred 推断 / agent 智能体定的（必须带 why）；怎么选见 gix-claim 的 start.md",
+        "来源：issue 原文 / lead 线索 / code 代码事实 / rule 规则 / human 人说的 / inferred 推断 / agent 智能体定的（必须带 why）/ design 架构设计（架构台描述或约定草图）；怎么选见 gix-claim 的 start.md",
       ),
-    ref: z.string().optional().describe("出处；code 写完整相对路径 + 行号（path:line），多个用「；」"),
+    ref: z.string().optional().describe("出处；code 写完整相对路径 + 行号（path:line），多个用「；」；design 写 <设计>#<部分>（约定草图写 sketch#<模块或关系 ID>，架构台描述写 <项目>#<模块 ID>）"),
     why: z.string().optional().describe("kind=agent 必填：为什么这样定、以后怎么改回"),
   }),
   gist: z
@@ -43,6 +44,10 @@ export type IntentStatement = z.infer<typeof IntentStatement>;
 export const StartCost = z.object({
   size: z.string().min(1).describe("大概多大：人话说工作量和规模，如「约 1 天；只动回前台那一处」"),
   hard: z.array(z.string()).default([]).describe("会动的难撤回的东西（表结构、对外接口、技能分发……）；不动给空数组"),
+  hard_arch: z
+    .array(z.string())
+    .optional()
+    .describe("结构上难撤回的（融合 W3 G2）：按架构台的判定写（arch diff 的 structuralHard：跨层依赖、动了对外入口、新模块……，照抄 text）；开始门标「架构台判」。GIX 按路径判不出这一类"),
   lines: z.number().int().nonnegative().optional().describe("预计改动行数（去掉测试）"),
   hold: z.string().optional().describe("「先放着」会怎样（一句人话；线索立项时写）"),
   drop: z.string().optional().describe("「不做」会怎样（一句人话；线索立项时写）"),
@@ -78,19 +83,8 @@ export const Plain = z.object({
 });
 export type Plain = z.infer<typeof Plain>;
 
-/**
- * 结构约定（融合 W2 G7，契约 X4）：开始档案里随约定存档的架构台草图原文（`sketch:` 顶层键的 YAML）。
- * 必须写进 schema——zod 默认剥掉不认识的字段。modules / links 等其余部分留给 W3（G1），这里只收 sketch。
- */
-export const IntentStructure = z.object({
-  sketch: z
-    .string()
-    .min(1)
-    .max(200_000)
-    .optional()
-    .describe("架构台草图原文（YAML，`sketch:` 顶层键，写法见架构台 docs/04 §3.10）：约定这次在结构上要加 / 改 / 删什么"),
-});
-export type IntentStructure = z.infer<typeof IntentStructure>;
+/** 结构约定（融合 W2 G7 / W3 G1）：落点、约定的连线、草图原文；定义在 structure.ts。必须写进 schema——zod 默认剥掉不认识的字段 */
+export { IntentStructure };
 
 export const Intent = z.object({
   statements: z.array(IntentStatement).min(1).describe("任务模型：现在 → 做完 → 不做 → 怎么算做到 →（复杂时）大致怎么做"),
@@ -109,7 +103,7 @@ export const Intent = z.object({
     .optional()
     .describe("不画任务图解时写一句为什么；交了图解就不写"),
   structure: IntentStructure.optional().describe(
-    "结构约定（有架构描述的项目、改结构的任务才写）：sketch = 架构台草图原文；执行机跑架构检查时把它交给 arch sketch-check 核对，放行门据此标结构偏离（只提示）",
+    "结构约定（有架构描述的项目、改结构的任务才写；不改结构的不写）：modules = 落点（动到哪些模块，add/change/remove 成结构条文）、links = 约定要加 / 撤的模块连线（每条成结构条文）、sketch = 架构台草图原文。结构条文在开始门上可逐条改写；执行机跑架构检查时把 sketch 交给 arch sketch-check 核对，放行门据此标结构偏离（只提示）",
   ),
 });
 export type Intent = z.infer<typeof Intent>;
@@ -313,7 +307,7 @@ export async function insertStartDoc(
   const n = o.version ?? (await nextDocVersion(w.tx, task.id));
   const baseline = await snapshotChecks(w.tx, task.id);
   // gix#10016：调用方没给审法（智能体交的开始档案、立项直接建的）→ GIX 预填：项目默认优先，没设用按风险算的建议
-  if (o.intent.review === undefined) o = { ...o, intent: { ...o.intent, review: await prefillReview(w.tx, task, { impact_paths: o.impact_paths, hard: o.intent.cost?.hard, lines: o.intent.cost?.lines }, deps) } };
+  if (o.intent.review === undefined) o = { ...o, intent: { ...o.intent, review: await prefillReview(w.tx, task, { impact_paths: o.impact_paths, hard: [...(o.intent.cost?.hard ?? []), ...(o.intent.cost?.hard_arch ?? [])], lines: o.intent.cost?.lines }, deps) } };
   const goal = o.intent.statements.find((s) => s.part === "goal")?.text ?? null;
   const r = await w.tx.query(
     `insert into plan_doc(task_id, version, phase, intent, checks_baseline, body, summary, explain_path, explain_sha256, impact_paths, rejected, ask_codes, created_by, created_at)

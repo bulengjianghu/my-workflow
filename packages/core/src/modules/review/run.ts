@@ -405,7 +405,7 @@ async function reviewFocus(q: Queryable, taskId: string, c: NonNullable<Awaited<
   const doc = await latestStartDoc(q, taskId);
   const t = await q.query<{ impact_paths: string[] | null }>("select impact_paths from task where id = $1", [taskId]);
   const auto = [...(t.rows[0]?.impact_paths ?? []), ...(doc?.impact_paths ?? [])].flatMap((p) => hardOf(p));
-  const hard = [...new Set([...(doc?.intent?.cost?.hard ?? []), ...auto])];
+  const hard = [...new Set([...(doc?.intent?.cost?.hard ?? []), ...(doc?.intent?.cost?.hard_arch ?? []), ...auto])];
   return focusLines({
     note: cfg.note ?? null,
     hard,

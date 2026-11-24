@@ -216,8 +216,9 @@ afterAll(() => env?.cleanup());
 
 describe("集成：结构偏离出现在放行门「和约定对照」、深链、执行机注入", () => {
   it("草图存进开始档案（不被 zod 剥掉）、执行机拿到 $GIX_SKETCH 与 $GIX_TARGET_REF，证据带草图核对 / 目标分支 / $ARCH_DESK 提交 / message，task_get 出结构偏离卡和深链", async () => {
-    // zod：structure.sketch 留着；structure 里别的字段（留给 W3）这次不收
-    expect(Intent.parse({ statements: [{ part: "goal", text: "g", source: { kind: "issue" } }], readiness: "ready", reason: "r", structure: { sketch: SKETCH, modules: ["x"] } }).structure).toEqual({ sketch: SKETCH });
+    // zod：structure.sketch 留着；W3 起 modules 是对象（落点），旧的字符串写法不收
+    expect(Intent.parse({ statements: [{ part: "goal", text: "g", source: { kind: "issue" } }], readiness: "ready", reason: "r", structure: { sketch: SKETCH } }).structure).toEqual({ sketch: SKETCH });
+    expect(Intent.safeParse({ statements: [{ part: "goal", text: "g", source: { kind: "issue" } }], readiness: "ready", reason: "r", structure: { sketch: SKETCH, modules: ["x"] } }).success).toBe(false);
 
     seedIssue(env, 51, { title: "门查证据" });
     const A = agent("s51");

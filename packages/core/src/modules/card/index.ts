@@ -62,6 +62,8 @@ function startBlock(payload: Record<string, unknown>) {
     // gix#10014：三句人话、不画图的理由（开始门卡存在 payload 顶层；立项卡在 payload.intent 里）
     plain: payload.plain ?? (payload.intent as { plain?: unknown } | null | undefined)?.plain ?? null,
     no_explain: payload.no_explain ?? (payload.intent as { no_explain?: unknown } | null | undefined)?.no_explain ?? null,
+    // 融合 W3 G1：架构落点（不改结构的任务、旧卡为 null）
+    landing: payload.landing ?? null,
   };
 }
 

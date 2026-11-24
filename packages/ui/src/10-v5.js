@@ -6,7 +6,7 @@
 /* ── 任务模型（S1） ── */
 const PART={now:"现在",goal:"做完",out:"不做",done:"怎么算做到",how:"大致怎么做"};
 const PART_ORDER=["now","goal","out","done","how"];
-const SRCK={issue:"issue",lead:"线索",code:"代码",rule:"规则",human:"你说的",inferred:"推断",agent:"智能体定的"};
+const SRCK={issue:"issue",lead:"线索",code:"代码",rule:"规则",human:"你说的",inferred:"推断",agent:"智能体定的",design:"架构设计"};
 /* 推断条数：含代码出处定位不了的（待补到行）；智能体定的不算（IQ-D2，10-intent-q.js） */
 const infN=i=>iqCounts(i).inferred;
 function srcTag(s){
