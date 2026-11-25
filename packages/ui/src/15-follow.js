@@ -16,15 +16,24 @@ function confirmBar(text,o){
     el.className="cbar"+(o.danger?" danger":"");
     el.setAttribute("role","alertdialog");
     el.setAttribute("aria-label",text);
-    el.innerHTML=`<span class="cbar-t">${esc(text)}</span><span class="cbar-b"><button class="btn sm" data-cb="no">${esc(o.cancel||"取消")}</button><button class="btn sm ${o.danger?"danger":"human"}" data-cb="yes">${esc(o.ok||"确认")}</button></span>`;
+    // 第三轮 S4：o.html 是确认条上多出的一块（调用方已转义），如合入前列出会作废的卡；o.input 要人写一句（必填时没写确认点不了），确认时 resolve 写的那句；
+    // o.cancelHref：取消按钮是「先去处理」，点了跳过去（Esc 仍只是取消）
+    const inp=o.input?`<textarea class="ta cbar-in" rows="2" data-cb-in placeholder="${esc(o.input.placeholder||"")}"></textarea>`:"";
+    el.innerHTML=`<span class="cbar-t">${esc(text)}${o.html?`<span class="cbar-x">${o.html}</span>`:""}</span>${inp}<span class="cbar-b"><button class="btn sm" data-cb="no">${esc(o.cancel||"取消")}</button><button class="btn sm ${o.danger?"danger":"human"}" data-cb="yes" ${o.input&&o.input.required?"disabled":""}>${esc(o.ok||"确认")}</button></span>`;
     const prev=document.activeElement;
+    const ta=()=>el.querySelector("[data-cb-in]"), val=()=>ta()?ta().value.trim():"";
+    const yesV=()=>o.input?(val()||(o.input.required?false:"")):true;
     const me={el,done(v){if(CB!==me)return;CB=null;el.remove();document.removeEventListener("keydown",key,true);try{prev&&prev.focus&&prev.focus()}catch(e){}resolve(v)}};
-    const key=e=>{if(e.key==="Escape"){e.preventDefault();e.stopPropagation();me.done(false)}else if(e.key==="Enter"&&el.contains(document.activeElement)&&document.activeElement.dataset.cb==="yes"){e.preventDefault();me.done(true)}};
-    el.addEventListener("click",e=>{const b=e.target.closest&&e.target.closest("[data-cb]");if(!b)return;e.preventDefault();me.done(b.dataset.cb==="yes")});
+    const key=e=>{if(e.key==="Escape"){e.preventDefault();e.stopPropagation();me.done(false)}
+      else if(e.key==="Enter"&&!e.shiftKey&&el.contains(document.activeElement)&&(document.activeElement.dataset.cb==="yes"||(o.input&&document.activeElement===ta()))){e.preventDefault();const v=yesV();if(v!==false)me.done(v)}};
+    el.addEventListener("click",e=>{const b=e.target.closest&&e.target.closest("[data-cb]");if(!b)return;e.preventDefault();
+      if(b.dataset.cb==="yes"){const v=yesV();if(v!==false)me.done(v);return}
+      me.done(false);if(o.cancelHref)location.hash=o.cancelHref});
+    el.addEventListener("input",()=>{const y=el.querySelector('[data-cb="yes"]');if(y&&o.input&&o.input.required)y.disabled=!val()});
     document.addEventListener("keydown",key,true);
     CB=me;
     document.body.appendChild(el);
-    const yes=el.querySelector('[data-cb="yes"]');if(yes)yes.focus();
+    const yes=el.querySelector('[data-cb="yes"]');if(ta())ta().focus();else if(yes)yes.focus();
   });
 }
 
@@ -64,6 +73,8 @@ document.head.insertAdjacentHTML("beforeend",`<style id="fl-css">
 .cbar.danger{border-color:var(--danger)}
 .cbar-t{flex:1 1 240px;font-size:14px;overflow-wrap:anywhere}
 .cbar-b{display:flex;gap:8px;margin-left:auto}
+.cbar-x{display:block;margin-top:6px;font-size:13px}.cbar-x ul{margin:4px 0 0;padding-left:18px}
+.cbar-in{flex:1 1 100%;min-height:48px}
 .btn.danger{background:var(--danger);color:#fff;border-color:var(--danger)}
 @media (max-width:760px){.cbar{bottom:72px}}
 </style>`);
