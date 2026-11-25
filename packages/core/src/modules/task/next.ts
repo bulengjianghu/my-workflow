@@ -2,7 +2,7 @@ import type { Queryable } from "../../db/pool.ts";
 import type { Next } from "../../tools/result.ts";
 import { projectById, taskRef, type TaskRow } from "./repo.ts";
 import { isLegacyGate, LEGACY_GATE_NOTE, normalizeGateMissing } from "./gate-legacy.ts";
-import { deriveBlockers, waitingOnOf, type Blocker } from "./blockers.ts";
+import { deriveBlockers, waitingOnOf, type Blocker, type BlockerCheck } from "./blockers.ts";
 
 /** G13 下一步（K1）：一句话 + 等谁 + 可复制指令。不按阶段算，只看事实：未答发问、在途执行段、合入请求与门。 */
 
@@ -79,10 +79,10 @@ async function computeNext0(q: Queryable, t: TaskRow): Promise<Next> {
       return { text: `${ref} 门已通过（!${iid}），等人看审阅页后在 GitLab 合入`, waiting_on: "human" };
     if (gate && current) {
       // Codex r5 I4：按有效门判缺项的 who 决定等谁，与 gate_check 的 next 同口径（有 agent → 智能体；否则有 human → 人；只剩 gix → 等环境 / 证据）
-      // gix#10026：等谁只读挡门项清单（blockers.ts）；这里拿不到检查项实时状态（checks: null，检查类缺项照抄门判），审核按最近一次的实时状态
+      // gix#10026：等谁只读挡门项清单（blockers.ts），和放行门同一份推导：检查项按这一版的实时判定、审核按最近一次的实时状态
       const missing = normalizeGateMissing(gate.missing).missing;
       const last = (await q.query<{ status: string }>("select status from review_run where task_id = $1 order by created_at desc limit 1", [t.id])).rows[0]?.status ?? null;
-      const bs = deriveBlockers({ gate: { state: "fail", head_sha: gate.head_sha, judged_head_sha: gate.head_sha, missing: missing as never }, checks: null, review: { last } });
+      const bs = deriveBlockers({ gate: { state: "fail", head_sha: gate.head_sha, judged_head_sha: gate.head_sha, missing: missing as never }, checks: await liveChecks(q, t.id, gate.head_sha), review: { last } });
       const hintOf = (b: Blocker) => {
         const m = missing.find((x) => x.kind === b.kind && (x.ref ?? null) === b.ref);
         return String(m?.hint ?? m?.reason ?? b.action);
@@ -104,4 +104,21 @@ async function computeNext0(q: Queryable, t: TaskRow): Promise<Next> {
     return { text: `${ref} 的合入请求 !${iid} 还没判过门：智能体补证据后 gate_check`, waiting_on: "agent", command: claimCommand(ref, true) };
   }
   return { text: `下一步：在智能体里${claimed ? "继续做" : "做"} ${ref}`, waiting_on: "agent", command: claimCommand(ref, claimed) };
+}
+
+/**
+ * gix#10026（审核 RV-9022a70e）：下一步用的检查项实时状态——这一版（头提交）上最近一次判定、runner 在不在跑；
+ * 和审阅页 checkGroups 同一来源（verdict 表在取证、判门时都写），只取推导要的几个字段，不拉证据和运行历史。
+ */
+async function liveChecks(q: Queryable, taskId: string, head: string): Promise<BlockerCheck[]> {
+  const rows = (
+    await q.query<{ id: string; code: string; when: string; state: string | null }>(
+      `select c.id, c.code, c.run_when as "when",
+              (select v.state from verdict v where v.check_id = c.id and lower(v.subject_ref) = lower($2) order by v.decided_at desc limit 1) as state
+         from "check" c where c.task_id = $1 and c.status = 'active'`,
+      [taskId, head],
+    )
+  ).rows;
+  const running = new Set((await q.query<{ check_id: string }>(`select check_id from runner_run where task_id = $1 and lower(commit_sha) = lower($2) and status = 'running'`, [taskId, head])).rows.map((r) => r.check_id));
+  return rows.map((r) => ({ code: r.code, when: r.when, state: r.state ?? "missing", head_run: running.has(r.id) ? { status: "running" } : null }));
 }
