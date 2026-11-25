@@ -2,6 +2,7 @@ import type { Queryable } from "../../db/pool.ts";
 import type { Next } from "../../tools/result.ts";
 import { projectById, taskRef, type TaskRow } from "./repo.ts";
 import { isLegacyGate, LEGACY_GATE_NOTE, normalizeGateMissing } from "./gate-legacy.ts";
+import { deriveBlockers, waitingOnOf, type Blocker } from "./blockers.ts";
 
 /** G13 下一步（K1）：一句话 + 等谁 + 可复制指令。不按阶段算，只看事实：未答发问、在途执行段、合入请求与门。 */
 
@@ -78,19 +79,26 @@ async function computeNext0(q: Queryable, t: TaskRow): Promise<Next> {
       return { text: `${ref} 门已通过（!${iid}），等人看审阅页后在 GitLab 合入`, waiting_on: "human" };
     if (gate && current) {
       // Codex r5 I4：按有效门判缺项的 who 决定等谁，与 gate_check 的 next 同口径（有 agent → 智能体；否则有 human → 人；只剩 gix → 等环境 / 证据）
+      // gix#10026：等谁只读挡门项清单（blockers.ts）；这里拿不到检查项实时状态（checks: null，检查类缺项照抄门判），审核按最近一次的实时状态
       const missing = normalizeGateMissing(gate.missing).missing;
-      const list = (who: string) => missing.filter((m) => m.who === who);
-      const refs = (ms: typeof missing) => ms.map((m) => `${String(m.ref)}${m.state ? ` ${String(m.state)}` : ""}`).join("、");
-      const agentMiss = list("agent");
-      const humanMiss = list("human");
-      if (agentMiss.length || !missing.length)
-        return { text: `${ref} 的合入请求 !${iid} 门还没过：智能体补证据 / 处理缺项${agentMiss.length ? `（${refs(agentMiss)}）` : ""}`, waiting_on: "agent", command: claimCommand(ref, true) };
-      if (humanMiss.length)
+      const last = (await q.query<{ status: string }>("select status from review_run where task_id = $1 order by created_at desc limit 1", [t.id])).rows[0]?.status ?? null;
+      const bs = deriveBlockers({ gate: { state: "fail", head_sha: gate.head_sha, judged_head_sha: gate.head_sha, missing: missing as never }, checks: null, review: { last } });
+      const hintOf = (b: Blocker) => {
+        const m = missing.find((x) => x.kind === b.kind && (x.ref ?? null) === b.ref);
+        return String(m?.hint ?? m?.reason ?? b.action);
+      };
+      const refs = (xs: Blocker[]) => xs.map((b) => `${String(b.ref ?? b.kind)}${b.state ? ` ${String(b.state)}` : ""}`).join("、");
+      const on = waitingOnOf(bs);
+      if (on === "agent") {
+        const agentBs = bs.filter((b) => b.who === "agent");
+        return { text: `${ref} 的合入请求 !${iid} 门还没过：智能体补证据 / 处理缺项${agentBs.length ? `（${refs(agentBs)}）` : ""}`, waiting_on: "agent", command: claimCommand(ref, true) };
+      }
+      if (on === "human")
         return {
-          text: `${ref} 的合入请求 !${iid} 门还没过，剩下的要人做：${humanMiss.map((m) => `${String(m.ref)}${m.state ? ` ${String(m.state)}` : ""}——${String(m.hint ?? m.reason ?? "要人定")}`).join("；")}；人做完后重跑 gate_check`,
+          text: `${ref} 的合入请求 !${iid} 门还没过，剩下的要人做：${bs.filter((b) => b.who === "human").map((b) => `${String(b.ref ?? b.kind)}${b.state ? ` ${String(b.state)}` : ""}——${hintOf(b)}`).join("；")}；人做完后重跑 gate_check`,
           waiting_on: "human",
         };
-      return { text: `${ref} 的合入请求 !${iid} 门还没过，只剩环境 / 证据问题（${refs(missing)}），没有智能体能补的；环境恢复后重跑 gate_check`, waiting_on: "evidence" };
+      return { text: `${ref} 的合入请求 !${iid} 门还没过，只剩环境 / 证据问题（${refs(bs)}），没有智能体能补的；环境恢复后重跑 gate_check`, waiting_on: "evidence" };
     }
     if (gate) return { text: `${ref} 的合入请求 !${iid} 门判后又推了新提交：智能体（或人）重跑 gate_check`, waiting_on: "agent", command: claimCommand(ref, true) };
     return { text: `${ref} 的合入请求 !${iid} 还没判过门：智能体补证据后 gate_check`, waiting_on: "agent", command: claimCommand(ref, true) };

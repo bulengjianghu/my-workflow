@@ -651,6 +651,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     now: milestones.length ? milestones[milestones.length - 1]!.name : null,
     title: t.title,
     backs: backs.filter((b) => b.status === "pending").map((b) => ({ code: b.code, title: b.title })),
+    reviewLast: lastReviewRun?.status ?? null,
   });
   // P4（X1 / X2）：任务阶段、门结论、当前待办分开存，任务列表 / 等你 / 角标只读这一份
   const board = await boardFor(q, deps, t, {
