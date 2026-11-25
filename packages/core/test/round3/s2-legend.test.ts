@@ -89,7 +89,7 @@ describe("立项卡、开始门、放行门都存图例", () => {
 
   it("架构台只查到一部分：找不到的模块（found: false）只给名字、没有链接；新模块草图里的 summary 兜底", async () => {
     fakeDesk();
-    const keep = DESC["core.blockers"];
+    const keep = DESC["core.blockers"]!;
     delete DESC["core.blockers"];
     try {
       const l = await lead("S2 图例部分");
