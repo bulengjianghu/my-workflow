@@ -1,7 +1,7 @@
 ---
 name: gix-claim
 description: '做 / 继续做一个 GIX 任务（任务 = GitLab issue，编号写 项目#iid）：task_claim 领任务包 → 开始：用人的语言写任务模型、判断信息齐不齐（不齐才找人对齐）→ 自己定做法 → 期间按需报节点、在对话里问人并报「在等人」、要改开工约定就回开始门、交方案档案与图解、增改检查项、回答人的追问、记审核意见、取证 → 建合入请求并登记 → 让合入门变绿（不合入，人在 GitLab 点）。用户说「做 media-platform#104」「做 #104」「继续做 #104」「继续做 media-platform#104」「接手 / 开始做 GIX 任务」「有哪些 GIX 任务 / 领一个」时使用。'
-version: 5.5.1
+version: 5.6.0
 ---
 
 # gix-claim：领任务包 → 开始 → 自己做 → 必须上报的都报 → 让门变绿
@@ -9,11 +9,13 @@ version: 5.5.1
 GIX 只记账和判定，不派活、不规定做法。本技能只写 **GIX 的接口怎么用**、**必须交什么 / 交成什么样**。
 人只在两处参与：**开始门**（对齐要做什么、怎么算做到）和**放行门**（凭证据判断能不能合入）。中间你自主执行：想问人就在自己的对话里问（GIX 只记「在等人」）；只有动到开工约定里人看得见的条文才回开始门请人授权。两道门都先让人建立心智模型，需要人判断的地方就地标出来。
 
+**说明书类任务走短路径**：任务标题以「说明书过期」开头（合入后自建），或由架构台线索立成（issue 原文「来自线索」标 `arch`）、改动只落在架构台描述仓库（没有合入请求）的，领取后只读 `arch.md`「说明书类任务怎么收尾」那一节照做（改描述 → 提交带 `GIX-Task:` 一行 → `round_report` 带 `desk_commits`），不走下面第 3–7 节。
+
 **本文件是主流程；细则在同目录的参考文件里，走到那一步先读对应文件再动手**（规则只写在一处，这里不重复）：
 
 | 走到哪一步 | 先读 |
 |---|---|
-| 要写开始档案（`start_contract` 为 null，或要重交）、人退回重写 | `start.md` |
+| 要写开始档案（`start_contract` 为 null，或要重交）、人退回重写 | `start.md`，任务模型的写法在 `intake-model.md` |
 | 中途要改开工约定里的条文（回开始门） | `back.md` |
 | 建 / 改检查项 | `checks.md` |
 | 交方案档案（放行门给人看的结果、偏离、动了哪里） | `plan.md` |
@@ -24,7 +26,7 @@ GIX 只记账和判定，不派活、不规定做法。本技能只写 **GIX 的
 
 工具在 MCP 服务 `gix3`（`mcp__gix3__<工具名>`）；返回 `{ ok, data, next }`；**`next.text` 原样告诉人，`next.command` 单独一行贴出来。** 失败先看 `class`：`transient` 过一会重试；`input` 改入参再调；`unsupported` 不要硬试，告诉人、请人定；没有 `class` 按 `hint`。
 MCP 上只有智能体用得到的工具；规则 / 回归场景、发版、溯源归因、统计、名词表、审核配置只给人，不要用 `gix3 call` 绕过去调。
-**没有 MCP / 调不通时**：`GIX3_ACTOR="agent:<本会话 id>" ~/.gix3/bin/gix3 call <工具名> '<JSON 入参>'`，同一接口、同一返回；写操作在服务不可达时进离线队列，恢复后任意一次 `gix3 call` 自动补发（也可 `gix3 queue flush` / `gix3 queue list`）。
+**没有 MCP / 调不通时**：`GIX3_ACTOR="agent:<本会话 id>" ~/.gix3/bin/gix3 call <工具名> '<JSON 入参>'`，同一接口（返回是完整版，MCP 上的有瘦身）；写操作在服务不可达时进离线队列，恢复后任意一次 `gix3 call` 自动补发（也可 `gix3 queue flush` / `gix3 queue list`）。
 **每个调用都带 `project`**；**所有写调用都带 `sessionId`**，记录人才不是「来路不明」。
 
 ## 0. 编号与会话号
@@ -53,20 +55,11 @@ MCP 上只有智能体用得到的工具；规则 / 回归场景、发版、溯�
 
 ## 2. 任务包 `data.package`（读完再定做法）
 
-每样只给一份、给到够用；省掉的全文在 `more` 里写了怎么取（多数是 `task_get detail=full`）；超过 16KB 时截短了哪些写在 `trimmed`（列表只给了前面几条时，总数在 `cut_lists`）。
-
-| 字段 | 是什么 |
-|---|---|
-| `start_contract` | **开工约定，条文只在这一份**：`status`（见下）、`goal_line`、`items: [{ id, part, text, origin?, src, gist? }]`（没写 `origin` 的是 `you` 你确认过的；`agent` 开工时智能体的理解、没人看过；`ai` 智能体定的；`src` 是出处一行）、`review` / `review_text` 审法；null = 还没开始档案 |
-| `intent` / `checks_baseline` / `checks_diff` | 最新开始档案的版本、`readiness`、推断计数（条文见约定）；基线只有编号和指纹；当前检查项相对基线的增删改 |
-| `task` / `issue` / `leads` | 基本信息；有约定时 issue 只给标题和链接（全文 `more`）；线索只给编号和结论一句（原话 `lead_get`） |
-| `plan` / `plan_history` | 最新方案档案（正文、影响范围、结果一句话、图解地址、偏离标题）；历次只给版本列表 |
-| `checks` / `missing` | 检查项：通过的一行，没过的给判据；合入前还缺的（`reason`、`hint`） |
-| `rules` / `open_review_findings` / `asks` | 命中的项目规则；没结论的审核意见（都要下结论）；发问与回答 |
-| `milestones` / `mrs` / `dependencies` | 最近的节点、登记的合入请求、依赖任务（没合入的留意） |
-| `last_segment` | 上一段：`abnormal = true` = 没正常汇报就断了，先对照分支核实做到哪 |
-| `capabilities` | 验证能力摘要；要用前 `capabilities { project, name }` 取全文按指南做 |
-| `forge` | 本地托管项目的分支、worktree（见第 7 节） |
+每样只给一份、给到够用；省掉的全文在 `more` 里写了怎么取（多数是 `task_get detail=full`），截短了哪些写在 `trimmed` / `cut_lists`。要点：
+- `start_contract`：**开工约定，条文只在这一份**。`items[].origin` 没写的是 `you`（你确认过的）；`agent` 开工时智能体的理解、没人看过；`ai` 智能体定的；`src` 是出处一行。null = 还没开始档案。
+- `checks` / `missing`：通过的一行，没过的给判据；`missing` 是合入前还缺的。`checks_baseline` 只有编号和指纹，`checks_diff` 是相对基线的增删改。
+- `open_review_findings` 每条都要下结论；`last_segment.abnormal = true` = 上一段没正常汇报就断了，先对照分支核实做到哪；`dependencies` 里没合入的留意。
+- 有约定时 issue 只给标题和链接、线索只给编号和结论一句（全文 `more`、`lead_get`）；`capabilities` 是能力摘要，用前 `capabilities { project, name }` 取全文；`forge` 是本地托管项目的分支、worktree（第 7 节）。
 
 ## 3. 开始：领取之后、动手之前
 
@@ -119,12 +112,7 @@ token / 耗时由 Claude Code 的 GIX hook 自动报；其他执行端见 `gix-r
 
 ## 5. 中途问人：在自己的对话里问，GIX 只记一笔
 
-不动约定的问题（实现细节拿不准、要材料、确认事实）直接在对话里问，同时 `chat_wait`。GIX 不出题，任务上只显示「停在对话里等你回答 · 等了多久 · 去哪里答」：
-```jsonc
-{ "task": "h5player#520", "session_id": "${CLAUDE_SESSION_ID}", "state": "waiting", "question": "一两句摘要",
-  "where": { "who": "dev-a 的 MacBook", "executor": "claude_code", "session_name": "h5player#520 复现" } }
-{ "task": "h5player#520", "session_id": "${CLAUDE_SESSION_ID}", "state": "resumed", "answer": "人怎么答的（摘要）" }
-```
+不动约定的问题（实现细节拿不准、要材料、确认事实）直接在对话里问，同时 `chat_wait`：问之前 `state: "waiting"`（带 `question` 摘要和 `where`：执行人、执行端、会话名），人答了、你继续时 `state: "resumed"`（带 `answer` 摘要）。GIX 不出题，任务上只显示「停在对话里等你回答 · 等了多久 · 去哪里答」。
 - 装了 GIX 钩子的 Claude Code 会自动采问答原话、人一回话自动记「已继续」；其它执行端两次都自己报（摘要标「转述」，照抄原话才带 `quoted: true`）。
 - 等的时候做原约定内、不依赖答案的事。答案会改写约定条文 → 走 `back.md`。不要用 `ask_human` 问普通中途问题（只为旧会话保留）。
 - 回答改变了做法：`milestone` 或汇报 `decisions` 记一句。

@@ -1,7 +1,7 @@
 ---
 name: gix-decide
 description: 人在对话里拍板 GIX 等你的卡（开始门卡 start / 回开始门 back / 立项卡 intake / 审批卡 approval / 绕过卡 bypass，以及旧的发问卡 ask）：把卡原样摆出来，等人明确回答，记下人的原话再提交（card_decide）。用户说「看看等我的 / 有什么要我确认 / 回答 K-n / K-n 按建议 / 授权 K-n 选 A / 这张卡要改 / 先放着 / 不做 / 撤销确认」，或智能体刚发了问、立项出了卡需要人当场回答时使用。
-version: 4.6.0
+version: 4.7.0
 ---
 
 # gix-decide：对话内拍板
@@ -9,7 +9,7 @@ version: 4.6.0
 你只是**传话的**：把卡原样摆给人，人明确回答后替人提交，并附人的原话。**不替人选，不预选，不揣测。**
 工具在 MCP 服务 `gix3`；返回 `{ ok, data, next }`，失败先看 `class`（`transient` 过一会重试 / `input` 改入参 / `unsupported` 告诉人）再按 `hint` 办；**`next.text` 原样告诉人，`next.command` 单独一行贴出来**（服务不是默认实例时 `gix3 …` 命令前会带 `GIX3_HOME=… GIX3_URL=…`，照原样贴）。
 
-**没有 MCP / 工具调不通时（命令行兜底，L10）**：用 `~/.gix3/bin/gix3 call` 调同一接口、同一入参、同一返回：
+**没有 MCP / 工具调不通时（命令行兜底，L10）**：用 `~/.gix3/bin/gix3 call` 调同一接口、同一入参（返回是完整版；MCP 上写调用不回显入参、card_get / task_get 默认摘要）：
 `GIX3_ACTOR="agent:<本会话 id>" ~/.gix3/bin/gix3 call <工具名> '<JSON 入参>'`
 写操作在服务不可达时自动进离线队列：恢复后任意一次 `gix3 call` 会自动补发，也可 `gix3 queue flush` 手动补发、`gix3 queue list` 看队列。**所有写调用都带 `sessionId` 入参**（lead_record / plan_submit / milestone / round_report / checks_upsert / evidence_fetch 等），记录人才不是「来路不明」。
 

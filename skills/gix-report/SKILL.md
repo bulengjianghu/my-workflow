@@ -1,7 +1,7 @@
 ---
 name: gix-report
 description: GIX 执行段收尾汇报（round_report，结束这一段）：做了什么、新增决策、还剩什么、合入请求（登记到任务）、证据位置（CI 流水线 / Remote 作业号 / 冒烟报告路径）、审核意见及结论、遗留。建好或更新合入请求后、门绿后、一段告一段落、停在对话里等人回答而人不在、要中断或交给别人、会话要结束时使用；非 Claude Code 执行端还要手动 trail_report 报 token / 耗时。
-version: 4.6.1
+version: 4.7.0
 ---
 
 # gix-report：执行段收尾
@@ -9,7 +9,7 @@ version: 4.6.1
 汇报 = 结束这一段（`round_report`）。没汇报就走，下次领取任务包会标 `last_segment.abnormal = true`，在途对账也会提醒「卡住」。
 工具在 MCP 服务 `gix3`；返回 `{ ok, data, next }`，失败先看 `class`（`transient` 过一会重试 / `input` 改入参 / `unsupported` 在对话里告诉人、请人定）再按 `hint` 办；**`next.text` 原样告诉人，`next.command` 单独一行贴出来。**
 
-**没有 MCP / 工具调不通时（命令行兜底，L10）**：用 `~/.gix3/bin/gix3 call` 调同一接口、同一入参、同一返回：
+**没有 MCP / 工具调不通时（命令行兜底，L10）**：用 `~/.gix3/bin/gix3 call` 调同一接口、同一入参（返回是完整版；MCP 上写调用不回显入参、card_get / task_get 默认摘要）：
 `GIX3_ACTOR="agent:<本会话 id>" ~/.gix3/bin/gix3 call <工具名> '<JSON 入参>'`
 写操作在服务不可达时自动进离线队列：恢复后任意一次 `gix3 call` 会自动补发，也可 `gix3 queue flush` 手动补发、`gix3 queue list` 看队列。**所有写调用都带 `sessionId` 入参**（lead_record / plan_submit / milestone / round_report / checks_upsert / evidence_fetch 等），记录人才不是「来路不明」。
 

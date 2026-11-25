@@ -1,8 +1,8 @@
 #!/bin/bash
-# gix3 装机：gix3.sh install|restart|status|uninstall|logs [-f]|project add <key> <gitlab_path> <本机仓库> [--branch main] [--cap-dir <目录>] [--forge gitlab|local]|hooks install|uninstall|codex install|uninstall
+# gix3 装机：gix3.sh install|restart|status|uninstall|logs [-f]|project add <key> <gitlab_path> <本机仓库> [--branch main] [--cap-dir <目录>] [--forge gitlab|local]|hooks install|uninstall|codex install|uninstall|skills install|check
 #
 # install   建数据目录（config.yaml、token、evidence/、explain/、logs/、backup/）→ 同步运行副本 → 跑迁移 →
-#           装 launchd 服务并等 /healthz → 注册 Claude Code MCP、配置 Codex 的 GIX3_TOKEN → 同步技能到 ~/.claude/skills（旧同名技能先备份）→
+#           装 launchd 服务并等 /healthz → 注册 Claude Code MCP、配置 Codex 的 GIX3_TOKEN → 同步技能到 ~/.claude/skills 和 ~/.codex/skills 并逐文件核对（旧同名技能先备份）→
 #           把执行记录钩子写进 ~/.claude/settings.json 的 Stop / SessionEnd（先备份到 <数据目录>/backup/，幂等）。
 #           重复执行 = 升级（配置与令牌已存在时不动）。
 # restart   重启服务（不同步代码；改了代码请重新 install）
@@ -15,6 +15,7 @@
 #           （名称 = 文件名去 .md，一句话 = 第一行标题去掉「# 能力：」）；要服务在跑。旧写法 project <key> <gitlab_path> [--repo p] [--branch b] 仍可用
 # hooks     只写 / 只撤执行记录钩子（install / uninstall 已包含；单独用于补装或测试）
 # codex     只写 / 只撤 Codex 的 gix3 MCP 配置与 gix3-codex 包装命令（同上）
+# skills    install：只同步技能（Claude、Codex 两份）并核对，不动服务；check：只核对两份已装的和仓库是否逐文件一致（不一致退出码 1）
 #
 # 环境变量（全部可省，默认就是本机正式装法；测试时指向临时目录）：
 #   GIX3_HOME          数据目录，默认 ~/.gix3
@@ -28,6 +29,7 @@
 #   GIX3_LABEL         launchd 标签，默认 com.iptco.gix3.server
 #   LAUNCHD_DIR        plist 放哪，默认 ~/Library/LaunchAgents
 #   CLAUDE_SKILLS_DIR  技能装到哪，默认 ~/.claude/skills
+#   CODEX_SKILLS_DIR   Codex 那份技能装到哪，默认 $CODEX_HOME/skills（GIX3_SKIP_CODEX=1 不装）
 #   GIX3_SKIP_MCP=1    不调 claude mcp add / remove；GIX3_MCP_NAME 默认 gix3；GIX3_MCP_SCOPE 默认 user
 #   GIX3_NODE          node 22 可执行文件；默认 nvm which 22
 #   GIX3_PROJECT       install 时顺带登记项目，写法 <key>=<gitlab_path>，如 h5player=lsst/lss/frontend/h5player
@@ -45,6 +47,7 @@ SCHEMA="${GIX3_DB_SCHEMA:-public}"
 LABEL="${GIX3_LABEL:-com.iptco.gix3.server}"
 AGENTS_DIR="$(expand "${LAUNCHD_DIR:-$HOME/Library/LaunchAgents}")"
 SKILLS_DST="$(expand "${CLAUDE_SKILLS_DIR:-$HOME/.claude/skills}")"
+CODEX_SKILLS_DST="$(expand "${CODEX_SKILLS_DIR:-${CODEX_HOME:-$HOME/.codex}/skills}")"
 MCP_NAME="${GIX3_MCP_NAME:-gix3}"
 MCP_SCOPE="${GIX3_MCP_SCOPE:-user}"
 APP_DIR="$HOME_DIR/app"
@@ -208,41 +211,75 @@ codex_mcp_remove() {
 
 # ───── 技能 ─────
 skill_version() { awk '/^version:/{print $2; exit}' "$1/SKILL.md" 2>/dev/null || true; }
+# 装到哪几处：Claude Code 一份；Codex 一份（L-65：以前只装 Claude，Codex 那份停在旧版）
+skill_dsts() { echo "claude $SKILLS_DST"; [[ "${GIX3_SKIP_CODEX:-}" == "1" ]] || echo "codex $CODEX_SKILLS_DST"; }
+skill_roots() { skill_dsts | cut -d" " -f2- | tr '\n' ' '; }
 install_skills() {
-  local ts bdir name src dst
-  ts="$(date +%Y%m%d-%H%M%S)"; bdir="$HOME_DIR/backup/skills-$ts"
-  mkdir -p "$SKILLS_DST"
-  backup_one() { # $1 = 技能目录名；不是本脚本装的才备份
-    local d="$SKILLS_DST/$1"
-    [[ -d "$d" && ! -e "$d/$MARKER" ]] || return 0
-    mkdir -p "$bdir"; cp -R "$d" "$bdir/$1"; echo "$1" >>"$bdir/manifest.txt"
-    say "  已备份旧技能 $1 → $bdir/$1"
-  }
-  for src in "$ROOT"/skills/*/; do
-    name="$(basename "$src")"; dst="$SKILLS_DST/$name"
-    backup_one "$name"
-    rm -rf "$dst"; cp -R "$src" "$dst"; date -u +%Y-%m-%dT%H:%M:%SZ >"$dst/$MARKER"
-    say "  技能 $name v$(skill_version "$dst")"
-  done
-  for name in "${REPLACED_OLD[@]}"; do
-    [[ -d "$SKILLS_DST/$name" ]] || continue
-    backup_one "$name"; rm -rf "${SKILLS_DST:?}/$name"; say "  已移除旧技能 $name"
-  done
-  say "技能已同步到 $SKILLS_DST"
+  local ts bdir name src dst root kind
+  ts="$(date +%Y%m%d-%H%M%S)"
+  while read -r kind root; do
+    bdir="$HOME_DIR/backup/skills-$ts/$kind"
+    mkdir -p "$root"
+    for src in "$ROOT"/skills/*/; do
+      name="$(basename "$src")"; dst="$root/$name"
+      # 不是本脚本装的才备份
+      if [[ -d "$dst" && ! -e "$dst/$MARKER" ]]; then
+        mkdir -p "$bdir"; cp -R "$dst" "$bdir/$name"; echo "$name" >>"$bdir/manifest.txt"
+        say "  已备份旧技能 $dst → $bdir/$name"
+      fi
+      rm -rf "$dst"; cp -R "$src" "$dst"; date -u +%Y-%m-%dT%H:%M:%SZ >"$dst/$MARKER"
+      say "  技能 $name v$(skill_version "$dst") → $root"
+    done
+    for name in "${REPLACED_OLD[@]}"; do
+      [[ -d "$root/$name" ]] || continue
+      if [[ ! -e "$root/$name/$MARKER" ]]; then mkdir -p "$bdir"; cp -R "$root/$name" "$bdir/$name"; echo "$name" >>"$bdir/manifest.txt"; fi
+      rm -rf "${root:?}/$name"; say "  已移除旧技能 $root/$name"
+    done
+  done < <(skill_dsts)
+  check_skills || die "技能装完核对不一致（见上）"
+  say "技能已同步：$(skill_roots)"
+}
+# 核对：每一处已装的技能和仓库逐文件一致（不算本脚本放的标记文件）
+check_skills() {
+  local root name bad=0 kind
+  while read -r kind root; do
+    for d in "$ROOT"/skills/*/; do
+      name="$(basename "$d")"
+      if [[ ! -d "$root/$name" ]]; then say "  缺：$root/$name"; bad=1; continue; fi
+      if ! diff -rq -x "$MARKER" "$d" "$root/$name" >/dev/null; then
+        say "  不一致：$root/$name"; diff -rq -x "$MARKER" "$d" "$root/$name" | sed 's/^/    /' | head -10; bad=1
+      fi
+    done
+  done < <(skill_dsts)
+  [[ $bad == 0 ]] && say "  核对：$(skill_roots)与仓库 skills/ 逐文件一致"
+  return $bad
 }
 uninstall_skills() {
-  local d name b
-  for d in "$SKILLS_DST"/*/; do
-    [[ -e "$d$MARKER" ]] || continue
-    rm -rf "$d"; say "  已删除技能 $(basename "$d")"
-  done
-  # 从最早的备份开始还原：每个技能取第一次被覆盖前的那份
+  local d name b root kind
+  while read -r kind root; do
+    for d in "$root"/*/; do
+      [[ -e "$d$MARKER" ]] || continue
+      rm -rf "$d"; say "  已删除技能 $d"
+    done
+  done < <(skill_dsts)
+  # 从最早的备份开始还原：每个技能取第一次被覆盖前的那份（备份在 skills-<时间>/claude|codex/ 下；更早的旧备份直接放在 skills-<时间>/ 下，是 Claude 那份）
   for b in $(ls -d "$HOME_DIR"/backup/skills-* 2>/dev/null | sort); do
     for d in "$b"/*/; do
       [[ -d "$d" ]] || continue
       name="$(basename "$d")"
-      [[ -e "$SKILLS_DST/$name" ]] && continue
-      cp -R "$d" "$SKILLS_DST/$name"; say "  已还原旧技能 $name（来自 $b）"
+      case "$name" in
+        claude|codex)
+          root="$SKILLS_DST"; [[ "$name" == codex ]] && root="$CODEX_SKILLS_DST"
+          [[ "$name" == codex && "${GIX3_SKIP_CODEX:-}" == "1" ]] && continue
+          for e in "$d"*/; do
+            [[ -d "$e" ]] || continue
+            [[ -e "$root/$(basename "$e")" ]] && continue
+            cp -R "$e" "$root/$(basename "$e")"; say "  已还原旧技能 $root/$(basename "$e")（来自 $b）"
+          done ;;
+        *)
+          [[ -e "$SKILLS_DST/$name" ]] && continue
+          cp -R "$d" "$SKILLS_DST/$name"; say "  已还原旧技能 $name（来自 $b）" ;;
+      esac
     done
   done
 }
@@ -324,11 +361,12 @@ cmd_status() {
     say "已登记项目（key / GitLab 路径 / 默认分支 / 本机仓库）："
     ops projects | sed 's/^/  /' || ok=1
   fi
-  say "技能（${SKILLS_DST}）："
+  say "技能（$(skill_roots)）："
   for d in "$ROOT"/skills/*/; do
     name="$(basename "$d")"
-    say "  $name 仓库 v$(skill_version "$d") / 已装 v$(skill_version "$SKILLS_DST/$name")"
+    say "  $name 仓库 v$(skill_version "$d") / Claude v$(skill_version "$SKILLS_DST/$name")$([[ "${GIX3_SKIP_CODEX:-}" == "1" ]] || echo " / Codex v$(skill_version "$CODEX_SKILLS_DST/$name")")"
   done
+  check_skills || ok=1
   return $ok
 }
 # ───── 项目登记 + 能力指南（K5）─────
@@ -392,5 +430,7 @@ case "${1:-}" in
   codex)
     NODE="$(resolve_node)"
     case "${2:-}" in install) codex_mcp_setup ;; uninstall) codex_mcp_remove ;; *) die "用法：$0 codex install|uninstall" ;; esac ;;
-  *) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+  skills)
+    case "${2:-}" in install) install_skills ;; check) check_skills ;; *) die "用法：$0 skills install|check" ;; esac ;;
+  *) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac

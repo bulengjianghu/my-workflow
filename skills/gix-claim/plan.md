@@ -8,15 +8,9 @@
   "impact_paths": ["media-sdk-kits/packages/media-player/src/timeshift/**"],  // 影响范围 glob；命中项目规则时 GIX 自动补规则要求的检查项（返回 rule_added）
   "summary": "一句话结论（旧字段，进过程与列表；可省，省了取图解第一句）",
   "outcome": "记线索前先查重、结论能改写；智能体自己建的任务会出现在你的「等你」里",   // 结果一句话：审阅页首屏，见下
-  "deviations": [{ "what": "立项卡指向已有任务时也会并入",                     // 和开工时约定不一样的地方，见下；没有就不给
-     "agreed": "不改立项流程（开工约定 · 不做第 2 条）", "actual": "立项卡选「指向已有任务」时，线索并进那个任务",
-     "why": "不改的话立项仍报假成功",
-     "reach": "被选中的那个在做的任务，范围会多出这批线索；领着它的智能体下次同步时才看到",
-     "worst": "选错任务时，线索并进不相干的在做任务，那个任务没经人同意就变大",
-     "fallback": "没有自动兜底；只能在线索页「移出任务」",
-     "back_cost": "打回这处约 30 分钟，其余改动不受影响，重跑检查；不打回就上线这条没有兜底的新路径",
-     "verify": { "claim": "选已有任务 → 线索并入 → 任务范围更新", "commit": "52ef697", "refs": ["check:C9"] },
-     "anchor": "merge-into", "covers": ["intent:out"] }],
+  "deviations": [{ "what": "立项卡指向已有任务时也会并入", "agreed": "…", "actual": "…", "why": "…",   // 和开工时约定不一样的地方，每个字段写法见下；没有就不给
+     "reach": "…", "worst": "…", "fallback": "…", "back_cost": "…",
+     "verify": { "claim": "…", "commit": "52ef697", "refs": ["check:C9"] }, "anchor": "merge-into", "covers": ["intent:out"] }],
   "areas": [{ "name": "记线索：先查重、结论能改写", "paths": ["packages/core/src/modules/lead/**"], "anchor": "area-lead" },
             { "name": "库：线索加结论", "paths": ["packages/core/migrations/**"], "hard": "数据库表：线索多一列" }],
   "rejected": [{ "option": "拉长等待时间", "why": "收益 / 代价 / 为什么放弃" }],
@@ -24,7 +18,7 @@
   "explain_path": "/tmp/media-platform-104.html" }    // 图解：本机 .html 文件绝对路径（≤2MB）；或 explain_html 内联，二选一；不画时改写 "no_explain": "一句为什么不画"
 ```
 
-- 返回 `version`、`explain_url`（人看的地址）、`explain_lint`、`brief_lint`（下面三样的核对，只提示）、`rule_added[]`；任务有开着且门判过的合入请求时还有 `regate`（GIX 按新一版自动重判的门）。
+- 返回 `version`、`explain_url`（人看的地址）、`explain_lint`、`brief_lint`（下面三样的核对，只提示）、`rule_added[]`（不回显你交的正文和影响范围）；任务有开着且门判过的合入请求时还有 `regate`（GIX 按新一版自动重判的门）。
 - 方案变了（复现后改判断、审核后改做法、人回答后改方向）就再交一版，旧版留在过程里。改变了「要做什么、怎么算做到」的（会改写开工约定里的条文），按 `back.md` 发 `start_back` 等人授权。
 - 删过检查项、放宽过判据（降低要求、减少场景或次数、从合入前挪到合入后），在正文里写清删了 / 改了哪条、为什么，并作为一条 `deviations`（`covers: ["check:C3"]`）交。
 - 想知道问题代码是哪次改进来的（可选）：本机 `git blame -L <行>,<行> -- <文件>`、`git log -1 --format='%H %an %ad %s' <提交>` 查，结果写进方案正文或 `milestone` 的 `note`（「提交 <短号> → !244，提交说明里的，未经 GitLab 核实」）。GIX 的溯源 / 归因已冻结，不用调。

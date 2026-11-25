@@ -13,7 +13,7 @@
   "remove": ["C4"] }                                  // 删自己加的（作废）；规则要求的删不掉（rule_required）
 ```
 
-- 带 `code` = 改那一条，不带 = 新增（GIX 分配 C1…）。返回全部检查项与 `rule_added`（GIX 按规则自动补的，`source=rule`：不能删、不能改类别 / 回归场景，判据可改）。
+- 带 `code` = 改那一条，不带 = 新增（GIX 分配 C1…）。返回检查项清单（编号、名字、类别；判据全文看 `task_get detail=full`）与 `rule_added`（GIX 按规则自动补的，`source=rule`：不能删、不能改类别 / 回归场景，判据可改）。执行命令只写顶层 `run` 一处（`criteria.run` 是旧写法，照样收，两处都写须一致）。
 - **检查项是开始时和人的约定**：新增随便加；删除、放宽判据（降低要求、减少场景或次数、`when` 从合入前挪到合入后）要在方案档案正文里写原因，并作为一条 `deviations`（`covers: ["check:C3"]`）交（`plan.md`）。GIX 拿开工约定（最近一次确认或授权的那版）的基线对照，在放行门首层标出删改（只提示，不挡门）。删除、放宽属于「① 验收删了或改松了」，先按 `back.md` 发 `start_back`，人授权后 GIX 按选项改检查项；只加不减不用回来。
 - 类别：`unit` 自动测试 / `local_smoke` 本机冒烟 / `iphone` / `android` / `manual` 人工看 / `regression` 回归场景（带 `scenario_ref`）/ `architecture` 架构检查（有架构描述的项目，见下文「架构检查」）。
 - **真机、本机冒烟、回归场景一律 `required_level: "sealed"`**（只认 Remote / 冒烟报告的原始记录）；`when` 默认 `pre_merge`，合入后验收的写 `post_merge`。
@@ -30,13 +30,9 @@
 { "code": "C1", "name": "播放器单测全过", "category": "unit", "criteria": { "text": "web 播放器单测全部通过" },
   "run": { "setup": ["pnpm install --frozen-lockfile --offline"],          // 准备：装依赖 / 构建；失败 = 环境异常
            "commands": ["pnpm --filter <包> test -- --run"],              // 仓库根执行；退出码全 0 = 通过
-           "timeout_sec": 900,                                             // 每条命令超时（超时 = 未通过）
-           "tap": "out/tests.tap",                                         // 可选：TAP 逐用例报告（node --test / vitest --reporter=tap 的输出重定向成的文件，如 `pnpm test -- --reporter=tap > out/tests.tap`）；junit 同理。跑完 GIX 按它给每条情形单独的通过 / 失败（证据 case_results）
-           "shell_init": "source ~/.nvm/nvm.sh && nvm use 22 >/dev/null",  // 可选：每步前先执行
-           "requires": { "bins": ["pnpm"] },                               // 可选：前提（缺 = 环境异常）
-           "link": ["<被 git 忽略的缓存目录>"],                            // 可选：从本机工作目录软链进临时工作区
-           "test_files": ["<测试文件>"],                                    // 可选：记哈希
-           "side_effects": ["会出声"] } }                                  // 有副作用才写：项目已常驻授权就直接跑，否则 GIX 出发问卡等人
+           "timeout_sec": 900, "shell_init": "source ~/.nvm/nvm.sh && nvm use 22 >/dev/null", "requires": { "bins": ["pnpm"] },
+           "tap": "out/tests.tap",                                         // 可选：逐用例报告（如 `pnpm test -- --reporter=tap > out/tests.tap`），GIX 按它给每条情形单独的结果；junit 同理
+           "side_effects": ["会出声"] } }                                  // 有副作用才写：项目已常驻授权就直接跑，否则 GIX 出发问卡等人；其余字段（link、test_files、env…）见工具定义
 ```
 
 - 命令按项目真实的跑法写（看 `capabilities` 的指南和仓库脚本），不要为 GIX 改测试脚本或输出格式。临时工作区是 MR 头提交的干净检出，**没有** `node_modules`、构建产物：用 `setup` 现装 / 现建；现建太慢的被忽略缓存（如构建目录）才用 `link`（会记进证据，审阅页看得到）。
@@ -62,5 +58,5 @@
 - **gate 带约定草图**（第二条命令的 `${GIX_SKETCH:+--sketch "$GIX_SKETCH"}`：有草图才传，没有草图时这一段展开成空）：约定草图里确认过的新连线，描述里还没有时**不算「没描述的依赖」、不判红**，gate 的 JSON 单独列成 `plannedUndescribed`；GIX 存进证据，放行门只给一条提示「约定内的新连线，描述待跟上 N 条」。描述不用你去架构台补：合入后架构台判这些模块描述过期，GIX 自建「更新说明书」任务接上。约定外的新连线（草图里也没有）照旧算「没描述」、判红。执行机用 `bash -c` 跑命令，这样写没问题；**自己在 zsh 终端里试跑时这段不分词**（架构台收不到 `--sketch`，按没有草图判红），要试就用 `bash -c '…'`。
 - `--project` 与 `ARCH_SOURCE_ROOT_<项目>`（项目 ID 转大写、非字母数字换 `_`）按项目换。`--schema 1` 必写（钉契约版本）；架构台装在执行机的 `$ARCH_DESK`，命令里不写死路径：它由 GIX 实例的 `config.yaml` 里 `runner.env.ARCH_DESK` 给（部署时由人配，见 `deploy/gix3.sh` 说明）；没配时 `requires.env` 报「缺环境变量 ARCH_DESK」= 环境异常（GIX 那边的事），不是你的红。执行机还会记下 `$ARCH_DESK` 检出的提交（证据 `env_refs`），你不用记。
 - **预检放 `setup`**：环境不对（源码根不是 git 工作树、取不到 base、描述加载失败）落成环境异常，不算红。`commands` 里退出码 0 = 通过、非 0 = 未通过（1 = 有新增，2 = 没跑成也按红，人看 stderr）。
-- 守卫型：不写 `needs_red_first`（改前改后都应绿）；`required_level` 不写（替跑证据带 `run` 即算数）。跑法同上面的执行命令：`check_run`，结果只认 GIX 自己跑出的证据。
+- 守卫型：不写 `needs_red_first`（改前改后都应绿）；`required_level` 不写（替跑证据带 `run` 即算数）。跑法同上面的执行命令：`check_run`，结果只认 GIX 自己跑出的证据；没过时返回里的 `fail_output` 是失败那一步输出的最后 40 行。
 - 红了先看 TAP 里每条违规附的原则原文（审阅页的证据里，失败用例下面就显示这句）：是代码该改，还是规矩该变；规矩要变不归你定，在对话里问人。

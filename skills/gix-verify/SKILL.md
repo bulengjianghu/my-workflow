@@ -1,7 +1,7 @@
 ---
 name: gix-verify
 description: 真机 / 回归场景验证的 GIX 侧流程：先 capabilities 取项目的 Remote（或本机冒烟）指南按指南做，跑之前 verify_register 登记，跑完只把登记号、debugId、runId 交给 GIX，让 GIX 按原始记录判定。检查项是 iphone / android / regression 类、缺陷要真机复现、或合入门报某真机项缺证据时使用。不要转述结果。
-version: 4.2.0
+version: 4.3.0
 ---
 
 # gix-verify：取指南 → 登记 → 按指南跑 → 交作业号
@@ -9,7 +9,7 @@ version: 4.2.0
 你自己驱动 Remote（选设备、装包、跑、看日志），**怎么驱动以项目登记的指南为准**；GIX 只做两件事：**事先登记要验什么**，**事后自己去取 Remote 封存的原始记录判定**。你说「验过了」不算数。
 工具在 MCP 服务 `gix3`；返回 `{ ok, data, next }`，失败先看 `class`（`transient` 过一会重试 / `input` 改入参 / `unsupported` 告诉人或发问卡请人定）再按 `hint` 办；**`next.text` 原样告诉人，`next.command` 单独一行贴出来。**
 
-**没有 MCP / 工具调不通时（命令行兜底，L10）**：用 `~/.gix3/bin/gix3 call` 调同一接口、同一入参、同一返回：
+**没有 MCP / 工具调不通时（命令行兜底，L10）**：用 `~/.gix3/bin/gix3 call` 调同一接口、同一入参（返回是完整版；MCP 上写调用不回显入参、card_get / task_get 默认摘要）：
 `GIX3_ACTOR="agent:<本会话 id>" ~/.gix3/bin/gix3 call <工具名> '<JSON 入参>'`
 写操作在服务不可达时自动进离线队列：恢复后任意一次 `gix3 call` 会自动补发，也可 `gix3 queue flush` 手动补发、`gix3 queue list` 看队列。**所有写调用都带 `sessionId` 入参**（lead_record / plan_submit / milestone / round_report / checks_upsert / evidence_fetch 等），记录人才不是「来路不明」。
 
