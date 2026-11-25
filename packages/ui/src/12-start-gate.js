@@ -326,6 +326,7 @@ function sgMainHTML(c,st,kind){
     <section class="card sg-blk sg-what"><div class="sg-bh"><b>这件事</b><small>智能体的理解</small>${nDec?`<button class="tlink sp" data-sg="jumpdec" data-c="${esc(c.code)}">要你拍板的 ${nDec} 条 ↓</button>`:""}</div>${sgPlainHTML(sgPlainOf(c,st),sgLine(c,st),sgRefsFn(c.code,items,s.checks||null,sgTaskKey(c)))}${rc.n?`<div class="sm">你改了 ${rc.n} 条，下面都按将生效的文本显示。</div>`:""}
       ${sgXHTML(c.explain_url,s.no_explain,xbtn)}</section>
     ${sgLandHTML(s.landing,arch.map(it=>sgRowHTML(c,st,it)),{id:`sg-arch-${c.code}`})}
+    ${sgAcceptHTML(s.accept)}
     <section class="card sg-blk sg-dec" id="sg-dec-${esc(c.code)}"><div class="sg-bh"><b>要你拍板的</b><small>推断 ${inf.length} 条 · 智能体定的 ${ag.length} 条${(c.questions||[]).length?" · 方向题":""}；对的点 ✓，不对点 ✕ 就地改</small></div>
       ${inf.length?`<ul class="sg-list">${inf.map(it=>sgRowHTML(c,st,it)).join("")}</ul>`:'<p class="sm faint">没有推断项。</p>'}
       ${(c.questions||[]).length?(dirs.length?`<ul class="sg-list">${dirs.map(x=>`<li class="sg-row"><span class="sg-part">怎么算做到</span><div class="grow"><b>${esc(x.text)}</b> <span class="pill k">所选方向 ${esc(x.dir)}</span></div></li>`).join("")}</ul>`:'<p class="sm faint">所选方向的验收：先在下面选方向，选了哪个，对应那条就出现在这里。</p>'):""}
@@ -334,6 +335,13 @@ function sgMainHTML(c,st,kind){
     ${sgRvHTML(c,st)}
     ${srcd.length?`<details class="card sg-blk sg-srcd" ${st.srcOpen?"open":""} data-sg-fold="${esc(c.code)}"><summary><b>有出处的 ${srcd.length} 条 · 展开</b> <span class="faint sm">${sgCountTxt(srcd)} · 都能对到原话、代码或规则，不用细看；不对也能点 ✕</span></summary>${sgTreeHTML(c,st,srcd,false,it=>sgRowHTML(c,st,it))}</details>`:""}
     ${intakeLeads}`;
+}
+/* 第二轮 R1：立项卡「怎么验收」——检查项草案逐条：编号、名字、类别、取证命令（立项卡就是开始门，人开工前看到全部验收） */
+function sgAcceptHTML(a){
+  if(!a||!(a.checks||[]).length)return "";
+  return `<section class="card sg-blk sg-accept"><div class="sg-bh"><b>怎么验收</b><small>${a.checks.length} 条检查项 · 确认后建成，进开工约定</small></div>
+    <ul class="sg-list">${a.checks.map(k=>`<li class="sg-row"><span class="sg-part">${esc(k.code)}</span><div class="grow"><b>${esc(k.name)}</b> <span class="pill">${esc(k.category_label||k.category)}</span>${k.when==="post_merge"?' <span class="pill">合入后</span>':""}${k.criteria?`<div class="sm">${esc(k.criteria)}</div>`:""}${(k.run||[]).length?`<div class="xs"><code>${esc(k.run.join(" && "))}</code></div>`:'<div class="xs faint">没登记取证命令（真机 / 人工看 / CI 取证）</div>'}</div></li>`).join("")}</ul>
+    ${a.note?`<div class="xs faint">${esc(a.note)}</div>`:""}</section>`;
 }
 /* 「现在 3 · 做完 2」这样的分栏计数 */
 function sgCountTxt(xs){return SG_ORDER.map(p=>{const n=xs.filter(x=>x.part===p).length;return n?`${SG_PART[p]} ${n}`:""}).filter(Boolean).join(" · ")}

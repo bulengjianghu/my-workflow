@@ -12,14 +12,15 @@ import { insertLead } from "../lead/index.ts";
 import { createTaskFromIssue } from "../task/create.ts";
 import { CardRow, lockTask, resolveCard, resolveLead, resolveProject, resolveTask, taskRef, TaskRow } from "../task/repo.ts";
 import { forgeOf } from "../../forge/index.ts";
-import { ensureRuleChecks } from "../plan/checks.ts";
+import { acceptRow, CheckInput, checkDraftChecks, ensureRuleChecks, upsertChecks } from "../plan/checks.ts";
 import { insertStartDoc, Intent, intentCounts, intentHint, nextDocVersion, StoredIntent } from "../plan/start.ts";
 import { lintText, normalizeIntent, type IntentLint } from "../plan/intent-lint.ts";
 import { saveExplain, taskSlug } from "../plan/explain.ts";
 import { lockLeads, mergeLeadsIntoTask, type MergeResult } from "../lead/merge.ts";
 import { mergeNeedsProposal, proposeLeadMerge } from "../lead/propose.ts";
 import { actorText } from "../../domain/actor.ts";
-import { applyRevisions, confirmContract, confirmedReview, costBlock, itemsOfScope, itemsOfStatements, reviewBlock, rewriteOf, type CardItem, type Revision } from "../plan/contract.ts";
+import { applyRevisions, cardItemsOf, confirmContract, confirmedReview, costBlock, itemsOfScope, itemsOfStatements, reviewBlock, rewriteOf, type CardItem, type Revision } from "../plan/contract.ts";
+import { landingOf } from "../plan/structure.ts";
 import { defaultReview, projectPolicy, suggestReview, type ReviewPlan } from "../review/plan.ts";
 import type { DecideVia } from "../../domain/enums.ts";
 import { similarLeads, type SimilarLead } from "../lead/similar.ts";
@@ -66,6 +67,7 @@ export const IntakeInput = z.object({
   questions: z.array(CardQuestion).max(2).optional().describe("范围题 0–2 个（只问人比智能体判断得更好的取舍）"),
   decided_reason: z.string().optional().describe("人在对话里明说就做时，照抄人的原话（不出立项卡）"),
   intent: Intent.optional().describe("任务模型（同 plan_submit phase=start 的 intent），建成任务后成为第一版开始档案；写法见 gix-claim 的 start.md"),
+  checks: z.array(CheckInput).max(30).optional().describe("检查项草案（第二轮 R1）：每项同 checks_upsert 的 checks[] 一项，不填 code；立项卡「怎么验收」逐条列出（按顺序编 C1..），人确认后建成检查项、拍进约定的检查项基线"),
   explain_html: z.string().optional().describe("任务说明图 HTML；与 explain_path 二选一；画不画见 gix-intake「任务说明图」"),
   explain_path: z.string().optional().describe("任务说明图本机文件绝对路径（.html，≤ 2MB）；与 explain_html 二选一"),
 });
@@ -104,8 +106,10 @@ const DROPPED_EXPLAIN_NOTE = "草稿带的说明图没存进任务（这次没�
  * gix#10018（L-45）：不出卡直接建任务时，草稿带的说明图存为这版开始档案的任务图解（开工约定页能看到），不再悄悄丢掉；
  * 存不下来（写文件失败）不挡建任务，explain_note 里明说。
  */
-async function intakeStartDoc(w: WriteScope, deps: ServiceDeps, project: Project, task: TaskRow, intent: StoredIntent | null | undefined, explainHtml: string | null): Promise<{ version: number | null; explain_note: string | null }> {
-  if (!intent) return { version: null, explain_note: explainHtml ? DROPPED_EXPLAIN_NOTE : null };
+async function intakeStartDoc(w: WriteScope, deps: ServiceDeps, project: Project, task: TaskRow, intent: StoredIntent | null | undefined, explainHtml: string | null, checks: CheckInput[] = []): Promise<{ version: number | null; explain_note: string | null; checks: string[] }> {
+  // 第二轮 R1：草案里的检查项先建（编号按草案顺序 C1..，和卡上一致），再补规则要求项，再快照基线
+  const made = await draftChecks(w, task, checks);
+  if (!intent) return { version: null, explain_note: explainHtml ? DROPPED_EXPLAIN_NOTE : null, checks: made };
   await ensureRuleChecks(w, task);
   const version = await nextDocVersion(w.tx, task.id);
   let file: string | null = null;
@@ -121,7 +125,22 @@ async function intakeStartDoc(w: WriteScope, deps: ServiceDeps, project: Project
     intent, created_by: INTAKE_ACTOR,
     ...(file && explainHtml ? { version, explain_path: file, explain_sha256: createHash("sha256").update(explainHtml).digest("hex") } : {}),
   });
-  return { version: doc.version, explain_note: note };
+  return { version: doc.version, explain_note: note, checks: made };
+}
+
+/** 第二轮 R1：建立项草案里的检查项（任务刚建、还没有检查项时编号就是 C1..，和卡上「怎么验收」一致） */
+async function draftChecks(w: WriteScope, task: TaskRow, checks: CheckInput[] | undefined): Promise<string[]> {
+  if (!checks?.length) return [];
+  return (await upsertChecks(w, task, checks, [])).added;
+}
+
+/** 第二轮 R1：卡上「怎么验收」一块（没带检查项草案为 null，界面不出这块） */
+function acceptBlock(checks: CheckInput[] | undefined) {
+  if (!checks?.length) return null;
+  return {
+    checks: checks.map(acceptRow),
+    note: "确认立项后 GIX 按这里建检查项（编号同上），并拍进开工约定的检查项基线。开工后智能体还能增改检查项，不再找你确认；放行门会标出开工后加的、改过的",
+  };
 }
 
 /** 立项卡上存的草稿（确认时据此建 issue + 任务） */
@@ -135,6 +154,8 @@ interface Draft {
   paths: string[];
   depends_on: string[];
   lead_codes: string[];
+  /** 第二轮 R1：检查项草案（人确认 / 直接建任务时建成检查项；旧卡没有） */
+  checks?: CheckInput[];
 }
 
 function issueBody(d: Draft, leads: Lead[]): string {
@@ -281,11 +302,11 @@ async function finishRaced(w: WriteScope, project: Project, task0: TaskRow, d: D
 }
 
 /** 任务还没有开始档案（被抢建的任务一般没有）时才写立项的任务模型（说明图跟着存）；已有的不覆盖 */
-async function startDocIfNone(w: WriteScope, deps: ServiceDeps, project: Project, task: TaskRow, intent: StoredIntent | null | undefined, explainHtml: string | null): Promise<{ version: number | null; explain_note: string | null }> {
+async function startDocIfNone(w: WriteScope, deps: ServiceDeps, project: Project, task: TaskRow, intent: StoredIntent | null | undefined, explainHtml: string | null, checks: CheckInput[] = []): Promise<{ version: number | null; explain_note: string | null }> {
   if (!intent) return { version: null, explain_note: explainHtml ? DROPPED_EXPLAIN_NOTE : null };
   const ex = await w.tx.query("select 1 from plan_doc where task_id = $1 and phase = 'start' limit 1", [task.id]);
   if (ex.rowCount) return { version: null, explain_note: explainHtml ? `草稿带的说明图没存进任务（${taskRef(project.key, task)} 已有开始档案，不覆盖）` : null };
-  return intakeStartDoc(w, deps, project, task, intent, explainHtml);
+  return intakeStartDoc(w, deps, project, task, intent, explainHtml, checks);
 }
 
 /** 重写成功（出新卡 / 直接建任务 / 并入已有任务）：旧卡作废（status=void + replaced_by / rewritten_by），不再占着线索、不再进「等你」 */
@@ -324,6 +345,7 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i0: IntakeIn
   for (const code of new Set([...i.leads, ...(i.duplicates ?? []).flatMap((x) => [x.lead, x.of])])) preIds.push((await resolveLead(tx, code, project.key)).id);
   await lockLeads(w, preIds);
   const leads = await leadsOf(w, project, i.leads, old?.code ?? null);
+  if (i.checks?.length) await checkDraftChecks(tx, project.id, i.checks);
   await depsOf(w, project, i.depends_on ?? []);
   for (const d of i.duplicates ?? []) {
     const a = await resolveLead(tx, d.lead, project.key);
@@ -336,6 +358,7 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i0: IntakeIn
   const draft: Draft = {
     kind: i.kind, title: i.title, summary: i.summary, scope: { do: i.scope.do, not: i.scope.not ?? [] }, priority: i.priority, severity: i.severity ?? null,
     paths: i.paths, depends_on: i.depends_on ?? [], lead_codes: leads.map((l) => l.code),
+    ...(i.checks?.length ? { checks: i.checks } : {}),
   };
 
   // gix#10011 攒批：同主题 / 同一块代码、还没并进来的待立项线索（只提示，不挡）
@@ -394,7 +417,7 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i0: IntakeIn
       };
     }
     const task = b.task;
-    const start = await intakeStartDoc(w, deps, project, task, i.intent, explainHtml);
+    const start = await intakeStartDoc(w, deps, project, task, i.intent, explainHtml, i.checks);
     await voidOld(w, project, old, taskRef(project.key, task));
     return { task, card: null, skipped_reason: `已有 issue #${iss.iid}，直接成任务`, split_leads: split, issue: { iid: iss.iid, url: iss.web_url || null }, start_version: start.version, explain_note: start.explain_note, intent_hint: i.intent ? hintOf(i.intent) : null, ...extra };
   }
@@ -412,18 +435,19 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i0: IntakeIn
     const b = await buildTask(w, deps, project, draft, iss, i.issue, via, old?.code ?? null);
     if (b.merged) {
       await voidOld(w, project, old, b.merged.ref);
-      const ms = await startDocIfNone(w, deps, project, b.task, i.intent, explainHtml);
+      const ms = await startDocIfNone(w, deps, project, b.task, i.intent, explainHtml, i.checks);
       return {
         task: b.task, card: null, skipped_reason: `新 issue #${iss.iid} 被别处抢先建了任务 ${b.merged.ref}：立项内容落到它上面`, split_leads: split,
         issue: { iid: iss.iid, url: iss.web_url || null }, start_version: ms.version, explain_note: ms.explain_note, intent_hint: i.intent ? hintOf(i.intent) : null, ...extra, merged_into: { task: b.merged.ref, added: b.merged.added },
       };
     }
     const task = b.task;
-    const start = await intakeStartDoc(w, deps, project, task, i.intent, explainHtml);
+    const start = await intakeStartDoc(w, deps, project, task, i.intent, explainHtml, i.checks);
     await voidOld(w, project, old, taskRef(project.key, task));
     return { task, card: null, skipped_reason: skip.join("；"), split_leads: split, issue: { iid: iss.iid, url: iss.web_url || null }, start_version: start.version, explain_note: start.explain_note, intent_hint: i.intent ? hintOf(i.intent) : null, ...extra };
   }
-  const items = i.intent ? itemsOfStatements(i.intent.statements) : itemsOfScope(draft.scope);
+  // 第二轮 R1：立项卡就是开始门——结构条文（a1..）跟在任务模型条文后面上卡，连同落点；检查项草案列成「怎么验收」
+  const items = i.intent ? cardItemsOf(i.intent) : itemsOfScope(draft.scope);
   const card = await createCard(w, {
     projectId: project.id,
     type: "intake",
@@ -456,6 +480,8 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i0: IntakeIn
       line: i.intent?.line?.trim() || i.summary,
       worth: `${{ high: "高", medium: "中", low: "低" }[i.priority.level]} · ${i.priority.reason}`,
       cost: costBlock(i.intent?.cost, i.paths),
+      landing: landingOf(i.intent?.structure),
+      accept: acceptBlock(i.checks),
       rewrite: old ? rewriteOf(old, items, { title: old.title === `立项 · ${i.title}` ? null : { from: old.title.replace(/^立项 · /, ""), to: i.title } }) : null,
       // gix#10016：「怎么审」预填（项目默认优先，没设用 GIX 按预计改动路径和难撤回动作算的建议）
       review: await reviewBlock(tx, deps, null, defaultReview(await projectPolicy(tx, project.id), suggestReview({ paths: i.paths ?? [], hard: i.intent?.cost?.hard ?? [], lines: i.intent?.cost?.lines ?? null }))),
@@ -500,11 +526,14 @@ export async function confirmIntake(
   let start_version: number | null = null;
   const hasStart = b.merged ? (await w.tx.query("select 1 from plan_doc where task_id = $1 and phase = 'start' limit 1", [task.id])).rowCount : 0;
   if (!hasStart) {
+    // 第二轮 R1：人在卡上看过的检查项草案先建成检查项（编号按卡上的 C1..），再补规则要求项；confirmContract 写开始档案时一并拍进基线
+    await draftChecks(w, task, d.checks);
     await ensureRuleChecks(w, task);
     start_version = (
       await confirmContract(w, deps, task, {
         card, final, revisions: c.revisions, answers: c.answers, line: String(card.payload.line ?? d.summary),
-        base: pi ? { worth: pi.worth, cost: pi.cost, lint: pi.lint ?? null, plain: pi.plain, no_explain: pi.no_explain } : null,
+        // 第二轮 R1（L-88）：结构约定随立项卡确认进约定（第二轮前这里漏了 structure，确认后的档案没有落点）
+        base: pi ? { worth: pi.worth, cost: pi.cost, lint: pi.lint ?? null, plain: pi.plain, no_explain: pi.no_explain, structure: pi.structure } : null,
         explain: typeof card.payload.explain_path === "string" ? { path: card.payload.explain_path, sha256: null } : null,
         review,
         via: c.via, quote: c.quote,

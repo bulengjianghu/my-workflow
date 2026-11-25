@@ -70,6 +70,18 @@ export const card: Command = {
       for (const l of p.leads ?? []) out(`    ${l.code} ${l.text}`);
       out(`  做：${(p.scope?.do ?? []).join("；")}  不做：${(p.scope?.not ?? []).join("；") || "—"}`);
       out(`  确认后：新建 issue 并建任务  依赖：${(p.draft?.depends_on ?? []).join("、") || "无"}`);
+      // 第二轮 R1：立项卡就是开始门——结构条文和「怎么验收」也在卡上
+      const st = (c as { start?: { items?: Array<{ id: string; text: string }>; accept?: { checks: Array<{ code: string; name: string; category_label: string; run: string[] | null }>; note?: string } | null } }).start;
+      const arch = (st?.items ?? []).filter((x) => /^a\d+$/.test(x.id));
+      if (arch.length) {
+        out("  结构条文：");
+        for (const x of arch) out(`    ${x.id} ${x.text}`);
+      }
+      if (st?.accept?.checks.length) {
+        out("  怎么验收：");
+        for (const k of st.accept.checks) out(`    ${k.code} ${k.name}（${k.category_label}）${k.run?.length ? `：${k.run.join(" && ")}` : "：没登记命令"}`);
+        if (st.accept.note) out(`    ${st.accept.note}`);
+      }
     }
     for (const q of c.questions) {
       out(`  [${q.id}] ${q.text}`);

@@ -6,17 +6,20 @@ import { resolveExplain } from "../plan/explain.ts";
 import { IntakeInput, intakeDraft } from "./service.ts";
 import { checkIntent } from "../plan/intent-lint.ts";
 import { INTENT_MCP_SLIM, lintUpper, upperText } from "../plan/start.ts";
-import { prefixSlim } from "../../tools/publish.ts";
+import { mergeSlim, prefixSlim } from "../../tools/publish.ts";
 
 /** 立项：intake_draft（K1：只用于没 issue 的线索）。 */
 export const intakeDraftTool = defineTool({
   name: "intake_draft",
   description:
-    "给还没有 issue 的线索写立项草稿：合并 / 拆分线索、整合结论、范围、轻重缓急、依赖，可带任务模型 intent（同 plan_submit phase=start）和任务说明图（explain_html / explain_path 二选一）；生成立项卡等人确认，确认后 GIX 建 issue 和任务，任务模型成为第一版开始档案。" +
+    "给还没有 issue 的线索写立项草稿：合并 / 拆分线索、整合结论、范围、轻重缓急、依赖，可带任务模型 intent（同 plan_submit phase=start）、检查项草案 checks 和任务说明图（explain_html / explain_path 二选一）；生成立项卡等人确认（立项卡就是开始门：条文、结构条文、怎么验收都在卡上），确认后 GIX 建 issue 和任务，任务模型成为第一版开始档案，检查项建好并进基线。" +
     "不出卡直接建的情形（一批线索全部已决定做——混批里有一条没决定照样出卡 / 人明说就做 / 严重或线上回归）、指向已有 issue（issue.mode=link，已在做就并入）、重写被退回的卡（带 card）、攒批（返回 batch_candidates）、画不画图，见技能 gix-intake。",
   input: IntakeInput,
   // 瘦身 S1：intent 与 plan_submit 共用一份精简说明（写法见 gix-claim/intake-model.md）
-  mcpSchema: prefixSlim("intent", INTENT_MCP_SLIM),
+  // 第二轮 R1：检查项草案每项同 checks_upsert 的 checks[] 一项，公布成宽松对象数组（服务端照旧用 CheckInput 校验）
+  mcpSchema: mergeSlim(prefixSlim("intent", INTENT_MCP_SLIM), {
+    loose: { checks: "检查项草案（改结构或有明确验收时必带）：每项同 checks_upsert 的 checks[] 一项（name、category、criteria、run……），不填 code；立项卡「怎么验收」逐条列出，人确认后建成 C1.. 并拍进基线" },
+  }),
   http: { method: "POST", path: "/api/intake" },
   async handler(ctx, i) {
     const p0 = await resolveProject(ctx.deps.db, i.project);
@@ -30,7 +33,8 @@ export const intakeDraftTool = defineTool({
     );
     const intent_lint = iq?.lint ?? null;
     // gix#10017：上层指回的编号在不在（立项时还没有检查项：C 编号认「怎么算做到」里写过的 Cn：）；只提示
-    const upper_lint = iq ? lintUpper(iq.intent, null) : null;
+    // 第二轮 R1：带了检查项草案时，C 编号按草案顺序（C1..）核
+    const upper_lint = iq ? lintUpper(iq.intent, i.checks?.length ? i.checks.map((_, k) => `C${k + 1}`) : null) : null;
     const ut = upper_lint ? upperText(upper_lint) : null;
     if (ut) out.intent_hint = [out.intent_hint, ut].filter(Boolean).join(" ");
     if (out.card)

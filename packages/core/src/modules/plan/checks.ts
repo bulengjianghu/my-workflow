@@ -78,7 +78,7 @@ async function activeChecks(w: WriteScope, taskId: string): Promise<ActiveCheck[
   return r.rows as ActiveCheck[];
 }
 
-async function scenarioId(w: WriteScope, projectId: string, ref: string | undefined | null): Promise<string | null> {
+async function scenarioId(w: Pick<WriteScope, "tx">, projectId: string, ref: string | undefined | null): Promise<string | null> {
   if (!ref) return null;
   const r = await w.tx.query<{ id: string }>("select id from regression_scenario where project_id = $1 and code = $2 and status = 'active'", [projectId, normScenario(ref)]);
   if (!r.rows[0]) throw new GixError("bad_input", `回归场景 ↺${normScenario(ref)} 不存在`, "先 scenario_upsert 建回归场景，或改 scenario_ref");
@@ -108,6 +108,39 @@ export async function ensureRuleChecks(w: WriteScope, task: Pick<TaskRow, "id" |
     w.emit({ action: "check.rule_added", projectId: task.project_id, subjectType: "task", subjectId: task.id, payload: { task_id: task.id, task: task.code, check: code, category: m.category, scenario: m.scenario, rule_id: rule.id } });
   }
   return added;
+}
+
+/** 卡上「怎么验收」一行用的类别名 */
+export const CHECK_CATEGORY_LABEL: Record<string, string> = {
+  unit: "单测", local_smoke: "本机冒烟", iphone: "iPhone 真机", android: "Android 真机", manual: "人工看", regression: "回归场景", architecture: "架构检查",
+};
+
+/**
+ * 第二轮 R1：立项草稿带的检查项草案先核一遍（同 checks_upsert 的规则：执行命令只用于三类、两处 run 要一致、回归场景要存在），
+ * 不合规的当场拒，免得人确认立项卡后建检查项才失败。草案不填 code（立项时还没有检查项）。
+ */
+export async function checkDraftChecks(tx: WriteScope["tx"], projectId: string, list: CheckInput[]): Promise<void> {
+  for (const c of list) {
+    if (c.code) throw new GixError("bad_input", `立项草稿的检查项「${c.name}」带了 code ${c.code}`, "立项时还没有检查项：不填 code，人确认后 GIX 按顺序编 C1..");
+    criteriaWithRun(c);
+    if (c.category === "regression" && !c.scenario_ref) throw new GixError("bad_input", `检查项「${c.name}」是回归场景，没给 scenario_ref`, "填回归场景编号");
+    await scenarioId({ tx }, projectId, c.scenario_ref);
+  }
+}
+
+/** 卡上「怎么验收」一行：编号（按草案顺序，建任务时就是这个号）、名字、类别、取证命令、判据 */
+export function acceptRow(c: CheckInput, k: number) {
+  const run = (c.run ?? (c.criteria as { run?: CheckInput["run"] }).run) ?? null;
+  return {
+    code: `C${k + 1}`,
+    name: c.name,
+    category: c.category,
+    category_label: CHECK_CATEGORY_LABEL[c.category] ?? c.category,
+    when: c.when ?? "pre_merge",
+    criteria: (c.criteria as { text?: string }).text ?? null,
+    run: run ? run.commands : null,
+    scenario_ref: c.scenario_ref ?? null,
+  };
 }
 
 export interface UpsertResult {

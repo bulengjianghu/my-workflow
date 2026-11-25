@@ -111,6 +111,8 @@ async function cardView(q: Queryable, c: CardRow, now: Date) {
           ...startBlock(c.payload),
           // gix#10017：任务现有的检查项编号（上层的 C 编号按它判在不在、能不能点；立项卡还没有任务为 null，界面改认「怎么算做到」里以「Cn：」开头的条文）
           checks: t ? (await q.query<{ code: string }>(`select code from "check" where task_id = $1 and status = 'active' order by code`, [t.id])).rows.map((r) => r.code) : null,
+          // 第二轮 R1：立项卡「怎么验收」（检查项草案逐条：编号、名字、类别、取证命令；没带草案为 null）。只给立项卡，开始门卡不变
+          ...(c.type === "intake" ? { accept: c.payload.accept ?? null } : {}),
         }
       : null,
     start_contract: t && (c.type === "start" || c.type === "intake" || c.type === "back") ? await startContractOf(q, t.id) : null,
