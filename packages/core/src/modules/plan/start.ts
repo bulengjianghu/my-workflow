@@ -50,6 +50,10 @@ export const StartCost = z.object({
     .optional()
     .describe("结构上难撤回的（融合 W3 G2）：按架构台的判定写（arch diff 的 structuralHard：跨层依赖、动了对外入口、新模块……，照抄 text）；开始门标「架构台判」。GIX 按路径判不出这一类"),
   lines: z.number().int().nonnegative().optional().describe("预计改动行数（去掉测试）"),
+  files: z
+    .object({ total: z.number().int().nonnegative(), trivial: z.number().int().nonnegative().optional() })
+    .optional()
+    .describe("预计改几个文件（去掉测试）：total 全部，trivial 其中只改 import 路径或注释的（第三轮 S3：GIX 据此判小档 / 标准档，trivial 不计）"),
   hold: z.string().optional().describe("「先放着」会怎样（一句人话；线索立项时写）"),
   drop: z.string().optional().describe("「不做」会怎样（一句人话；线索立项时写）"),
 });

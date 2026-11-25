@@ -21,6 +21,7 @@ import { mergeNeedsProposal, proposeLeadMerge } from "../lead/propose.ts";
 import { actorText } from "../../domain/actor.ts";
 import { applyRevisions, cardItemsOf, confirmContract, confirmedReview, costBlock, itemsOfScope, itemsOfStatements, reviewBlock, rewriteOf, type CardItem, type Revision } from "../plan/contract.ts";
 import { landingOf } from "../plan/structure.ts";
+import { tierOf, tierForcedBy } from "../plan/tier.ts";
 import { defaultReview, projectPolicy, suggestReview, type ReviewPlan } from "../review/plan.ts";
 import type { DecideVia } from "../../domain/enums.ts";
 import { similarLeads, type SimilarLead } from "../lead/similar.ts";
@@ -448,6 +449,9 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i0: IntakeIn
   }
   // 第二轮 R1：立项卡就是开始门——结构条文（a1..）跟在任务模型条文后面上卡，连同落点；检查项草案列成「怎么验收」
   const items = i.intent ? cardItemsOf(i.intent) : itemsOfScope(draft.scope);
+  const cost = costBlock(i.intent?.cost, i.paths);
+  // 第三轮 S3：GIX 按草稿判档（智能体不能自己定）；人在被重写的那张卡上点过「改成标准档」就照标准档
+  const tier = tierOf({ structure: i.intent?.structure, hard: [...(cost?.hard ?? []), ...(cost?.hard_auto ?? [])], hard_arch: cost?.hard_arch ?? [], paths: i.paths ?? [], files: i.intent?.cost?.files ?? null, forcedBy: tierForcedBy(old) });
   const card = await createCard(w, {
     projectId: project.id,
     type: "intake",
@@ -479,7 +483,8 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i0: IntakeIn
       items,
       line: i.intent?.line?.trim() || i.summary,
       worth: `${{ high: "高", medium: "中", low: "低" }[i.priority.level]} · ${i.priority.reason}`,
-      cost: costBlock(i.intent?.cost, i.paths),
+      cost,
+      tier,
       landing: landingOf(i.intent?.structure),
       accept: acceptBlock(i.checks),
       rewrite: old ? rewriteOf(old, items, { title: old.title === `立项 · ${i.title}` ? null : { from: old.title.replace(/^立项 · /, ""), to: i.title } }) : null,

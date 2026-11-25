@@ -173,7 +173,9 @@ function rgJudgeHTML(t,b){
   const pun=b.planned_undescribed&&b.planned_undescribed.n?`<p class="xs faint rgpun">${esc(b.planned_undescribed.text)}（只提示，不拦合入；合入后会自建任务更新说明书）</p>`:"";
   // 第二轮 R3：约定新建、代码已落在父模块下的模块——不算偏离，只说一句；合入后自建的说明书任务把它们列为必补项
   const pnm=b.planned_new_modules&&b.planned_new_modules.n?`<p class="xs faint rgpnm">约定新建，合入后说明书补：${b.planned_new_modules.items.map(m=>`「${esc(m.name)}」（在「${esc(m.parent_name||m.parent)}」下）`).join("、")}（不算偏离，不拦合入）</p>`:"";
-  return `<section class="card rgjudge" id="rg-judge"><div class="rgr-h">${head}</div>${body}${stn}${pun}${pnm}</section>`;
+  // 第三轮 S3：按小档立项、实际超出（改动超过 5 个文件或出现结构变化）——只提示，不拦
+  const tov=b.tier_overrun&&!merged?`<p class="sm warnt rgtier">${esc(b.tier_overrun.text)}</p>`:"";
+  return `<section class="card rgjudge" id="rg-judge"><div class="rgr-h">${head}</div>${body}${stn}${pun}${pnm}${tov}</section>`;
 }
 function rgDiagramHTML(t){
   return `<section class="rgmain card" id="explain"><div class="rgt-h"><h3 class="rgh3">方案图解</h3><span class="xs faint">画在任务图解的同一副骨架上，每个节点写这次怎么解决的</span>${t.x&&t.x.file?`<a class="tlink xs sp" href="#/explain/${t.key}">看完整方案图解 ›</a>`:""}</div>${rgExplainHTML(t)}</section>`;

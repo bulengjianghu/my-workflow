@@ -9,6 +9,17 @@ import { checkIntent } from "../plan/intent-lint.ts";
 import { INTENT_MCP_SLIM, lintUpper, upperText } from "../plan/start.ts";
 import { mergeSlim, prefixSlim } from "../../tools/publish.ts";
 
+/** 第三轮 S3：返回里的档（给智能体：判成哪档、为什么） */
+const tierBrief = (t: unknown) => {
+  const x = t as { level?: string; reasons?: string[] } | undefined;
+  return x?.level ? { level: x.level, reasons: x.reasons ?? [] } : null;
+};
+const tierNext = (t: unknown) => {
+  const x = t as { level?: string; reasons?: string[] } | undefined;
+  if (!x?.level) return "";
+  return x.level === "small" ? "（GIX 判小档：卡上只摆三句人话、怎么验收、不做什么）" : `（GIX 判标准档：${(x.reasons ?? []).join("；")}；按小档写的草稿要补全任务模型，带 card 重写）`;
+};
+
 /** 立项：intake_draft（K1：只用于没 issue 的线索）。 */
 export const intakeDraftTool = defineTool({
   name: "intake_draft",
@@ -50,8 +61,10 @@ export const intakeDraftTool = defineTool({
           batch_candidates: out.batch_candidates, batch_note: out.batch_note, merged_into: null as { task: string; added: string[] } | null, back: null as { task: string; card: string } | null,
           explain_note: null as string | null,
           ...(question_lint.length ? { question_lint } : {}),
+          // 第三轮 S3：GIX 判的档（小档 / 标准档 + 理由）；没出卡直接建的不出这个键
+          ...(tierBrief(out.card.payload.tier) ? { tier: tierBrief(out.card.payload.tier)! } : {}),
         },
-        next: { text: `已出立项卡 ${out.card.code}，等人确认；确认后 GIX 建 issue 并建任务${i.intent ? "，任务模型写成第一版开始档案" : ""}${out.intent_hint ? `。提示：${out.intent_hint}` : ""}${batchText(out)}`, waiting_on: "human", command: `gix3 card ${out.card.code}` },
+        next: { text: `已出立项卡 ${out.card.code}${tierNext(out.card.payload.tier)}，等人确认；确认后 GIX 建 issue 并建任务${i.intent ? "，任务模型写成第一版开始档案" : ""}${out.intent_hint ? `。提示：${out.intent_hint}` : ""}${batchText(out)}`, waiting_on: "human", command: `gix3 card ${out.card.code}` },
       };
     const p = await projectById(ctx.deps.db, out.task!.project_id);
     const ref = taskRef(p.key, out.task!);

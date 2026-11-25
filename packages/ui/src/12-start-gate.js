@@ -249,6 +249,7 @@ function sgBtn(c,st,kind){
   if(st.dec==="back")return {label:"确认退回",ok:!!(sgRevs(st).filter(sgRevOK).length||st.why.trim())}; // 只认会随请求交上去的：空着的改写不算
   if(st.dec==="hold")return {label:"先放着",ok:true};
   if(st.dec==="drop")return st.why.trim()?{label:"不做",ok:true}:{label:"不做（先写理由）",ok:false};
+  if(st.dec==="std")return {label:"改成标准档",ok:true};
   return {label:"先选决定",ok:false};
 }
 function sgBtnSync(code){
@@ -282,6 +283,11 @@ function sgBackHTML(c,st){
   return rs.length?`<ol class="sm">${rs.map(r=>{const it=((s.items||[]).find(x=>x.id===r.id))||{text:r.id};return `<li>${esc(it.text)} → ${r.mode==="del"?"删掉":String(r.text||"").trim()?"「"+esc(r.text.trim())+"」":'<span class="warnt">没写清，这条不会交上去（写清改写，或撤回标错）</span>'}</li>`}).join("")}</ol>`:'<div class="sm">没有标错的条目，写一句哪里不对</div>';
 }
 
+/* 第三轮 S3：档（GIX 判；旧卡没有为 null，照标准档画）。标题下写「小档 / 标准档」，小档再出一行 GIX 判的理由 */
+const sgTier=c=>(c.start&&c.start.tier)||null;
+const sgSmall=c=>{const t=sgTier(c);return !!(t&&t.level==="small")};
+function sgTierPill(c){const t=sgTier(c);return t?(t.level==="small"?"小档":"标准档"):""}
+const SG_STD_WHY="【改成标准档】按标准档补全任务模型（现在 → 做完 → 不做 → 怎么算做到，要人选的写成范围题）";
 /* 第三轮 S1：代价一行（标题下）：「约 2~3 天 · 会动难撤回的：数据库表、技能」；右栏不再重复 */
 function sgCostLine(c){
   const cost=(c.start&&c.start.cost)||{}, hard=sgHard(cost);
@@ -292,7 +298,9 @@ function sgGroups(c){
   const items=((c.start&&c.start.items)||[]).filter(x=>!sgIsArch(x));
   const inf=items.filter(x=>sgKind(x)==="inf"), ag=items.filter(x=>sgKind(x)==="agent");
   const qs=(c.questions||[]).filter(q=>(q.options||[]).length);
-  return {ask:inf.filter(x=>x.part!=="done"),acc:inf.filter(x=>x.part==="done"),ag,qs,srcd:items.filter(x=>sgKind(x)==="src")};
+  // 小档：「不做」的有出处条文直接一行列在拍板区里，不收进折叠
+  const small=sgSmall(c), outs=small?items.filter(x=>x.part==="out"&&sgKind(x)==="src"):[];
+  return {ask:inf.filter(x=>x.part!=="done"),acc:inf.filter(x=>x.part==="done"),ag,qs,outs,srcd:items.filter(x=>sgKind(x)==="src"&&!outs.includes(x))};
 }
 const sgAskN=c=>{const g=sgGroups(c);return g.ask.length+g.qs.length};
 
@@ -300,12 +308,15 @@ function sgSideHTML(c,st,kind){
   const s=c.start||{}, cost=s.cost||{}, rc=sgCounts(st);
   const hard=sgHard(cost);
   const intake=kind==="intake", p=intake&&c.intake&&c.intake.authorize||null, nDecided=p?(p.leads||[]).filter(l=>l.decided).length:0;
-  const opts=intake?[["go",rc.n?"按修订立项":"立项"],["back","退回重写"],["hold","先放着"],["drop","不做"]]:[["go",rc.n?"按修订确认":"确认"],["back","退回重写"]];
+  const opts0=intake?[["go",rc.n?"按修订立项":"立项"],["back","退回重写"],["hold","先放着"],["drop","不做"]]:[["go",rc.n?"按修订确认":"确认"],["back","退回重写"]];
+  // 第三轮 S3：小档卡上多一个「改成标准档」（退回给智能体按标准档重写，人不用写理由）
+  const opts=sgSmall(c)?[opts0[0],["std","改成标准档"],...opts0.slice(1)]:opts0;
   // gix#10018（L-47 / L-54）：选了哪个决定就在下面就地出对应内容和一个提交按钮——确认上方只列「这次确认会改变什么」，
   // 退回就地出意见框（意见空着、也没逐条改，提交点不了），全部条文和出处收进「查看全部条文」折叠；不再另弹一层
   const btn=sgBtn(c,st,kind);
   let panel="";
   if(st.dec==="go")panel=`<div class="sg-golive" id="sg-go-${esc(c.code)}">${sgGoHTML(c,st)}</div>`;
+  else if(st.dec==="std"){panel=`<div class="xs faint">退回给智能体按标准档重写：补全任务模型，要人选的写成范围题；之后这件事一直按标准档。</div><textarea class="ta" rows="2" data-sgi="why" data-c="${esc(c.code)}" placeholder="补一句为什么（可不写）">${esc(st.why)}</textarea>`}
   else if(st.dec==="back"){panel=`<div class="sg-k">退回重写</div><div id="sg-back-${esc(c.code)}">${sgBackHTML(c,st)}</div>
       <textarea class="ta" rows="2" data-sgi="why" data-c="${esc(c.code)}" placeholder="${sgBackWhyPh(st)}">${esc(st.why)}</textarea>
       <div class="xs faint">退回后这张卡作废；智能体重写回来的新卡只露出相对这张改了什么。</div>`}
@@ -355,6 +366,7 @@ function sgMainHTML(c,st,kind){
       ${dirs.length?`<ul class="sg-list">${dirs.map(x=>`<li class="sg-row"><span class="sg-part">所选方向</span><div class="grow"><b>${esc(x.text)}</b> <span class="pill k">${esc(x.dir)}</span></div></li>`).join("")}</ul>`:g.qs.some(q=>q.options.some(o=>o.verify))?'<p class="xs faint">选了方向，对应那条验收会出现在这里。</p>':""}
       ${acc.length&&s.accept.note?`<div class="xs faint">${esc(s.accept.note)}</div>`:""}</div>`:"";
   // ③ 智能体替你定了 N 件：一行列出要点，展开看理由（不用点）
+  const outHTML=g.outs.length?`<p class="sm sg-grp sg-outs"><b>不做：</b>${g.outs.map(x=>esc(x.text)).join("；")}</p>`:"";
   const agHTML=g.ag.length?`<details class="sg-grp sg-agent" ${st.agOpen?"open":""} data-sg-ag="${esc(c.code)}"><summary><span class="sg-gh2">智能体替你定了 ${g.ag.length} 件</span> <span class="sm faint">（${esc(g.ag.map(x=>x.gist||x.text).map(t=>t.length>16?t.slice(0,16)+"…":t).join("、"))}）· 看理由 ›</span></summary><ul class="sg-list">${g.ag.map(row).join("")}</ul></details>`:"";
   // 第三轮 S1-d：重写回来的卡——旧卡你看过 / 退回过才露差异，放在拍板区之后、默认一行；按条文配对
   const diff=rw&&rw.seen!==false?sgRewriteHTML(rw):"";
@@ -362,7 +374,7 @@ function sgMainHTML(c,st,kind){
     <section class="card sg-blk sg-what"><div class="sg-bh"><b>这件事</b><small>智能体的理解</small></div>${sgPlainHTML(sgPlainOf(c,st),sgLine(c,st),sgRefsFn(c.code,items,s.checks||null,sgTaskKey(c)))}${rc.n?`<div class="sm">你改了 ${rc.n} 条，下面都按将生效的文本显示。</div>`:""}
       ${sgXHTML(c.explain_url,s.no_explain,xbtn)}${typeof sgLegendHTML==="function"?sgLegendHTML(s.legend,s.landing):""}</section>
     ${sgLandHTML(s.landing,arch.map(row),{id:`sg-arch-${c.code}`,legend:!!(s.legend&&(s.legend.modules||[]).length)})}
-    <section class="card sg-blk sg-dec" id="sg-dec-${esc(c.code)}">${ask}${accHTML}${agHTML}</section>
+    <section class="card sg-blk sg-dec" id="sg-dec-${esc(c.code)}">${ask}${accHTML}${outHTML}${agHTML}</section>
     ${diff}
     ${st.rvOpen?sgRvHTML(c,st):""}
     ${g.srcd.length?`<details class="card sg-blk sg-srcd sg-fold" ${st.srcOpen?"open":""} data-sg-fold="${esc(c.code)}"><summary><b>有出处的 ${g.srcd.length} 条</b> <span class="faint sm">${sgCountTxt(g.srcd)} ›</span></summary>${sgTreeHTML(c,st,g.srcd,false,row)}</details>`:""}
@@ -398,6 +410,7 @@ function sgCardHTML(x,c,kind){
   sgMarkSeen(c);
   const head=`<div class="cardhead">${isMobile()?'<a class="btn sm" href="#/waiting">'+ICON.back+' 等你</a>':""}<span class="kt">${kind==="intake"?"立项 · 开始门":"开始门"}</span>${tyTag(kind==="intake"?((c.payload&&c.payload.draft&&c.payload.draft.kind)==="defect"?"bug":"req"):(t?t.type:"req"))}<h2>${esc(t?t.ref+" "+t.title:(c.payload&&c.payload.draft&&c.payload.draft.title)||c.title)}</h2>
     <span class="muted sm sg-sub">${esc([c.code,typeof sgTierPill==="function"?sgTierPill(c):"",`要你定 ${sgAskN(c)} 件`,sgCostLine(c)].filter(Boolean).join(" · "))} · 已等 ${esc(waitTxt(c.waited_minutes||0))}</span>
+    ${sgSmall(c)?`<span class="sm sg-sub sg-tier"><span class="pill k">小档</span> ${esc(sgTier(c).text.replace(/^小档 · /,""))}</span>`:sgTier(c)&&sgTier(c).by_human?`<span class="xs faint sg-sub">标准档：你在 ${esc(sgTier(c).by_human)} 上改成了标准档</span>`:""}
     ${c.start&&c.start.rewrite&&c.start.rewrite.seen===false?`<span class="xs faint sg-sub">取代 ${esc(c.start.rewrite.of)}（你没打开过，已作废）</span>`:""}</div>`;
   const rc=sgCounts(st), un=sgUnanswered(c,st);
   const mbar=`<div class="sg-mbar">${un.length?`<button class="btn human" data-sg="jumpq" data-c="${esc(c.code)}">去答方向题 ↓</button>`:rc.bad?'<button class="btn human" disabled>修订没写清</button>':`<button class="btn human" data-sg="mgo" data-c="${esc(c.code)}">${rc.n?"按修订":""}${kind==="intake"?"去立项 ↓":"去确认 ↓"}</button>`}<button class="btn" data-sg="mother" data-c="${esc(c.code)}">其他决定</button></div>`;
@@ -470,6 +483,7 @@ async function sgSubmit(code){
   const body={project:f.project,card:code,via:"ui"};
   if(st.dec==="go"){body.decision="confirm";if(Object.keys(st.ans).length)body.answers=Object.assign({},st.ans);if(revs.length)body.revisions=revs;if(st.rv)body.review=sgRvBody(st.rv)}
   else if(st.dec==="back"){body.decision="revise";if(revs.length)body.revisions=revs;if(st.why.trim())body.reason=st.why.trim()}
+  else if(st.dec==="std"){body.decision="revise";body.tier="standard";body.reason=st.why.trim()?`${SG_STD_WHY}：${st.why.trim()}`:SG_STD_WHY;if(revs.length)body.revisions=revs}
   else if(st.dec==="hold"){body.decision="shelve";if(st.why.trim())body.reason=st.why.trim()}
   else if(st.dec==="drop"){body.decision="reject";body.reason=st.why.trim()}
   if(S.offline){toast("GIX 服务连不上，提交暂时禁用",{bad:true});return}

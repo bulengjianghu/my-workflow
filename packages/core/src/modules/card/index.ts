@@ -66,6 +66,8 @@ function startBlock(payload: Record<string, unknown>) {
     no_explain: payload.no_explain ?? (payload.intent as { no_explain?: unknown } | null | undefined)?.no_explain ?? null,
     // 融合 W3 G1：架构落点（不改结构的任务、旧卡为 null）
     landing: payload.landing ?? null,
+    // 第三轮 S3：小档 / 标准档（旧卡为 null，界面照标准档画）
+    tier: payload.tier ?? null,
   };
 }
 
@@ -245,6 +247,7 @@ export const cardDecideTool = defineTool({
     reason: z.string().optional().describe("理由：不做必填；退回重写时理由和 revisions 至少一样"),
     revisions: z.array(Revision).optional().describe("开始门卡 / 立项卡：人逐条标的修订 [{ id 条文 id（卡 payload.items[].id）, mode: del 删掉 | rep 改成, text 改成什么, part? }]；人的原话照抄，不替人改写"),
     review: ReviewPlan.optional().describe("开始门卡 / 立项卡：人在「怎么审」里配的审法 { mode: skip 免审 | review 要审, rounds: [{ reviewer?, model?, effort? }], note? }；不给 = 按卡上预填的（项目默认 / GIX 建议）。智能体经对话代人确认时只照人的原话填"),
+    tier: z.enum(["standard"]).optional().describe("立项卡 / 开始门卡退回重写时：人要改成标准档（小档卡上的「改成标准档」）"),
     via: DecideVia,
     humanQuote: z.string().optional().describe("via=chat 时必填：人在对话里的原话"),
   }),

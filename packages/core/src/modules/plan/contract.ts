@@ -17,6 +17,7 @@ import { checkPlan, configuredText, normalizePlan, reviewerOptions, samePlan, un
 import { executorFamily, resolvedDefault } from "../review/executor.ts";
 import { stableJson } from "../evidence/hash.ts";
 import { isStructId, landingOf, structureAfter, structureItems } from "./structure.ts";
+import { tierOf, tierForcedBy } from "./tier.ts";
 
 /**
  * 开工约定（P1，第 17 版 S5–S8）：开始门的确认、按修订确认、撤销确认都是**追加**——
@@ -199,6 +200,9 @@ export async function openStartCard(
   const prevR = await w.tx.query("select * from card where task_id = $1 and type = 'start' and status in ('pending', 'revise') order by no desc", [task.id]);
   const prevs = prevR.rows.map((x) => CardRow.parse(x));
   const prev = prevs[0] ?? null;
+  const cost = costBlock(intent.cost, [...(task.impact_paths ?? []), ...doc.impact_paths]);
+  // 第三轮 S3：开始门卡同样按任务模型判档；预计改动路径取任务的影响范围和这版开始档案的（有通配符就说不清 → 标准档）
+  const tier = tierOf({ structure: intent.structure, hard: [...(cost?.hard ?? []), ...(cost?.hard_auto ?? [])], hard_arch: cost?.hard_arch ?? [], paths: [...new Set([...(task.impact_paths ?? []), ...doc.impact_paths])], files: intent.cost?.files ?? null, forcedBy: tierForcedBy(prev) });
   const card = await createCard(w, {
     projectId: task.project_id,
     taskId: task.id,
@@ -220,7 +224,8 @@ export async function openStartCard(
       // 卡上那张图所在的开始档案版本：确认时按它把图带进约定（撤销重开的卡条文来自旧版本，图可能来自更新的版本；审核 RV-0ebb4dd0）
       explain_version: o.explainVersion ?? null,
       worth: intent.worth ?? (task.priority_reason ? `${task.priority ?? ""} · ${task.priority_reason}` : null),
-      cost: costBlock(intent.cost, [...(task.impact_paths ?? []), ...doc.impact_paths]),
+      cost,
+      tier,
       readiness: intent.readiness,
       reason: intent.reason,
       items,

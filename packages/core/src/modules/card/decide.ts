@@ -29,6 +29,8 @@ export interface DecideInput {
   revisions?: Revision[];
   /** gix#10016：开始门卡 / 立项卡上人配的「怎么审」；不给 = 按卡上预填的 */
   review?: ReviewPlan | null;
+  /** 第三轮 S3：退回重写时人点了「改成标准档」（只认 revise） */
+  tier?: "standard" | null;
 }
 
 /** 外部模块（W3 归因 / 豁免、W2 绕过）挂自己的落实逻辑：按卡对象登记 */
@@ -141,7 +143,7 @@ export async function decideCard(w: WriteScope, deps: ServiceDeps, card0: CardRo
     "update card set status = $2, answers = $3, decided_by = $4, decided_at = $5, via = $6, quote = $7 where id = $1 returning *",
     [
       card.id, STATUS_OF[i.decision],
-      JSON.stringify({ ...answers, ...(i.reason ? { _reason: i.reason } : {}), ...(text ? { _text: text } : {}), ...(revisions.length ? { _revisions: revisions } : {}), ...(i.review ? { _review: i.review } : {}) }),
+      JSON.stringify({ ...answers, ...(i.reason ? { _reason: i.reason } : {}), ...(text ? { _text: text } : {}), ...(revisions.length ? { _revisions: revisions } : {}), ...(i.review ? { _review: i.review } : {}), ...(i.tier === "standard" && i.decision === "revise" ? { _tier: "standard" } : {}) }),
       by, deps.now().toISOString(), i.via, quote ?? null,
     ],
   );

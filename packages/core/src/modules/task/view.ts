@@ -1,3 +1,4 @@
+import { SMALL_FILES_MAX, type Tier } from "../plan/tier.ts";
 import type { ServiceDeps } from "../../context.ts";
 import { processHeadline, trailCost, trailsOf } from "../trail/service.ts";
 import { taskCostSplit, taskSlices, taskWindow, VOID_AT_SQL } from "../trail/slices.ts";
@@ -57,6 +58,19 @@ import { headNote, type HeadSource } from "../gate/head.ts";
 import { forgeOf, localBaseUrl } from "../../forge/index.ts";
 import type { MrMergeability } from "../../ports/index.ts";
 import { feedbackOf, type Feedback } from "../feedback/service.ts";
+/** 第三轮 S3：小档实际超出——测试不算；立项时申报的「只改 import 路径或注释」的文件数照样扣掉（放行门看不到改动内容，按申报扣） */
+export function tierOverrun(tier: Tier | null, card: string | null, b: { areas: Array<{ n: number; test?: boolean }> | null; structure: { open: number } | null; planned_undescribed?: { n: number } | null; planned_new_modules?: { n: number } }) {
+  if (!tier || tier.level !== "small") return null;
+  const files = b.areas ? b.areas.filter((a) => !a.test).reduce((x, a) => x + a.n, 0) : null;
+  const counted = files == null ? null : Math.max(0, files - (tier.files?.trivial ?? 0));
+  const why: string[] = [];
+  if (counted != null && counted > SMALL_FILES_MAX) why.push(`实际改了 ${files} 个文件${tier.files?.trivial ? `（扣掉立项时说只改 import 路径或注释的 ${tier.files.trivial} 个，还有 ${counted} 个）` : ""}`);
+  const st = (b.structure?.open ?? 0) + (b.planned_new_modules?.n ?? 0) + (b.planned_undescribed?.n ?? 0);
+  if (st) why.push("出现了结构变化");
+  if (!why.length) return null;
+  return { card, files, counted, structure: st > 0, text: `按小档立项${card ? `（${card}）` : ""}，${why.join("、")} · 只提示，不拦合入` };
+}
+
 export async function issueOf(deps: ServiceDeps, project: Project, t: TaskRow) {
   if (!t.issue_iid) return { iid: null, url: null, title: t.title, description: null, labels: [], assignees: [], state: null, fetched: false };
   try {
@@ -620,6 +634,13 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
       questionsOpen: feedback.questions.filter((x) => !x.reply).length,
     }),
   });
+  // 第三轮 S3：按小档立项的任务实际超出（改动 > 5 个文件，或出现结构变化）→ 放行门一句提示，只提示、不拦
+  const tierCard = (await q.query<{ code: string; tier: Tier | null }>(
+    "select code, payload->'tier' as tier from card where task_id = $1 and type in ('intake', 'start') and status = 'confirmed' order by no desc limit 1",
+    [t.id],
+  )).rows[0];
+  const overrun = tierOverrun(tierCard?.tier ?? null, tierCard?.code ?? null, brief);
+  if (overrun) Object.assign(brief, { tier_overrun: overrun });
   const lastReviewRun = (await q.query<{ status: string; waive_reason: string | null }>("select status, waive_reason from review_run where task_id = $1 order by created_at desc limit 1", [t.id])).rows[0] ?? null;
   // gix#10016：每次 GIX 拉起的审核（第几轮、审核者、模型、推理强度、谁配的），任务页和放行门都看得到
   const reviewRuns = (
