@@ -87,6 +87,14 @@ describe("立项卡、开始门、放行门都存图例", () => {
     ]);
   });
 
+  it("接上架构台时名字以架构台为准（智能体写错名字也不会带到图例里）", async () => {
+    fakeDesk();
+    const l = await lead("S2 名字以架构台为准");
+    const st = { ...STRUCT, modules: [{ id: "core.release", name: "任务" }, STRUCT.modules[1]!] };
+    const k = (await call(env, "intake_draft", { ...intakeBase, kind: "requirement", title: "名字", leads: [l], intent: { statements: stmts(l), readiness: "ready", reason: "清楚", structure: st } }, A)).data.card;
+    expect((await call(env, "card_get", { card: k, detail: "full" }, HUMAN)).data.start.legend.modules[0].name).toBe("放行汇总");
+  });
+
   it("架构台只查到一部分：找不到的模块（found: false）只给名字、没有链接；新模块草图里的 summary 兜底", async () => {
     fakeDesk();
     const keep = DESC["core.blockers"]!;

@@ -100,7 +100,8 @@ export async function buildLegend(deps: ServiceDeps, projectKey: string, st: Int
     const isNew = m.change === "add";
     return {
       id: m.id,
-      name: m.name ?? s?.name ?? m.id,
+      // 走查联调发现：智能体写的名字可能写错（写成了父模块的名字），接上架构台时以架构台的名字为准
+      name: (connected ? s?.name : null) ?? m.name ?? s?.name ?? m.id,
       change: m.change ?? "touch",
       summary: connected ? (s?.summary ?? sk?.summary ?? null) : null,
       stratum: connected ? (s?.stratum ?? null) : null,
