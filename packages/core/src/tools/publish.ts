@@ -7,7 +7,8 @@
  * - omit：删掉智能体不写的字段（如 GIX 写的 human / revisions）或重复的写法（如 criteria.run，顶层 run 同义）；
  *   所在对象若是严格对象（additionalProperties: false），一并放开，保证「公布的定义」不比服务端更严；
  * - loose：整块子结构换成宽松对象加一句说明（如 start_back 里嵌的检查项，结构同 checks_upsert）；
- * - describe：改 / 补一条说明（"" = 删）。
+ * - describe：改 / 补一条说明（"" = 删）；
+ * - add：加一个只在 MCP 层读的入参（如 card_get 的 detail；zod 本来就收下并丢掉多余的键）。
  *
  * 路径写法：属性名用「.」连，数组元素写「名[]」，如 `options[].checks.upsert`、`intent.structure.modules[].human`；
  * 空串 = 根。路径对不上直接抛错（启动和单测里就能发现定义改名后瘦身规则没跟上）。
@@ -18,6 +19,8 @@ export interface SchemaSlim {
   omit?: readonly string[];
   loose?: Readonly<Record<string, string>>;
   describe?: Readonly<Record<string, string>>;
+  /** 加一个只在 MCP 层读的入参（zod 本来就收下并丢掉多余的键；mcpResult 从原始入参读它）。键 = 新属性的路径 */
+  add?: Readonly<Record<string, Node>>;
 }
 
 type Node = Record<string, unknown>;
@@ -87,6 +90,15 @@ export function slimSchema(js: Node, slim: SchemaSlim | undefined): Node {
     // 公布的定义不能比服务端更严：删了字段的严格对象放开（服务端照旧按 zod 收这个字段）
     if (parent.additionalProperties === false) delete parent.additionalProperties;
   }
+  for (const [p, schema] of Object.entries(slim.add ?? {})) {
+    const at = p.lastIndexOf(".");
+    const { node } = locate(js, at < 0 ? "" : p.slice(0, at));
+    const obj = structural(node);
+    const props = (obj.properties ??= {}) as Record<string, unknown>;
+    const name = at < 0 ? p : p.slice(at + 1);
+    if (name in props) throw new Error(`MCP 瘦身规则 add 的属性已存在：${p}`);
+    props[name] = structuredClone(schema);
+  }
   for (const [p, text] of Object.entries(slim.describe ?? {})) {
     const { node } = locate(js, p);
     if (text) node.description = text;
@@ -99,18 +111,20 @@ export function slimSchema(js: Node, slim: SchemaSlim | undefined): Node {
 export function prefixSlim(prefix: string, slim: SchemaSlim): SchemaSlim {
   const j = (p: string) => (p ? `${prefix}.${p}` : prefix);
   const keys = (r?: Readonly<Record<string, string>>) => (r ? Object.fromEntries(Object.entries(r).map(([k, v]) => [j(k), v])) : undefined);
-  return { terse: slim.terse?.map(j), omit: slim.omit?.map(j), loose: keys(slim.loose), describe: keys(slim.describe) };
+  const adds = slim.add ? Object.fromEntries(Object.entries(slim.add).map(([k, v]) => [j(k), v])) : undefined;
+  return { terse: slim.terse?.map(j), omit: slim.omit?.map(j), loose: keys(slim.loose), describe: keys(slim.describe), add: adds };
 }
 
 /** 合并几份规则 */
 export function mergeSlim(...xs: Array<SchemaSlim | undefined>): SchemaSlim {
-  const out: { terse: string[]; omit: string[]; loose: Record<string, string>; describe: Record<string, string> } = { terse: [], omit: [], loose: {}, describe: {} };
+  const out: { terse: string[]; omit: string[]; loose: Record<string, string>; describe: Record<string, string>; add: Record<string, Node> } = { terse: [], omit: [], loose: {}, describe: {}, add: {} };
   for (const x of xs) {
     if (!x) continue;
     out.terse.push(...(x.terse ?? []));
     out.omit.push(...(x.omit ?? []));
     Object.assign(out.loose, x.loose ?? {});
     Object.assign(out.describe, x.describe ?? {});
+    Object.assign(out.add, x.add ?? {});
   }
   return out;
 }

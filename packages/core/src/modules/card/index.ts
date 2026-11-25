@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { CardStatus, CardType, DecideVia, AskMode } from "../../domain/enums.ts";
 import type { Queryable } from "../../db/pool.ts";
+import { cutText, FULL_HINT, omitKeys, pickKeys, type Obj } from "../../tools/mcp-view.ts";
 import { defineModule, defineTool } from "../../tools/define.ts";
 import { runWrite } from "../../write/run-write.ts";
 import { roundActor } from "../round/service.ts";
@@ -167,11 +168,44 @@ export const cardList = defineTool({
   },
 });
 
+/**
+ * 瘦身 S3：card_get 在 MCP 上默认给摘要（卡类型、标题、状态、要人定的几件、人的回答），约 1–2k 字符；
+ * 入参带 detail: "full" 给全卡。HTTP（界面）照旧拿全卡。detail 不在 zod 里：zod 本来就收下并丢掉多余的键，这里读原始入参。
+ */
+function cardBrief(v: Obj): Obj {
+  const start = v.start as { items?: Obj[] } | null;
+  const arch = v.arch as Obj | null;
+  const back = v.back as Obj | null;
+  const ask = v.ask as Obj | null;
+  const task = v.task as { ref?: string } | null;
+  const decided = v.decided as Obj | null;
+  return {
+    detail: "summary",
+    ...pickKeys(v, ["code", "type", "type_label", "status", "title", "project", "mode", "reason_text", "waited_minutes", "explain_url"]),
+    task: task?.ref ?? null,
+    ...(ask ? { ask: { question: ask.question, why_human: cutText(ask.why_human, 200), suggestion: ask.suggestion ?? null } } : {}),
+    questions: ((v.questions as Obj[] | null) ?? []).map((q) => ({
+      id: q.id,
+      text: cutText(q.text, 200),
+      options: ((q.options as Obj[] | undefined) ?? []).map((o) => ({ id: o.id, label: cutText(o.label, 100) })),
+      suggestion: (q.suggestion as { option?: string } | undefined)?.option ?? null,
+    })),
+    ...(start?.items?.length ? { items: start.items.map((it) => ({ id: it.id, part: it.part, text: cutText(it.gist ?? it.text, 120) })) } : {}),
+    ...(arch ? { arch: { ...pickKeys(arch, ["type_label", "title"]), ...(arch.exec ? { exec: arch.exec } : {}) } } : {}),
+    ...(back ? { back: pickKeys(back, ["case_label", "title", "status", "status_label"]) } : {}),
+    decided: decided ? { ...omitKeys(decided, ["quote"]), ...(decided.quote ? { quote: cutText(decided.quote, 300) } : {}) } : null,
+    more: FULL_HINT("card_get") + "（问题背景、每个选项的会怎样 / 代价、条文出处、审法、payload）；对话里把卡摆给人时取全卡",
+  };
+}
+
 export const cardGet = defineTool({
   name: "card_get",
-  description: "看一张卡的详情：发问卡的问题背景、选项、建议与理由、为什么要人、阻塞标记，以及人的回答原话；立项卡的立项草稿；审批卡的改前改后与「为什么」（归因溯源链）。对话内确认时把这些原样摆给人。",
+  description: "看一张卡：默认给摘要（类型、标题、状态、要人定的几件、人的回答）；带 detail: \"full\" 给全卡（问题背景、选项的会怎样 / 代价、条文出处、审法等），对话内确认时用全卡原样摆给人。",
   input: z.object({ project: Proj, card: z.string().describe("卡号 K-n") }),
   readOnly: true,
+  // 瘦身 S3：MCP 默认摘要；detail: "full" 给全卡（HTTP 不变）
+  mcpSchema: { add: { detail: { type: "string", enum: ["summary", "full"], description: "summary（默认）= 类型、标题、状态、要人定的几件、人的回答；full = 全卡（在对话里把卡摆给人时用）" } } },
+  mcpResult: (d, raw) => (raw.detail === "full" ? { ...(d as Obj), detail: "full" } : cardBrief(d as Obj)),
   async handler(ctx, i) {
     const c = await resolveCard(ctx.deps.db, i.card, i.project);
     return { data: await cardView(ctx.deps.db, c, ctx.deps.now()) };

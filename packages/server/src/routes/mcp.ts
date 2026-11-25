@@ -4,7 +4,7 @@ import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError, typ
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { Logger } from "pino";
 import { z } from "zod";
-import { invokeTool, slimSchema, type Actor, type AnyToolDef, type ServiceDeps } from "@gix3/core";
+import { invokeTool, slimSchema, type Actor, type AnyToolDef, type Envelope, type ServiceDeps, type ToolCtx } from "@gix3/core";
 import { actorFromHeaders, MCP_FALLBACK_ACTOR } from "../auth.ts";
 
 export const MCP_SERVER_NAME = "gix3";
@@ -28,6 +28,20 @@ export function toMcpTool(def: AnyToolDef): Tool {
 }
 
 /**
+ * 瘦身 S3：MCP 通道的返回按工具的 mcpResult 瘦身（写调用不回显入参、读调用给摘要）；HTTP 不经过这里。
+ * 瘦身出错不能让调用失败：记日志、原样返回。
+ */
+export async function mcpView(def: AnyToolDef, env: Envelope, raw: Record<string, unknown>, ctx: ToolCtx, log?: Pick<Logger, "error">): Promise<Envelope> {
+  if (!env.ok || !def.mcpResult) return env;
+  try {
+    return { ...env, data: await def.mcpResult(env.data, raw, ctx) };
+  } catch (e) {
+    log?.error({ tool: def.name, err: (e as Error)?.message }, "MCP 返回瘦身出错，原样返回");
+    return env;
+  }
+}
+
+/**
  * gix#10013：MCP 客户端自报的名字。服务是无状态的，初始化时的 clientInfo 到不了后面的工具调用；
  * 而 Claude Code（claude-code/…）、Codex（codex-mcp-client/…）每个请求都带 User-Agent，取它（截到 200 字）。
  */
@@ -46,8 +60,11 @@ function createMcpServer(deps: ServiceDeps, tools: readonly AnyToolDef[], actor:
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
     const def = listed.find((t) => t.name === req.params.name);
     if (!def) throw new McpError(ErrorCode.MethodNotFound, `没有这个工具：${req.params.name}`);
-    const env = await invokeTool(def, { deps, actor, requestId, client }, req.params.arguments ?? {});
+    const raw = req.params.arguments ?? {};
+    const ctx = { deps, actor, requestId, client };
+    let env = await invokeTool(def, ctx, raw);
     if (!env.ok && env.code === "internal") log.error({ tool: def.name, env }, "MCP 工具内部错误");
+    env = await mcpView(def, env, raw, ctx, log);
     return {
       content: [{ type: "text" as const, text: JSON.stringify(env) }],
       structuredContent: env as unknown as Record<string, unknown>,

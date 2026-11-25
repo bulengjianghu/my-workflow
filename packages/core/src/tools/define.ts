@@ -33,6 +33,11 @@ export interface ToolDef<I extends z.ZodType = z.ZodType, O = unknown> {
   expose?: { mcp?: boolean; http?: boolean };
   /** 瘦身 S1：只改 MCP 公布给智能体的入参定义（删重复写法、压说明）；校验永远用 input，接受什么不变。见 publish.ts */
   mcpSchema?: SchemaSlim;
+  /**
+   * 瘦身 S3：只改 MCP 通道（调用方是智能体）拿到的 data——写调用不回显入参、读调用给摘要。
+   * HTTP（界面、CLI、架构台）拿到的一个字段都不变（负责人 D2）。raw = 调用方原样传来的入参（含 zod 会丢掉的键，如 card_get 的 detail）。
+   */
+  mcpResult?: (data: O, raw: Record<string, unknown>, ctx: ToolCtx) => unknown | Promise<unknown>;
   handler(ctx: ToolCtx, input: z.output<I>): Promise<ToolOk<O>>;
 }
 

@@ -3,6 +3,7 @@ import { allocNo } from "../../db/numbering.ts";
 import { actorText } from "../../domain/actor.ts";
 import { Lead } from "../../domain/entities.ts";
 import { LeadSourceType, LeadStatus, TaskKind } from "../../domain/enums.ts";
+import { cutText, omitKeys, pickKeys, type Obj } from "../../tools/mcp-view.ts";
 import { defineModule, defineTool } from "../../tools/define.ts";
 import { GixError } from "../../tools/result.ts";
 import { runWrite, type WriteScope } from "../../write/run-write.ts";
@@ -64,6 +65,8 @@ export const leadRecord = defineTool({
     new: z.boolean().optional().describe("看过 similar、确认是新的一件事：照记（智能体有相似候选时必须带才会记）"),
   }),
   http: { method: "POST", path: "/api/leads" },
+  // 瘦身 S3：MCP 只回编号、状态和查重结果，不回显原话（HTTP 不变）
+  mcpResult: (d) => ((d as Obj).recorded === false ? d : pickKeys(d as Obj, ["code", "kind", "status", "decided", "recorded", "similar"])),
   async handler(ctx, i) {
     const p = await resolveProject(ctx.deps.db, i.project);
     const probe = `${i.text}\n${i.conclusion ?? ""}`;
@@ -110,6 +113,8 @@ export const leadAmend = defineTool({
     source_ref: z.string().optional(),
     decided: z.boolean().optional(),
   }),
+  // 瘦身 S3：MCP 只回编号和状态，不回显改后的全文（HTTP 不变）
+  mcpResult: (d) => pickKeys(d as unknown as Obj, ["code", "kind", "status", "decided", "merged_into", "duplicate_of"]),
   async handler(ctx, i) {
     const lead0 = await resolveLead(ctx.deps.db, i.lead, i.project);
     const out = await runWrite(ctx.deps.db, ctx.actor, { action: "lead.amend", projectId: lead0.project_id, requestId: ctx.requestId }, async (w) => {

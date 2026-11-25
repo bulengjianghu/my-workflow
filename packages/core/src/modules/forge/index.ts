@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { cutText, omitKeys, pickKeys, type Obj } from "../../tools/mcp-view.ts";
 import { defineModule, defineTool } from "../../tools/define.ts";
 import { getLocalMr, listLocalMrs, mergeLocalMr, openLocalMr } from "./service.ts";
 
@@ -23,6 +24,8 @@ export const mrOpen = defineTool({
       description: z.string().optional(),
     })
     .strict(),
+  // 瘦身 S3：MCP 只回合入请求号、分支、头提交和状态（HTTP 不变）
+  mcpResult: (d) => pickKeys(d as unknown as Obj, ["project", "mr_iid", "task", "state", "source_branch", "target_branch", "head_sha", "web_url", "created", "commits"]),
   async handler(ctx, i) {
     const r = await openLocalMr(ctx, i);
     return {

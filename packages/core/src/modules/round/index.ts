@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ToolCtx } from "../../context.ts";
+import { cutText, omitKeys, pickKeys, type Obj } from "../../tools/mcp-view.ts";
 import { defineModule, defineTool } from "../../tools/define.ts";
 import { runWrite } from "../../write/run-write.ts";
 import { claimCommand, computeNext } from "../task/next.ts";
@@ -42,12 +43,35 @@ async function prep(ctx: ToolCtx, i: { project?: string; task: string; sessionId
   return { t, actor: roundActor(ctx.actor, i.sessionId) };
 }
 
+/**
+ * 瘦身 S3：MCP 上的任务包去掉重复——没有开工约定时任务包带 issue 原文，立项生成的 issue 原文里就有整合结论、范围和线索原话：
+ * 线索原话已在 issue 原文里的只留编号；整合结论已在原文里的不再写；issue 标题同任务标题不再写。HTTP 不变。
+ */
+function packageForAgent(d: Record<string, unknown>): Record<string, unknown> {
+  const pkg = d.package as Record<string, unknown> | undefined;
+  if (!pkg) return d;
+  const issue = (pkg.issue ?? {}) as Record<string, unknown>;
+  const task = (pkg.task ?? {}) as Record<string, unknown>;
+  const desc = typeof issue.description === "string" ? issue.description : "";
+  const inDesc = (x: unknown) => typeof x === "string" && x.length >= 8 && desc.includes(x.replace(/…$/, ""));
+  const leads = Array.isArray(pkg.leads) ? (pkg.leads as Array<Record<string, unknown>>) : [];
+  const out = {
+    ...pkg,
+    task: inDesc(task.summary) ? { ...task, summary: undefined } : task,
+    issue: issue.title && issue.title === task.title ? { ...issue, title: undefined } : issue,
+    leads: leads.map((l) => (inDesc(l.line) ? { code: l.code, kind: l.kind, line: "（原话见 issue 原文）" } : l)),
+  };
+  return { ...d, package: JSON.parse(JSON.stringify(out)) };
+}
+
 export const taskClaim = defineTool({
   name: "task_claim",
   description:
     "领取任务（做 / 继续做）：返回任务包（issue 原文、来源线索、最新方案档案、检查项及缺什么、规则要求、未结论审核意见、发问与回答、依赖、上一段汇报、必须上报什么）+ 2 小时租约（同一任务同时只一个人做，每 30 分钟 task_renew）。" +
     "任务还没建但 GitLab 上有这个 issue → 直接建任务（不出立项卡），这样建的任务标「智能体自建」、进人的「等你」。任务只由人发起：只领人让你做的；执行中发现的范围外问题录线索，不要自己建任务再自己领。不分阶段、不规定做法；同一会话重复领取返回同一段。",
   input: z.object({ ...Base, session_id: z.string().min(1).optional().describe("执行端真实会话 id（Claude Code 的 session_id），GIX 据此把 hook 上报的 token / 耗时记到这个任务；不给用 sessionId") }),
+  // 瘦身 S3：MCP 上的任务包去重（HTTP 不变）
+  mcpResult: (d) => packageForAgent(d as unknown as Record<string, unknown>),
   async handler(ctx, i) {
     rejectRelease(i.task);
     const actor = roundActor(ctx.actor, i.sessionId);
@@ -162,6 +186,12 @@ export const roundReport = defineTool({
       .optional()
       .describe("说明书类任务（合入后自建「更新说明书」、或架构台立项且改动落在描述仓库）的完成证据：架构台描述分支上、提交说明带一行「GIX-Task: <任务号>」的提交号；GIX 让执行机核过后任务转完成"),
   }),
+  // 瘦身 S3：MCP 不回显汇报正文（report），审核意见只回编号（HTTP 不变）
+  mcpResult: (d) => {
+    const o = d as Obj;
+    const f = Array.isArray(o.review_findings) ? (o.review_findings as Obj[]) : [];
+    return { ...omitKeys(o, ["report", "review_findings"]), ...(f.length ? { review_findings: f.map((x) => pickKeys(x, ["id", "conclusion"])) } : {}) };
+  },
   async handler(ctx, i) {
     rejectRelease(i.task);
     const { t, actor } = await prep(ctx, i);

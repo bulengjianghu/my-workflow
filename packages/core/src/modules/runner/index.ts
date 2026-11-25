@@ -1,4 +1,8 @@
 import { z } from "zod";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import type { ToolCtx } from "../../context.ts";
+import { cutText, omitKeys, type Obj } from "../../tools/mcp-view.ts";
 import { defineModule, defineTool } from "../../tools/define.ts";
 import type { Next } from "../../tools/result.ts";
 import { awaitRun, listRuns, startRun, type RunView } from "./service.ts";
@@ -35,13 +39,56 @@ const nextOf = (v: RunView, cmdCheck: string): Next => {
   return { text: `看 check_run_status ${cmdCheck}`, waiting_on: "agent" };
 };
 
+/**
+ * 瘦身 S3（L-82）：MCP 通道里一次执行的样子——不回显命令原文和内部号；
+ * 没过（fail / env_error）时带失败那一步 stdout + stderr 的最后 40 行，智能体不用再去 ~/.gix3/evidence 里翻。
+ */
+const TAIL_LINES = 40;
+async function runForAgent(ctx: ToolCtx, v: Obj): Promise<Obj> {
+  const out: Obj = omitKeys(v, ["run_id", "commands", "requested_by", "created_at", "started_at", "head_source", "commit"]);
+  if (Array.isArray(v.side_effects) && !v.side_effects.length) delete out.side_effects;
+  for (const k of ["consent", "card"]) if (out[k] == null) delete out[k];
+  if (v.commit) out.commit = String(v.commit).slice(0, 12);
+  if ((v.outcome === "fail" || v.outcome === "env_error") && v.evidence_id) {
+    const tail = await failTail(ctx, String(v.evidence_id));
+    if (tail) out.fail_output = tail;
+  }
+  return out;
+}
+
+async function failTail(ctx: ToolCtx, evidenceId: string): Promise<Obj | null> {
+  const r = await ctx.deps.db.query<{ facts: { steps?: Array<{ phase?: string; command?: string; exit_code?: number | null; timed_out?: boolean; stdout_ref?: string; stderr_ref?: string }> } }>(
+    "select facts from evidence where id = $1",
+    [evidenceId],
+  );
+  const steps = r.rows[0]?.facts?.steps ?? [];
+  if (!steps.length) return null;
+  const bad = steps.find((x) => x.timed_out || (x.exit_code != null && x.exit_code !== 0)) ?? steps[steps.length - 1]!;
+  const read = (ref?: string) => {
+    if (!ref) return "";
+    const abs = path.resolve(ctx.deps.config.dataDir, ref);
+    return existsSync(abs) ? readFileSync(abs, "utf8") : "";
+  };
+  const lines = [...read(bad.stdout_ref).split("\n"), ...read(bad.stderr_ref).split("\n")].filter((l) => l.trim() !== "");
+  const kept = lines.slice(-TAIL_LINES).map((l) => (l.length > 300 ? `${l.slice(0, 299)}…` : l));
+  return {
+    step: bad.phase ?? null,
+    command: cutText(bad.command, 200),
+    exit_code: bad.exit_code ?? null,
+    ...(bad.timed_out ? { timed_out: true } : {}),
+    tail: kept.join("\n"),
+    ...(lines.length > TAIL_LINES ? { omitted_lines: lines.length - TAIL_LINES } : {}),
+    more: "完整输出在证据里：check_status / 审阅页",
+  };
+}
+
 export const checkRun = defineTool({
   name: "check_run",
   description: [
     "让 GIX 用本机 runner 在 MR 头提交的临时干净副本里跑某检查项登记的命令（checks_upsert 的 run），机械出证据。你只给项目 + 任务 + 检查项（可选 MR），不能传命令、也不交结果。",
     "判定：退出码全 0 = 通过；非 0 或超时 = 未通过；前提不满足（缺命令、缺环境、准备步骤失败）= 环境异常。推新提交后旧证据不算。",
     "命令标了副作用（如会出声）又没有常驻授权覆盖时，先出发问卡，人同意后再调一次才跑。",
-    "默认立即返回执行号（在后台跑）；给 wait_seconds 可等结果（≤900 秒）。之后用 check_run_status 看。",
+    "默认立即返回执行号（在后台跑）；给 wait_seconds 可等结果（≤900 秒）。之后用 check_run_status 看。没过时返回带 fail_output：失败那一步输出的最后 40 行。",
   ].join("\n"),
   input: z
     .object({
@@ -55,6 +102,8 @@ export const checkRun = defineTool({
   http: { method: "POST", path: "/api/runner/run" },
   // 跑的是调用那一刻 MR 头提交的干净检出：断线补发会替旧提交跑出证据，不入队（L-27）
   noOfflineQueue: true,
+  // 瘦身 S3：MCP 不回显命令；没过时带失败输出最后 40 行（HTTP 不变）
+  mcpResult: (d, _raw, ctx) => runForAgent(ctx, d as unknown as Obj),
   async handler(ctx, i) {
     const r = await startRun(ctx, i);
     let view = r.view;
@@ -79,6 +128,8 @@ export const checkRunStatus = defineTool({
     })
     .strict(),
   readOnly: true,
+  // 瘦身 S3：同 check_run
+  mcpResult: async (d, _raw, ctx) => ({ ...(d as Obj), runs: await Promise.all(((d as { runs: Obj[] }).runs ?? []).map((v) => runForAgent(ctx, v))) }),
   async handler(ctx, i) {
     if (i.run && i.wait_seconds) {
       const [v] = await listRuns(ctx, { project: i.project, task: i.task, run: i.run });

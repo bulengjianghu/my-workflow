@@ -2,6 +2,7 @@ import { z } from "zod";
 import { actorText } from "../../domain/actor.ts";
 import { TaskKind, TaskState } from "../../domain/enums.ts";
 import { GixError } from "../../tools/result.ts";
+import { contractBrief, omitKeys, type Obj } from "../../tools/mcp-view.ts";
 import { defineModule, defineTool } from "../../tools/define.ts";
 import { runWrite } from "../../write/run-write.ts";
 import { setTaskStatus } from "../../repo/task.ts";
@@ -68,6 +69,18 @@ export const taskGet = defineTool({
   }),
   readOnly: true,
   http: { method: "GET", path: "/api/tasks/:task" },
+  // 瘦身 S3：MCP 上的摘要模式再瘦——约定条文只给编号和要点、审法只出现一次（HTTP 不变；full 不变）
+  mcpResult: (d) => {
+    const o = d as Obj;
+    if (o.detail !== "summary") return o;
+    const c = contractBrief(o.start_contract);
+    const rs = o.review_summary as Obj | null;
+    return {
+      ...o,
+      start_contract: c,
+      ...(rs ? { review_summary: c && rs.plan_text === c.review_text ? omitKeys(rs, ["plan_text"]) : rs } : {}),
+    };
+  },
   async handler(ctx, i) {
     const t = await resolveTask(ctx.deps.db, i.task, i.project);
     const view = await taskView(ctx.deps.db, ctx.deps, t);

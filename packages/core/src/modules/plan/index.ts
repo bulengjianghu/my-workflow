@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { cutText, omitKeys, pickKeys, type Obj } from "../../tools/mcp-view.ts";
 import { defineModule, defineTool } from "../../tools/define.ts";
 import { runWrite } from "../../write/run-write.ts";
 import { computeNext } from "../task/next.ts";
@@ -59,6 +60,12 @@ export const planSubmit = defineTool({
       "deviations[]": "一处偏离：what 标题、agreed / actual / why，reach / worst / fallback / back_cost，verify { claim, commit?, refs: [check:Cn…] }，asked（人答过的回开始门卡 K-n），anchor，covers（覆盖哪些差异键），class substantive / decided / wording；写法见 plan.md",
     },
   }),
+  // 瘦身 S3：MCP 不回显入参（影响范围、结果一句话、图解哈希、检查项基线全文只给编号；HTTP 不变）
+  mcpResult: (d) => {
+    const o = d as Obj;
+    const base = Array.isArray(o.checks_baseline) ? (o.checks_baseline as Obj[]).map((c) => c.code) : undefined;
+    return { ...omitKeys(o, ["checks_baseline", "impact_paths", "summary", "outcome", "explain_sha256"]), ...(base ? { checks_baseline: base } : {}) };
+  },
   async handler(ctx, i) {
     const t0 = await resolveTask(ctx.deps.db, i.task, i.project);
     const ex = await resolveExplain(i);
@@ -111,7 +118,7 @@ export const planSubmit = defineTool({
 export const checksUpsert = defineTool({
   name: "checks_upsert",
   description:
-    "增改检查项（不出卡）：checks 里带 code = 改那一条，不带 = 新增（GIX 分配 C1..）；remove = 作废智能体自己加的。返回全部检查项、本次变化、可取证预检（probes）、没对上的用例（cases_unmatched）。" +
+    "增改检查项（不出卡）：checks 里带 code = 改那一条，不带 = 新增（GIX 分配 C1..）；remove = 作废智能体自己加的。返回检查项清单（编号、名字、类别；判据全文看 task_get detail=full）、本次变化、可取证预检（probes）、没对上的用例（cases_unmatched）。" +
     "规则要求项、删除和放宽怎么办、执行命令（run）怎么写见技能 gix-claim 的 checks.md。",
   input: z.object({
     project: Proj,
@@ -121,6 +128,11 @@ export const checksUpsert = defineTool({
   }),
   // 瘦身 S1：执行命令只公布顶层 run 一处；criteria.run 是同义旧写法，服务端照旧接受（两处都写须一致）
   mcpSchema: { omit: ["checks[].criteria.run"] },
+  // 瘦身 S3：MCP 里检查项只回编号、名字、类别、何时、来源，判据和 run 不回显（全文 task_get detail=full；HTTP 不变）
+  mcpResult: (d) => {
+    const o = d as Obj;
+    return { ...o, checks: ((o.checks as Obj[]) ?? []).map((c) => pickKeys(c, ["code", "name", "category", "when", "source", "scenario_ref"])) };
+  },
   async handler(ctx, i) {
     const t0 = await resolveTask(ctx.deps.db, i.task, i.project);
     const out = await runWrite(ctx.deps.db, ctx.actor, { action: "checks.upsert", projectId: t0.project_id, requestId: ctx.requestId }, async (w) =>
