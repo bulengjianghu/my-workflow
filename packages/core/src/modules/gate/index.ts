@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { pickKeys, type Obj } from "../../tools/mcp-view.ts";
 import { defineModule, defineTool } from "../../tools/define.ts";
 import { gateCheck, scanBypass, setGateEnforced, type GateWho } from "./service.ts";
 
@@ -24,6 +25,12 @@ export const gateCheckTool = defineTool({
   http: { method: "POST", path: "/api/gate/check" },
   // 判的是调用那一刻的头提交：断线补发会拿旧提交判出新结果，不入队（L-27）
   noOfflineQueue: true,
+  // 第二轮 R4（84 §5-3）：MCP 上绿灯只回结论和 attention（逐条检查、流水线、回写明细不回；全文看 HTTP / gix3 call）；没绿照旧整份
+  mcpResult: (d) => {
+    const o = d as Obj;
+    if (o.result !== "pass" || o.superseded_by) return o;
+    return { ...pickKeys(o, ["result", "task", "mr_iid", "head_sha", "version", "attention", "review_url", "merge_where"]), gitlab_ok: !!(o.gitlab as { status?: { ok?: boolean } } | null)?.status?.ok };
+  },
   async handler(ctx, i) {
     const r = await gateCheck(ctx, i);
     const pass = r.decision.result === "pass";

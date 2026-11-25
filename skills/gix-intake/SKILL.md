@@ -105,7 +105,7 @@ GIX 收草稿时核对出处能不能定位、术语有没有人话，问题在�
 7. 上层 ↔ 底层：三句人话、逐项列表说的每件事在条文里都有；三句里没有用分号串起来的几件事（批量的逐项进了 `plain.each` 或图）；指回的编号都对得上。
 
 ### 2.5 看返回
-- `data.card = "K-n"`：出了立项卡，**接着按 `gix-decide` 把卡原样摆给人**，人明确回答后才 `card_decide`。人不在 → 只把 `next`（`gix3 card K-n`）告诉人，结束。
+- `data.card = "K-n"`：出了立项卡，**接着按 `gix-decide` 把卡原样摆给人**，人明确回答后才 `card_decide`。人不在 → 只把 `next`（`gix3 card K-n`）告诉人，结束；要等人确认后接着做，Claude Code 里后台跑 `~/.gix3/bin/gix3 wait --card K-n`（立项卡没有任务，只带卡号；最多 4 小时，确认后打印建成的任务）。
 - `data.task` 不空、`card = null`：没出卡直接建了 issue + 任务（`skipped_reason` 写原因：一批线索**全部**已决定做 / 人明说就做 / 严重或线上回归 / 已有 issue；混批里只要有一条线索没决定做，照样出立项卡，已决定的在卡上标「已决定做」），把 `task` 与 `next` 告诉人；`start_version` = 任务模型写成的开始档案版本（没带 `intent` 为 null）；带了任务说明图时图存为这个任务的任务图解（开工约定页能看到），`explain_note` 不空 = 图没存下来、写了原因，要告诉人。`merged_into` 不空 = issue 已有任务、线索并入了它（没建新任务，不写开始档案）。
 - `batch_candidates` 不空：按 2.1.1 看要不要并进这一批；`batch_note` 不空：这一批太大，考虑拆。
 - `intent_hint` 不空（判了 `ready` 却有推断；或 `intent_lint` 有问题：代码出处定位不了、术语没人话）：按 `intent_lint.problems[].detail` 补到行、补人话，或改判 `needs_alignment`；出了卡的带 `card` 重写一张（不重写，卡上那几条就标「待补到行」按推断给人看）。

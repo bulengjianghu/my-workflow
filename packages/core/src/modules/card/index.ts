@@ -174,6 +174,17 @@ export const cardList = defineTool({
  * 瘦身 S3：card_get 在 MCP 上默认给摘要（卡类型、标题、状态、要人定的几件、人的回答），约 1–2k 字符；
  * 入参带 detail: "full" 给全卡。HTTP（界面）照旧拿全卡。detail 不在 zod 里：zod 本来就收下并丢掉多余的键，这里读原始入参。
  */
+/** 摘要里的「改写过的条文号」：人确认 / 退回时逐条改写、删掉的（answers._revisions），重写卡相对旧卡新加的 */
+function briefRevised(v: Obj): Obj {
+  const decided = v.decided as { answers?: { _revisions?: Array<{ id: string; mode: string }> } } | null;
+  const rv = decided?.answers?._revisions ?? [];
+  const rw = (v.start as { rewrite?: { added?: Array<{ id: string }> } | null } | null)?.rewrite;
+  return {
+    ...(rv.length ? { revised: rv.map((r) => `${r.id}:${r.mode}`) } : {}),
+    ...(rw?.added?.length ? { rewrite_added: rw.added.map((x) => x.id) } : {}),
+  };
+}
+
 function cardBrief(v: Obj): Obj {
   const start = v.start as { items?: Obj[] } | null;
   const arch = v.arch as Obj | null;
@@ -192,11 +203,13 @@ function cardBrief(v: Obj): Obj {
       options: ((q.options as Obj[] | undefined) ?? []).map((o) => ({ id: o.id, label: cutText(o.label, 100) })),
       suggestion: (q.suggestion as { option?: string } | undefined)?.option ?? null,
     })),
-    ...(start?.items?.length ? { items: start.items.map((it) => ({ id: it.id, part: it.part, text: cutText(it.gist ?? it.text, 120) })) } : {}),
+    // 第二轮 R4（84 §5-3）：摘要不再带全部条文——只给条数、人改写 / 删过的条文号、重写卡相对旧卡加了哪几条；条文全文 detail: "full"
+    ...(start?.items?.length ? { items_n: start.items.length, ...briefRevised(v) } : {}),
+    ...((start as { accept?: { checks?: unknown[] } | null } | null)?.accept?.checks?.length ? { accept_n: (start as { accept: { checks: unknown[] } }).accept.checks.length } : {}),
     ...(arch ? { arch: { ...pickKeys(arch, ["type_label", "title"]), ...(arch.exec ? { exec: arch.exec } : {}) } } : {}),
     ...(back ? { back: pickKeys(back, ["case_label", "title", "status", "status_label"]) } : {}),
     decided: decided ? { ...omitKeys(decided, ["quote"]), ...(decided.quote ? { quote: cutText(decided.quote, 300) } : {}) } : null,
-    more: FULL_HINT("card_get") + "（问题背景、每个选项的会怎样 / 代价、条文出处、审法、payload）；对话里把卡摆给人时取全卡",
+    more: FULL_HINT("card_get") + "（条文全文与出处、问题背景、每个选项的会怎样 / 代价、怎么验收、审法、payload）；对话里把卡摆给人时取全卡",
   };
 }
 

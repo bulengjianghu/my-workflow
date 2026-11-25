@@ -7,6 +7,8 @@ import { GixError, notFound } from "../../tools/result.ts";
 import { runWrite, type WriteScope } from "../../write/run-write.ts";
 import { loadTask } from "../evidence/repo.ts";
 import { requireLiveReviewSession } from "./session.ts";
+import { projectById } from "../task/repo.ts";
+import { forgeName, forgeOf } from "../../forge/index.ts";
 
 /** 审核意见：只记事实与结论；未结论的意见挡合入门（G8）。 */
 
@@ -145,8 +147,42 @@ export async function concludeFinding(ctx: ToolCtx, i: ConcludeInput) {
   ]);
   if (r0.rows.length !== 1) throw notFound(`审核意见 ${i.finding}`, "用 review_finding_add 返回的 id（或其前 8 位）");
   const row = r0.rows[0];
-  if (row.conclusion !== "open") throw new GixError("conflict", `审核意见已有结论（${row.conclusion}）`, "不重复下结论");
-  return runWrite(ctx.deps.db, ctx.actor, { action: "review.conclude", projectId: row.project_id, requestId: ctx.requestId }, (w) => concludeInTx(w, row, i, ctx.deps.now()));
+  // 第二轮 R4（L-90）：结论下错了，合入前可以改一次（撤回的意见、合入后、改过一次的不能再改）
+  let change: { from: string } | null = null;
+  if (row.conclusion !== "open") {
+    if (row.conclusion === "withdrawn") throw new GixError("conflict", "审核意见已撤回", "撤回的意见不用下结论");
+    const merged = await ctx.deps.db.query("select 1 from task_mr where task_id = $1 and state = 'merged' limit 1", [row.task_id]);
+    if (merged.rows[0]) throw new GixError("conflict", `审核意见已有结论（${row.conclusion}），任务已合入`, "合入后结论不能再改");
+    const changed = await ctx.deps.db.query("select 1 from event where action = 'review.conclude' and subject_type = 'review_finding' and subject_id = $1 and payload->>'changed_from' is not null limit 1", [row.id]);
+    if (changed.rows[0]) throw new GixError("conflict", `审核意见的结论已改过一次（现在是 ${row.conclusion}）`, "结论只能改一次；还要改请人在审阅页处理");
+    change = { from: row.conclusion as string };
+  }
+  // 第二轮 R4（L-90）：「已改」的提交要在这个任务的合入请求上找得到，存完整提交号
+  const fix = i.conclusion === "fixed" ? await resolveFixCommit(ctx, row, i.fix_commit!) : null;
+  const i2 = fix ? { ...i, fix_commit: fix } : i;
+  return runWrite(ctx.deps.db, ctx.actor, { action: "review.conclude", projectId: row.project_id, requestId: ctx.requestId }, (w) => concludeInTx(w, row, i2, ctx.deps.now(), change));
+}
+
+/**
+ * 第二轮 R4（L-90）：fix_commit 要是真提交，且在这个任务的合入请求上（是合入请求的头提交，或托管端说这个提交属于它）。
+ * 任务还没有合入请求时只核提交在不在。返回完整提交号。托管端不通报 port_error（过一会重试）。
+ */
+async function resolveFixCommit(ctx: ToolCtx, row: { task_id: string; project_id: string; task_code: string }, ref: string): Promise<string> {
+  const want = ref.trim();
+  if (!/^[0-9a-f]{7,40}$/i.test(want)) throw new GixError("bad_input", `fix_commit「${ref}」不是提交号`, "填改它的那个提交的提交号（7–40 位十六进制，git rev-parse HEAD 拿到的）");
+  const mrs = (await ctx.deps.db.query<{ mr_iid: number; head_sha: string | null }>("select mr_iid, head_sha from task_mr where task_id = $1", [row.task_id])).rows;
+  // 就是合入请求现在的头提交（最常见）：不用问托管端
+  const head = mrs.find((m) => m.head_sha?.toLowerCase().startsWith(want.toLowerCase()))?.head_sha;
+  if (head) return head.toLowerCase();
+  const project = await projectById(ctx.deps.db, row.project_id);
+  const forge = forgeOf(ctx.deps, project);
+  const c = await forge.getCommit(project.gitlab_path, want.toLowerCase());
+  if (!c) throw new GixError("bad_input", `fix_commit ${want} 在${forgeName(project)}上找不到`, "先把改动推到合入请求的分支上，再用推上去的提交号下结论");
+  const sha = c.id.toLowerCase();
+  if (!mrs.length) return sha;
+  const on = new Set((await forge.listMrsForCommit(project.gitlab_path, sha)).map((m) => m.iid));
+  if (mrs.some((m) => on.has(m.mr_iid))) return sha;
+  throw new GixError("bad_input", `fix_commit ${sha.slice(0, 8)} 不在 ${row.task_code} 的合入请求（${mrs.map((m) => `!${m.mr_iid}`).join("、")}）上`, "填这个任务合入请求分支上的那个提交；提交在别的分支上就先合过来再下结论");
 }
 
 /** 下结论（写事务内）：范围外没给线索号时自动录一条线索（W2-D7）。round_report 汇报带结论时也走这里（W3-D10）。 */
@@ -155,6 +191,7 @@ export async function concludeInTx(
   row: { id: string; project_id: string; task_code: string; text: string },
   i: Pick<ConcludeInput, "conclusion" | "detail" | "fix_commit" | "lead">,
   now: Date,
+  change: { from: string } | null = null,
 ) {
   {
     let leadId: string | null = null;
@@ -180,7 +217,7 @@ export async function concludeInTx(
       [row.id, i.conclusion, i.detail ?? null, i.fix_commit ?? null, leadId, now.toISOString()],
     );
     const f = ReviewFinding.parse(r.rows[0]);
-    w.emit({ action: "review.conclude", projectId: row.project_id, subjectType: "review_finding", subjectId: f.id, payload: { task: row.task_code, conclusion: f.conclusion, lead: leadCode } });
+    w.emit({ action: "review.conclude", projectId: row.project_id, subjectType: "review_finding", subjectId: f.id, payload: { task: row.task_code, conclusion: f.conclusion, lead: leadCode, ...(change ? { changed_from: change.from } : {}) } });
     return { ...f, lead_code: leadCode };
   }
 }

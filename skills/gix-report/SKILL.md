@@ -1,7 +1,7 @@
 ---
 name: gix-report
 description: GIX 执行段收尾汇报（round_report，结束这一段）：做了什么、新增决策、还剩什么、合入请求（登记到任务）、证据位置（CI 流水线 / Remote 作业号 / 冒烟报告路径）、审核意见及结论、遗留。建好或更新合入请求后、门绿后、一段告一段落、停在对话里等人回答而人不在、要中断或交给别人、会话要结束时使用；非 Claude Code 执行端还要手动 trail_report 报 token / 耗时。
-version: 4.7.0
+version: 4.8.0
 ---
 
 # gix-report：执行段收尾
@@ -71,7 +71,7 @@ GIX 自己按位置去取原始记录判定；你写「通过 / 5/5」不算数�
 { "text": "意见原文", "by_kind": "human",            // 给已有模型意见补结论时写 model，text 与原文一致
   "by": "人名 / 模型名",
   "conclusion": "fixed",                             // fixed 已改（带 fix_commit）/ wont_fix 不改（带 detail 理由）/ out_of_scope 范围外（可带 lead: "L-n"，不带 GIX 自动录线索）/ open 还没结论
-  "fix_commit": "<提交>", "detail": "…" }
+  "fix_commit": "<合入请求分支上的提交号>", "detail": "…" }
 ```
 **审核修过的风险 `review_risk`（一句人话，可省）**：交叉审核修过有分量的问题（会丢数据、并发出错、权限、对外行为变了）时写一句——什么类的问题、会造成什么、怎么收的。它显示在审阅页顶部「能信吗」那一栏，人据此判断要不要多看一眼。只修了小问题（命名、注释、补测试）就不写。**不要**把审核轮数、修了几条写进方案档案的结果一句话（`outcome`），那些 GIX 从审核记录算。
 

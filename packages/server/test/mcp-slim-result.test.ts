@@ -110,7 +110,9 @@ describe("读调用：card_get / task_get 在 MCP 上给摘要，HTTP 不变", (
     const s = await mcp("card_get", { card });
     expect(s.data).toMatchObject({ detail: "summary", code: card, type: "intake", status: "pending" });
     expect(s.data.payload).toBeUndefined();
-    expect(s.data.items.map((x: { id: string }) => x.id)).toEqual(h.data.start.items.map((x: { id: string }) => x.id));
+    // 第二轮 R4（84 §5-3）：摘要不再逐条带条文，只给条数（全文 detail: "full"）
+    expect(s.data.items).toBeUndefined();
+    expect(s.data.items_n).toBe(h.data.start.items.length);
     expect(s.raw.length).toBeLessThan(JSON.stringify(h).length / 2);
     const f = await mcp("card_get", { card, detail: "full" });
     const { detail, waited_minutes: _w1, ...full } = f.data;

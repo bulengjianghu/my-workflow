@@ -214,6 +214,7 @@ describe("交叉审核拉起（review_run）", () => {
     const g1 = await gate();
     expect(g1.missing.map((m: { kind: string; who: string }) => [m.kind, m.who])).toContainEqual(["review_finding", "agent"]); // 意见没结论
     const f = (await env.db.query("select f.id from review_finding f join task t on t.id = f.task_id where t.code = 'B-312'")).rows[0]!.id;
+    env.deps.ports.gitlab.seedCommit(GL_PATH, { id: "abc1234" }, [312, 304]); // 第二轮 R4（L-90）：fix_commit 要在合入请求上
     await call(reviewFindingConclude, { project: "h5player", finding: f, conclusion: "fixed", fix_commit: "abc1234" });
     expect(rr(await gate())).toEqual([]);
     env.deps.ports.gitlab.seedMr(GL_PATH, { iid: 312, sha: sha("9") }); // 推了修复
@@ -240,6 +241,7 @@ describe("交叉审核拉起（review_run）", () => {
     env.deps.ports.reviewer.script(reviewer("B-304", ["[高] 第一轮问题"]));
     const r1 = await run("B-304", "exec-304");
     const f1 = (await env.db.query("select id from review_finding where batch = $1", [r1.data.batches[0]])).rows[0]!.id;
+    env.deps.ports.gitlab.seedCommit(GL_PATH, { id: "abc1234" }, [312, 304]);
     await call(reviewFindingConclude, { project: "h5player", finding: f1, conclusion: "fixed", fix_commit: "abc1234" });
 
     env.deps.ports.reviewer.script(reviewer("B-304", ["[高] 修复引入的新问题"]));

@@ -13,6 +13,20 @@ export const MCP_SERVER_VERSION = "0.1.0";
 /** 智能体一侧 sessionId 的说明（每个工具都挂一份，压短；瘦身 S1） */
 export const SESSION_ID_DESC = "智能体会话号（可选，记账用）";
 
+/**
+ * 第二轮 R4（L-92）：MCP 上一次调用最多等这么久（秒）。Claude Code 等客户端的工具调用约 60 秒超时，带长 wait_seconds 会先被客户端掐断；
+ * 超过的截到这里并在返回里说明，没等到就再调一次。HTTP / CLI 不受影响（照旧 ≤ 900）。
+ */
+export const MCP_WAIT_MAX = 50;
+const WAIT_DESC = `（MCP 上最多等 ${MCP_WAIT_MAX} 秒：给多了截到 ${MCP_WAIT_MAX} 并在返回里说明；没等到就再调一次）`;
+
+/** 截 wait_seconds；没截返回 null */
+export function clampWait(raw: Record<string, unknown>): { raw: Record<string, unknown>; asked: number } | null {
+  const w = raw.wait_seconds;
+  if (typeof w !== "number" || !(w > MCP_WAIT_MAX)) return null;
+  return { raw: { ...raw, wait_seconds: MCP_WAIT_MAX }, asked: w };
+}
+
 /** MCP 公布的工具定义：入参由 zod 生成，再按工具的 mcpSchema 做减法（瘦身 S1，只改公布的定义，校验仍用 zod） */
 export function toMcpTool(def: AnyToolDef): Tool {
   const js = z.toJSONSchema(def.input as z.ZodType, { io: "input", target: "draft-7", unrepresentable: "any" }) as Record<string, unknown>;
@@ -24,6 +38,9 @@ export function toMcpTool(def: AnyToolDef): Tool {
   if (props && !props.sessionId) {
     props.sessionId = { type: "string", description: SESSION_ID_DESC };
   }
+  // 第二轮 R4（L-92）：带 wait_seconds 的工具说清 MCP 上的上限
+  const ws = props?.wait_seconds as { description?: string } | undefined;
+  if (ws) ws.description = `${ws.description ?? "最多等几秒"}${WAIT_DESC}`;
   return { name: def.name, description: def.description, inputSchema: js as Tool["inputSchema"] };
 }
 
@@ -39,6 +56,13 @@ export async function mcpView(def: AnyToolDef, env: Envelope, raw: Record<string
     log?.error({ tool: def.name, err: (e as Error)?.message }, "MCP 返回瘦身出错，原样返回");
     return env;
   }
+}
+
+/** 截过 wait_seconds 的调用：data 带 wait_note，next.text 前面说一句 */
+export function withWaitNote(env: Envelope & { ok: true }, asked: number): Envelope {
+  const note = `wait_seconds=${asked} 超过 MCP 上限，只等了 ${MCP_WAIT_MAX} 秒；还没结果就再调一次`;
+  const data = env.data && typeof env.data === "object" && !Array.isArray(env.data) ? { ...(env.data as Record<string, unknown>), wait_note: note } : env.data;
+  return { ...env, data, ...(env.next ? { next: { ...env.next, text: `${note}。${env.next.text}` } } : {}) };
 }
 
 /**
@@ -60,11 +84,14 @@ function createMcpServer(deps: ServiceDeps, tools: readonly AnyToolDef[], actor:
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
     const def = listed.find((t) => t.name === req.params.name);
     if (!def) throw new McpError(ErrorCode.MethodNotFound, `没有这个工具：${req.params.name}`);
-    const raw = req.params.arguments ?? {};
+    const raw0 = req.params.arguments ?? {};
+    const clamp = clampWait(raw0);
+    const raw = clamp?.raw ?? raw0;
     const ctx = { deps, actor, requestId, client };
     let env = await invokeTool(def, ctx, raw);
     if (!env.ok && env.code === "internal") log.error({ tool: def.name, env }, "MCP 工具内部错误");
     env = await mcpView(def, env, raw, ctx, log);
+    if (clamp && env.ok) env = withWaitNote(env, clamp.asked);
     return {
       content: [{ type: "text" as const, text: JSON.stringify(env) }],
       structuredContent: env as unknown as Record<string, unknown>,

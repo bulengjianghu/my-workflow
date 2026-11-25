@@ -7,6 +7,7 @@ import type { Command } from "./types.ts";
  * Claude Code 用后台方式跑它（后台命令一结束会话就被叫醒）；没有后台叫醒的执行端当场带超时跑。
  * 等着的时候每 25 分钟给这段任务续期（task_renew），不结束这一段。
  * 必须以智能体身份跑：GIX3_ACTOR=agent:<会话号>（GIX 按它认「我的」动静、给这一段续期）。
+ * 第二轮 R4（L-93）：只带 --card（gix3 wait [项目] --card K-n）时只盯这张卡——立项卡还没有任务也能等；不续期、不要求智能体身份。
  */
 
 /** 叫醒智能体的动静（只有要智能体动手的；证据取到、节点这类不叫醒）。以后想加只改这份清单。 */
@@ -20,6 +21,7 @@ const RENEW_EVERY_MS = 25 * 60_000; // 租约 2 小时、技能要求每 30 分�
 
 const USAGE = [
   "用法：GIX3_ACTOR=agent:<会话号> gix3 wait <项目> <任务> [--card K-n] [--timeout 4h] [--interval 10s]",
+  "      gix3 wait [项目] --card K-n [--timeout 4h]    只等这张卡（立项卡没有任务时用）",
   "  等到有动静再返回：卡被确认 / 退回 / 先放着 / 不做 / 作废、人追问、人打回时结束并打印；到点没动静也结束（默认最多 4 小时）",
   "  等着的时候每 25 分钟给这段任务续期，不结束这一段",
 ].join("\n");
@@ -82,10 +84,12 @@ export const wait: Command = {
       } else if (a === "-h" || a === "--help") return out(USAGE), 0;
       else pos.push(a);
     }
+    if (card !== undefined && !/^K-\d+$/.test(card)) return out(`--card 要写卡号 K-n（收到「${card}」）\n${USAGE}`), 1;
+    // 第二轮 R4（L-93）：只带卡号（立项卡还没有任务）→ 只盯这张卡
+    if (card && pos.length <= 1) return waitCard({ client, out, err, clock }, pos[0], card, timeoutMs, intervalMs);
     const [project, task] = pos;
     const code = task ? taskCode(task) : null;
     if (!project || !task || !code || pos.length > 2) return out(USAGE), 1;
-    if (card !== undefined && !/^K-\d+$/.test(card)) return out(`--card 要写卡号 K-n（收到「${card}」）\n${USAGE}`), 1;
     const actor = env.config?.actor ?? process.env.GIX3_ACTOR ?? "";
     const sessionId = /^agent:(.+)$/.exec(actor)?.[1]?.trim();
     if (!sessionId) return out(`要以智能体身份跑：命令前加 GIX3_ACTOR=agent:<会话号>（和 task_claim 的 sessionId 一样）\n${USAGE}`), 1;
@@ -178,3 +182,50 @@ export const wait: Command = {
     }
   },
 };
+
+/**
+ * 第二轮 R4（L-93）：只盯一张卡。每 interval 看一次 card_get，状态不是「等人」就结束并打印结果（立项卡确认了带上建成的任务）；
+ * 到点没动静也结束（不算出错）。立项卡没有任务，不续期。
+ */
+async function waitCard(
+  e: { client: Parameters<Command["run"]>[1]["client"]; out: (l: string) => void; err: (l: string) => void; clock: WaitClock },
+  project: string | undefined,
+  card: string,
+  timeoutMs: number,
+  intervalMs: number,
+): Promise<number> {
+  const { client, out, err, clock } = e;
+  const started = clock.now();
+  const deadline = started + timeoutMs;
+  err(`等 ${card} 的结果，最多 ${durText(timeoutMs)}（${new Date(deadline).toISOString()} 前）`);
+  let first = true;
+  for (;;) {
+    let r: Envelope | null = null;
+    try {
+      r = await client.call("card_get", { card, ...(project ? { project } : {}) });
+    } catch (x) {
+      err(`暂时连不上 GIX（card_get：${(x as Error).message}），${durText(intervalMs)}后重试`);
+    }
+    if (r && !r.ok) return out(`失败：${r.code} ${r.message}\n怎么办：${r.hint}`), 1;
+    if (r?.ok) {
+      const c = r.data as { code: string; type: string; status: string; task?: { ref?: string } | null; decided?: { by?: string | null } | null; payload?: { replaced_by?: string } };
+      if (c.status !== "pending") {
+        const by = c.decided?.by ? `（${c.decided.by}）` : "";
+        const replaced = c.status === "void" && c.payload?.replaced_by ? `，被 ${c.payload.replaced_by} 替换` : "";
+        const made = c.type === "intake" && c.status === "confirmed" && c.task?.ref ? `，已建任务 ${c.task.ref}` : "";
+        const text = `${c.code} ${STATUS_TEXT[c.status] ?? c.status}${by}${replaced}${made}${first ? "（开始等之前就有结果了）" : ""}`;
+        out(text);
+        out(made ? `下一步：人决定什么时候做 ${c.task!.ref}；要接着做就 task_claim 领它` : c.status === "revise" ? "下一步：按人的理由改了带 card 重写" : c.status === "void" && replaced ? "下一步：等替换它的新卡" : "下一步：card_get 看人的回答");
+        out(JSON.stringify({ woke: true, events: [{ action: "card.status", card: c.code, status: c.status, text, ...(c.task?.ref ? { task: c.task.ref } : {}) }], waited_seconds: Math.round((clock.now() - started) / 1000) }));
+        return 0;
+      }
+    }
+    first = false;
+    if (clock.now() >= deadline) {
+      out(`没等到：等满 ${durText(timeoutMs)}，${card} 还没结果（不算出错）`);
+      out(JSON.stringify({ woke: false, reason: "timeout", waited_seconds: Math.round((clock.now() - started) / 1000) }));
+      return 0;
+    }
+    await clock.sleep(Math.min(intervalMs, Math.max(0, deadline - clock.now())));
+  }
+}

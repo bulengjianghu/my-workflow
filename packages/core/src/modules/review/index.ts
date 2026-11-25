@@ -1,3 +1,4 @@
+import { pickKeys, type Obj } from "../../tools/mcp-view.ts";
 import { z } from "zod";
 import { defineModule, defineTool } from "../../tools/define.ts";
 import type { Next } from "../../tools/result.ts";
@@ -58,7 +59,7 @@ export const reviewBatchGet = defineTool({
 export const reviewFindingConclude = defineTool({
   name: "review_finding_conclude",
   description:
-    "给审核意见下结论：fixed（已改，给 fix_commit）/ wont_fix（不改，detail 写理由）/ out_of_scope（范围外，转成线索：给已有线索编号 lead，或不给由 GIX 自动录一条 L-n）。",
+    "给审核意见下结论：fixed（已改，给 fix_commit：这个任务合入请求分支上的提交号，GIX 核得到才收）/ wont_fix（不改，detail 写理由）/ out_of_scope（范围外，转成线索：给已有线索编号 lead，或不给由 GIX 自动录一条 L-n）。结论下错了，合入前可以再调一次改正（只能改一次）。",
   input: z.object({
     project: z.string(),
     finding: z.string().describe("review_finding_add 返回的 id（可只给前 8 位）"),
@@ -68,6 +69,8 @@ export const reviewFindingConclude = defineTool({
     lead: z.string().optional(),
   }),
   http: { method: "POST", path: "/api/review/findings/conclude" },
+  // 第二轮 R4（L-90）：MCP 只回编号和结论（意见原文不回显；HTTP 不变）
+  mcpResult: (d) => pickKeys(d as Obj, ["id", "conclusion", "fix_commit", "lead_code"]),
   async handler(ctx, i) {
     const f = await concludeFinding(ctx, i);
     return { data: f, next: { text: f.lead_code ? `已转线索 ${f.lead_code}` : "已下结论", waiting_on: "none" } };
