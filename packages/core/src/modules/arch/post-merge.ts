@@ -6,7 +6,7 @@ import { insertLead } from "../lead/index.ts";
 import { intakeDraft } from "../intake/service.ts";
 import { setTaskStatus } from "../../repo/task.ts";
 import { projectById, registerAfterReport, taskRef } from "../task/repo.ts";
-import { designNameOf } from "./desk-contract.ts";
+import { designNameOf } from "../../ports/desk-contract.ts";
 
 /**
  * G11 合入后自建任务（55 号 §3 / X10，C6）：合入事件后让执行机在目标分支的新头上跑 `arch stale`，

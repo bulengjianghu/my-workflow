@@ -56,7 +56,7 @@ const brief = (cards: unknown[] = [card()]) => ({
   outcome: { text: "立项卡指向已有任务时线索会并进去", source: "outcome", trimmed: false },
   trust: { checks: { passed: 1, total: 1 }, review: { rounds: 1, findings: 2, open: 0, fixed: 2, wont_fix: 0, out_of_scope: 0, risk: null } },
   attention: { cards, wording: [], base: { intent_from: 1, intent_to: 1 } },
-  areas: [], hard: [], regressions: [], scope_files: 0,
+  areas: [] as unknown[], hard: [] as string[], regressions: [] as unknown[], scope_files: 0,
 });
 const rs = (o: Record<string, unknown> = {}) => ({
   k: "ok", main: "可以合", sub: "有 1 处和约定不一样（没回开始门问你）", notes: ["有 1 处和约定不一样（没回开始门问你）"], can_merge: true, dev: true,

@@ -337,7 +337,7 @@ describe("融合 W4 补丁 C-1(a)：gate JSON 的 plannedUndescribed → 证据 
   });
 
   it("gate JSON 没有这个字段 → 空；不是 gate 的 JSON / 不是 JSON → 不认识（null）", async () => {
-    const { parsePlannedUndescribed } = await import("../../src/modules/arch/desk-contract.ts");
+    const { parsePlannedUndescribed } = await import("../../src/ports/desk-contract.ts");
     expect(parsePlannedUndescribed(JSON.stringify({ schemaVersion: 1, kind: "arch.gate" }))).toEqual([]);
     expect(parsePlannedUndescribed(JSON.stringify({ kind: "arch.sketch-check" }))).toBeNull();
     expect(parsePlannedUndescribed("ok 1")).toBeNull();

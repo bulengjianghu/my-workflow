@@ -63,7 +63,10 @@ function load(qs = "") {
     UI: { sheet: false },
     cardHead: (_x: unknown, title: string, meta: string) => `<div class="cardhead">${title}<span>${meta}</span></div>`,
     abar: (_x: unknown, _l: string, btns: string) => `<div class="abar">${btns}</div>`,
-    hintLine: (id: string) => ((stub.AN as Record<string, { hint?: string }>)[id]?.hint ? `<p class="hintline">${(stub.AN as Record<string, { hint: string }>)[id].hint}</p>` : ""),
+    hintLine: (id: string) => {
+      const h = (stub.AN as Record<string, { hint?: string }>)[id]?.hint;
+      return h ? `<p class="hintline">${h}</p>` : "";
+    },
     waitingPage: (_id: string, html: string) => html,
     nextAfter: () => null,
     go: () => {},

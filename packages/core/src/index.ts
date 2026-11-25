@@ -22,5 +22,5 @@ export { DEFAULT_PRICING, type PricingConfig, type ModelPrice } from "./modules/
 export { codeSnippet, safeRepoPath, SNIPPET_MAX_LINES, type CodeSnippet } from "./modules/view/code.ts";
 export { ARCH_DESK_ACTOR, ARCH_SCHEMA_VERSIONS } from "./modules/arch/common.ts";
 export { awaitArchExec } from "./modules/arch/decision.ts";
-export * from "./modules/arch/desk-contract.ts";
+export * from "./ports/desk-contract.ts";
 export { awaitPostMerge } from "./modules/arch/post-merge.ts";

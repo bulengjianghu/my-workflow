@@ -1,8 +1,8 @@
-import type { ArchAfter } from "../modules/arch/desk-contract.ts";
+import type { ArchAfter } from "./desk-contract.ts";
 
 /**
  * 执行机调架构台（融合 W4）：两件事都在跑 GIX 的这台机器上做，架构台检出目录沿用执行机环境 `runner.env.ARCH_DESK`。
- * - apply：G10 说明书决定卡人决定「同意」后，在架构台仓库执行 `arch own` / `arch baseline` / `arch review`（契约 X6 §6.5；命令参数见 modules/arch/desk-contract.ts），
+ * - apply：G10 说明书决定卡人决定「同意」后，在架构台仓库执行 `arch own` / `arch baseline` / `arch review`（契约 X6 §6.5；命令参数见 ports/desk-contract.ts），
  *   直接提交到描述分支（ARCH_DESK 当前检出的分支），提交说明带 `GIX-Card: K-n`（P4 = A）。
  * - diff：卡上人拥有的文件没附 diff 时（57 号 C-2），在描述仓库里算 `git diff` 给人看；落盘前 apply 再算一次核对。
  * - stale：G11 合入后在目标分支的新头上跑 `arch stale`（55 号 X10），只读。
