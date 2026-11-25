@@ -4,7 +4,7 @@ import { runWrite } from "../../src/write/run-write.ts";
 import { upsertProject } from "../../src/repo/project.ts";
 import { reconcileAll } from "../../src/modules/reconcile/service.ts";
 import { archiveMessage, awaitPostMerge, designsReadyToArchive, parseStale, postMergeCheck } from "../../src/modules/arch/post-merge.ts";
-import { designNameOf } from "../../src/modules/arch/desk-contract.ts";
+import { designNameOf } from "../../src/ports/desk-contract.ts";
 import { pathMatches } from "../../src/modules/arch/history.ts";
 import type { ArchStaleRequest } from "../../src/ports/arch.ts";
 import { call, raw, HUMAN, agent, seedIssue } from "../w1/helpers.ts";

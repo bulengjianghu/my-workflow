@@ -5,7 +5,7 @@ import { upsertProject } from "../../src/repo/project.ts";
 import { reconcileAll } from "../../src/modules/reconcile/service.ts";
 import { awaitArchExec } from "../../src/modules/arch/decision.ts";
 import { archiveMessage, closeDeskTask, postMergeCheck } from "../../src/modules/arch/post-merge.ts";
-import { hasTaskTrailer, isRunnerCommit } from "../../src/modules/arch/desk-contract.ts";
+import { hasTaskTrailer, isRunnerCommit } from "../../src/ports/desk-contract.ts";
 import type { ArchStaleRequest } from "../../src/ports/arch.ts";
 import { call, raw, HUMAN, agent, seedIssue } from "../w1/helpers.ts";
 

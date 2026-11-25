@@ -1,9 +1,9 @@
 import type { Queryable } from "../../db/pool.ts";
-import { parsePlannedUndescribed, plannedUndescribedText, type PlannedUndescribed } from "../arch/desk-contract.ts";
+import { parsePlannedUndescribed, plannedUndescribedText, type PlannedUndescribed } from "../../ports/desk-contract.ts";
 
 /**
  * 架构检查（arch gate --json）里 GIX 要读的那部分（融合 W4 补丁 C-1(a)；59 号裁决）：
- * 约定草图覆盖到、描述里还没有的新依赖（字段名见 arch/desk-contract.ts）。不判红；执行机跑完从 stdout 里取，存进证据 facts.arch_gate，
+ * 约定草图覆盖到、描述里还没有的新依赖（字段名见 ports/desk-contract.ts）。不判红；执行机跑完从 stdout 里取，存进证据 facts.arch_gate，
  * 放行门只给一条提示「约定内的新连线，描述待跟上 N 条」。描述怎么跟上：合入后 arch stale 判描述过期，G11 自建任务。
  */
 

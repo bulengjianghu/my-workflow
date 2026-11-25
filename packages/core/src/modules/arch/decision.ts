@@ -11,7 +11,7 @@ import { createCard } from "../card/create.ts";
 import { registerCardAfterCommit, registerCardHandler, type DecideInput } from "../card/decide.ts";
 import { CardRow, resolveProject } from "../task/repo.ts";
 import { archCardUrl, archRequestOf, checkSchemaVersion, isUniqueViolation, iso, type ArchRequestRow } from "./common.ts";
-import { ARCH_AFTER, type ArchAfter } from "./desk-contract.ts";
+import { ARCH_AFTER, type ArchAfter } from "../../ports/desk-contract.ts";
 
 /**
  * G10 说明书决定卡（R1；契约 X6；55 号 §1）：架构台请人决定——确认归属 / 规矩改动审批 / 架构议题。
