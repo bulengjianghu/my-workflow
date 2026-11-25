@@ -24,6 +24,9 @@ describe("S2 图例", () => {
     expect(h).toContain('<b>挡门项推导</b> <span class="pill k">新</span> <span class="sm">一处算出挡合入的项和该谁处理</span><div class="xs faint">放在「任务」下面：看板、等你、放行门都属于任务</div>');
     expect(h).toContain('<b>放行汇总</b> <span class="sm">放行门首屏的结论和「能信吗」 · 任务</span></div><span class="xs"><a class="ext" href="http://localhost:5720/#/p/gix3?sel=m:core.release" target="_blank" rel="noopener">架构台 ↗</a>');
     expect(h).not.toContain('<span class="faint">落点</span>');
+    // 走查补丁：图例在、又没有结构条文（只有落点 + 新增模块没写成条文时照样有条文，这里没有）→「架构落点」整块不出
+    const touchOnly = G.sgCardHTML({ t: null }, card48({}, { legend, landing: { modules: [{ id: "core.release", name: "放行汇总", change: "touch" }], links: [], sketch: false } }), "start");
+    expect(touchOnly).not.toContain("sg-arch");
     // 图例在「这件事」那块里、图解后面（图解内部不放链接）
     expect(h.indexOf("sg-x")).toBeLessThan(h.indexOf("sg-lg"));
   });

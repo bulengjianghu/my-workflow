@@ -19,6 +19,8 @@ function sgHard(cost){const h=cost.hard||[];return [...h,...(cost.hard_auto||[])
 /* 架构落点：动到的模块 + 约定的连线（落点图由智能体内联在任务图解里，按架构台目标态样式画）+ 结构条文逐条 ✓ ✕ */
 function sgLandHTML(land,rows,o){
   if(!land&&!rows.length)return "";
+  // 第三轮 S2 走查补丁：有图例、又没有结构条文时，这一块只剩「只是落点」几句套话——动到的模块图例里已经有了，整块不出
+  if(o.legend&&!rows.length)return "";
   const L=land||{modules:[],links:[],sketch:false};
   const mods=!o.legend&&(L.modules||[]).length?`<p class="sm sg-land"><span class="faint">落点</span> ${L.modules.map(m=>`<span class="pill ${m.change==="touch"?"":"k"}">${esc(m.name)}${m.change==="touch"?"":" · "+esc(SG_MCHG[m.change]||m.change)}</span>`).join(" ")}</p>`:"";
   const sk=L.sketch?(L.sketch_stale?`<p class="xs warnt">你改过结构条文，草图原文还是改之前的：智能体按你的改写更新草图后走回开始门重交</p>`:`<p class="xs faint">草图原文${o.ro?"已":"随确认"}存进约定；放行门按它核对结构偏离（只提示，不拦）</p>`):`<p class="xs faint">这次没交草图：放行门不核结构偏离</p>`;
@@ -366,7 +368,9 @@ function sgMainHTML(c,st,kind){
   const xbtn=`<button class="btn sm" data-sg="xwant" data-c="${esc(c.code)}" title="退回给智能体，理由预填「请补一张图解」">要图</button><button class="btn sm" data-sg="xhuh" data-c="${esc(c.code)}" title="退回给智能体，写一句哪里看不懂">看不懂</button><span class="xs faint">点了就退回重写，理由预填好，你再确认</span>`;
   const row=it=>sgRowHTML(c,st,it);
   // ① 要你定的：推断（验收以外）逐条 ✓ ✕ + 方向题
-  const ask=g.ask.length+g.qs.length?`<div class="sg-grp"><div class="sg-gh2">要你定的 · ${g.ask.length+g.qs.length} 件</div>${g.ask.length?`<ul class="sg-list">${g.ask.map(row).join("")}</ul>`:""}${sgDirHTML(c,st,false)}</div>`
+  // 第三轮 S1 走查补丁：0 件且下面有验收组时不出这一组（标题下一行已写「要你定 0 件」）
+  const accAny=(s.accept&&(s.accept.checks||[]).length)||g.acc.length||g.qs.some(q=>q.options.some(o=>o.verify));
+  const ask=!(g.ask.length+g.qs.length)&&accAny?"":g.ask.length+g.qs.length?`<div class="sg-grp"><div class="sg-gh2">要你定的 · ${g.ask.length+g.qs.length} 件</div>${g.ask.length?`<ul class="sg-list">${g.ask.map(row).join("")}</ul>`:""}${sgDirHTML(c,st,false)}</div>`
     :`<div class="sg-grp"><div class="sg-gh2">要你定的 · 0 件</div><p class="sm faint">没有要你拍板的取舍${(s.accept&&(s.accept.checks||[]).length)||g.acc.length?"；看一眼下面的验收对不对":""}。</p></div>`;
   // ② 怎么验收：检查项草案 + 推断的验收 + 所选方向的验收；整组认可（某条不对点它 ✕）
   const acc=s.accept&&(s.accept.checks||[]).length?s.accept.checks:[];
