@@ -24,36 +24,43 @@ export const ARCH_CLI = {
   stale: (project: string, base: string, head: string): string[] => ["stale", "--project", project, "--base", base, "--head", head, "--schema", "1", "--json"],
   /** X10「合入后尝试归档」（C-8）：三关都过才执行；项目也可由设计推出，这里照样带上 */
   sketchArchive: (project: string, design: string): string[] => ["sketch", "archive", design, "--project", project],
-  /** 第三轮 S2：模块一句话（只读）——`arch summary --project <id> --ids <a,b> --json` */
-  summary: (project: string, ids: string[]): string[] => ["summary", "--project", project, "--ids", ids.join(","), "--json"],
+  /** 第三轮 S2：模块一句话（只读）——20 号契约「第三轮补充」S2.1：`arch summary --project <id> --ids <a,b> [--sketch <文件>] --schema 1 --json` */
+  summary: (project: string, ids: string[], sketchFile?: string | null): string[] => ["summary", "--project", project, "--ids", ids.join(","), ...(sketchFile ? ["--sketch", sketchFile] : []), "--schema", "1", "--json"],
 };
 
 /**
- * 第三轮 S2：`arch summary` 的返回（契约假设：数组 `{ id, name, summary, stratum, parent, deepLink }`；也认 `{ modules: [...] }` 外壳）。
- * 认不出的字段一律当没有；没有 id 的项丢掉。deepLink 是架构台里这个模块的地址（绝对地址或 `#/…` / `/#/…` 路径，GIX 拼上架构台根）。
+ * 第三轮 S2：`arch summary` 的返回（20 号契约「第三轮补充」S2.2）：`{ home, modules: [{ id, found, planned, name, summary, stratum: { id, name, parent }, parent: { id, name }, deepLink, anchor }], unknown }`。
+ * 也认裸数组、字符串形式的 stratum / parent（契约定稿前的假设写法）。found: false 的项丢掉（图例只显示 GIX 自己知道的名字、不出链接）；没有 id 的丢掉。
+ * deepLink / home 是不含根地址的路径（`/#/p/<项目>?level=…&sel=m:<模块>`），GIX 拼 archDesk.url。
  */
 export interface ArchModuleSummary {
   id: string;
   name: string;
   summary: string | null;
+  /** 最外一层的名字（stratum.name） */
   stratum: string | null;
   parent: string | null;
+  parent_name: string | null;
+  /** 约定新建（来自 --sketch，描述里还没有） */
+  planned: boolean;
   deep_link: string | null;
 }
-export function parseArchSummary(json: unknown): ArchModuleSummary[] | null {
-  const arr = Array.isArray(json) ? json : json && typeof json === "object" && Array.isArray((json as { modules?: unknown }).modules) ? (json as { modules: unknown[] }).modules : null;
+export function parseArchSummary(json: unknown): { modules: ArchModuleSummary[]; home: string | null } | null {
+  const obj = json && typeof json === "object" && !Array.isArray(json) ? (json as Record<string, unknown>) : null;
+  const arr = Array.isArray(json) ? json : obj && Array.isArray(obj.modules) ? (obj.modules as unknown[]) : null;
   if (!arr) return null;
   const str = (v: unknown, n = 400) => (typeof v === "string" && v.trim() ? v.trim().slice(0, n) : null);
-  const strat = (v: unknown) => str(v) ?? (v && typeof v === "object" ? str((v as { name?: unknown }).name) ?? str((v as { id?: unknown }).id) : null);
+  const ref = (v: unknown) => (str(v, 200) ? { id: str(v, 200), name: null } : v && typeof v === "object" ? { id: str((v as { id?: unknown }).id, 200), name: str((v as { name?: unknown }).name, 200) } : { id: null, name: null });
   const out: ArchModuleSummary[] = [];
   for (const x of arr) {
     if (!x || typeof x !== "object") continue;
     const o = x as Record<string, unknown>;
     const id = str(o.id, 200);
-    if (!id) continue;
-    out.push({ id, name: str(o.name, 200) ?? id, summary: str(o.summary), stratum: strat(o.stratum), parent: str(o.parent, 200), deep_link: str(o.deepLink ?? o.deep_link, 2000) });
+    if (!id || o.found === false) continue;
+    const st = ref(o.stratum), pa = ref(o.parent);
+    out.push({ id, name: str(o.name, 200) ?? id, summary: str(o.summary), stratum: st.name ?? st.id, parent: pa.id, parent_name: pa.name, planned: o.planned === true, deep_link: str(o.deepLink ?? o.deep_link, 2000) });
   }
-  return out;
+  return { modules: out, home: obj ? str(obj.home, 2000) : null };
 }
 
 /** X6 一个 after 动作对应的命令参数 */

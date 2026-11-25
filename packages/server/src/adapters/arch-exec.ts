@@ -390,24 +390,33 @@ export class ArchExec implements ArchPort {
     return out;
   }
 
-  /** 第三轮 S2：`arch summary --project --ids --json`（只读，在 $ARCH_DESK 里跑；短超时，查不到不挡出卡） */
+  /** 第三轮 S2：`arch summary`（20 号「第三轮补充」S2.1，只读，在 $ARCH_DESK 里跑；短超时，查不到不挡出卡）。带草图时写进临时文件传 --sketch */
   async summary(req: ArchSummaryRequest): Promise<ArchSummaryRecord> {
     const desk = this.archDesk();
     if (!desk) return { modules: [], error: "执行机环境没有 ARCH_DESK" };
     if (!existsSync(path.join(desk, "package.json"))) return { modules: [], error: `ARCH_DESK=${desk} 下没有 package.json` };
     if (!req.ids.length) return { modules: [], error: null };
-    const args = ARCH_CLI.summary(req.archProject, req.ids);
-    const o = await this.arch(args, { cwd: desk, env: this.env({ ARCH_DESK: desk }), timeoutSec: this.o.summaryTimeoutSec });
-    if (o.spawnError) return { modules: [], error: `命令没起来：${o.spawnError}` };
-    if (o.code !== 0) return { modules: [], error: `arch summary 退出码 ${o.code}：${o.stderr.trim().slice(-300)}` };
-    let json: unknown = null;
+    const tmp = req.sketch ? mkdtempSync(path.join(tmpdir(), "gix3-summary-")) : null;
     try {
-      json = JSON.parse(o.stdout.trim());
-    } catch {
-      return { modules: [], error: "arch summary 的输出不是 JSON" };
+      const file = tmp ? path.join(tmp, "sketch.yaml") : null;
+      if (file) writeFileSync(file, req.sketch!);
+      const args = ARCH_CLI.summary(req.archProject, req.ids, file);
+      const o = await this.arch(args, { cwd: desk, env: this.env({ ARCH_DESK: desk }), timeoutSec: this.o.summaryTimeoutSec });
+      if (o.spawnError) return { modules: [], error: `命令没起来：${o.spawnError}` };
+      let json: unknown = null;
+      try {
+        json = JSON.parse(o.stdout.trim());
+      } catch {
+        json = null;
+      }
+      const err = json && typeof json === "object" ? (json as { error?: { message?: string } }).error : null;
+      if (o.code !== 0) return { modules: [], error: `arch summary 退出码 ${o.code}：${err?.message ?? o.stderr.trim().slice(-300)}` };
+      if (json === null) return { modules: [], error: "arch summary 的输出不是 JSON" };
+      const r = parseArchSummary(json);
+      return r ? { modules: r.modules, home: r.home, error: null } : { modules: [], error: "arch summary 的输出认不出（要 { modules } 或数组）" };
+    } finally {
+      if (tmp) rmSync(tmp, { recursive: true, force: true });
     }
-    const modules = parseArchSummary(json);
-    return modules ? { modules, error: null } : { modules: [], error: "arch summary 的输出认不出（要数组或 { modules }）" };
   }
 
   async stale(req: ArchStaleRequest): Promise<ArchStaleRecord> {

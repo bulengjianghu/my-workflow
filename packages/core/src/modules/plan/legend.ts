@@ -77,13 +77,13 @@ export async function buildLegend(deps: ServiceDeps, projectKey: string, st: Int
   const at = deps.now().toISOString();
   const cfg = deps.config.archDesk;
   const archProject = cfg?.projects?.[projectKey] ?? null;
+  // 约定新建的模块：草图原文一起交给架构台（契约 S2.3，它按草图返回名字、一句话、父模块）；架构台没给的再从草图里简单读
   const fromSketch = new Map(mods.filter((m) => m.change === "add").map((m) => [m.id, sketchModuleInfo(st?.sketch, m.id)]));
-  const parents = [...fromSketch.values()].map((x) => x.parent).filter((x): x is string => !!x);
-  const ids = [...new Set([...mods.map((m) => m.id), ...parents])];
+  const ids = [...new Set(mods.map((m) => m.id))];
   let got: Awaited<ReturnType<ServiceDeps["ports"]["arch"]["summary"]>> = { modules: [], error: "没配架构台（config.yaml 的 archDesk）" };
   if (cfg?.url && archProject) {
     try {
-      got = await deps.ports.arch.summary({ archProject, ids });
+      got = await deps.ports.arch.summary({ archProject, ids, sketch: st?.sketch ?? null });
     } catch (e) {
       got = { modules: [], error: `arch summary 没跑成：${(e as Error).message}` };
     }
@@ -96,6 +96,7 @@ export async function buildLegend(deps: ServiceDeps, projectKey: string, st: Int
     const s = byId.get(m.id);
     const sk = fromSketch.get(m.id);
     const parent = s?.parent ?? sk?.parent ?? null;
+    const parentName = s?.parent_name ?? nameOf(parent);
     const isNew = m.change === "add";
     return {
       id: m.id,
@@ -104,10 +105,12 @@ export async function buildLegend(deps: ServiceDeps, projectKey: string, st: Int
       summary: connected ? (s?.summary ?? sk?.summary ?? null) : null,
       stratum: connected ? (s?.stratum ?? null) : null,
       parent: connected ? parent : null,
-      parent_name: connected ? nameOf(parent) : null,
-      deep_link: connected && archProject && (s || !isNew) ? deepLinkOf(root, archProject, m.id, s?.deep_link ?? null) : null,
-      new_note: connected && isNew && parent ? `放在「${nameOf(parent)}」下面${m.text?.trim() ? `：${m.text.trim()}` : ""}` : null,
+      parent_name: connected ? parentName : null,
+      // 架构台给的深链照用（约定新建的模块选中它在描述里最近的祖先）；没查到这个模块的不给链接
+      deep_link: connected && archProject && s ? deepLinkOf(root, archProject, m.id, s.deep_link) : null,
+      new_note: connected && isNew && parent ? `放在「${parentName}」下面${m.text?.trim() ? `：${m.text.trim()}` : ""}` : null,
     };
   });
-  return { modules, connected, error: got.error, overview: connected && archProject ? `${root}/#/p/${enc(archProject)}` : null, at };
+  const home = got.home ? deepLinkOf(root, archProject ?? "", "", got.home) : null;
+  return { modules, connected, error: got.error, overview: connected && archProject ? (home ?? `${root}/#/p/${enc(archProject)}`) : null, at };
 }

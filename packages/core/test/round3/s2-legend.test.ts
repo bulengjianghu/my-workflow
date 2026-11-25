@@ -8,7 +8,7 @@ import { agent, call, HUMAN, intakeBase, seedIssue, seedProject } from "../w1/he
 /**
  * 第三轮 S2 的 GIX 一侧（89 号 §2 S2）：收到立项草稿 / 开始档案 / 方案档案时调一次 `arch summary`，存进卡 / 方案档案；
  * 图例逐模块：名字、一句话、层、深链（sel=m:<模块>）；新建模块用草图里的 summary、「放在 X 下面」；架构台没接上只给名字、不给链接。
- * 契约按假设：`arch summary --project <id> --ids <a,b> --json` → 数组 `{ id, name, summary, stratum, parent, deepLink }`（D 线定稿后核对）。
+ * 契约：20 号「第三轮补充」S2（desk-r3 定稿）：`{ home, modules: [{ id, found, planned, name, summary, stratum, parent, deepLink, anchor }], unknown }`；带草图时约定新建的模块由架构台按草图返回。
  */
 let env: TestEnv;
 const A = agent("s2");
@@ -26,16 +26,20 @@ const STRUCT = {
   ],
   sketch: SKETCH,
 };
-const DESC: Record<string, { name: string; summary: string; stratum: string; parent: string | null }> = {
-  "core.release": { name: "放行汇总", summary: "放行门首屏的结论和「能信吗」", stratum: "业务模块", parent: "core.task" },
-  "core.task": { name: "任务", summary: "任务的事实与下一步", stratum: "业务模块", parent: null },
+const BIZ = { id: "core", name: "业务模块", parent: "gix3" };
+/** 按契约 S2.2 造的 arch summary 输出（core.release 在描述里；core.blockers 只在草图里 → planned，深链选中祖先「任务」） */
+const DESC: Record<string, Record<string, unknown>> = {
+  "core.release": { found: true, planned: false, name: "放行汇总", summary: "放行门首屏的结论和「能信吗」", summaryPending: false, stratum: BIZ, strata: [BIZ], parent: { id: "core.task", name: "任务" }, deepLink: "/#/p/gix3?level=core.task&sel=m:core.release", anchor: null },
+  "core.blockers": { found: true, planned: true, name: "挡门项推导", summary: "一处算出挡合入的项和该谁处理（架构台按草图）", summaryPending: false, stratum: BIZ, strata: [BIZ], parent: { id: "core.task", name: "任务" }, deepLink: "/#/p/gix3?sel=m:core.task", anchor: { id: "core.task", name: "任务" } },
 };
 const fakeDesk = () => {
   const calls: ArchSummaryRequest[] = [];
   env.deps.config.archDesk = { url: "http://localhost:5720/#", projects: { h5player: "gix3" } };
   env.deps.ports.arch.summaryResult = (req) => {
     calls.push(req);
-    return { modules: req.ids.filter((id) => DESC[id]).map((id) => ({ id, ...DESC[id]!, deep_link: id === "core.release" ? "#/p/gix3/m/core.release" : null })), error: null };
+    const json = { schemaVersion: 1, kind: "arch.summary", project: "gix3", home: "/#/p/gix3", modules: req.ids.map((id) => (DESC[id] ? { id, ...DESC[id] } : { id, found: false, planned: false, name: null })), unknown: req.ids.filter((id) => !DESC[id]) };
+    const r = parseArchSummary(json)!;
+    return { modules: r.modules, home: r.home, error: null };
   };
   return calls;
 };
@@ -46,11 +50,12 @@ const stmts = (ref: string) => [
 ];
 
 describe("契约解析与拼链", () => {
-  it("parseArchSummary：认数组和 { modules } 外壳，没 id 的丢掉，认不出为 null", () => {
-    expect(parseArchSummary([{ id: "a", name: "甲", summary: "干甲", stratum: { name: "地基" }, parent: "p", deepLink: "#/x" }, { name: "没 id" }])).toEqual([
-      { id: "a", name: "甲", summary: "干甲", stratum: "地基", parent: "p", deep_link: "#/x" },
-    ]);
-    expect(parseArchSummary({ modules: [{ id: "b" }] })).toEqual([{ id: "b", name: "b", summary: null, stratum: null, parent: null, deep_link: null }]);
+  it("parseArchSummary：按契约 S2.2 读 home、stratum / parent 对象、planned；found: false 和没 id 的丢掉；也认裸数组；认不出为 null", () => {
+    expect(parseArchSummary({ home: "/#/p/gix3", modules: [{ id: "core.release", ...DESC["core.release"] }, { id: "x.nope", found: false, name: null }, { name: "没 id" }], unknown: ["x.nope"] })).toEqual({
+      home: "/#/p/gix3",
+      modules: [{ id: "core.release", name: "放行汇总", summary: "放行门首屏的结论和「能信吗」", stratum: "业务模块", parent: "core.task", parent_name: "任务", planned: false, deep_link: "/#/p/gix3?level=core.task&sel=m:core.release" }],
+    });
+    expect(parseArchSummary([{ id: "b", parent: "p", stratum: "地基" }])).toEqual({ home: null, modules: [{ id: "b", name: "b", summary: null, stratum: "地基", parent: "p", parent_name: null, planned: false, deep_link: null }] });
     expect(parseArchSummary("nope")).toBeNull();
   });
   it("deepLinkOf：绝对地址照用；#/、/#/、/ 拼架构台根；没给按 sel=m:<模块>", () => {
@@ -69,17 +74,31 @@ describe("契约解析与拼链", () => {
 });
 
 describe("立项卡、开始门、放行门都存图例", () => {
-  it("立项卡：调一次 arch summary（动到的模块 + 新模块的父模块），图例带一句话、层、深链；新模块用草图的 summary、写放在哪下面", async () => {
+  it("立项卡：调一次 arch summary（动到的模块，带上草图），图例带一句话、层、深链；新模块用架构台按草图给的一句话、写放在哪下面", async () => {
     const calls = fakeDesk();
     const l = await lead("S2 图例");
     const k = (await call(env, "intake_draft", { ...intakeBase, kind: "requirement", title: "图例", leads: [l], intent: { statements: stmts(l), readiness: "ready", reason: "清楚", structure: STRUCT } }, A)).data.card;
-    expect(calls).toEqual([{ archProject: "gix3", ids: ["core.release", "core.blockers", "core.task"] }]);
+    expect(calls).toEqual([{ archProject: "gix3", ids: ["core.release", "core.blockers"], sketch: SKETCH }]);
     const lg = (await call(env, "card_get", { card: k, detail: "full" }, HUMAN)).data.start.legend;
     expect(lg).toMatchObject({ connected: true, error: null, overview: "http://localhost:5720/#/p/gix3" });
     expect(lg.modules).toEqual([
-      { id: "core.release", name: "放行汇总", change: "touch", summary: "放行门首屏的结论和「能信吗」", stratum: "业务模块", parent: "core.task", parent_name: "任务", deep_link: "http://localhost:5720/#/p/gix3/m/core.release", new_note: null },
-      { id: "core.blockers", name: "挡门项推导", change: "add", summary: "一处算出挡合入的项和该谁处理", stratum: null, parent: "core.task", parent_name: "任务", deep_link: null, new_note: "放在「任务」下面：看板、等你、放行门都属于任务" },
+      { id: "core.release", name: "放行汇总", change: "touch", summary: "放行门首屏的结论和「能信吗」", stratum: "业务模块", parent: "core.task", parent_name: "任务", deep_link: "http://localhost:5720/#/p/gix3?level=core.task&sel=m:core.release", new_note: null },
+      { id: "core.blockers", name: "挡门项推导", change: "add", summary: "一处算出挡合入的项和该谁处理（架构台按草图）", stratum: "业务模块", parent: "core.task", parent_name: "任务", deep_link: "http://localhost:5720/#/p/gix3?sel=m:core.task", new_note: "放在「任务」下面：看板、等你、放行门都属于任务" },
     ]);
+  });
+
+  it("架构台只查到一部分：找不到的模块（found: false）只给名字、没有链接；新模块草图里的 summary 兜底", async () => {
+    fakeDesk();
+    const keep = DESC["core.blockers"];
+    delete DESC["core.blockers"];
+    try {
+      const l = await lead("S2 图例部分");
+      const k = (await call(env, "intake_draft", { ...intakeBase, kind: "requirement", title: "图例部分", leads: [l], intent: { statements: stmts(l), readiness: "ready", reason: "清楚", structure: STRUCT } }, A)).data.card;
+      const m = (await call(env, "card_get", { card: k, detail: "full" }, HUMAN)).data.start.legend.modules[1];
+      expect(m).toMatchObject({ name: "挡门项推导", summary: "一处算出挡合入的项和该谁处理", deep_link: null, new_note: "放在「core.task」下面：看板、等你、放行门都属于任务" });
+    } finally {
+      DESC["core.blockers"] = keep;
+    }
   });
 
   it("架构台没接上（arch summary 报错 / 没配）：卡照出，图例只有名字、没有链接", async () => {
@@ -114,6 +133,6 @@ describe("立项卡、开始门、放行门都存图例", () => {
     const pd = (await env.db.query("select arch_legend from plan_doc p join task t on t.id = p.task_id where t.issue_iid = 701 and p.phase = 'plan'")).rows[0].arch_legend;
     expect(pd.modules.map((m: { id: string }) => m.id)).toEqual(["core.release", "core.blockers"]);
     const v = (await call(env, "task_get", { task: "#701", detail: "full" }, HUMAN)).data;
-    expect(v.brief.legend.modules[0]).toMatchObject({ name: "放行汇总", deep_link: "http://localhost:5720/#/p/gix3/m/core.release" });
+    expect(v.brief.legend.modules[0]).toMatchObject({ name: "放行汇总", deep_link: "http://localhost:5720/#/p/gix3?level=core.task&sel=m:core.release" });
   });
 });

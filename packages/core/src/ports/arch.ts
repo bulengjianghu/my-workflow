@@ -138,9 +138,13 @@ export interface ArchTaskCommitsRecord {
 export interface ArchSummaryRequest {
   archProject: string;
   ids: string[];
+  /** 约定草图原文（有就带：架构台按它返回约定新建的模块，契约 S2.3） */
+  sketch?: string | null;
 }
 export interface ArchSummaryRecord {
   modules: ArchModuleSummary[];
+  /** 项目首页路径（`/#/p/<项目>`，不含根地址）；没给为 null */
+  home?: string | null;
   /** 没查成（没有 ARCH_DESK、命令不在、超时、返回认不出）；查成了为 null */
   error: string | null;
 }
