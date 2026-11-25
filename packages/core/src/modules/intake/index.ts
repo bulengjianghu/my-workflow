@@ -4,6 +4,7 @@ import { projectById, resolveProject, taskRef } from "../task/repo.ts";
 import { computeNext } from "../task/next.ts";
 import { resolveExplain } from "../plan/explain.ts";
 import { IntakeInput, intakeDraft } from "./service.ts";
+import { questionLengthLint, questionLengthText } from "./question-lint.ts";
 import { checkIntent } from "../plan/intent-lint.ts";
 import { INTENT_MCP_SLIM, lintUpper, upperText } from "../plan/start.ts";
 import { mergeSlim, prefixSlim } from "../../tools/publish.ts";
@@ -37,6 +38,10 @@ export const intakeDraftTool = defineTool({
     const upper_lint = iq ? lintUpper(iq.intent, i.checks?.length ? i.checks.map((_, k) => `C${k + 1}`) : null) : null;
     const ut = upper_lint ? upperText(upper_lint) : null;
     if (ut) out.intent_hint = [out.intent_hint, ut].filter(Boolean).join(" ");
+    // 第三轮 S1-a：拍板题超长只提醒（有卡时才有意义：不出卡直接建的不出题）
+    const question_lint = out.card ? questionLengthLint(i.questions) : [];
+    const qt = questionLengthText(question_lint);
+    if (qt) out.intent_hint = [out.intent_hint, qt].filter(Boolean).join(" ");
     if (out.card)
       return {
         data: {
@@ -44,6 +49,7 @@ export const intakeDraftTool = defineTool({
           start_version: null as number | null, intent_hint: out.intent_hint, intent_lint, upper_lint, explain_url: (out.card.explain_url as string | null) ?? null,
           batch_candidates: out.batch_candidates, batch_note: out.batch_note, merged_into: null as { task: string; added: string[] } | null, back: null as { task: string; card: string } | null,
           explain_note: null as string | null,
+          ...(question_lint.length ? { question_lint } : {}),
         },
         next: { text: `已出立项卡 ${out.card.code}，等人确认；确认后 GIX 建 issue 并建任务${i.intent ? "，任务模型写成第一版开始档案" : ""}${out.intent_hint ? `。提示：${out.intent_hint}` : ""}${batchText(out)}`, waiting_on: "human", command: `gix3 card ${out.card.code}` },
       };

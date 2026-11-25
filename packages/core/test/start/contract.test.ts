@@ -168,9 +168,12 @@ describe("退回重写：新卡只露出改了什么", () => {
     const g = (await call(env, "card_get", { card: c2 }, HUMAN)).data;
     expect(g.start.rewrite).toMatchObject({
       of: c1, of_status: "revise", revisions: [{ id: "s2", mode: "del" }],
-      removed: [{ part: "out", text: "Android 不动" }, { part: "done", text: intent312.statements[3]!.text }],
-      added: [{ part: "done", text: "回来后画面和声音自己恢复（2 秒内）" }],
+      // 第三轮 S1-d：先按原文配（s2 删掉后后面的号挪了也不算改），再在同一栏里一对一配成「改了」
+      removed: [{ id: "s2", part: "out", text: "Android 不动" }],
+      added: [],
+      changed: [{ id: "s3", was_id: "s4", part: "done", from: intent312.statements[3]!.text, to: "回来后画面和声音自己恢复（2 秒内）" }],
       same: 3,
+      seen: true,
     });
     const old = (await call(env, "card_get", { card: c1 }, HUMAN)).data;
     expect(old).toMatchObject({ status: "void", payload: { replaced_by: c2 } });
@@ -184,7 +187,7 @@ describe("退回重写：新卡只露出改了什么", () => {
     const st2 = [st[0], { part: "goal", text: "支持 3 倍速", source: { kind: "human", ref: `${k1} 意见` } }];
     const k2 = (await call(env, "intake_draft", { ...intakeBase, card: k1, kind: "requirement", title: "倍速", leads: [l], intent: { statements: st2, readiness: "ready", reason: "按意见改" } }, A)).data.card;
     const g = (await call(env, "card_get", { card: k2 }, HUMAN)).data;
-    expect(g.start.rewrite).toMatchObject({ of: k1, reason: "3 倍速也要", removed: [{ text: "不做 3 倍速" }], added: [{ text: "支持 3 倍速" }], same: 1 });
+    expect(g.start.rewrite).toMatchObject({ of: k1, reason: "3 倍速也要", removed: [{ text: "不做 3 倍速" }], added: [{ text: "支持 3 倍速" }], changed: [], same: 1, seen: true });
   });
 });
 

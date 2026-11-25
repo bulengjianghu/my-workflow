@@ -236,6 +236,7 @@ export const CardOption = z.object({
   cons: z.string().optional().describe("代价"),
   verify: z.string().optional().describe("怎么验：选了这个方向，用哪条验收证明做到了（人选定后这条进开工约定和检查项基线）"),
   line: z.string().optional().describe("选了这个方向后任务的一句话（确认后替换 intent.line）"),
+  short: z.string().optional().describe("一行（≤ 40 字）：选它会怎样（好处；代价）。卡上每个选项只显示做法 + 这一行，会怎样 / 好处 / 代价 / 怎么验收进「为什么问」"),
   verify_category: E.CheckCategory.optional().describe("这条验收的检查项类别；不填按 manual"),
 });
 export const CardQuestion = z.object({

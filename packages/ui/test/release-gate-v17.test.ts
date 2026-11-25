@@ -157,7 +157,9 @@ describe("首屏只有五块，其余收进「证据」（gix#10019）", () => {
 describe("④ 要你判断的：改成 → 为什么 → 最坏 → 建议（gix#10019）", () => {
   it("智能体解释了的：改成、为什么、最坏、建议；追问和打回这处在卡上；约定 / 打回代价 / 核实不在卡上", () => {
     const h = X.rgCardHTML(task(), card(), 0, 1);
-    for (const x of ["和开始时定的不一样", "改成", "指向已有任务时线索并进那个任务", "为什么", "最坏", "并错任务", "建议", "这一版验过了", "⌖ 在图上看", 'data-anchor="deviation:d1"', "打回这处…"]) expect(h).toContain(x);
+    for (const x of ["和开始时定的不一样", "改成", "指向已有任务时线索并进那个任务", "为什么", "最坏", "并错任务", "这一版验过了", "⌖ 在图上看", 'data-anchor="deviation:d1"', "打回这处…"]) expect(h).toContain(x);
+    // 第三轮 S1-e：一句话 + 你要做什么在首屏，改成 / 为什么 / 最坏收进折叠
+    expect(h.indexOf('<p class="sm rgadv1">这一版验过了')).toBeLessThan(h.indexOf('<details class="rgmore"><summary>改成 / 为什么 / 最坏 ›</summary>'));
     for (const x of ["<dt>约定</dt>", "打回代价", "<dt>核实</dt>", "52ef697"]) expect(h).not.toContain(x);
   });
   it("GIX 对照出来、智能体没解释的：写「智能体没说为什么」和「建议追问」，不摆空栏和路径", () => {

@@ -75,3 +75,32 @@ export function assertQuestions(qs: readonly CardQuestion[] | undefined): void {
       "先想清楚这道题该不该问人：有明显答案、可撤回的技术取舍由你定，写成任务模型里「智能体定的」陈述（source.kind = agent、source.why 写理由，text 写定了什么），不出范围题（见 gix-intake 2.3.1）",
   );
 }
+
+/**
+ * 第三轮 S1-a：拍板题的长度上限（只提醒，不拒收）。人在卡上先看到的是：题干一句、每个选项「做法 —— 一行」、建议一行；
+ * 情境、会怎样 / 好处 / 代价 / 怎么验、选错的代价都收进「为什么问」。超长或缺 short 时提醒智能体缩短，卡照出。
+ */
+export const QUESTION_TEXT_MAX = 40;
+export const OPTION_LABEL_MAX = 24;
+export const OPTION_SHORT_MAX = 40;
+export const SUGGEST_REASON_MAX = 60;
+/** 按字符数算（中文一个字算一个） */
+const len = (s: string | undefined) => [...String(s ?? "").trim()].length;
+
+export function questionLengthLint(qs: readonly CardQuestion[] | undefined): string[] {
+  const out: string[] = [];
+  for (const q of qs ?? []) {
+    if (len(q.text) > QUESTION_TEXT_MAX) out.push(`${q.id} 题干 ${len(q.text)} 字（上限 ${QUESTION_TEXT_MAX}）：只问要定什么，前提挪进 situation`);
+    for (const o of q.options) {
+      if (len(o.label) > OPTION_LABEL_MAX) out.push(`${q.id}.${o.id} 做法 ${len(o.label)} 字（上限 ${OPTION_LABEL_MAX}）`);
+      if (!o.short?.trim()) out.push(`${q.id}.${o.id} 缺 short（一行写选它会怎样，≤ ${OPTION_SHORT_MAX} 字；卡上只显示这一行）`);
+      else if (len(o.short) > OPTION_SHORT_MAX) out.push(`${q.id}.${o.id} short ${len(o.short)} 字（上限 ${OPTION_SHORT_MAX}）`);
+    }
+    if (q.suggestion && len(q.suggestion.reason) > SUGGEST_REASON_MAX) out.push(`${q.id} 建议理由 ${len(q.suggestion.reason)} 字（上限 ${SUGGEST_REASON_MAX}）：一句话，细节放 situation`);
+  }
+  return out;
+}
+/** 给返回的提示一句话（没有问题为 null） */
+export function questionLengthText(ws: string[]): string | null {
+  return ws.length ? `拍板题超长 ${ws.length} 处（卡照出，人看着累）：${ws.join("；")}` : null;
+}

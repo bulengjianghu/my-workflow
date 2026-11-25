@@ -1,7 +1,7 @@
 ---
 name: gix-intake
 description: 把事情变成 GIX 任务（任务 = GitLab issue）：已有 issue 直接 task_open 建任务（不出立项卡）；只有还没 issue 的线索才先看代码、写立项草稿（合并 / 拆分线索、任务模型、范围、轻重缓急、依赖），出立项卡请人确认要不要做、任务理解对不对，确认后 GIX 建 issue 并建任务。用户说「立项 / 给线索 L-n 立项 / 把这几条线索立成任务 / 把 media-platform#104 建成 GIX 任务」，或立项卡被「退回重写」需要重写时使用。
-version: 4.14.0
+version: 4.15.0
 ---
 
 # gix-intake：已有 issue 直接建任务；没 issue 的线索才出立项卡
@@ -77,7 +77,7 @@ GIX 收草稿时核对出处能不能定位、术语有没有人话，问题在�
   "depends_on": ["media-platform#86"],                 // 可选
   "issue": { "mode": "create" },                       // 确认后 GIX 建 issue
   "questions": [ { "id": "q1", "text": "Android 要不要一起查？", "situation": "…",   // 可选，0–2 个范围题：结构见 intake-model.md 第 5 节，建议不预选
-                   "options": [ { "id": "no", "label": "不，另立一条线索", "effect": "…", "pros": "…", "cons": "…", "verify": "…" }, { "id": "yes", "…": "…" } ],
+                   "options": [ { "id": "no", "label": "不，另立一条线索", "short": "≤ 40 字：好处；代价", "effect": "…", "pros": "…", "cons": "…", "verify": "…" }, { "id": "yes", "…": "…" } ],
                    "suggestion": { "option": "no", "reason": "…" }, "wrong_cost": "…" } ],
   "decided_reason": "人明说「就做」时照抄原话（不出卡，直接建 issue + 任务）" }
 ```

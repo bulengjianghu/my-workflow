@@ -4,6 +4,7 @@ import type { Queryable } from "../../db/pool.ts";
 import { cutText, FULL_HINT, omitKeys, pickKeys, type Obj } from "../../tools/mcp-view.ts";
 import { defineModule, defineTool } from "../../tools/define.ts";
 import { runWrite } from "../../write/run-write.ts";
+import { actorText } from "../../domain/actor.ts";
 import { roundActor } from "../round/service.ts";
 import { CARD_TYPE_LABEL, computeNext } from "../task/next.ts";
 import { projectById, resolveCard, resolveTask, taskById, taskRef, type CardRow } from "../task/repo.ts";
@@ -375,6 +376,27 @@ export const startRevoke = defineTool({
   },
 });
 
-export const module = defineModule({ name: "card", owner: "W1", tools: [cardList, cardGet, cardDecideTool, askHuman, startRevoke, startBack] });
+/**
+ * 第三轮 S1-d：人在界面上打开过一张立项卡 / 开始门卡（界面打开卡页时调一次）。只记第一次（payload.seen_at / seen_by），
+ * 智能体重写这张卡时据此决定新卡上要不要露出差异对比。只许人、不上 MCP；只是看过的标记，不记事件（免得界面跟着整页重读）。
+ */
+export const cardSeenTool = defineTool({
+  name: "card_seen",
+  description: "人在界面上打开过这张卡（立项卡 / 开始门卡）：记第一次看到的时间。只许人调。",
+  input: z.object({ project: Proj, card: z.string() }),
+  actors: ["human"],
+  expose: { mcp: false },
+  async handler(ctx, i) {
+    const c = await resolveCard(ctx.deps.db, i.card, i.project);
+    const r = await ctx.deps.db.query<{ code: string }>(
+      `update card set payload = payload || jsonb_build_object('seen_at', $2::text, 'seen_by', $3::text)
+        where id = $1 and type in ('intake', 'start') and status = 'pending' and not (payload ? 'seen_at') returning code`,
+      [c.id, ctx.deps.now().toISOString(), actorText(ctx.actor)],
+    );
+    return { data: { card: c.code, marked: !!r.rowCount } };
+  },
+});
+
+export const module = defineModule({ name: "card", owner: "W1", tools: [cardList, cardGet, cardDecideTool, askHuman, startRevoke, startBack, cardSeenTool] });
 export { createCard, voidPendingCards } from "./create.ts";
 export { registerCardHandler, decideCard } from "./decide.ts";

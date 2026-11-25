@@ -119,16 +119,45 @@ export function costBlock(cost: StartCost | undefined | null, paths: string[]) {
   return { size: cost?.size ?? null, hard: cost?.hard ?? [], hard_auto: auto, hard_arch: arch, hold: cost?.hold ?? null, drop: cost?.drop ?? null };
 }
 
-/** 新旧两版卡的差异：只露出改了什么（S5 退回重写） */
+/**
+ * 新旧两版卡的差异（S5 退回重写）。第三轮 S1-d：一对一配对，不再按位置 / 分栏错配——
+ * 条文 id（s1.. / a1..）是按顺序编的，中间删一条后面的号全挪，所以先按原文配（原文一样 = 没变，号挪了也不算改），
+ * 剩下的在同一栏（现在 / 做完 / 不做 / 怎么算做到 / 大致怎么做）里按先后一对一配成「改了」，配不上的才是删去 / 新加。
+ * changed 里的 id 是新卡上的号（人在新卡上看到的号），was_id 是旧卡上的号。
+ */
 export function diffItems(old: CardItem[], cur: CardItem[]) {
-  const key = (x: CardItem) => `${x.part}\u0000${x.text}`;
-  const ko = new Set(old.map(key));
-  const kc = new Set(cur.map(key));
+  const usedOld = new Set<number>();
+  const usedCur = new Set<number>();
+  cur.forEach((x, k) => {
+    const j = old.findIndex((o, oj) => !usedOld.has(oj) && o.part === x.part && o.text === x.text);
+    if (j >= 0) {
+      usedOld.add(j);
+      usedCur.add(k);
+    }
+  });
+  const same = usedCur.size;
+  const changed: Array<{ id: string; was_id: string; part: string; from: string; to: string }> = [];
+  cur.forEach((x, k) => {
+    if (usedCur.has(k)) return;
+    const j = old.findIndex((o, oj) => !usedOld.has(oj) && o.part === x.part && sgArch(o.id) === sgArch(x.id));
+    if (j < 0) return;
+    usedOld.add(j);
+    usedCur.add(k);
+    changed.push({ id: x.id, was_id: old[j]!.id, part: x.part, from: old[j]!.text, to: x.text });
+  });
   return {
-    removed: old.filter((x) => !kc.has(key(x))).map((x) => ({ id: x.id, part: x.part, text: x.text })),
-    added: cur.filter((x) => !ko.has(key(x))).map((x) => ({ id: x.id, part: x.part, text: x.text })),
-    same: cur.filter((x) => ko.has(key(x))).length,
+    removed: old.filter((_, j) => !usedOld.has(j)).map((x) => ({ id: x.id, part: x.part, text: x.text })),
+    added: cur.filter((_, k) => !usedCur.has(k)).map((x) => ({ id: x.id, part: x.part, text: x.text })),
+    changed,
+    same,
   };
+}
+/** 结构条文（a1..）只和结构条文配 */
+const sgArch = (id: string) => /^a\d+$/.test(id);
+
+/** 第三轮 S1-d：人看过或拍过旧卡吗（退回过 / 拍过板 / 界面上打开过）。没看过的旧卡，新卡上不显示差异对比 */
+export function cardSeen(c: CardRow): boolean {
+  return c.status === "revise" || !!c.decided_by || typeof c.payload.seen_at === "string";
 }
 
 /** 重写回来的新卡：相对旧卡改了什么 + 人当时的意见 */
@@ -139,6 +168,7 @@ export function rewriteOf(prev: CardRow, items: CardItem[], extra: Record<string
     of_status: prev.status,
     by: prev.decided_by,
     at: prev.decided_at,
+    seen: cardSeen(prev),
     reason: (a._reason as string | undefined) ?? null,
     revisions: (a._revisions as Revision[] | undefined) ?? [],
     ...diffItems((prev.payload.items as CardItem[] | undefined) ?? [], items),

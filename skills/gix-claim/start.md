@@ -51,7 +51,7 @@
     "readiness": "needs_alignment", "reason": "issue 没写怎么算修好，也没说回来以后播哪里",
     "plain": { "problem": "…", "impact": "…", "change": "…" } },
   "direction": { "id": "dir", "text": "切后台回来，跳到最新画面，还是接着从停住的地方播？", "situation": "…",
-    "options": [ { "id": "A", "label": "跳到最新画面", "effect": "…", "pros": "…", "cons": "…", "verify": "…", "verify_category": "iphone" }, { "id": "B", "…": "…" } ],
+    "options": [ { "id": "A", "label": "跳到最新画面", "short": "≤ 40 字：好处；代价", "effect": "…", "pros": "…", "cons": "…", "verify": "…", "verify_category": "iphone" }, { "id": "B", "…": "…" } ],
     "wrong_cost": "…", "suggestion": { "option": "A", "reason": "…" } },   // 可选：方向题，结构同 intake-model.md 第 5 节
   "explain_path": "/tmp/h5player-312-start.html" }                      // 可选：任务图解（explain.md）；body / impact_paths / summary 开始档案可省
 ```

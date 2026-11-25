@@ -69,7 +69,7 @@ describe("决定栏：选了什么就地出内容、一下提交", () => {
     expect(h).toContain('value="go"');
     expect(h).toContain('value="back"');
     expect(h).not.toContain("data-sg=&quot;submit&quot;"); // 没选决定时提交点不了
-    expect(h).toContain("查看全部条文"); // 提示全部条文收进折叠
+    expect(h).toContain("代价与依据 ›"); // 第三轮 S1-c：代价收进折叠，右栏不再重复
   });
 
   it("选「确认」：按钮上方只列「这次确认会改变什么」——推断条数、难撤回的人话，不带代码路径；点一下即提交", () => {

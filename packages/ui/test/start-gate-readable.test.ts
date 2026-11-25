@@ -131,7 +131,7 @@ describe("开工约定页（10013 的数据）", () => {
     const h = G.sgContractHTML(task10013({ status: "unreviewed", status_label: "你确认过的条文里，确认后智能体改了 2 条（这几条你没确认过）", items: changed.filter((x) => x.id !== "s9"), changed_after_confirm: { changed: ["s7"], removed: [{ part: "done", text: items10013[8]!.text }], was: {} } }));
     expect(h).toContain("你确认过的条文里，确认后智能体改了 2 条（这几条你没确认过）");
     const dec = between(h, '<section class="card sg-blk sg-dec"', "</section>");
-    expect(dec).toContain("确认后智能体改过 · 你没确认过");
+    expect(dec).toContain("确认后智能体改过"); // 第三轮 S1-c：「你没确认过」不再逐条挂
     expect(dec).toContain(`原来：${esc(items10013[6]!.text)}`);
     expect(h).toContain("确认后智能体去掉了 1 条你确认过的");
     expect(h).toContain(`<s>怎么算做到：${esc(items10013[8]!.text)}</s>`);
@@ -156,11 +156,12 @@ describe("开始门卡 / 立项卡", () => {
     const h = cardHTML(card10013());
     for (const it of items10013) expect(count(h, it.text), it.id).toBe(1);
     const dec = between(h, '<section class="card sg-blk sg-dec"', "</section>");
-    expect(dec).toContain("推断 5 条 · 智能体定的 1 条");
+    // 第三轮 S1-b：按「是什么」分三组
+    for (const x of ["要你定的 · 2 件", "怎么验收 · 3 项", "智能体替你定了 1 件"]) expect(dec).toContain(x);
     expect(dec).toContain("推断 · 请确认");
     expect(dec).toContain("智能体定的 · 可推翻");
-    const fold = between(h, '<details class="card sg-blk sg-srcd"', "</details>");
-    expect(fold).toContain("有出处的 3 条 · 展开");
+    const fold = between(h, '<details class="card sg-blk sg-srcd sg-fold"', "</details>");
+    expect(fold).toContain("有出处的 3 条");
     expect(h.indexOf("sg-what")).toBeLessThan(h.indexOf("sg-dec"));
     expect(h.indexOf("sg-dec")).toBeLessThan(h.indexOf("sg-srcd"));
   });

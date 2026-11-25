@@ -20,7 +20,7 @@ function sgHard(cost){const h=cost.hard||[];return [...h,...(cost.hard_auto||[])
 function sgLandHTML(land,rows,o){
   if(!land&&!rows.length)return "";
   const L=land||{modules:[],links:[],sketch:false};
-  const mods=(L.modules||[]).length?`<p class="sm sg-land"><span class="faint">落点</span> ${L.modules.map(m=>`<span class="pill ${m.change==="touch"?"":"k"}">${esc(m.name)}${m.change==="touch"?"":" · "+esc(SG_MCHG[m.change]||m.change)}</span>`).join(" ")}</p>`:"";
+  const mods=!o.legend&&(L.modules||[]).length?`<p class="sm sg-land"><span class="faint">落点</span> ${L.modules.map(m=>`<span class="pill ${m.change==="touch"?"":"k"}">${esc(m.name)}${m.change==="touch"?"":" · "+esc(SG_MCHG[m.change]||m.change)}</span>`).join(" ")}</p>`:"";
   const sk=L.sketch?(L.sketch_stale?`<p class="xs warnt">你改过结构条文，草图原文还是改之前的：智能体按你的改写更新草图后走回开始门重交</p>`:`<p class="xs faint">草图原文${o.ro?"已":"随确认"}存进约定；放行门按它核对结构偏离（只提示，不拦）</p>`):`<p class="xs faint">这次没交草图：放行门不核结构偏离</p>`;
   return `<section class="card sg-blk sg-arch" id="${esc(o.id)}"><div class="sg-bh"><b>架构落点</b><small>${o.ro?"这次约定的结构改动":"这次动到的模块和约定的结构改动；对的点 ✓，不对点 ✕ 就地改"}</small></div>${mods}
     ${rows.length?`<ul class="sg-list">${rows.join("")}</ul>`:'<p class="sm faint">只是落点，没有结构改动。</p>'}${sk}<p class="xs faint">落点图在上面的任务图解里（约定要加的画成目标态）</p></section>`;
@@ -80,10 +80,12 @@ function sgRefTarget(items,r,ck){
 function sgRefsFn(prefix,items,ck,taskKey){
   // 小标写「条文 N」：N 是这条在本页条文里的位置（约定页上授权加的、方向验收也有个人能读的号）
   const pos=id=>{const k=items.findIndex(x=>x.id===id);return k<0?null:k+1};
-  return refs=>(refs||[]).length?`<span class="sg-refs">${refs.map(r=>{const n=sgRefNorm(r), g=sgRefTarget(items,r,ck), p=g&&g.id?pos(g.id):null, lab=n&&n[0]==="C"?n:p?"条文 "+p:n?"条文 "+n.slice(1):r;
-    return g&&g.id?`<button class="sg-ref" data-sg="ref" data-t="sg-${esc(prefix)}-${esc(g.id)}" title="跳到这一条">${esc(lab)}</button>`
-      :g&&g.check&&taskKey?`<button class="sg-ref" data-sg="refck" data-k="${esc(taskKey)}" data-ck="${esc(g.check)}" title="去任务页看这条检查项">${esc(lab)}</button>`
-      :`<span class="sg-ref off" title="没找到这一条">${esc(lab)}</span>`}).join("")}</span>`:"";
+  return refs=>(refs||[]).length?`<sup class="sg-refs">${refs.map(r=>{const n=sgRefNorm(r), g=sgRefTarget(items,r,ck), p=g&&g.id?pos(g.id):null, lab=n&&n[0]==="C"?n:p?"条文 "+p:n?"条文 "+n.slice(1):r;
+    // 第三轮 S1-c：「条文 N」收成上标 N（标题里写全称），C 编号照旧
+    const sup=/^条文 /.test(lab)?lab.slice(3):lab;
+    return g&&g.id?`<button class="sg-ref" data-sg="ref" data-t="sg-${esc(prefix)}-${esc(g.id)}" title="跳到 ${esc(lab)}">${esc(sup)}</button>`
+      :g&&g.check&&taskKey?`<button class="sg-ref" data-sg="refck" data-k="${esc(taskKey)}" data-ck="${esc(g.check)}" title="去任务页看这条检查项">${esc(sup)}</button>`
+      :`<span class="sg-ref off" title="没找到 ${esc(lab)}">${esc(sup)}</span>`}).join("")}</sup>`:"";
 }
 /* 三句人话的「打算怎么改」跟着方向走（三句本身原样存）：选了方向就换成所选方向的话（选项的一句话，没写就用做法和会怎样；多道题按题拼），
    还有题没选就注明等你定。确认后读开工约定 direction[].change（服务端 optChange 同一规则） */
@@ -145,23 +147,27 @@ function sgRowHTML(c,st,it,ro){
   return `<li class="sg-row ${r?"rev":""}" id="sg-${esc(c.code)}-${esc(it.id)}"><span class="sg-part">${SG_PART[it.part]||it.part}</span><div class="grow">${txt} ${src}${why}${ed}</div>${btns}</li>`;
 }
 
-/* ── 方向题：情境 → 每个选项（做法、会怎样、好处、代价、怎么验）→ 选错的代价和能否撤回 → 建议（不预选） ── */
+/* ── 方向题（第三轮 S1-a）：首屏只有题干一句、每个选项一行（做法 —— 选它会怎样）、建议一行；
+   情境、会怎样 / 好处 / 代价 / 怎么验的对照表、选错的代价收进「为什么问」，默认收起。选项旧卡没写 short 就用「会怎样」那句 ── */
+const sgShort=o=>String(o.short||o.effect||"").trim();
 function sgDirHTML(c,st,ro){
   return (c.questions||[]).filter(q=>(q.options||[]).length).map(q=>{
     const os=q.options, sug=q.suggestion, so=sug?os.find(o=>o.id===sug.option):null;
     const row=(lab,k)=>os.some(o=>o[k])?`<tr><th>${lab}</th>${os.map(o=>`<td class="${st.ans[q.id]===o.id?"on":""}">${esc(o[k]||"—")}</td>`).join("")}</tr>`:"";
     const prev=c.start&&c.start.prefill&&c.start.prefill[q.id];
-    return `<section class="card sg-q" id="sg-q-${esc(c.code)}-${esc(q.id)}"><div class="sg-bh"><b>方向取舍 · 请你拍板</b><small>不预选 · 随确认生效</small></div>
-      <h3>${esc(q.text)}</h3>${q.situation?`<p><b>情境：</b>${esc(q.situation)}</p>`:""}
+    const why=`<details class="sg-why" ${st.whyOpen&&st.whyOpen[q.id]?"open":""} data-sg-why="${esc(c.code)}" data-q="${esc(q.id)}"><summary>为什么问 · 每个选项的例子、代价、怎么验 ›</summary>
+      ${q.situation?`<p><b>情境：</b>${esc(q.situation)}</p>`:""}
       <div class="tw"><table class="tbl sg-qt"><thead><tr><th></th>${os.map(o=>`<th>${esc(o.id)} ${esc(o.label)}</th>`).join("")}</tr></thead><tbody>
       ${row("会怎样","effect")}${row("好处","pros")}${row("代价","cons")}
-      <tr class="sg-verify"><th>怎么验</th>${os.map(o=>`<td class="${st.ans[q.id]===o.id?"on":""}">${o.verify?`选 ${esc(o.id)} 时验：${esc(o.verify)}`:'<span class="faint">（没写）</span>'}</td>`).join("")}</tr>${ro?"":`<tr class="sg-pickrow"><th></th>${os.map(o=>`<td>${sgPickGo(c,q,o)}</td>`).join("")}</tr>`}</tbody></table></div>
-      <div class="sg-cards">${os.map(o=>`<div class="sg-oc ${st.ans[q.id]===o.id?"on":""}"><b>${esc(o.id)} ${esc(o.label)}</b>${o.effect?`<p><span class="faint">会怎样</span> ${esc(o.effect)}</p>`:""}${o.pros?`<p><span class="faint">好处</span> ${esc(o.pros)}</p>`:""}${o.cons?`<p><span class="faint">代价</span> ${esc(o.cons)}</p>`:""}<p><span class="faint">怎么验</span> ${esc(o.verify||"（没写）")}</p>${ro?"":sgPickGo(c,q,o)}</div>`).join("")}</div>
-      ${q.wrong_cost?`<p><b>选错的代价和能否撤回：</b>${esc(q.wrong_cost)}</p>`:""}
-      ${so?`<p><b>建议 ${esc(so.id)}：</b>${esc(sug.reason||"")}</p>`:""}
+      <tr class="sg-verify"><th>怎么验</th>${os.map(o=>`<td class="${st.ans[q.id]===o.id?"on":""}">${o.verify?`选 ${esc(o.id)} 时验：${esc(o.verify)}`:'<span class="faint">（没写）</span>'}</td>`).join("")}</tr></tbody></table></div>
+      <div class="sg-cards">${os.map(o=>`<div class="sg-oc ${st.ans[q.id]===o.id?"on":""}"><b>${esc(o.id)} ${esc(o.label)}</b>${o.effect?`<p><span class="faint">会怎样</span> ${esc(o.effect)}</p>`:""}${o.pros?`<p><span class="faint">好处</span> ${esc(o.pros)}</p>`:""}${o.cons?`<p><span class="faint">代价</span> ${esc(o.cons)}</p>`:""}<p><span class="faint">怎么验</span> ${esc(o.verify||"（没写）")}</p></div>`).join("")}</div>
+      ${q.wrong_cost?`<p><b>选错的代价和能否撤回：</b>${esc(q.wrong_cost)}</p>`:""}</details>`;
+    return `<div class="sg-q" id="sg-q-${esc(c.code)}-${esc(q.id)}"><p class="sg-qt1">${esc(q.text)}</p>
+      <div class="sg-qopts">${os.map(o=>`<label class="sg-qo ${st.ans[q.id]===o.id?"on":""} ${ro?"dis":""}"><input type="radio" name="q-${esc(c.code)}-${esc(q.id)}" data-sgc="ans" data-c="${esc(c.code)}" data-q="${esc(q.id)}" value="${esc(o.id)}" ${st.ans[q.id]===o.id?"checked":""} ${ro?"disabled":""}> <b>${esc(o.id)} ${esc(o.label)}</b>${sgShort(o)?` <span class="sg-qs">—— ${esc(sgShort(o))}</span>`:""}</label>`).join("")}</div>
+      ${so?`<p class="sm sg-qsug"><b>建议 ${esc(so.id)}</b>${sug.reason?"："+esc(sug.reason):""}</p>`:""}
       ${prev?`<p class="xs faint">撤销前你选的是 ${esc(prev)}；这次仍要你重新选</p>`:""}
-      <div class="sg-pick"><span class="faint">你选</span>${os.map(o=>`<label class="opt ${st.ans[q.id]===o.id?"on":""} ${ro?"dis":""}"><input type="radio" name="q-${esc(c.code)}-${esc(q.id)}" data-sgc="ans" data-c="${esc(c.code)}" data-q="${esc(q.id)}" value="${esc(o.id)}" ${st.ans[q.id]===o.id?"checked":""} ${ro?"disabled":""}> ${esc(o.id)} ${esc(o.label)}</label>`).join("")}
-      ${!ro&&st.ans[q.id]?`<button class="btn sm human" data-sg="goconfirm" data-c="${esc(c.code)}">选好了，去确认 ↓</button>`:""}</div></section>`}).join("");
+      ${why}
+      ${!ro&&st.ans[q.id]?`<button class="btn sm human" data-sg="goconfirm" data-c="${esc(c.code)}">选好了，去确认 ↓</button>`:""}</div>`}).join("");
 }
 
 /* P4（X3）：方向选项旁直接进确认清单——选中这个方向并打开「你确认的 · 生效 N 条」 */
@@ -276,80 +282,123 @@ function sgBackHTML(c,st){
   return rs.length?`<ol class="sm">${rs.map(r=>{const it=((s.items||[]).find(x=>x.id===r.id))||{text:r.id};return `<li>${esc(it.text)} → ${r.mode==="del"?"删掉":String(r.text||"").trim()?"「"+esc(r.text.trim())+"」":'<span class="warnt">没写清，这条不会交上去（写清改写，或撤回标错）</span>'}</li>`}).join("")}</ol>`:'<div class="sm">没有标错的条目，写一句哪里不对</div>';
 }
 
+/* 第三轮 S1：代价一行（标题下）：「约 2~3 天 · 会动难撤回的：数据库表、技能」；右栏不再重复 */
+function sgCostLine(c){
+  const cost=(c.start&&c.start.cost)||{}, hard=sgHard(cost);
+  return [cost.size||null,hard.length?`会动难撤回的：${hard.join("、")}`:null].filter(Boolean).join(" · ");
+}
+/* 拍板区三组（第三轮 S1-b，L-61）：要你定的（推断 + 方向题，逐条）/ 怎么验收（检查项草案 + 推断的验收 + 所选方向的验收，整组认可）/ 智能体替你定了 N 件（收成一行） */
+function sgGroups(c){
+  const items=((c.start&&c.start.items)||[]).filter(x=>!sgIsArch(x));
+  const inf=items.filter(x=>sgKind(x)==="inf"), ag=items.filter(x=>sgKind(x)==="agent");
+  const qs=(c.questions||[]).filter(q=>(q.options||[]).length);
+  return {ask:inf.filter(x=>x.part!=="done"),acc:inf.filter(x=>x.part==="done"),ag,qs,srcd:items.filter(x=>sgKind(x)==="src")};
+}
+const sgAskN=c=>{const g=sgGroups(c);return g.ask.length+g.qs.length};
+
 function sgSideHTML(c,st,kind){
-  const s=c.start||{}, cost=s.cost||{}, rc=sgCounts(st), un=sgUnanswered(c,st);
+  const s=c.start||{}, cost=s.cost||{}, rc=sgCounts(st);
   const hard=sgHard(cost);
   const intake=kind==="intake", p=intake&&c.intake&&c.intake.authorize||null, nDecided=p?(p.leads||[]).filter(l=>l.decided).length:0;
   const opts=intake?[["go",rc.n?"按修订立项":"立项"],["back","退回重写"],["hold","先放着"],["drop","不做"]]:[["go",rc.n?"按修订确认":"确认"],["back","退回重写"]];
   // gix#10018（L-47 / L-54）：选了哪个决定就在下面就地出对应内容和一个提交按钮——确认上方只列「这次确认会改变什么」，
   // 退回就地出意见框（意见空着、也没逐条改，提交点不了），全部条文和出处收进「查看全部条文」折叠；不再另弹一层
   const btn=sgBtn(c,st,kind);
-  const qs=(c.questions||[]).filter(q=>(q.options||[]).length);
   let panel="";
   if(st.dec==="go")panel=`<div class="sg-golive" id="sg-go-${esc(c.code)}">${sgGoHTML(c,st)}</div>`;
-  else if(st.dec==="back"){const rs=sgRevs(st);panel=`<div class="sg-k">退回重写</div><div id="sg-back-${esc(c.code)}">${sgBackHTML(c,st)}</div>
+  else if(st.dec==="back"){panel=`<div class="sg-k">退回重写</div><div id="sg-back-${esc(c.code)}">${sgBackHTML(c,st)}</div>
       <textarea class="ta" rows="2" data-sgi="why" data-c="${esc(c.code)}" placeholder="${sgBackWhyPh(st)}">${esc(st.why)}</textarea>
       <div class="xs faint">退回后这张卡作废；智能体重写回来的新卡只露出相对这张改了什么。</div>`}
   const decide=`<div class="sg-k">决定</div><div class="sg-opts">${opts.map(([k,l])=>`<label class="opt ${st.dec===k?"on":""}"><input type="radio" name="dec-${esc(c.code)}" data-sgc="dec" data-c="${esc(c.code)}" value="${k}" ${st.dec===k?"checked":""}> ${l}</label>`).join("")}</div>
     ${st.dec==="drop"||st.dec==="hold"?`<textarea class="ta" rows="2" data-sgi="why" data-c="${esc(c.code)}" placeholder="${st.dec==="drop"?"不做的理由（必填）":"补一句（可不写）"}">${esc(st.why)}</textarea>${nDecided?`<div class="xs faint">只对没决定的线索生效；已决定做的 ${nDecided} 条留在待立项。</div>`:""}`:""}
     ${panel}
     <button class="btn human block" data-sg="submit" data-c="${esc(c.code)}" ${btn.ok&&!st.busy?"":"disabled"}>${esc(btn.label)}</button>
-    ${st.dec==="go"?`<div class="xs faint">${intake?"立项":"确认"}后成为开工约定，来历标「你确认过的」；要改得先撤销确认。</div>`:st.dec?"":`<div class="xs faint">条文 ${(s.items||[]).length} 条${qs.length?" · 方向":""}${rc.n?` · 你改了 ${rc.n} 条`:""}；全部条文在「查看全部条文」里</div>`}${st.hint?`<div class="errtxt">${esc(st.hint)}</div>`:""}`;
+    ${st.dec==="go"?`<div class="xs faint">${intake?"立项":"确认"}后成为开工约定，来历标「你确认过的」；要改得先撤销确认。</div>`:""}${st.hint?`<div class="errtxt">${esc(st.hint)}</div>`:""}`;
+  // 第三轮 S1-c：代价不再整段重复（难撤回已在标题下一行）；尺寸、难撤回的来由、先放着 / 不做的后果、审法依据收进「代价与依据」
+  const rvb=sgRvBlk(c), sug=rvb&&rvb.prefill&&rvb.prefill.suggestion;
+  const basis=[
+    cost.size?`<p>${esc(cost.size)}</p>`:"",
+    hard.length?`<p>会动难撤回的：${esc(hard.join("、"))}${(cost.hard_auto||[]).length?` <span class="faint">（按预计改动路径 GIX 补：${esc(cost.hard_auto.join("、"))}）</span>`:""}${(cost.hard_arch||[]).length?` <span class="faint">（标「架构台判」的是智能体按架构台的判定写的）</span>`:""}</p>`:`<p>不动难撤回的东西</p>`,
+    intake&&cost.hold?`<p>先放着：${esc(cost.hold)}</p>`:"", intake&&cost.drop?`<p>不做：${esc(cost.drop)}</p>`:"",
+    sug&&(sug.reasons||[]).length?`<p>怎么审的依据：${esc(sug.reasons.join("；"))}</p>`:"",
+    p?"":s.worth?`<p>值不值得做：${esc(s.worth)}</p>`:"",
+  ].join("");
   return `<div class="sg-rail" id="sg-decide-${esc(c.code)}">
-    ${p?`<div class="sg-k">要不要做 · 值不值得做</div><div class="sm">${esc(({high:"高",medium:"中",low:"低"})[(p.priority||{}).level]||"—")} · ${esc((p.priority||{}).reason||"")}${(p.depends_on||[]).length?` · 依赖 ${esc(p.depends_on.join("、"))}`:" · 无依赖"}</div>${nDecided?`<div class="sm">已决定的 ${nDecided} 条不用再拍要不要做；只看没决定的那几条和下面的任务理解。</div>`:""}`:""}
-    ${p?"":`<div class="sg-k">值不值得做</div><div class="sm">${esc(s.worth||"—")}</div>`}
-    <div class="sg-k">代价</div><div class="sm">${esc(cost.size||"—")}；${hard.length?`<b class="warnt">会动难撤回的：${esc(hard.join("、"))}</b>${(cost.hard_auto||[]).length?` <span class="xs faint">（按预计改动路径 GIX 补：${esc(cost.hard_auto.join("、"))}）</span>`:""}${(cost.hard_arch||[]).length?` <span class="xs faint">（标「架构台判」的是智能体按架构台的判定写的：跨层、动对外入口、新模块这类结构上的）</span>`:""}`:"不动难撤回的东西"}</div>
-    ${intake&&(cost.hold||cost.drop)?`<details class="sm"><summary>先放着 / 不做 各会怎样</summary>${cost.hold?`<p>先放着：${esc(cost.hold)}</p>`:""}${cost.drop?`<p>不做：${esc(cost.drop)}</p>`:""}</details>`:""}
-    ${qs.length?`<div class="sg-k">方向题</div><div class="sm">${un.length?`<b>未答</b> · <button class="tlink" data-sg="jumpq" data-c="${esc(c.code)}">去答 ↓</button>`:qs.map(q=>`<b>${esc(st.ans[q.id])}</b> ${esc((q.options.find(o=>o.id===st.ans[q.id])||{}).label||"")}`).join("；")+" · 随确认生效"}</div>`:""}
-    ${sgRvBlk(c)?`<div class="sg-k">怎么审</div><div class="sm">${esc(sgRvText(sgRvPlan(c,st)))} · <button class="tlink" data-sg="rv-jump" data-c="${esc(c.code)}">改 ↓</button></div>`:""}
-    <div class="sg-k">条文 ${(s.items||[]).length} 条</div><div class="sm">${rc.n?`<b>改了 ${rc.n} 条</b>${rc.bad?` · ${rc.bad} 条没写清`:""}`:"不对的点 ✕"}</div>
+    ${p?`<div class="sg-k">要不要做</div><div class="sm">${esc(({high:"高",medium:"中",low:"低"})[(p.priority||{}).level]||"—")} · ${esc((p.priority||{}).reason||"")}${(p.depends_on||[]).length?` · 依赖 ${esc(p.depends_on.join("、"))}`:""}</div>${nDecided?`<div class="xs faint">已决定的 ${nDecided} 条不用再拍要不要做。</div>`:""}`:""}
+    ${rvb?`<div class="sg-k">怎么审</div><div class="sm">${esc(sgRvText(sgRvPlan(c,st)))} · <button class="tlink" data-sg="rv-jump" data-c="${esc(c.code)}">改</button></div>`:""}
+    <details class="sm sg-basis"><summary>代价与依据 ›</summary>${basis}</details>
     ${decide}</div>`;
 }
 
 function sgMainHTML(c,st,kind){
-  const s=c.start||{}, eff=sgEff(c,st), rc=sgCounts(st), un=sgUnanswered(c,st);
+  const s=c.start||{}, rc=sgCounts(st);
   const items=s.items||[];
-  const arch=items.filter(sgIsArch), rest=items.filter(x=>!sgIsArch(x));
-  const srcd=rest.filter(x=>sgKind(x)==="src"), inf=rest.filter(x=>sgKind(x)==="inf"), ag=rest.filter(x=>sgKind(x)==="agent");
+  const arch=items.filter(sgIsArch);
+  const g=sgGroups(c);
   const rw=s.rewrite, rv=s.revoked_from;
-  const banner=(rw?`<div class="card sg-banner"><b>重写回来的新卡 · 相对 ${esc(rw.of)} 只露出改了什么</b>${rw.reason?`<div class="sm">你当时的意见：「${esc(rw.reason)}」</div>`:""}
-      <div class="tw"><table class="tbl"><thead><tr><th>旧卡（已作废）</th><th>新卡</th></tr></thead><tbody>
-      ${(rw.removed||[]).map(x=>`<tr><td class="muted"><s>${esc(SG_PART[x.part]||x.part)}：${esc(x.text)}</s></td><td>${(rw.added||[]).find(a=>a.part===x.part)?"":"<b>（删去）</b>"}</td></tr>`).join("")}
-      ${(rw.added||[]).map(x=>`<tr><td class="muted">${(rw.removed||[]).find(r=>r.part===x.part)?`<s>${esc((rw.removed.find(r=>r.part===x.part)||{}).text||"")}</s>`:"（新加）"}</td><td><b>${esc(SG_PART[x.part]||x.part)}：${esc(x.text)}</b></td></tr>`).join("")}
-      </tbody></table></div><div class="xs faint">其余 ${rw.same||0} 条没变，照旧列在下面。</div></div>`:"")+
-    (rv?`<div class="card sg-banner"><b>你撤销了${rv.card?` ${esc(rv.card)} 的`:""}确认</b><div class="sm">下面是撤销前生效的条文；改完再确认。等的时候智能体按撤销前的约定做，不扩大范围。</div></div>`:"");
+  const banner=rv?`<div class="card sg-banner"><b>你撤销了${rv.card?` ${esc(rv.card)} 的`:""}确认</b><div class="sm">下面是撤销前生效的条文；改完再确认。等的时候智能体按撤销前的约定做，不扩大范围。</div></div>`:"";
   // gix#10018（L-45）：混批里已决定的线索在卡上标出来——那几条不用再拍「要不要做」，任务理解照样整份给人看
-  const intakeLeads=kind==="intake"&&c.intake&&c.intake.authorize&&(c.intake.authorize.leads||[]).length?`<details class="card sg-blk"><summary><b>线索原文</b> <span class="faint sm">${c.intake.authorize.leads.length} 条</span></summary><ul class="sm">${c.intake.authorize.leads.map(l=>`<li><b>${esc(l.code)}</b> ${esc(l.text)}${l.decided?' <span class="pill k">已决定做</span>':""}${l.conclusion?`<div class="faint">当前结论：${esc(l.conclusion)}</div>`:""}</li>`).join("")}</ul></details>`:"";
-  const dirs=sgDirItems(c,st), nDec=inf.length+ag.length+(c.questions||[]).filter(q=>(q.options||[]).length).length;
+  const intakeLeads=kind==="intake"&&c.intake&&c.intake.authorize&&(c.intake.authorize.leads||[]).length?`<details class="card sg-blk sg-fold"><summary><b>线索原文</b> <span class="faint sm">${c.intake.authorize.leads.length} 条 ›</span></summary><ul class="sm">${c.intake.authorize.leads.map(l=>`<li><b>${esc(l.code)}</b> ${esc(l.text)}${l.decided?' <span class="pill k">已决定做</span>':""}${l.conclusion?`<div class="faint">当前结论：${esc(l.conclusion)}</div>`:""}</li>`).join("")}</ul></details>`:"";
+  const dirs=sgDirItems(c,st);
   const xbtn=`<button class="btn sm" data-sg="xwant" data-c="${esc(c.code)}" title="退回给智能体，理由预填「请补一张图解」">要图</button><button class="btn sm" data-sg="xhuh" data-c="${esc(c.code)}" title="退回给智能体，写一句哪里看不懂">看不懂</button><span class="xs faint">点了就退回重写，理由预填好，你再确认</span>`;
+  const row=it=>sgRowHTML(c,st,it);
+  // ① 要你定的：推断（验收以外）逐条 ✓ ✕ + 方向题
+  const ask=g.ask.length+g.qs.length?`<div class="sg-grp"><div class="sg-gh2">要你定的 · ${g.ask.length+g.qs.length} 件</div>${g.ask.length?`<ul class="sg-list">${g.ask.map(row).join("")}</ul>`:""}${sgDirHTML(c,st,false)}</div>`
+    :`<div class="sg-grp"><div class="sg-gh2">要你定的 · 0 件</div><p class="sm faint">没有要你拍板的取舍；看一眼下面的验收对不对。</p></div>`;
+  // ② 怎么验收：检查项草案 + 推断的验收 + 所选方向的验收；整组认可（某条不对点它 ✕）
+  const acc=s.accept&&(s.accept.checks||[]).length?s.accept.checks:[];
+  const accN=acc.length+g.acc.length+dirs.length;
+  const accOk=g.acc.length&&g.acc.every(x=>st.ok[x.id]&&!st.rev[x.id]);
+  const accHTML=accN||g.qs.some(q=>q.options.some(o=>o.verify))?`<div class="sg-grp sg-acc"><div class="sg-gh2">怎么验收 · ${accN} 项 ${g.acc.length?`<button class="btn sm ${accOk?"on":""}" data-sg="acc-all" data-c="${esc(c.code)}">${accOk?"已整组认可 ✓":"整组认可 ✓"}</button><span class="xs faint">某条不对点它 ✕</span>`:""}</div>
+      ${acc.length?`<ul class="sg-list">${acc.map(k=>`<li class="sg-row"><span class="sg-part">${esc(k.code)}</span><div class="grow">${esc(k.name)}${k.criteria?` <span class="faint sm">· ${esc(k.criteria)}</span>`:""} <span class="pill">${esc(k.category_label||k.category)}</span>${k.when==="post_merge"?' <span class="pill">合入后</span>':""}${(k.run||[]).length?`<div class="xs"><code>${esc(k.run.join(" && "))}</code></div>`:' <span class="xs faint">· 没登记取证命令</span>'}</div></li>`).join("")}</ul>`:""}
+      ${g.acc.length?`<ul class="sg-list">${g.acc.map(row).join("")}</ul>`:""}
+      ${dirs.length?`<ul class="sg-list">${dirs.map(x=>`<li class="sg-row"><span class="sg-part">所选方向</span><div class="grow"><b>${esc(x.text)}</b> <span class="pill k">${esc(x.dir)}</span></div></li>`).join("")}</ul>`:g.qs.some(q=>q.options.some(o=>o.verify))?'<p class="xs faint">选了方向，对应那条验收会出现在这里。</p>':""}
+      ${acc.length&&s.accept.note?`<div class="xs faint">${esc(s.accept.note)}</div>`:""}</div>`:"";
+  // ③ 智能体替你定了 N 件：一行列出要点，展开看理由（不用点）
+  const agHTML=g.ag.length?`<details class="sg-grp sg-agent" ${st.agOpen?"open":""} data-sg-ag="${esc(c.code)}"><summary><span class="sg-gh2">智能体替你定了 ${g.ag.length} 件</span> <span class="sm faint">（${esc(g.ag.map(x=>x.gist||x.text).map(t=>t.length>16?t.slice(0,16)+"…":t).join("、"))}）· 看理由 ›</span></summary><ul class="sg-list">${g.ag.map(row).join("")}</ul></details>`:"";
+  // 第三轮 S1-d：重写回来的卡——旧卡你看过 / 退回过才露差异，放在拍板区之后、默认一行；按条文配对
+  const diff=rw&&rw.seen!==false?sgRewriteHTML(rw):"";
   return `${banner}
-    <section class="card sg-blk sg-what"><div class="sg-bh"><b>这件事</b><small>智能体的理解</small>${nDec?`<button class="tlink sp" data-sg="jumpdec" data-c="${esc(c.code)}">要你拍板的 ${nDec} 条 ↓</button>`:""}</div>${sgPlainHTML(sgPlainOf(c,st),sgLine(c,st),sgRefsFn(c.code,items,s.checks||null,sgTaskKey(c)))}${rc.n?`<div class="sm">你改了 ${rc.n} 条，下面都按将生效的文本显示。</div>`:""}
-      ${sgXHTML(c.explain_url,s.no_explain,xbtn)}</section>
-    ${sgLandHTML(s.landing,arch.map(it=>sgRowHTML(c,st,it)),{id:`sg-arch-${c.code}`})}
-    ${sgAcceptHTML(s.accept)}
-    <section class="card sg-blk sg-dec" id="sg-dec-${esc(c.code)}"><div class="sg-bh"><b>要你拍板的</b><small>推断 ${inf.length} 条 · 智能体定的 ${ag.length} 条${(c.questions||[]).length?" · 方向题":""}；对的点 ✓，不对点 ✕ 就地改</small></div>
-      ${inf.length?`<ul class="sg-list">${inf.map(it=>sgRowHTML(c,st,it)).join("")}</ul>`:'<p class="sm faint">没有推断项。</p>'}
-      ${(c.questions||[]).length?(dirs.length?`<ul class="sg-list">${dirs.map(x=>`<li class="sg-row"><span class="sg-part">怎么算做到</span><div class="grow"><b>${esc(x.text)}</b> <span class="pill k">所选方向 ${esc(x.dir)}</span></div></li>`).join("")}</ul>`:'<p class="sm faint">所选方向的验收：先在下面选方向，选了哪个，对应那条就出现在这里。</p>'):""}
-      ${ag.length?`<div class="sg-agent"><div class="xs faint">智能体自己定的（不在你确认的条文里，可推翻）</div><ul class="sg-list">${ag.map(it=>sgRowHTML(c,st,it)).join("")}</ul></div>`:""}</section>
-    ${sgDirHTML(c,st,false)}
-    ${sgRvHTML(c,st)}
-    ${srcd.length?`<details class="card sg-blk sg-srcd" ${st.srcOpen?"open":""} data-sg-fold="${esc(c.code)}"><summary><b>有出处的 ${srcd.length} 条 · 展开</b> <span class="faint sm">${sgCountTxt(srcd)} · 都能对到原话、代码或规则，不用细看；不对也能点 ✕</span></summary>${sgTreeHTML(c,st,srcd,false,it=>sgRowHTML(c,st,it))}</details>`:""}
+    <section class="card sg-blk sg-what"><div class="sg-bh"><b>这件事</b><small>智能体的理解</small></div>${sgPlainHTML(sgPlainOf(c,st),sgLine(c,st),sgRefsFn(c.code,items,s.checks||null,sgTaskKey(c)))}${rc.n?`<div class="sm">你改了 ${rc.n} 条，下面都按将生效的文本显示。</div>`:""}
+      ${sgXHTML(c.explain_url,s.no_explain,xbtn)}${typeof sgLegendHTML==="function"?sgLegendHTML(s.legend,s.landing):""}</section>
+    ${sgLandHTML(s.landing,arch.map(row),{id:`sg-arch-${c.code}`,legend:!!(s.legend&&(s.legend.modules||[]).length)})}
+    <section class="card sg-blk sg-dec" id="sg-dec-${esc(c.code)}">${ask}${accHTML}${agHTML}</section>
+    ${diff}
+    ${st.rvOpen?sgRvHTML(c,st):""}
+    ${g.srcd.length?`<details class="card sg-blk sg-srcd sg-fold" ${st.srcOpen?"open":""} data-sg-fold="${esc(c.code)}"><summary><b>有出处的 ${g.srcd.length} 条</b> <span class="faint sm">${sgCountTxt(g.srcd)} ›</span></summary>${sgTreeHTML(c,st,g.srcd,false,row)}</details>`:""}
     ${intakeLeads}`;
 }
-/* 第二轮 R1：立项卡「怎么验收」——检查项草案逐条：编号、名字、类别、取证命令（立项卡就是开始门，人开工前看到全部验收） */
-function sgAcceptHTML(a){
-  if(!a||!(a.checks||[]).length)return "";
-  return `<section class="card sg-blk sg-accept"><div class="sg-bh"><b>怎么验收</b><small>${a.checks.length} 条检查项 · 确认后建成，进开工约定</small></div>
-    <ul class="sg-list">${a.checks.map(k=>`<li class="sg-row"><span class="sg-part">${esc(k.code)}</span><div class="grow"><b>${esc(k.name)}</b> <span class="pill">${esc(k.category_label||k.category)}</span>${k.when==="post_merge"?' <span class="pill">合入后</span>':""}${k.criteria?`<div class="sm">${esc(k.criteria)}</div>`:""}${(k.run||[]).length?`<div class="xs"><code>${esc(k.run.join(" && "))}</code></div>`:'<div class="xs faint">没登记取证命令（真机 / 人工看 / CI 取证）</div>'}</div></li>`).join("")}</ul>
-    ${a.note?`<div class="xs faint">${esc(a.note)}</div>`:""}</section>`;
+/* 第三轮 S1-d：差异一行「相对 K-n 改了 3 条：s4、s7、新增 a2 · 看对照 ›」，点开按条文配对 */
+function sgRewriteHTML(rw){
+  const ch=rw.changed||[], ad=rw.added||[], rm=rw.removed||[];
+  const n=ch.length+ad.length+rm.length;
+  const who=rw.of_status==="revise"?"你退回的":"";
+  if(!n)return `<p class="sm faint sg-rwl">相对${who} ${esc(rw.of)} 没改条文${rw.title?`（只改了标题：${esc(rw.title.from)} → ${esc(rw.title.to)}）`:""}${rw.reason?` · 你当时的意见：「${esc(rw.reason)}」`:""}</p>`;
+  const ids=[...ch.map(x=>x.id),...ad.map(x=>"新增 "+x.id),...rm.map(x=>"删去原 "+x.id)];
+  return `<details class="card sg-blk sg-rw sg-fold"><summary><b>相对${who} ${esc(rw.of)} 改了 ${n} 条</b>：${esc(ids.join("、"))} <span class="faint sm">· 看对照 ›</span></summary>
+    ${rw.reason?`<div class="sm">你当时的意见：「${esc(rw.reason)}」</div>`:""}
+    ${rw.title?`<div class="sm">标题：<s class="muted">${esc(rw.title.from)}</s> → <b>${esc(rw.title.to)}</b></div>`:""}
+    <ul class="sg-list sg-rwd">${ch.map(x=>`<li class="sg-row"><span class="sg-part">${esc(x.id)}</span><div class="grow"><s class="muted">${esc(x.from)}</s> → <b>${esc(x.to)}</b></div></li>`).join("")}
+    ${ad.map(x=>`<li class="sg-row"><span class="sg-part">${esc(x.id)}</span><div class="grow">新增：<b>${esc(x.text)}</b></div></li>`).join("")}
+    ${rm.map(x=>`<li class="sg-row"><span class="sg-part">原 ${esc(x.id)}</span><div class="grow">删去：<s class="muted">${esc(x.text)}</s></div></li>`).join("")}</ul>
+    <div class="xs faint">其余 ${rw.same||0} 条没变。</div></details>`;
 }
 /* 「现在 3 · 做完 2」这样的分栏计数 */
 function sgCountTxt(xs){return SG_ORDER.map(p=>{const n=xs.filter(x=>x.part===p).length;return n?`${SG_PART[p]} ${n}`:""}).filter(Boolean).join(" · ")}
 
+/* 第三轮 S1-d：人打开过这张卡（只报一次）——智能体重写它时，新卡才露出差异对比 */
+const SG_SEEN={};
+function sgMarkSeen(c){
+  if(SG_SEEN[c.code]||c.status&&c.status!=="pending"||typeof api!=="function")return;
+  SG_SEEN[c.code]=1;const f=sgCardOf(c.code);if(!f)return;
+  setTimeout(()=>{api("card_seen",{project:f.project,card:c.code}).catch(()=>{SG_SEEN[c.code]=0})},0);
+}
 function sgCardHTML(x,c,kind){
   const st=sgSt(c), t=x.t;
+  sgMarkSeen(c);
   const head=`<div class="cardhead">${isMobile()?'<a class="btn sm" href="#/waiting">'+ICON.back+' 等你</a>':""}<span class="kt">${kind==="intake"?"立项 · 开始门":"开始门"}</span>${tyTag(kind==="intake"?((c.payload&&c.payload.draft&&c.payload.draft.kind)==="defect"?"bug":"req"):(t?t.type:"req"))}<h2>${esc(t?t.ref+" "+t.title:(c.payload&&c.payload.draft&&c.payload.draft.title)||c.title)}</h2>
-    <span class="muted sm">${esc(c.code)} · ${kind==="intake"?"线索还没有 issue：先问要不要做，再对齐理解":"issue 已经有人决定要做，只对齐理解，不问要不要做"} · 已等 ${esc(waitTxt(c.waited_minutes||0))}</span></div>`;
+    <span class="muted sm sg-sub">${esc([c.code,typeof sgTierPill==="function"?sgTierPill(c):"",`要你定 ${sgAskN(c)} 件`,sgCostLine(c)].filter(Boolean).join(" · "))} · 已等 ${esc(waitTxt(c.waited_minutes||0))}</span>
+    ${c.start&&c.start.rewrite&&c.start.rewrite.seen===false?`<span class="xs faint sg-sub">取代 ${esc(c.start.rewrite.of)}（你没打开过，已作废）</span>`:""}</div>`;
   const rc=sgCounts(st), un=sgUnanswered(c,st);
   const mbar=`<div class="sg-mbar">${un.length?`<button class="btn human" data-sg="jumpq" data-c="${esc(c.code)}">去答方向题 ↓</button>`:rc.bad?'<button class="btn human" disabled>修订没写清</button>':`<button class="btn human" data-sg="mgo" data-c="${esc(c.code)}">${rc.n?"按修订":""}${kind==="intake"?"去立项 ↓":"去确认 ↓"}</button>`}<button class="btn" data-sg="mother" data-c="${esc(c.code)}">其他决定</button></div>`;
   return `<div class="acard sg">${head}<div class="sg-grid"><div class="sg-main stack">${sgMainHTML(c,st,kind)}</div><aside class="sg-side">${sgSideHTML(c,st,kind)}</aside></div>${mbar}</div>`;
@@ -363,7 +412,9 @@ function sgContractHTML(t){
   const who=k.status==="confirmed"?` · ${esc(String(k.confirmed_by||"").replace(/^human:/,""))} ${esc(lvMd?lvMd(k.confirmed_at):k.confirmed_at)}`:k.status==="revoked"?` · ${esc(String(k.revoked_by||"").replace(/^(human|agent):/,""))} ${esc(lvMd?lvMd(k.revoked_at):k.revoked_at)}`:"";
   // gix#10014：每条只出现一次——推断过的（含你确认了的推断）和确认后改过的放「要你留意」展开；智能体定的单列；其余有出处的收进三栏图
   // gix#10017：每条带 id（上层指回编号跳过来）；写了要点、确认后没被改过的先显示要点，原文点开看
-  const row=x=>`<li class="sg-row ${x.changed?"rev":""}" id="sg-ct-${esc(t.key)}-${esc(x.id)}"><span class="sg-part">${SG_PART[x.part]||x.part}</span><div class="grow">${x.gist&&!x.changed&&!x.was?sgGistHTML(x):`${x.id.startsWith("dir:")?"<b>":""}${esc(x.text)}${x.id.startsWith("dir:")?"</b>":""}`}${x.changed?` <span class="pill k">${x.was?"确认后智能体改过":"确认后智能体改过或新加"} · 你没确认过</span>`:""}${x.was?`<div class="xs faint">原来：${esc(x.was)}</div>`:""}${x.auth?`<div class="xs faint">来自回开始门授权 <a href="#/back/${esc(t.key)}/${esc(x.auth)}">${esc(x.auth)}</a></div>`:""}${x.gist&&!x.changed&&!x.was?"":sgMoreHTML(x)}</div><span class="sg-org ${x.origin}">${esc(SG_ORIGIN[x.origin])}</span>${x.check?`<span class="sg-src">检查项 ${esc(x.check)}</span>`:""}</li>`;
+  // 第三轮 S1-c（L-64）：来历和整份约定的状态一样就不逐条挂（「你没确认过」只在状态里说一次）；不一样的（授权加的、智能体定的、确认后改的）照旧标
+  const dflt=k.status==="confirmed"?"you":"agent";
+  const row=x=>`<li class="sg-row ${x.changed?"rev":""}" id="sg-ct-${esc(t.key)}-${esc(x.id)}"><span class="sg-part">${SG_PART[x.part]||x.part}</span><div class="grow">${x.gist&&!x.changed&&!x.was?sgGistHTML(x):`${x.id.startsWith("dir:")?"<b>":""}${esc(x.text)}${x.id.startsWith("dir:")?"</b>":""}`}${x.changed?` <span class="pill k">${x.was?"确认后智能体改过":"确认后智能体改过或新加"}</span>`:""}${x.was?`<div class="xs faint">原来：${esc(x.was)}</div>`:""}${x.auth?`<div class="xs faint">来自回开始门授权 <a href="#/back/${esc(t.key)}/${esc(x.auth)}">${esc(x.auth)}</a></div>`:""}${x.gist&&!x.changed&&!x.was?"":sgMoreHTML(x)}</div>${x.origin===dflt&&!x.changed?"":`<span class="sg-org ${x.origin}">${esc(SG_ORIGIN[x.origin])}</span>`}${x.check?`<span class="sg-src">检查项 ${esc(x.check)}</span>`:""}</li>`;
   const arch=k.items.filter(sgIsArch), ki=k.items.filter(x=>!sgIsArch(x));
   const ag=ki.filter(x=>x.origin==="ai"), look=ki.filter(x=>x.origin!=="ai"&&(sgWasInf(x)||x.changed)), srcd=ki.filter(x=>x.origin!=="ai"&&!sgWasInf(x)&&!x.changed);
   const ch=k.changed_after_confirm, rm=(ch&&ch.removed)||[];
@@ -477,6 +528,7 @@ document.addEventListener("click",e=>{
   if(a==="ok"){delete st.rev[id];st.ok[id]=!st.ok[id]}
   else if(a==="no"){if(st.rev[id])delete st.rev[id];else{st.rev[id]={mode:"rep",text:""};st.ok[id]=false;const it=(c.start.items||[]).find(x=>x.id===id);if(it&&sgKind(it)==="src")st.srcOpen=true}}
   else if(a==="undo-rev")delete st.rev[id];
+  else if(a==="acc-all"){const g=sgGroups(c), all=g.acc.every(x=>st.ok[x.id]&&!st.rev[x.id]);g.acc.forEach(x=>{if(!st.rev[x.id])st.ok[x.id]=!all})}
   else if(a==="xwant"||a==="xhuh"){st.dec="back";st.hint=null;st.why=a==="xwant"?(c.explain_url?SG_XW+"（现在这张没讲清，请重画）：":SG_XW+"："):SG_XU;render();sgScroll(`#sg-decide-${CSS.escape(code)}`);return}
   else if(a==="jumpdec"){sgScroll(`#sg-dec-${CSS.escape(code)}`);return}
   else if(a==="jumpq"){const q=sgUnanswered(c,st)[0]||(c.questions||[])[0];if(q)sgScroll(`#sg-q-${CSS.escape(code)}-${CSS.escape(q.id)}`);return}
@@ -521,7 +573,10 @@ document.addEventListener("pointerdown",sgDown,true);document.addEventListener("
 const sgUp=()=>{if(!sgPress)return;setTimeout(()=>{if(!sgPress)return;sgPress=false;if(!document.activeElement||!document.activeElement.closest("[data-sgi]"))render()},0)};
 document.addEventListener("pointerup",sgUp,true);document.addEventListener("mouseup",sgUp,true);
 document.addEventListener("focusout",e=>{const el=e.target.closest&&e.target.closest("[data-sgi]");if(el&&!e.relatedTarget?.closest?.("[data-sg]"))setTimeout(()=>{if(sgPress)return;if(!document.activeElement||!document.activeElement.closest("[data-sgi]"))render()},0)});
-document.addEventListener("toggle",e=>{const d=e.target;if(d&&d.dataset&&d.dataset.sgFold){const f=sgCardOf(d.dataset.sgFold);if(f)sgSt(f.c).srcOpen=d.open}},true);
+document.addEventListener("toggle",e=>{const d=e.target;if(!d||!d.dataset)return;
+  if(d.dataset.sgFold){const f=sgCardOf(d.dataset.sgFold);if(f)sgSt(f.c).srcOpen=d.open}
+  if(d.dataset.sgAg){const f=sgCardOf(d.dataset.sgAg);if(f)sgSt(f.c).agOpen=d.open}
+  if(d.dataset.sgWhy){const f=sgCardOf(d.dataset.sgWhy);if(f){const st=sgSt(f.c);(st.whyOpen||(st.whyOpen={}))[d.dataset.q]=d.open}}},true);
 
 (function sgStyle(){const s=document.createElement("style");s.textContent=`
 .sg .sg-grid{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px;align-items:start}
@@ -582,6 +637,16 @@ document.addEventListener("toggle",e=>{const d=e.target;if(d&&d.dataset&&d.datas
 .sg .sg-rvr{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px}.sg .sg-rvr li{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .sg .sg-rv .sel{border:1px solid var(--line-2);border-radius:6px;padding:3px 6px;background:var(--surface);color:var(--fg)}
 .sg-ct{max-width:960px}
+.sg .sg-sub{display:block;margin-top:2px}
+.sg .sg-grp{padding:8px 0;border-top:1px solid var(--line)}.sg .sg-grp:first-child{border-top:0;padding-top:0}
+.sg .sg-gh2{font-weight:600;font-size:14px;display:inline-flex;gap:8px;align-items:center;margin-bottom:4px}.sg .sg-gh2 .btn.on{background:var(--ok-soft);color:var(--ok);border-color:var(--ok)}
+.sg details.sg-agent{margin-top:0;border:0;padding:8px 0;border-top:1px solid var(--line);border-radius:0}.sg details.sg-agent>summary{cursor:pointer;list-style:none}
+.sg .sg-q{padding:6px 0}.sg .sg-qt1{font-weight:600;margin:2px 0 6px}
+.sg .sg-qopts{display:flex;flex-direction:column;gap:6px}.sg .sg-qo{display:flex;gap:6px;align-items:baseline;border:1px solid var(--line-2);border-radius:8px;padding:6px 10px;cursor:pointer}.sg .sg-qo.on{border-color:var(--human);background:var(--human-soft)}.sg .sg-qo.dis{opacity:.6}
+.sg .sg-qs{color:var(--fg-2);font-size:13px}.sg .sg-qsug{margin:6px 0 2px}
+.sg .sg-why{margin:4px 0 6px;font-size:13px}.sg .sg-why>summary{cursor:pointer;color:var(--fg-3)}
+.sg .sg-fold>summary{cursor:pointer}.sg .sg-basis>summary{cursor:pointer;color:var(--fg-3);margin-top:6px}.sg .sg-basis p{margin:4px 0}
+.sg sup.sg-refs{display:inline-flex;gap:2px;margin-left:2px;vertical-align:super;font-size:10px}.sg sup .sg-ref{font-size:10px;padding:0 4px;line-height:1.4}
 .rgx-b{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px}.rgx-nox p{margin:0;padding:8px 10px;border-left:3px solid var(--line-2);background:var(--surface-2);border-radius:4px}
 @media (max-width:760px){
   .sg .sg-grid{grid-template-columns:minmax(0,1fr)}.sg .sg-side{position:static}

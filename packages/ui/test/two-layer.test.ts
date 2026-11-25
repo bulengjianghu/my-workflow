@@ -137,10 +137,10 @@ describe("逐项列表和指回编号", () => {
     expect(each).toContain(`<b class="sg-ew">确认 / 退回</b><span class="sg-en">右栏列全部条文</span><span class="sg-ea" aria-hidden="true">→</span><span class="sg-eb">只列这次会变的</span>`);
     expect(count(each, "→")).toBe(2);
     // 编号：s1 / 条文 2 → 条文；C1 → 以「C1：」开头的那条（s4）；C9 对不上 → 不可点
-    expect(what).toContain('<button class="sg-ref" data-sg="ref" data-t="sg-K-90-s1" title="跳到这一条">条文 1</button>');
-    expect(what).toContain('data-t="sg-K-90-s2" title="跳到这一条">条文 2</button>');
-    expect(what).toContain('data-t="sg-K-90-s4" title="跳到这一条">C1</button>');
-    expect(what).toContain('<span class="sg-ref off" title="没找到这一条">C9</span>');
+    expect(what).toContain('<button class="sg-ref" data-sg="ref" data-t="sg-K-90-s1" title="跳到 条文 1">1</button>');
+    expect(what).toContain('data-t="sg-K-90-s2" title="跳到 条文 2">2</button>');
+    expect(what).toContain('data-t="sg-K-90-s4" title="跳到 C1">C1</button>');
+    expect(what).toContain('<span class="sg-ref off" title="没找到 C9">C9</span>');
     // 每个可点编号指向的条文都在同一页上
     for (const m of what.matchAll(/data-t="(sg-K-90-s\d+)"/g)) expect(h).toContain(`id="${m[1]}"`);
     // 立项卡走同一个组件
@@ -185,13 +185,13 @@ describe("审核 RV-a5d99be3：C 编号按真实检查项判能不能点", () =>
   const toCheck = '<button class="sg-ref" data-sg="refck" data-k="gix-10017" data-ck="C1" title="去任务页看这条检查项">C1</button>';
   it("开始门卡：任务有 C1、本页没有绑定它的条文 → 去任务页定位那条检查项；任务没有 C1、条文写了「C1：」→ 不可点", () => {
     expect(withTask(noPrefix, ["C1"])).toContain(toCheck);
-    expect(C({ checks: [] })).toContain('<span class="sg-ref off" title="没找到这一条">C1</span>');
+    expect(C({ checks: [] })).toContain('<span class="sg-ref off" title="没找到 C1">C1</span>');
   });
   it("任务有 C1：条文里写着「C1：旧验收」但没绑定 C1，不算——仍去任务页定位检查项；条文明确绑着 C1（方向验收）才跳到条文", () => {
     expect(withTask(items, ["C1"])).toContain(toCheck);
     expect(withTask(items, ["C1"])).not.toContain('data-t="sg-K-90-s4"');
     const bound = items.map((x) => (x.id === "s4" ? { ...x, check: "C1" } : x));
-    expect(withTask(bound, ["C1"])).toContain('data-t="sg-K-90-s4" title="跳到这一条">C1</button>');
+    expect(withTask(bound, ["C1"])).toContain('data-t="sg-K-90-s4" title="跳到 C1">C1</button>');
   });
   it("点去任务页的 C 编号：先展开折叠的检查项，等那一行渲染出来再高亮、滚过去", () => {
     let went = "";
@@ -213,8 +213,8 @@ describe("审核 RV-a5d99be3：C 编号按真实检查项判能不能点", () =>
     const t = { key: "gix-10017", ref: "gix#10017", code: "#10017", repo: "gix", title: "两层", type: "req", checks: [{ id: "C2" }],
       _v: { start_contract: { status: "confirmed", status_label: "你确认过的", goal_line: "两层", items: its, direction: [], history: [], amended: [], plain: { ...plain, refs: { change: ["b:K-31:1", "dir:q1"] }, each: [] }, explain_url: null, no_explain: "演示" } } };
     const h = G.sgContractHTML(t);
-    expect(h).toContain('data-t="sg-ct-gix-10017-b:K-31:1" title="跳到这一条">条文 5</button>');
-    expect(h).toContain('data-t="sg-ct-gix-10017-dir:q1" title="跳到这一条">条文 6</button>');
+    expect(h).toContain('data-t="sg-ct-gix-10017-b:K-31:1" title="跳到 条文 5">5</button>');
+    expect(h).toContain('data-t="sg-ct-gix-10017-dir:q1" title="跳到 条文 6">6</button>');
     expect(h).toContain('id="sg-ct-gix-10017-b:K-31:1"');
   });
   it("立项卡（还没有检查项）：只认「怎么算做到」里以「C1：」开头的那条；正文里提到、别的类别开头都不算", () => {
@@ -222,8 +222,8 @@ describe("审核 RV-a5d99be3：C 编号按真实检查项判能不能点", () =>
       { id: "s1", part: "goal", text: "C1：目标里写成这样也不算", source: { kind: "inferred" } },
       { id: "s2", part: "done", text: "验收里提到 C1：中间提到也不算", source: { kind: "inferred" } },
     ];
-    expect(C({ checks: null }, odd)).toContain('<span class="sg-ref off" title="没找到这一条">C1</span>');
-    expect(C({ checks: null })).toContain('data-t="sg-K-90-s4" title="跳到这一条">C1</button>');
+    expect(C({ checks: null }, odd)).toContain('<span class="sg-ref off" title="没找到 C1">C1</span>');
+    expect(C({ checks: null })).toContain('data-t="sg-K-90-s4" title="跳到 C1">C1</button>');
   });
 });
 

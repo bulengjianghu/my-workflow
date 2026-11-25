@@ -1,3 +1,4 @@
+import { questionLengthLint, questionLengthText } from "../intake/question-lint.ts";
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { cutText, omitKeys, pickKeys, type Obj } from "../../tools/mcp-view.ts";
@@ -97,7 +98,9 @@ export const planSubmit = defineTool({
     const start = out.doc.phase === "start";
     // gix#10017：上层（三句人话、逐项列表）指回的条文 / 检查项编号在不在：只提示，照样收下
     const upper = start ? lintUpper(out.doc.intent!, (out.doc.checks_baseline ?? []).map((c) => c.code)) : null;
-    const hint = [out.hint, upper ? upperText(upper) : null].filter(Boolean).join(" ") || null;
+    // 第三轮 S1-a：方向题超长只提醒（出了开始门卡时）
+    const question_lint = start && out.card && i.direction ? questionLengthLint([i.direction]) : [];
+    const hint = [out.hint, upper ? upperText(upper) : null, questionLengthText(question_lint)].filter(Boolean).join(" ") || null;
     // 第二轮 R2：增量提交按合成后的完整一版核（沿用的图解按上一版的文件核锚点）
     const brief = start ? null : lintBrief(i.patch ? { outcome: out.doc.outcome, deviations: out.doc.deviations, areas: out.doc.areas, explainHtml: ex?.html ?? (await readCarried(out.doc.explain_path)) } : { outcome: i.outcome, deviations: i.deviations, areas: i.areas, explainHtml: ex?.html ?? null });
     const extra =
@@ -117,6 +120,7 @@ export const planSubmit = defineTool({
         hint,
         ...(iq ? { intent_lint: iq.lint } : {}),
         ...(upper ? { upper_lint: upper } : {}),
+        ...(question_lint.length ? { question_lint } : {}),
         summary: out.doc.summary,
         impact_paths: out.doc.impact_paths,
         explain_url: out.doc.explain_path ? explainUrl(ctx.deps.config, p.key, taskSlug(task), out.doc.version) : null,

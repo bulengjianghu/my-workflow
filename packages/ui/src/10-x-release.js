@@ -84,7 +84,9 @@ function rgTaskHTML(t,b){
   // 没人确认过：把验收一并摆出（落地文档 P3）
   const done=sc&&sc.status!=="confirmed"?(sc.items||[]).filter(i=>i.part==="done"):[];
   // 每条按自己的来历标：回开始门授权过的那条是「你确认过的」，不能一概写成「你没确认过」
-  const doneHTML=done.length?`<div class="rgdone"><span class="xs faint">怎么算做到</span><ul>${done.map(i=>{const o=RG_ORIGIN[i.origin]||RG_ORIGIN.agent;return `<li>${esc(i.text)} <span class="tg ${o[0]}">${o[1]}</span></li>`}).join("")}</ul></div>`:"";
+  // 第三轮 S1-c（L-64）：「你没确认过」只在标题旁出现一次；来历和整份不一样的（如回开始门授权过的）才逐条标
+  const dflt=sc&&sc.status==="confirmed"?"you":"agent";
+  const doneHTML=done.length?`<div class="rgdone"><span class="xs faint">怎么算做到</span><ul>${done.map(i=>{const o=RG_ORIGIN[i.origin]||RG_ORIGIN.agent;return `<li>${esc(i.text)}${(i.origin||"agent")===dflt?"":` <span class="tg ${o[0]}">${o[1]}</span>`}</li>`}).join("")}</ul></div>`:"";
   const link=sc?`<button class="tlink xs" data-act="rg-contract" data-key="${t.key}">看开工时的完整任务理解 ›</button>`:"";
   const outcome=rs&&rs.k==="none"?`<h3 class="rgh3">现在进行到哪</h3><p class="rgout2">${esc(rs.sub)}</p>`:`<h3 class="rgh3">改完会怎样</h3>${rgOutcomeHTML(t,b)}`;
   return `<section class="rgtask card" id="rg-task"><div class="rgt-h"><h3 class="rgh3">当初要做的</h3>${st}${link}</div><p class="rggoal">${goal}</p>${doneHTML}${outcome}</section>`;
@@ -138,8 +140,9 @@ function rgCardHTML(t,c,i,nAnchor){
   return `<div class="rgc ${hl?"on":""} ${c.explained?"":"gix"} ${decided?"dec":""}" id="rgc-${c.id}" data-anchor="${esc(c.anchor||"")}">
     <div class="rgc-t">${tag}</div>
     <div class="rgc-h">${c.anchor?`<span class="rgn">${nAnchor}</span>`:`<span class="rgn none">·</span>`}<b>${esc(c.what)}</b></div>
-    <dl class="rgdl">${changed}${row("为什么",why)}${worst}${row("建议",advice?esc(advice):"","rgadv")}</dl>
-    ${src}${act}</div>${qThread(t,anc)}`;
+    ${advice?`<p class="sm rgadv1">${esc(advice)}</p>`:""}
+    <details class="rgmore"><summary>${[changed?"改成":"",c.why||!c.explained?"为什么":"",c.worst||c.impact?"最坏":"",src?"出处":""].filter(Boolean).join(" / ")||"细节"} ›</summary><dl class="rgdl">${changed}${row("为什么",why)}${worst}</dl>${src}</details>
+    ${act}</div>${qThread(t,anc)}`;
 }
 /* 能信吗里有问题的（检查没过 / 没验到、审核没收尾 / 免审）各成一件；回归挂在检查那一件下面 */
 function rgIssueHTML(t,b,x,regs){
@@ -484,6 +487,7 @@ button.rgf{cursor:pointer}
 .tg.you{background:var(--ok-soft);color:var(--ok)} .tg.agent{background:var(--warn-soft);color:var(--warn)} .tg.ai{background:var(--surface-3);color:var(--fg-2)}
 .rgv.okdev{background:var(--warn-soft);color:var(--warn)}
 .rghuman{margin:0;font-size:13px;color:var(--fg-2);padding:6px 12px} .rghuman.need{color:var(--danger);font-weight:600}
+.rgadv1{margin:4px 0 2px}.rgmore{margin:2px 0 4px;font-size:13px}.rgmore>summary{cursor:pointer;color:var(--fg-3)}
 .rgconfirm{border:1px solid var(--warn);border-radius:8px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;background:var(--surface)} .rgconfirm .row{display:flex;gap:8px;flex-wrap:wrap}
 .rgc-t{display:flex;gap:4px;flex-wrap:wrap} .rgc-a{display:flex;gap:8px;align-items:center;flex-wrap:wrap} .rgc.dec{border-style:dotted}
 .rgauth{font-size:13px;padding:8px 10px;border-radius:6px;background:var(--surface-2)}
