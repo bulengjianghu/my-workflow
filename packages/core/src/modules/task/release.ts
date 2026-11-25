@@ -1,4 +1,4 @@
-import type { PlannedUndescribedBrief } from "../evidence/arch-gate.ts";
+import type { PlannedNewBrief, PlannedUndescribedBrief } from "../evidence/arch-gate.ts";
 import { grams, similarity } from "../lead/similar.ts";
 import { fallbackOutcome, type AreaDecl, type DeviationDecl } from "../plan/brief.ts";
 import { PART_LABEL, type ChecksDiff, type IntentStatement, type IntentView } from "../plan/start.ts";
@@ -196,7 +196,8 @@ export const isUnplanned = (d: Pick<SketchDeviation, "code" | "key">) => d.code 
  */
 export function classifySketch(sc: (SketchFacts & { evidence_id?: string; check?: string }) | null | undefined): DiffItem[] {
   if (!sc || sc.error) return [];
-  return sc.deviations.map((d) => ({
+  // 第二轮 R3（Q5）：约定新建、代码已落在父模块下的模块不算偏离——不进任何一桶，放行门另列「约定新建，合入后说明书补」
+  return sc.deviations.filter((d) => !d.planned_new).map((d) => ({
     key: `sketch:${d.key}`,
     cls: d.severity === "info" ? ("wording" as const) : ("substantive" as const),
     // 融合 W3 C-3：约定外（代码里多了约定草图没写的模块连线）单独一种说法
@@ -521,6 +522,8 @@ export function releaseBrief(o: {
   archLink?: string | null;
   /** 融合 W4 补丁 C-1(a)：头提交上架构检查证据里约定内、描述待跟上的新依赖（调用方用 plannedUndescribedBrief 算好；只用类型，不依赖证据模块） */
   plannedUndescribed?: PlannedUndescribedBrief | null;
+  /** 第二轮 R3：约定新建、代码已落、描述待补的模块（调用方用 plannedNewBrief 算好）；没有不出这个键 */
+  plannedNew?: PlannedNewBrief | null;
 }) {
   const h = o.intentHistory;
   const att = attentionFor(o);
@@ -556,13 +559,16 @@ export function releaseBrief(o: {
     arch_link: o.archLink ?? null,
     /** 融合 W4 补丁 C-1(a)：「约定内的新连线，描述待跟上 N 条」（只提示，不拦；没有为 null） */
     planned_undescribed: o.plannedUndescribed ?? null,
+    /** 第二轮 R3：「约定新建的模块 N 个，合入后说明书补」（只提示，不出偏离卡；没有时不出这个键，旧页面一字不差） */
+    ...(o.plannedNew ? { planned_new_modules: o.plannedNew } : {}),
   };
 }
 export type ReleaseBrief = ReturnType<typeof releaseBrief>;
 
 /** 结构对照一句话：核成了几处对不上 / 一致 / 没核成 */
 export function structureSummary(sc: SketchFacts & { evidence_id?: string; check?: string; at?: string }) {
-  const open = sc.deviations.filter((d) => d.severity !== "info").length;
+  // 第二轮 R3：约定新建的模块（planned_new）不算对不上——旧架构台没降级时也不计
+  const open = sc.deviations.filter((d) => d.severity !== "info" && !d.planned_new).length;
   const text = sc.error
     ? `草图核对没出结果：${sc.error}（结构偏离这次看不到，不影响合不合）`
     : open

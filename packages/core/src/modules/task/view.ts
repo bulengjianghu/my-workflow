@@ -17,7 +17,7 @@ import { dependencies, issuesOf, projectById, taskRef, type TaskRow } from "./re
 import { taskStateOf } from "./state.ts";
 import { releaseBrief, trustOf } from "./release.ts";
 import { sketchCheckOf, type SketchFacts } from "../evidence/sketch.ts";
-import { archGateOf, plannedUndescribedBrief } from "../evidence/arch-gate.ts";
+import { archGateOf, plannedNewBrief, plannedUndescribedBrief } from "../evidence/arch-gate.ts";
 import { archLinkOf } from "../plan/arch-link.ts";
 import { agreedSketchOf } from "../plan/start.ts";
 import { adviceOf, devVerifyOf, releaseStateOf, reviewSummaryOf } from "./release-state.ts";
@@ -584,6 +584,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   const liveRegs = groups.regressions.filter((r) => groups.all.find((c) => c.code === r.check)?.state !== "pass");
   // 融合 W2 G7 / G9：头提交上的草图核对结果（架构检查证据）与去架构台的深链
   const sketch = await sketchCheckOf(q, t.id, gate.head_sha ?? head);
+  const archGate = await archGateOf(q, t.id, gate.head_sha ?? head);
   const archLink = archLinkFor(deps, p.key, ref, {
     head: gate.head_sha ?? head,
     base: ("merge_check" in gate ? (gate.merge_check as MrMergeability | null)?.target_sha : null) ?? (await targetShaOf(q, t.id, gate.head_sha ?? head)),
@@ -608,7 +609,8 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
     regressions: liveRegs,
     sketch,
     archLink,
-    plannedUndescribed: plannedUndescribedBrief(await archGateOf(q, t.id, gate.head_sha ?? head)),
+    plannedUndescribed: plannedUndescribedBrief(archGate),
+    plannedNew: plannedNewBrief(archGate, sketch),
     trust: trustOf({
       gate: { state: gate.state, head_sha: gate.head_sha, judged_head_sha: gate.judged_head_sha, target_moved: "target_moved" in gate ? gate.target_moved : null, checks: { passed: groups.pre_merge_summary.passed, total: groups.pre_merge_summary.total } },
       rounds: review.rounds,

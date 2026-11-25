@@ -213,6 +213,12 @@ describe("④ 要你判断的：改成 → 为什么 → 最坏 → 建议（gix
     const b0 = { ...brief([]), planned_undescribed: { n: 0, text: "约定内的新连线，描述待跟上 0 条", items: [] } };
     expect(X.rgJudgeHTML(task(rs(), b0), b0)).not.toContain("描述待跟上");
   });
+  it("第二轮 R3：约定新建的模块只说一句「约定新建，合入后说明书补」，不算偏离；没有就不出", () => {
+    const b = { ...brief([]), planned_new_modules: { n: 1, text: "约定新建的模块 1 个，合入后说明书补", items: [{ id: "flow.work.task.blockers", name: "挡门项推导", parent: "flow.work.task", parent_name: "任务", files: ["a.ts"] }] } };
+    const j = X.rgJudgeHTML(task(rs({ dev: false, deviations: { n: 0, unverified: 0, authorized: 0, decided: 0 } }), b), b);
+    expect(j).toContain("约定新建，合入后说明书补：「挡门项推导」（在「任务」下）（不算偏离，不拦合入）");
+    expect(X.rgJudgeHTML(task(rs(), brief([])), brief([]))).not.toContain("约定新建");
+  });
   it("没有要判断的：一句「没有要你判断的」", () => {
     const b = brief([]);
     expect(X.rgJudgeHTML(task(rs({ dev: false, deviations: { n: 0, unverified: 0, authorized: 0, decided: 0 } }), b), b)).toContain("没有要你判断的");

@@ -7,6 +7,8 @@ import { intakeDraft } from "../intake/service.ts";
 import { setTaskStatus } from "../../repo/task.ts";
 import { projectById, registerAfterReport, taskRef } from "../task/repo.ts";
 import { designNameOf } from "../../ports/desk-contract.ts";
+import { plannedNewBrief, type ArchGateFacts, type PlannedNewBrief } from "../evidence/arch-gate.ts";
+import type { SketchFacts } from "../evidence/sketch.ts";
 
 /**
  * G11 合入后自建任务（55 号 §3 / X10，C6）：合入事件后让执行机在目标分支的新头上跑 `arch stale`，
@@ -58,10 +60,31 @@ export function parseStale(j: unknown): StaleFacts | { error: string } {
 const REASON_LABEL: Record<string, string> = { explainer: "讲解", description: "描述" };
 const reasonText = (m: StaleModule) => m.reasons.map((r) => REASON_LABEL[r] ?? r).join("和") || "说明书";
 
-/** 线索原话（给人看：模块只用 name，ID 放括号里当出处） */
-export function staleLeadText(projectKey: string, mrIid: number, head: string, f: StaleFacts): string {
+/** 线索原话（给人看：模块只用 name，ID 放括号里当出处）；第二轮 R3：约定新建的模块单列「必须补上」 */
+export function staleLeadText(projectKey: string, mrIid: number, head: string, f: StaleFacts, pn: PlannedNewBrief | null = null): string {
   const lines = f.modules.slice(0, 30).map((m) => `- 「${m.name}」的${reasonText(m)}落后于代码${m.paths.length ? `（改到：${m.paths.slice(0, 5).join("、")}${m.paths.length > 5 ? " 等" : ""}）` : ""}`);
-  return [`${projectKey} 合入 !${mrIid}（${head.slice(0, 8)}）后，架构台判出 ${f.count} 个模块的说明书过期：`, ...lines, f.modules.length > 30 ? `……共 ${f.modules.length} 个` : ""].filter(Boolean).join("\n");
+  const must = (pn?.items ?? []).map((m) => `- 「${m.name}」（${m.id}）：约定新建、代码已落在「${m.parent_name}」下${m.files.length ? `（${m.files.slice(0, 5).join("、")}${m.files.length > 5 ? " 等" : ""}）` : ""}，描述里还没有`);
+  return [
+    f.count > 0 ? `${projectKey} 合入 !${mrIid}（${head.slice(0, 8)}）后，架构台判出 ${f.count} 个模块的说明书过期：` : `${projectKey} 合入 !${mrIid}（${head.slice(0, 8)}）后，说明书要补约定新建的模块：`,
+    ...lines,
+    f.modules.length > 30 ? `……共 ${f.modules.length} 个` : "",
+    ...(must.length ? ["必须补上的新模块（约定里新建的）：", ...must] : []),
+  ].filter(Boolean).join("\n");
+}
+
+/** 第二轮 R3：合入的任务在架构检查证据里留下的「约定新建、代码已落」的模块（取最近一份带 gate / 草图核对结果的证据）；没有为 null */
+export async function plannedNewOfTask(q: ServiceDeps["db"], taskId: string | null): Promise<PlannedNewBrief | null> {
+  if (!taskId) return null;
+  const r = await q.query<{ id: string; code: string; ag: ArchGateFacts | null; sc: SketchFacts | null }>(
+    `select e.id, c.code, e.facts->'arch_gate' as ag, e.facts->'sketch_check' as sc
+       from evidence e join "check" c on c.id = e.check_id
+      where c.task_id = $1 and c.category = 'architecture' and c.status = 'active' and (e.facts ? 'arch_gate' or e.facts ? 'sketch_check')
+      order by e.fetched_at desc limit 1`,
+    [taskId],
+  );
+  const row = r.rows[0];
+  if (!row) return null;
+  return plannedNewBrief(row.ag ? { ...row.ag, evidence_id: row.id, check: row.code } : null, row.sc ? { ...row.sc, evidence_id: row.id, check: row.code } : null);
 }
 
 const inflight = new Map<string, Promise<void>>();
@@ -134,26 +157,29 @@ async function staleCheck(deps: ServiceDeps, ev: MergedEvent, project: Awaited<R
   if (rec.step?.exit_code !== 0) return finish(deps, id, "failed", `arch stale 没判成（退出码 ${rec.step?.exit_code ?? "无"}）`, raw);
   const f = parseStale(rec.json);
   if ("error" in f) return finish(deps, id, "failed", f.error, raw);
-  if (f.count <= 0 || !f.modules.length) return finish(deps, id, "clean", null, { ...raw, count: f.count, modules: [] });
+  // 第二轮 R3（Q5）：约定新建的模块合入后必须补进说明书——arch stale 没判出过期也照样建任务
+  const pn = await plannedNewOfTask(deps.db, ev.taskId).catch(() => null);
+  if ((f.count <= 0 || !f.modules.length) && !pn) return finish(deps, id, "clean", null, { ...raw, count: f.count, modules: [] });
 
   const head = ev.head;
   try {
-    await createStaleTask(deps, id, project, ev, head, f, raw);
+    await createStaleTask(deps, id, project, ev, head, f, raw, pn);
   } catch (e) {
     // 建 issue / 任务失败（托管端不通等）：整笔回滚，这次合入记「没判成」，不留半截线索
     await finish(deps, id, "failed", `判出 ${f.count} 个模块过期，但没建成任务：${(e as Error).message}`, { ...raw, count: f.count, modules: f.modules });
   }
 }
 
-async function createStaleTask(deps: ServiceDeps, id: string, project: Awaited<ReturnType<typeof projectById>>, ev: MergedEvent, head: string, f: StaleFacts, raw: Record<string, unknown>): Promise<void> {
-  const names = f.modules.map((m) => m.name);
+async function createStaleTask(deps: ServiceDeps, id: string, project: Awaited<ReturnType<typeof projectById>>, ev: MergedEvent, head: string, f: StaleFacts, raw: Record<string, unknown>, pn: PlannedNewBrief | null = null): Promise<void> {
+  const must = pn?.items ?? [];
+  const names = [...must.map((m) => m.name), ...f.modules.map((m) => m.name).filter((n) => !must.some((m) => m.name === n))];
   await runWrite(deps.db, POST_MERGE_ACTOR, { action: "arch.post_merge" }, async (w) => {
     // 复核：没被并发的另一条占走（行还在 running）
     const cur = (await w.tx.query<{ status: string }>("select status from post_merge_check where id = $1 for update", [id])).rows[0];
     if (cur?.status !== "running") return;
     const lead = await insertLead(w, project.id, {
       kind: "requirement",
-      text: staleLeadText(project.key, ev.mrIid, head, f),
+      text: staleLeadText(project.key, ev.mrIid, head, f, pn),
       conclusion: `更新 ${names.slice(0, 5).map((n) => `「${n}」`).join("")}${names.length > 5 ? ` 等 ${names.length} 个模块` : ""}的说明书，跟上 !${ev.mrIid} 的代码`,
       source_type: "post_merge",
       source_ref: `${project.key}!${ev.mrIid}@${head}`,
@@ -167,9 +193,13 @@ async function createStaleTask(deps: ServiceDeps, id: string, project: Awaited<R
         kind: "requirement",
         title: `说明书过期：${names.slice(0, 3).join("、")}${names.length > 3 ? ` 等 ${names.length} 个模块` : ""}（!${ev.mrIid} 合入后）`.slice(0, 200),
         leads: [lead.code],
-        summary: `合入 !${ev.mrIid} 后架构台判出 ${f.count} 个模块的描述或讲解落后于代码，要更新说明书跟上代码`,
+        summary: `合入 !${ev.mrIid} 后架构台判出 ${f.count} 个模块的描述或讲解落后于代码${must.length ? `，另有 ${must.length} 个约定新建的模块描述里还没有` : ""}，要更新说明书跟上代码`,
         scope: {
-          do: f.modules.slice(0, 20).map((m) => `更新「${m.name}」的${reasonText(m)}${m.explainers.length ? `（${m.explainers.slice(0, 3).join("、")}）` : ""}`),
+          do: [
+            // 第二轮 R3：约定新建的模块列在最前，标「必须补上」
+            ...must.slice(0, 20).map((m) => `必须补上：新模块「${m.name}」（${m.id}，挂在「${m.parent_name}」下${m.files.length ? `；文件 ${m.files.slice(0, 5).join("、")}` : ""}）的描述——约定里新建的`),
+            ...f.modules.slice(0, 20).map((m) => `更新「${m.name}」的${reasonText(m)}${m.explainers.length ? `（${m.explainers.slice(0, 3).join("、")}）` : ""}`),
+          ],
           not: ["不改代码：只让说明书跟上这次合入"],
         },
         priority: { level: "medium", reason: "说明书落后于代码，写前判定和放行门会按旧描述判；不急但要在下一次相关改动前补上" },
@@ -182,14 +212,14 @@ async function createStaleTask(deps: ServiceDeps, id: string, project: Awaited<R
     );
     const task = out.task;
     await w.tx.query("update post_merge_check set status = 'created', lead_id = $2, new_task_id = $3, result = $4, finished_at = $5 where id = $1", [
-      id, lead.id, task?.id ?? null, JSON.stringify({ ...raw, count: f.count, modules: f.modules }), deps.now().toISOString(),
+      id, lead.id, task?.id ?? null, JSON.stringify({ ...raw, count: f.count, modules: f.modules, ...(pn ? { planned_new_modules: pn.items } : {}) }), deps.now().toISOString(),
     ]);
     w.emit({
       action: "arch.post_merge",
       projectId: project.id,
       subjectType: "task",
       subjectId: task?.id ?? null,
-      payload: { mr_iid: ev.mrIid, head, count: f.count, modules: f.modules.map((m) => m.id), lead: lead.code, task: task ? taskRef(project.key, task) : null },
+      payload: { mr_iid: ev.mrIid, head, count: f.count, modules: f.modules.map((m) => m.id), ...(pn ? { planned_new_modules: pn.items.map((m) => m.id) } : {}), lead: lead.code, task: task ? taskRef(project.key, task) : null },
     });
   });
 }

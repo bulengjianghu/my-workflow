@@ -90,6 +90,40 @@ export function parsePlannedUndescribed(raw: string | null | undefined): Planned
 export const plannedUndescribedText = (n: number) => `约定内的新连线，描述待跟上 ${n} 条`;
 
 /**
+ * 第二轮 R3（20 号「第二轮补充」R3.2，desk-r2 定）：约定草图里新建、描述里还没有、代码已落在父模块下的模块。
+ * `arch gate` / `arch turn-check` / `arch sketch-check` 顶层的 `plannedNewModules`：`[{ id, name, parent, files[] }]`，按 id 排序；
+ * 只提示，不判红。GIX 放行门显示「约定新建，合入后说明书补」，不出偏离卡；合入后自建说明书任务把它们列为必补项。
+ */
+export const PLANNED_NEW_MODULES_FIELD = "plannedNewModules";
+export interface PlannedNewModule {
+  /** 草图里的模块 ID */
+  id: string;
+  /** 草图里的模块名（没给同 ID） */
+  name: string;
+  /** 描述里的父模块 ID */
+  parent: string;
+  /** 落在父模块下、分给它的新文件 */
+  files: string[];
+}
+
+/** 读一份 plannedNewModules 数组（不是数组 / 缺 id 或 parent 的项丢掉；不认识的字段忽略） */
+export function parsePlannedNewModules(v: unknown): PlannedNewModule[] {
+  if (!Array.isArray(v)) return [];
+  return v.slice(0, 200).flatMap((x): PlannedNewModule[] => {
+    if (!x || typeof x !== "object") return [];
+    const e = x as Record<string, unknown>;
+    const id = optStr(e.id);
+    const parent = optStr(e.parent) ?? modOf(e.parent)?.id ?? null;
+    if (!id || !parent) return [];
+    const files = Array.isArray(e.files) ? e.files.filter((f): f is string => typeof f === "string" && !!f).slice(0, 100).map((f) => f.slice(0, 500)) : [];
+    return [{ id, name: optStr(e.name) ?? id, parent, files }];
+  });
+}
+
+/** 放行门上的说法 */
+export const plannedNewModulesText = (n: number) => `约定新建的模块 ${n} 个，合入后说明书补`;
+
+/**
  * X11 `source.design`（C-6：`<设计>@<版本>` / `<设计>@sketch` / `intent:<草图 ID>`）→ `sketch archive` 要的设计名。
  * `intent:` 指的是持久草图，不是设计，返回 null（不归档）。
  */

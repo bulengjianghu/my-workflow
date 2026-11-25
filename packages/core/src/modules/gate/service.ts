@@ -456,9 +456,10 @@ async function deviationNudgeFor(q: Queryable, task: Task, checks: Array<{ code:
 }
 
 /** 没有方案档案时的结构偏离提醒：草图对不上 N 处（没认可的 error / warning），列出键，交方案档案时在 deviations 里说明 */
-export function sketchNudge(sc: { error: string | null; deviations: Array<{ key: string; severity: string }> } | null): string | null {
+export function sketchNudge(sc: { error: string | null; deviations: Array<{ key: string; severity: string; planned_new?: unknown }> } | null): string | null {
   if (!sc || sc.error) return null;
-  const open = sc.deviations.filter((d) => d.severity !== "info");
+  // 第二轮 R3：约定新建、代码已落的模块不算对不上
+  const open = sc.deviations.filter((d) => d.severity !== "info" && !d.planned_new);
   if (!open.length) return null;
   return `草图对不上 ${open.length} 处（结构偏离，只提示，不挡门）：${open.map((d) => `sketch:${d.key}`).join(" ")}——还没交方案档案；交的时候在 deviations 里逐处说明（covers 写上这些键），或改代码对上约定`;
 }

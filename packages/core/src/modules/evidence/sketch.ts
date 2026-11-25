@@ -1,4 +1,5 @@
 import type { Queryable } from "../../db/pool.ts";
+import { parsePlannedNewModules, type PlannedNewModule } from "../../ports/desk-contract.ts";
 
 /**
  * 草图核对结果（融合 W2 G7；契约 X4 §4.2 `arch sketch-check --sketch <文件> --json`）：
@@ -24,6 +25,8 @@ export interface SketchDeviation {
   relation: string | null;
   /** 已认可时的理由 */
   accepted: string | null;
+  /** 第二轮 R3：约定新建、代码已落在父模块下（架构台把 missing-module 降为 info 时带）；没有不出这个键 */
+  planned_new?: { parent: SketchModule; files: string[] };
 }
 export interface SketchFacts {
   kind: "arch.sketch-check";
@@ -36,6 +39,8 @@ export interface SketchFacts {
   consistent: boolean | null;
   parse_issues: Array<{ message: string; at: string | null }>;
   deviations: SketchDeviation[];
+  /** 第二轮 R3：约定新建、代码已落在父模块下的模块（20 号 R3.2；旧证据、没给 --base 时没有） */
+  planned_new_modules?: PlannedNewModule[];
   /** 读不懂 / 没跑成：有值时其余字段不可信 */
   error: string | null;
 }
@@ -79,9 +84,13 @@ export function parseSketchCheck(raw: string | null | undefined): SketchFacts {
     });
     const sev = typeof d.severity === "string" && SEV.has(d.severity) ? (d.severity as SketchDeviation["severity"]) : "warning";
     const message = str(d.message);
+    const pn = obj(d.plannedNew);
+    const pp = pn ? obj(pn.parent) : null;
+    const pid = pp ? str(pp.id, 200) : pn ? str(pn.parent, 200) : null;
     return [{
       key, code: str(d.code, 100) ?? "sketch.unknown", severity: sev, title: str(d.title, 1000) ?? message ?? key, message, anchor: str(d.anchor, 200), modules: mods,
       relation: str(tg?.relation, 200), accepted: str(obj(d.accepted)?.reason, 1000),
+      ...(pn && pid ? { planned_new: { parent: { id: pid, name: (pp && str(pp.name, 200)) || pid }, files: (Array.isArray(pn.files) ? pn.files : []).filter((f): f is string => typeof f === "string").slice(0, 100) } } : {}),
     }];
   });
   return {
@@ -96,6 +105,7 @@ export function parseSketchCheck(raw: string | null | undefined): SketchFacts {
       return m ? [{ message: m, at: str(p!.at, 200) }] : [];
     }),
     deviations,
+    ...(Array.isArray(o.plannedNewModules) && o.plannedNewModules.length ? { planned_new_modules: parsePlannedNewModules(o.plannedNewModules) } : {}),
     error: null,
   };
 }
