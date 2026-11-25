@@ -27,6 +27,7 @@ describe("S2 图例", () => {
     // 走查补丁：图例在、又没有结构条文（只有落点 + 新增模块没写成条文时照样有条文，这里没有）→「架构落点」整块不出
     const touchOnly = G.sgCardHTML({ t: null }, card48({}, { legend, landing: { modules: [{ id: "core.release", name: "放行汇总", change: "touch" }], links: [], sketch: false } }), "start");
     expect(touchOnly).not.toContain("sg-arch");
+    expect(touchOnly).toContain("这次没交草图：放行门不核结构偏离"); // 没交草图这件事不丢
     // 图例在「这件事」那块里、图解后面（图解内部不放链接）
     expect(h.indexOf("sg-x")).toBeLessThan(h.indexOf("sg-lg"));
   });

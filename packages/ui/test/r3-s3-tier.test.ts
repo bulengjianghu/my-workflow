@@ -23,7 +23,7 @@ describe("S3 小档卡", () => {
     const h = G.sgCardHTML({ t: null }, smallCard(), "start");
     expect(h).toContain("K-48 · 小档 · 要你定 0 件 · 半天");
     expect(h).toContain('<span class="pill k">小档</span> GIX 判：不改结构 · 预计改 10 个文件，其中 8 个只改 import 路径或注释（不计） · 没有难撤回动作');
-    expect(h).toContain("<b>不做：</b>不动其余 3 条已知违规");
+    expect(h).toContain('<b>不做：</b>不动其余 3 条已知违规 <span class="sg-src">线索 · L-81</span>');
     // 走查补丁：标题下已写「要你定 0 件」，下面有验收组时不再出「要你定的 · 0 件」那一组
     expect(h).not.toContain("要你定的 · 0 件");
     expect(h).not.toContain("有出处的 2 条"); // 不做那条不再收进折叠

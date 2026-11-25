@@ -20,7 +20,7 @@ function sgHard(cost){const h=cost.hard||[];return [...h,...(cost.hard_auto||[])
 function sgLandHTML(land,rows,o){
   if(!land&&!rows.length)return "";
   // 第三轮 S2 走查补丁：有图例、又没有结构条文时，这一块只剩「只是落点」几句套话——动到的模块图例里已经有了，整块不出
-  if(o.legend&&!rows.length)return "";
+  if(o.legend&&!rows.length)return land&&land.sketch?"":`<p class="xs faint sg-nosk">这次没交草图：放行门不核结构偏离</p>`;
   const L=land||{modules:[],links:[],sketch:false};
   const mods=!o.legend&&(L.modules||[]).length?`<p class="sm sg-land"><span class="faint">落点</span> ${L.modules.map(m=>`<span class="pill ${m.change==="touch"?"":"k"}">${esc(m.name)}${m.change==="touch"?"":" · "+esc(SG_MCHG[m.change]||m.change)}</span>`).join(" ")}</p>`:"";
   const sk=L.sketch?(L.sketch_stale?`<p class="xs warnt">你改过结构条文，草图原文还是改之前的：智能体按你的改写更新草图后走回开始门重交</p>`:`<p class="xs faint">草图原文${o.ro?"已":"随确认"}存进约定；放行门按它核对结构偏离（只提示，不拦）</p>`):`<p class="xs faint">这次没交草图：放行门不核结构偏离</p>`;
@@ -349,8 +349,8 @@ function sgSideHTML(c,st,kind){
     p?"":s.worth?`<p>值不值得做：${esc(s.worth)}</p>`:"",
   ].join("");
   return `<div class="sg-rail" id="sg-decide-${esc(c.code)}">
-    ${p?`<div class="sg-k">要不要做</div><div class="sm">${esc(({high:"高",medium:"中",low:"低"})[(p.priority||{}).level]||"—")} · ${esc((p.priority||{}).reason||"")}${(p.depends_on||[]).length?` · 依赖 ${esc(p.depends_on.join("、"))}`:""}</div>${nDecided?`<div class="xs faint">已决定的 ${nDecided} 条不用再拍要不要做。</div>`:""}`:""}
-    ${rvb?`<div class="sg-k">怎么审</div><div class="sm">${esc(sgRvText(sgRvPlan(c,st)))} · <button class="tlink" data-sg="rv-jump" data-c="${esc(c.code)}">改</button></div>`:""}
+    ${p?`<div class="sg-k">要不要做</div><div class="sm">${esc(({high:"高",medium:"中",low:"低"})[(p.priority||{}).level]||"—")} · ${esc((p.priority||{}).reason||"")}${(p.depends_on||[]).length?` · 依赖 ${esc(p.depends_on.join("、"))}`:" · 无依赖"}</div>${nDecided?`<div class="xs faint">已决定的 ${nDecided} 条不用再拍要不要做。</div>`:""}`:""}
+    ${rvb?`<div class="sg-k">怎么审</div><div class="sm">${esc(sgRvText(sgRvPlan(c,st)))} <span class="pill k">${esc(st.rv&&JSON.stringify(sgRvBody(st.rv))!==JSON.stringify(sgRvBody(Object.assign({note:""},rvb.prefill)))?"你改过":SG_RVBY[rvb.prefill.by]||rvb.prefill.by||"")}</span> · <button class="tlink" data-sg="rv-jump" data-c="${esc(c.code)}">改</button></div>`:""}
     <details class="sm sg-basis"><summary>代价与依据 ›</summary>${basis}</details>
     ${decide}</div>`;
 }
@@ -382,7 +382,7 @@ function sgMainHTML(c,st,kind){
       ${dirs.length?`<ul class="sg-list">${dirs.map(x=>`<li class="sg-row"><span class="sg-part">所选方向</span><div class="grow"><b>${esc(x.text)}</b> <span class="pill k">${esc(x.dir)}</span></div></li>`).join("")}</ul>`:g.qs.some(q=>q.options.some(o=>o.verify))?'<p class="xs faint">选了方向，对应那条验收会出现在这里。</p>':""}
       ${acc.length&&s.accept.note?`<div class="xs faint">${esc(s.accept.note)}</div>`:""}</div>`:"";
   // ③ 智能体替你定了 N 件：一行列出要点，展开看理由（不用点）
-  const outHTML=g.outs.length?`<p class="sm sg-grp sg-outs"><b>不做：</b>${g.outs.map(x=>esc(x.text)).join("；")}</p>`:"";
+  const outHTML=g.outs.length?`<p class="sm sg-grp sg-outs"><b>不做：</b>${g.outs.map(x=>`${esc(x.text)} <span class="sg-src">${esc(sgSrcTxt(x.source))}</span>`).join("；")}</p>`:"";
   const agHTML=g.ag.length?`<details class="sg-grp sg-agent" ${st.agOpen?"open":""} data-sg-ag="${esc(c.code)}"><summary><span class="sg-gh2">智能体替你定了 ${g.ag.length} 件</span> <span class="sm faint">（${esc(g.ag.map(x=>x.gist||x.text).map(t=>t.length>16?t.slice(0,16)+"…":t).join("、"))}）· 看理由 ›</span></summary><ul class="sg-list">${g.ag.map(row).join("")}</ul></details>`:"";
   // 第三轮 S1-d：重写回来的卡——旧卡你看过 / 退回过才露差异，放在拍板区之后、默认一行；按条文配对
   const diff=rw&&rw.seen!==false?sgRewriteHTML(rw):"";
