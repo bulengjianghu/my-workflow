@@ -70,3 +70,26 @@ describe("K5 doctor：技能 4.0.0、执行记录钩子、能力目录", () => {
     expect(r.out).toContain("! 执行记录钩子：GIX3_SKIP_HOOKS=1，没查");
   });
 });
+
+describe("瘦身 S2（L-65）：doctor 逐文件核对技能，Codex 那份也查", () => {
+  const files = (extra: Record<string, string>) => ({ ...BASE, "/repo/skills/gix-claim/start.md": "新", "/home/.claude/skills/gix-claim/start.md": "新", "/home/.claude/settings.json": SETTINGS, "/home/.gix3/app/deploy/hooks/gix3-trail.mjs": "", ...extra });
+  const withDirs = (f: Record<string, string>, env: NodeJS.ProcessEnv = {}) => {
+    const p = probes(f, env);
+    return { ...p, listFiles: (d: string) => (d === "/repo/skills/gix-claim" ? ["SKILL.md", "start.md"] : p.listFiles(d)) };
+  };
+  it("版本一样、内容不一样：技能 ✕", async () => {
+    const r = await run(withDirs(files({ "/home/.claude/skills/gix-claim/start.md": "旧" })), client({ "media-platform": MP_CAPS }));
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("✕ 技能：版本一致但内容不一致：gix-claim/start.md");
+  });
+  it("装了 Codex：那份也逐文件比；一致 ✓，旧了 ✕", async () => {
+    const codex = { "/home/.codex": "", "/home/.codex/skills/gix-claim": "", "/home/.codex/skills/gix-claim/SKILL.md": SKILL("4.0.0"), "/home/.codex/skills/gix-claim/start.md": "新" };
+    const ok = await run(withDirs(files(codex), { CODEX_HOME: "/home/.codex" }), client({ "media-platform": MP_CAPS }));
+    expect(ok.out).toContain("✓ 技能（Codex）：1 个与仓库一致（/home/.codex/skills）");
+    const old = await run(withDirs(files({ ...codex, "/home/.codex/skills/gix-claim/start.md": "旧" }), { CODEX_HOME: "/home/.codex" }), client({ "media-platform": MP_CAPS }));
+    expect(old.code).toBe(1);
+    expect(old.out).toContain("✕ 技能（Codex）：与仓库不一致：gix-claim/start.md");
+    const skip = await run(withDirs(files(codex), { CODEX_HOME: "/home/.codex", GIX3_SKIP_CODEX: "1" }), client({ "media-platform": MP_CAPS }));
+    expect(skip.out).not.toContain("技能（Codex）");
+  });
+});

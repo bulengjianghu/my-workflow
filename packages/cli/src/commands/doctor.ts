@@ -47,6 +47,18 @@ export function versionOf(skillMd: string | null): string | null {
   return v ? v[1]! : null;
 }
 
+/** 一个技能目录和仓库那份逐文件比（含子目录；不算装机脚本放的标记文件），返回不一致的相对路径 */
+function skillDrift(p: DoctorProbes, repo: string, inst: string, rel = ""): string[] {
+  const out: string[] = [];
+  const subdirs = new Set(p.listDirs(repo));
+  for (const f of p.listFiles(repo)) {
+    if (f === ".gix3-installed" || subdirs.has(f)) continue;
+    if (p.readText(path.join(repo, f)) !== p.readText(path.join(inst, f))) out.push(rel + f);
+  }
+  for (const d of subdirs) out.push(...skillDrift(p, path.join(repo, d), path.join(inst, d), `${rel}${d}/`));
+  return out;
+}
+
 function gitlabHost(p: DoctorProbes): string {
   const home = expandHome(p.env.GIX3_HOME ?? "~/.gix3");
   const raw = p.readText(path.join(home, "config.yaml"));
@@ -152,9 +164,22 @@ export async function diagnose(p: DoctorProbes, env: CommandEnv): Promise<Item[]
     if (have === want) good.push(`${name} ${have}`);
     else bad.push(`${name}（仓库 ${want ?? "?"}，已装 ${have ?? "无"}）`);
   }
+  // 瘦身 S2（L-65）：版本一样但内容不一样（改了没升版本、装了一半）也算不一致
+  const drift = repoSkills.flatMap((name) => skillDrift(p, path.join(p.repoRoot, "skills", name), path.join(dst, name)).map((f) => `${name}/${f}`));
   if (!repoSkills.length) items.push({ level: "warn", name: "技能", detail: `没找到仓库技能目录 ${path.join(p.repoRoot, "skills")}` });
   else if (bad.length) items.push({ level: "fail", name: "技能", detail: `与仓库不一致：${bad.join("、")}`, fix: "deploy/gix3.sh install 同步技能（旧同名技能会先备份）" });
+  else if (drift.length) items.push({ level: "fail", name: "技能", detail: `版本一致但内容不一致：${drift.slice(0, 5).join("、")}${drift.length > 5 ? ` 等 ${drift.length} 个文件` : ""}`, fix: "deploy/gix3.sh skills install" });
   else items.push({ level: "ok", name: "技能", detail: `${good.length} 个与仓库一致（${dst}）` });
+  // Codex 那份（L-65）：装了 Codex 才查
+  const codexHome = expandHome(p.env.CODEX_HOME ?? "~/.codex");
+  const codexDst = expandHome(p.env.CODEX_SKILLS_DIR ?? path.join(codexHome, "skills"));
+  if (p.env.GIX3_SKIP_CODEX !== "1" && repoSkills.length && (p.exists(codexHome) || p.exists(codexDst))) {
+    const off = repoSkills.flatMap((name) =>
+      p.exists(path.join(codexDst, name)) ? skillDrift(p, path.join(p.repoRoot, "skills", name), path.join(codexDst, name)).map((f) => `${name}/${f}`) : [`${name}（没装）`],
+    );
+    if (off.length) items.push({ level: "fail", name: "技能（Codex）", detail: `与仓库不一致：${off.slice(0, 5).join("、")}${off.length > 5 ? ` 等 ${off.length} 处` : ""}`, fix: "deploy/gix3.sh skills install" });
+    else items.push({ level: "ok", name: "技能（Codex）", detail: `${repoSkills.length} 个与仓库一致（${codexDst}）` });
+  }
   if (p.exists(path.join(dst, "gix-signal"))) items.push({ level: "warn", name: "旧技能", detail: "gix-signal 还在（已被 gix-lead 取代）", fix: "deploy/gix3.sh install 会备份后移除" });
   // K3：合入回到人手上（GitLab 里点合入），gix-merge 已删
   if (p.exists(path.join(dst, "gix-merge"))) items.push({ level: "warn", name: "旧技能", detail: "gix-merge 还在（已删：智能体不合入，人在 GitLab 点合入）", fix: "deploy/gix3.sh install 会备份后移除" });
