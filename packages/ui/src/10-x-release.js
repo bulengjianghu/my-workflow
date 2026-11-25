@@ -196,7 +196,7 @@ function rgChecksHTML(t){
   const c=checkCount(t), b=rgB(t), tr=b&&b.trust;
   if(!t.checks.length&&!(t.ruleMiss||[]).length)return rgFold(t,"checks","检查项",t.noRule?"规则不要求检查":"还没有检查项",`<p class="sm muted">${t.noRule?"这类改动规则不要求检查，智能体也没加":"智能体交方案后，规则要求的会自动带上"}</p>`,false);
   const quiet=k=>k.st==="ok"&&!lvCheckMark(t.checksDiff,k.id)&&!k.changed&&k.tier!=="self";
-  const ex=t.checks.filter(k=>!quiet(k)), df=t.checksDiff, dn=df?(df.added||[]).length+(df.removed||[]).length+(df.changed||[]).length:0;
+  const ex=t.checks.filter(k=>!quiet(k)), df=t.checksDiff, dn=df?(df.added||[]).length+(df.unseen||[]).length+(df.removed||[]).length+(df.changed||[]).length:0;
   const allOk=!ex.length&&!(t.ruleMiss||[]).length&&!dn;
   const sum=allOk?`全过 ${c.ok}/${c.n}${tr&&tr.checks.on_head?`，验的是最新提交 ${esc(tr.checks.head)}`:""}${df?"，和开工时约定的一样":""}`:`${c.ok}/${c.n} 通过 · ${ex.length+(t.ruleMiss||[]).length} 项要看${dn?` · 相对约定 ${dn} 处变化`:""}`;
   const all=RG.ck[t.key];
@@ -319,7 +319,7 @@ function rgOpenRaw(t){
     const rows=[...A.statements.filter(x=>!kb.has(key(x))).map(x=>["del","−",x,null]),...B.statements.filter(x=>!ka.has(key(x))).map(x=>["add","+",x,null]),...B.statements.filter(x=>ka.has(key(x))&&sj(ka.get(key(x)).source)!==sj(x.source)).map(x=>["src","~",x,ka.get(key(x)).source])];
     rows.sort((p,q)=>PART_ORDER.indexOf(p[2].part)-PART_ORDER.indexOf(q[2].part));
     pairs.push(`<h4 class="rgdh">v${esc(A.version)} → v${esc(B.version)} <small class="faint">${rows.length} 行${A.readiness!==B.readiness?` · 判断 ${A.readiness==="ready"?"信息齐备":"需要对齐"} → ${B.readiness==="ready"?"信息齐备":"需要对齐"}`:""}</small></h4>${rows.length?rows.map(([k,m,x,from])=>`<div class="rgd ${k}"><i>${m}</i><span class="tg">${PART[x.part]||x.part}</span><span class="grow">${esc(x.text)} ${k==="src"?`<span class="xs faint">出处 </span>${srcTag(from)} → `:""}${srcTag(x.source)}</span></div>`).join(""):'<p class="sm muted">陈述没变（只是重交）</p>'}`)}
-  const ck=(t.dev||[]).filter(d=>/^check_/.test(d.kind)).map(d=>`<div class="rgd"><i>·</i><span class="grow">${esc(d.text)}</span></div>`).join("")+((t.checksDiff&&t.checksDiff.added)||[]).map(c=>`<div class="rgd add"><i>+</i><span class="grow">新加检查项 ${esc(c)}</span></div>`).join("");
+  const ck=(t.dev||[]).filter(d=>/^check_/.test(d.kind)).map(d=>`<div class="rgd"><i>·</i><span class="grow">${esc(d.text)}</span></div>`).join("")+((t.checksDiff&&t.checksDiff.added)||[]).map(c=>`<div class="rgd add"><i>+</i><span class="grow">新加检查项 ${esc(c)}</span></div>`).join("")+((t.checksDiff&&t.checksDiff.unseen)||[]).map(c=>`<div class="rgd add"><i>+</i><span class="grow">检查项 ${esc(c)} 开工前你没看到</span></div>`).join("");
   openDrawer(rgDrawerHead("任务模型新旧对照与原始差异","第一层只列实质变化；这里是全文和逐条 −/+")+`<div class="dr-b">${cmp}${pairs.length?`<h3 class="rgdh" id="rg-rawdiff">任务模型逐条差异</h3>${pairs.join("")}`:""}${ck?`<h3 class="rgdh">检查项相对开工约定</h3>${ck}`:""}</div>`,"rg",{cls:"wide"});
 }
 

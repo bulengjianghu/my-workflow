@@ -114,7 +114,7 @@ function checksHTML(t){
       <div class="ckgrp"><h3>智能体自己加的 · ${self.length}</h3>${selfRows||(self.length?'<p class="rnone">都通过，已折叠</p>':'<p class="rnone">没有</p>')}</div>
       ${removedRows(t)}${folded||all?`<button class="tlink ckfold" data-act="ck-all" data-key="${t.key}">${all?"收起通过的 ▴":`另 ${folded} 项通过、和开始时一样 ▸`}</button>`:""}`;
   }
-  const df=t.checksDiff, dn=df?(df.added||[]).length+(df.removed||[]).length+new Set((df.changed||[]).filter(x=>x.field!=="name").map(x=>x.code)).size:0;
+  const df=t.checksDiff, dn=df?(df.added||[]).length+(df.unseen||[]).length+(df.removed||[]).length+new Set((df.changed||[]).filter(x=>x.field!=="name").map(x=>x.code)).size:0;
   const sub=(t.checks.length?`合入前 ${c.ok}/${c.n} 通过${t.commit?` · 证据对的是最新提交 ${t.commit}`:""}`:"")+(df?` · 相对开始档案 v${df.baseline_version}：${dn?dn+" 处变化":"没变"}`:"");
   return `<section class="card ckcard" id="checks"><div class="sec-h"><h2>检查项 <small class="faint">· 逐条对照</small></h2><small>${esc(sub)}</small><span class="sp xs faint">点「›」看证据：来源、原始报告、测试代码</span></div>${body}</section>`;
 }

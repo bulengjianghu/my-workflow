@@ -219,6 +219,8 @@ export const BaselineCheck = z.object({
   when: z.string(),
   source: z.string(),
   required_level: z.string().nullable().optional(),
+  /** 第二轮裁决：GIX 自动拍进基线、人没在确认的那张卡上看到过（立项卡「怎么验收」/ 开始门的方向验收）的检查项 */
+  unseen: z.boolean().optional(),
 });
 export type BaselineCheck = z.infer<typeof BaselineCheck>;
 
@@ -316,24 +318,43 @@ export const BASELINE_ACTOR = "system:baseline";
  * plan_doc 只追加（库里有触发器），所以 GIX 照抄最新一版开始档案追加一版（任务模型、审法、图解原样，记录人 system:baseline），基线随之快照；
  * 条文一字不差，约定的确认状态不动（contractOf 按「照抄重交不算新版」判）。返回新版本和拍进去的编号；不用拍为 null。
  */
-export async function autoBaseline(w: WriteScope, deps: ServiceDeps, task: Pick<TaskRow, "id" | "project_id" | "code">): Promise<{ version: number; from: number; checks: string[] } | null> {
+export async function autoBaseline(w: WriteScope, deps: ServiceDeps, task: Pick<TaskRow, "id" | "project_id" | "code">): Promise<{ version: number; from: number; checks: string[]; unseen: string[] } | null> {
   const last = await latestStartDoc(w.tx, task.id);
   if (!last?.intent) return null;
   if ((last.checks_baseline ?? []).some((c) => c.source !== "rule")) return null;
   const now = await snapshotChecks(w.tx, task.id);
   if (!now.some((c) => c.source !== "rule")) return null;
+  // 第二轮裁决：新拍进来的非规则检查项里，人没在确认的那张卡上看到过的，标「开工前你没看到」
+  const prev = new Set((last.checks_baseline ?? []).map((c) => c.code));
+  const seen = await seenChecks(w.tx, task.id);
+  const unseen = now.filter((c) => c.source !== "rule" && !prev.has(c.code) && !seen.has(c.code)).map((c) => c.code);
   const doc = await insertStartDoc(w, deps, task, {
     intent: last.intent, body: last.body, impact_paths: last.impact_paths, summary: last.summary, asks: last.ask_codes,
-    explain_path: last.explain_path, explain_sha256: last.explain_sha256, created_by: BASELINE_ACTOR,
+    explain_path: last.explain_path, explain_sha256: last.explain_sha256, created_by: BASELINE_ACTOR, unseen,
   });
   w.emit({
     action: "checks.baseline_auto",
     projectId: task.project_id,
     subjectType: "plan_doc",
     subjectId: doc.id,
-    payload: { task_id: task.id, task: task.code, version: doc.version, from_version: last.version, from: (last.checks_baseline ?? []).map((c) => c.code), to: now.map((c) => c.code) },
+    payload: { task_id: task.id, task: task.code, version: doc.version, from_version: last.version, from: (last.checks_baseline ?? []).map((c) => c.code), to: now.map((c) => c.code), unseen },
   });
-  return { version: doc.version, from: last.version, checks: now.map((c) => c.code) };
+  return { version: doc.version, from: last.version, checks: now.map((c) => c.code), unseen };
+}
+
+/**
+ * 人在定下约定的那张卡上看到过的检查项编号：最近一次确认 / 授权记录里条文挂的检查项（方向验收、授权加的验收），
+ * 加上那张卡是立项卡时「怎么验收」列的那几条。没确认过（开工时没人看过）为空。
+ */
+async function seenChecks(q: Queryable, taskId: string): Promise<Set<string>> {
+  const r = await q.query<{ items: Array<{ check?: string | null }> | null; accept: { checks?: Array<{ code: string }> } | null; type: string | null }>(
+    `select s.items, c.payload->'accept' as accept, c.type from start_confirm s left join card c on c.id = s.card_id
+      where s.task_id = $1 and s.kind in ('confirm', 'amend') order by s.seq desc limit 1`,
+    [taskId],
+  );
+  const row = r.rows[0];
+  if (!row) return new Set();
+  return new Set([...(row.items ?? []).flatMap((x) => (x.check ? [x.check] : [])), ...(row.type === "intake" ? (row.accept?.checks ?? []).map((c) => c.code) : [])]);
 }
 
 export const startDocs = async (q: Queryable, taskId: string): Promise<PlanDocRow[]> =>
@@ -352,10 +373,14 @@ export async function insertStartDoc(
   w: WriteScope,
   deps: ServiceDeps,
   task: Pick<TaskRow, "id" | "project_id" | "code">,
-  o: { intent: StoredIntent; body?: string | null; impact_paths?: string[]; summary?: string | null; asks?: string[]; explain_path?: string | null; explain_sha256?: string | null; version?: number; created_by: string },
+  o: { intent: StoredIntent; body?: string | null; impact_paths?: string[]; summary?: string | null; asks?: string[]; explain_path?: string | null; explain_sha256?: string | null; version?: number; created_by: string; /** 人在确认的卡上看到过的检查项编号（不再标「开工前你没看到」） */ seen?: string[]; /** 这次新标「开工前你没看到」的编号 */ unseen?: string[] },
 ): Promise<PlanDocRow> {
   const n = o.version ?? (await nextDocVersion(w.tx, task.id));
-  const baseline = await snapshotChecks(w.tx, task.id);
+  // 第二轮裁决：上一版基线里标了「开工前你没看到」的检查项，重拍时照旧标（人确认的卡上列过的除外）
+  const prevUnseen = new Set(((await latestStartDoc(w.tx, task.id))?.checks_baseline ?? []).filter((c) => c.unseen).map((c) => c.code));
+  const seen = new Set(o.seen ?? []);
+  const mark = new Set([...[...prevUnseen].filter((c) => !seen.has(c)), ...(o.unseen ?? [])]);
+  const baseline = (await snapshotChecks(w.tx, task.id)).map((c) => (mark.has(c.code) ? { ...c, unseen: true } : c));
   // gix#10016：调用方没给审法（智能体交的开始档案、立项直接建的）→ GIX 预填：项目默认优先，没设用按风险算的建议
   if (o.intent.review === undefined) o = { ...o, intent: { ...o.intent, review: await prefillReview(w.tx, task, { impact_paths: o.impact_paths, hard: [...(o.intent.cost?.hard ?? []), ...(o.intent.cost?.hard_arch ?? [])], lines: o.intent.cost?.lines }, deps) } };
   const goal = o.intent.statements.find((s) => s.part === "goal")?.text ?? null;
@@ -439,6 +464,8 @@ export function intentDiff(a: IntentView, b: IntentView) {
 
 export type ChecksDiff = {
   baseline_version: number;
+  /** 第二轮裁决：GIX 自动拍进基线、开工前你没看到的检查项（还在的）；没有时不出这个键 */
+  unseen?: string[];
   added: string[];
   removed: Array<{ code: string; name: string }>;
   changed: Array<{ code: string; field: "name" | "category" | "criteria" | "when" | "required_level"; from: unknown; to: unknown }>;
@@ -463,8 +490,10 @@ export function checksDiffOf(baseline: { version: number; checks: BaselineCheck[
       if (stableJson(from ?? null) !== stableJson(to ?? null)) changed.push({ code: b.code, field: f, from, to });
     }
   }
+  const unseen = baseline.checks.filter((c) => c.unseen && cur.has(c.code)).map((c) => c.code);
   return {
     baseline_version: baseline.version,
+    ...(unseen.length ? { unseen } : {}),
     added: current.filter((c) => !base.has(c.code)).map((c) => c.code),
     removed: baseline.checks.filter((b) => !cur.has(b.code)).map((b) => ({ code: b.code, name: b.name })),
     changed,

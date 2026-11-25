@@ -177,6 +177,8 @@ export function classifyChecks(d: ChecksDiff | null, names: Map<string, string> 
     else out.push({ ...base, cls: "substantive", label: c.field === "when" ? "挪到合入后" : `${FIELD[c.field]}改了`, what: `${c.code}${nm ? `「${nm}」` : ""}的${FIELD[c.field]}改了` });
   }
   for (const code of d.added) out.push({ key: `check:${code}`, cls: "wording", label: "加严", what: `新加检查项 ${code}${names.get(code) ? `「${names.get(code)}」` : ""}`, agreed: null, actual: names.get(code) ?? code });
+  // 第二轮裁决：GIX 自动拍进基线、人开工前没在卡上看到的，和「开工后加的」同一桶，换个说法
+  for (const code of d.unseen ?? []) out.push({ key: `check:${code}`, cls: "wording", label: "开工前你没看到", what: `检查项 ${code}${names.get(code) ? `「${names.get(code)}」` : ""}开工前你没看到（GIX 替智能体拍进了约定的基线）`, agreed: null, actual: names.get(code) ?? code });
   return out;
 }
 

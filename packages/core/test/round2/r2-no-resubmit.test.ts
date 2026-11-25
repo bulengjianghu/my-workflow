@@ -53,7 +53,7 @@ describe("检查项基线自动拍（Q3）", () => {
     const before = (await env.db.query("select count(*)::int as n from plan_doc p join task t on t.id = p.task_id where t.code = $1", [`#${task.split("#")[1]}`])).rows[0].n;
 
     const u = await call(env, "checks_upsert", { task, checks: [{ name: "状态组合表", category: "unit", criteria: { text: "组合表全过" }, run: { commands: ["pnpm test"] } }, { name: "类型", category: "unit", criteria: { text: "typecheck 过" } }] }, A);
-    expect(u.data.baseline_auto).toEqual({ version: expect.any(Number), from: v0.start_contract.doc_version, checks: ["C1", "C2"] });
+    expect(u.data.baseline_auto).toEqual({ version: expect.any(Number), from: v0.start_contract.doc_version, checks: ["C1", "C2"], unseen: ["C1", "C2"] });
     expect(u.next.text).toMatch(/拍进基线（约定不变，不用你重交开始档案）/);
     // GIX 照抄追加一版（记录人 system:baseline），智能体不用重交；约定不降级
     const after = (await env.db.query("select count(*)::int as n from plan_doc p join task t on t.id = p.task_id where t.code = $1", [`#${task.split("#")[1]}`])).rows[0].n;
@@ -63,10 +63,10 @@ describe("检查项基线自动拍（Q3）", () => {
     expect(by.checks_baseline.map((c: { code: string }) => c.code)).toEqual(["C1", "C2"]);
     const v1 = (await call(env, "task_get", { task, detail: "full" }, HUMAN)).data;
     expect(v1.start_contract).toMatchObject({ status: "confirmed", doc_version: v0.start_contract.doc_version });
-    expect(v1.checks_diff).toEqual({ baseline_version: u.data.baseline_auto.version, added: [], removed: [], changed: [] });
+    expect(v1.checks_diff).toEqual({ baseline_version: u.data.baseline_auto.version, unseen: ["C1", "C2"], added: [], removed: [], changed: [] });
     expect(v1.start_contract.changed_after_confirm).toBeNull();
     const ev = (await env.db.query("select payload from event where action = 'checks.baseline_auto'")).rows.map((r) => r.payload);
-    expect(ev).toEqual([expect.objectContaining({ task: expect.any(String), from: [], to: ["C1", "C2"], from_version: v0.start_contract.doc_version })]);
+    expect(ev).toEqual([expect.objectContaining({ task: expect.any(String), from: [], to: ["C1", "C2"], unseen: ["C1", "C2"], from_version: v0.start_contract.doc_version })]);
 
     // 有了基线以后：再加的照旧算「开工后加的」，不再自动拍
     const u2 = await call(env, "checks_upsert", { task, checks: [{ name: "架构检查", category: "architecture", criteria: { text: "gate 绿" } }] }, A);

@@ -186,7 +186,7 @@ export const checksUpsert = defineTool({
       },
       next: {
         ...next,
-        text: `检查项已更新（新增 ${out.added.length}、改 ${out.updated.length}、删 ${out.removed.length}${out.rule_added.length ? `、规则要求自动补 ${out.rule_added.join("、")}` : ""}）。${out.baseline_auto ? `约定原来没有检查项基线：GIX 已照抄开始档案 v${out.baseline_auto.from} 追加 v${out.baseline_auto.version}，把 ${out.baseline_auto.checks.join("、")} 拍进基线（约定不变，不用你重交开始档案）。` : ""}${probe.blocks.length || probe.warns.length || probe.cases_unmatched.length ? `预检：${warn}` : "预检：各条证据都取得到。"}${next.text}`,
+        text: `检查项已更新（新增 ${out.added.length}、改 ${out.updated.length}、删 ${out.removed.length}${out.rule_added.length ? `、规则要求自动补 ${out.rule_added.join("、")}` : ""}）。${out.baseline_auto ? `约定原来没有检查项基线：GIX 已照抄开始档案 v${out.baseline_auto.from} 追加 v${out.baseline_auto.version}，把 ${out.baseline_auto.checks.join("、")} 拍进基线（约定不变，不用你重交开始档案）${out.baseline_auto.unseen.length ? `；其中 ${out.baseline_auto.unseen.join("、")} 人开工前没在卡上看到，放行门会标「开工前你没看到」` : ""}。` : ""}${probe.blocks.length || probe.warns.length || probe.cases_unmatched.length ? `预检：${warn}` : "预检：各条证据都取得到。"}${next.text}`,
       },
     };
   },
