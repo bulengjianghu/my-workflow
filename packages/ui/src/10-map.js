@@ -129,7 +129,10 @@ function lvGate(v,checks,comments,me){
   (g.missing||[]).forEach(x=>{
     const n0=m.length;
     lvGateItem(x,m,name,comments,v);
-    for(let i=n0;i<m.length;i++)if(x.who)m[i].who=x.who;
+    /* gix#10026：归谁只读服务端挡门项清单（release_state.blockers）；清单里没有的（旧服务端）照抄门判 */
+    const bk=(rs.blockers||[]).find(y=>y.kind===x.kind&&y.ref===(x.ref??null))||(x.kind==="review_run"?(rs.blockers||[]).find(y=>y.kind==="rejudge"&&y.ref===(x.ref??null)):null);
+    const who=bk?bk.who:x.who;
+    for(let i=n0;i<m.length;i++)if(who)m[i].who=who;
   });
   function lvGateItem(x,m,name,comments,v){
     if(x.kind==="pipeline"){m.push({k:"fail",lab:"流水线",text:x.reason||"合入请求的流水线没通过 / 状态未知",hint:x.hint});return}
