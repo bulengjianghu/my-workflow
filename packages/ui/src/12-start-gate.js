@@ -367,7 +367,7 @@ function sgMainHTML(c,st,kind){
   const row=it=>sgRowHTML(c,st,it);
   // ① 要你定的：推断（验收以外）逐条 ✓ ✕ + 方向题
   const ask=g.ask.length+g.qs.length?`<div class="sg-grp"><div class="sg-gh2">要你定的 · ${g.ask.length+g.qs.length} 件</div>${g.ask.length?`<ul class="sg-list">${g.ask.map(row).join("")}</ul>`:""}${sgDirHTML(c,st,false)}</div>`
-    :`<div class="sg-grp"><div class="sg-gh2">要你定的 · 0 件</div><p class="sm faint">没有要你拍板的取舍；看一眼下面的验收对不对。</p></div>`;
+    :`<div class="sg-grp"><div class="sg-gh2">要你定的 · 0 件</div><p class="sm faint">没有要你拍板的取舍${(s.accept&&(s.accept.checks||[]).length)||g.acc.length?"；看一眼下面的验收对不对":""}。</p></div>`;
   // ② 怎么验收：检查项草案 + 推断的验收 + 所选方向的验收；整组认可（某条不对点它 ✕）
   const acc=s.accept&&(s.accept.checks||[]).length?s.accept.checks:[];
   const accN=acc.length+g.acc.length+dirs.length;
