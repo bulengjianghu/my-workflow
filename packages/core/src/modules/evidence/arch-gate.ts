@@ -1,6 +1,5 @@
 import type { Queryable } from "../../db/pool.ts";
-import { parsePlannedNewModules, parsePlannedUndescribed, plannedNewModulesText, plannedUndescribedText, type PlannedNewModule, type PlannedUndescribed } from "../../ports/desk-contract.ts";
-import type { SketchFacts } from "./sketch.ts";
+import { parsePlannedNewModules, parsePlannedUndescribed, plannedNewBrief as mergePlannedNew, plannedUndescribedText, type PlannedNewBrief, type PlannedNewModule, type PlannedNewSketch, type PlannedUndescribed } from "../../ports/desk-contract.ts";
 
 /**
  * 架构检查（arch gate --json）里 GIX 要读的那部分（融合 W4 补丁 C-1(a)；59 号裁决）：
@@ -70,43 +69,9 @@ export function plannedUndescribedBrief(ag: (ArchGateFacts & { evidence_id?: str
   return { n: items.length, text: plannedUndescribedText(items.length), items: items.slice(0, 50), check: ag?.check ?? null, evidence_id: ag?.evidence_id ?? null };
 }
 
-export interface PlannedNewBrief {
-  n: number;
-  text: string;
-  /** parent_name：草图核对里带了父模块名就用，没有同 ID */
-  items: Array<PlannedNewModule & { parent_name: string }>;
-  check: string | null;
-  evidence_id: string | null;
-}
+export type { PlannedNewBrief };
 
-/**
- * 第二轮 R3：放行门上「约定新建，合入后说明书补」一条（只提示，不出偏离卡）。
- * 来源合并：gate JSON 的 plannedNewModules、草图核对顶层的 plannedNewModules、草图核对里降为 info 且带 plannedNew 的 missing-module；按 id 去重。
- * 没有为 null。
- */
-export function plannedNewBrief(
-  ag: (ArchGateFacts & { evidence_id?: string; check?: string }) | null | undefined,
-  sc: (Pick<SketchFacts, "deviations" | "planned_new_modules" | "error"> & { evidence_id?: string; check?: string }) | null | undefined,
-): PlannedNewBrief | null {
-  const by = new Map<string, PlannedNewModule & { parent_name: string }>();
-  const put = (m: PlannedNewModule, parentName?: string | null) => {
-    const old = by.get(m.id);
-    by.set(m.id, {
-      id: m.id, name: m.name || old?.name || m.id, parent: m.parent || old?.parent || "",
-      parent_name: parentName || old?.parent_name || m.parent,
-      files: [...new Set([...(old?.files ?? []), ...m.files])].sort(),
-    });
-  };
-  for (const m of ag?.planned_new_modules ?? []) put(m);
-  if (sc && !sc.error) {
-    for (const m of sc.planned_new_modules ?? []) put(m);
-    for (const d of sc.deviations) {
-      if (!d.planned_new) continue;
-      const id = d.key.replace(/^missing-module:/, "");
-      put({ id, name: d.modules.find((x) => x.id === id)?.name ?? d.modules[0]?.name ?? id, parent: d.planned_new.parent.id, files: d.planned_new.files }, d.planned_new.parent.name);
-    }
-  }
-  if (!by.size) return null;
-  const items = [...by.values()].sort((a, b) => a.id.localeCompare(b.id));
-  return { n: items.length, text: plannedNewModulesText(items.length), items: items.slice(0, 50), check: ag?.check ?? sc?.check ?? null, evidence_id: ag?.evidence_id ?? sc?.evidence_id ?? null };
+/** 第二轮 R3：放行门上「约定新建，合入后说明书补」一条（合并口径在 ports/desk-contract.ts，合入后检查也用同一份） */
+export function plannedNewBrief(ag: (ArchGateFacts & { evidence_id?: string; check?: string }) | null | undefined, sc: PlannedNewSketch | null | undefined): PlannedNewBrief | null {
+  return mergePlannedNew(ag, sc);
 }

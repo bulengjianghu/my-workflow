@@ -123,6 +123,54 @@ export function parsePlannedNewModules(v: unknown): PlannedNewModule[] {
 /** 放行门上的说法 */
 export const plannedNewModulesText = (n: number) => `约定新建的模块 ${n} 个，合入后说明书补`;
 
+/** 合并口径的两处来源（结构类型：证据里存的 facts.arch_gate / facts.sketch_check 的那几个字段） */
+export interface PlannedNewGate { planned_new_modules?: PlannedNewModule[]; evidence_id?: string; check?: string }
+export interface PlannedNewSketch {
+  error: string | null;
+  planned_new_modules?: PlannedNewModule[];
+  deviations: Array<{ key: string; modules: Array<{ id: string; name: string }>; planned_new?: { parent: { id: string; name: string }; files: string[] } }>;
+  evidence_id?: string;
+  check?: string;
+}
+export interface PlannedNewBrief {
+  n: number;
+  text: string;
+  /** parent_name：草图核对里带了父模块名就用，没有同 ID */
+  items: Array<PlannedNewModule & { parent_name: string }>;
+  check: string | null;
+  evidence_id: string | null;
+}
+
+/**
+ * 第二轮 R3：放行门上「约定新建，合入后说明书补」一条（只提示，不出偏离卡）。
+ * 来源合并：gate JSON 的 plannedNewModules、草图核对顶层的 plannedNewModules、草图核对里降为 info 且带 plannedNew 的 missing-module；按 id 去重。
+ * 没有为 null。
+ */
+export function plannedNewBrief(ag: PlannedNewGate | null | undefined, sc: PlannedNewSketch | null | undefined): PlannedNewBrief | null {
+  const by = new Map<string, PlannedNewModule & { parent_name: string }>();
+  const put = (m: PlannedNewModule, parentName?: string | null) => {
+    const old = by.get(m.id);
+    by.set(m.id, {
+      id: m.id, name: m.name || old?.name || m.id, parent: m.parent || old?.parent || "",
+      parent_name: parentName || old?.parent_name || m.parent,
+      files: [...new Set([...(old?.files ?? []), ...m.files])].sort(),
+    });
+  };
+  for (const m of ag?.planned_new_modules ?? []) put(m);
+  if (sc && !sc.error) {
+    for (const m of sc.planned_new_modules ?? []) put(m);
+    for (const d of sc.deviations) {
+      if (!d.planned_new) continue;
+      const id = d.key.replace(/^missing-module:/, "");
+      put({ id, name: d.modules.find((x) => x.id === id)?.name ?? d.modules[0]?.name ?? id, parent: d.planned_new.parent.id, files: d.planned_new.files }, d.planned_new.parent.name);
+    }
+  }
+  if (!by.size) return null;
+  const items = [...by.values()].sort((a, b) => a.id.localeCompare(b.id));
+  return { n: items.length, text: plannedNewModulesText(items.length), items: items.slice(0, 50), check: ag?.check ?? sc?.check ?? null, evidence_id: ag?.evidence_id ?? sc?.evidence_id ?? null };
+}
+
+
 /**
  * X11 `source.design`（C-6：`<设计>@<版本>` / `<设计>@sketch` / `intent:<草图 ID>`）→ `sketch archive` 要的设计名。
  * `intent:` 指的是持久草图，不是设计，返回 null（不归档）。

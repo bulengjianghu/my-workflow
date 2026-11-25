@@ -3,6 +3,8 @@ import { z } from "zod";
 import { defineModule, defineTool } from "../../tools/define.ts";
 import type { Next } from "../../tools/result.ts";
 import { addFinding, concludeFinding, finalizeBatch, getBatch } from "./service.ts";
+import { forgeName, forgeOf } from "../../forge/index.ts";
+import type { ToolCtx } from "../../context.ts";
 import { runWrite } from "../../write/run-write.ts";
 import { actorText } from "../../domain/actor.ts";
 import { GixError } from "../../tools/result.ts";
@@ -56,6 +58,28 @@ export const reviewBatchGet = defineTool({
   async handler(ctx, i) { return { data: await getBatch(ctx, i), next: { text: "已读取审核批次原文", waiting_on: "none" } }; },
 });
 
+/**
+ * 第二轮 R4（L-90）：fix_commit 要是真提交，且在这个任务的合入请求上（是合入请求的头提交，或托管端说这个提交属于它）。
+ * 任务还没有合入请求时只核提交在不在。返回完整提交号。托管端不通报 port_error（过一会重试）。
+ */
+async function resolveFixCommit(ctx: ToolCtx, row: { task_id: string; project_id: string; task_code: string }, ref: string): Promise<string> {
+  const want = ref.trim();
+  if (!/^[0-9a-f]{7,40}$/i.test(want)) throw new GixError("bad_input", `fix_commit「${ref}」不是提交号`, "填改它的那个提交的提交号（7–40 位十六进制，git rev-parse HEAD 拿到的）");
+  const mrs = (await ctx.deps.db.query<{ mr_iid: number; head_sha: string | null }>("select mr_iid, head_sha from task_mr where task_id = $1", [row.task_id])).rows;
+  // 就是合入请求现在的头提交（最常见）：不用问托管端
+  const head = mrs.find((m) => m.head_sha?.toLowerCase().startsWith(want.toLowerCase()))?.head_sha;
+  if (head) return head.toLowerCase();
+  const project = await projectById(ctx.deps.db, row.project_id);
+  const forge = forgeOf(ctx.deps, project);
+  const c = await forge.getCommit(project.gitlab_path, want.toLowerCase());
+  if (!c) throw new GixError("bad_input", `fix_commit ${want} 在${forgeName(project)}上找不到`, "先把改动推到合入请求的分支上，再用推上去的提交号下结论");
+  const sha = c.id.toLowerCase();
+  if (!mrs.length) return sha;
+  const on = new Set((await forge.listMrsForCommit(project.gitlab_path, sha)).map((m) => m.iid));
+  if (mrs.some((m) => on.has(m.mr_iid))) return sha;
+  throw new GixError("bad_input", `fix_commit ${sha.slice(0, 8)} 不在 ${row.task_code} 的合入请求（${mrs.map((m) => `!${m.mr_iid}`).join("、")}）上`, "填这个任务合入请求分支上的那个提交；提交在别的分支上就先合过来再下结论");
+}
+
 export const reviewFindingConclude = defineTool({
   name: "review_finding_conclude",
   description:
@@ -72,7 +96,7 @@ export const reviewFindingConclude = defineTool({
   // 第二轮 R4（L-90）：MCP 只回编号和结论（意见原文不回显；HTTP 不变）
   mcpResult: (d) => pickKeys(d as Obj, ["id", "conclusion", "fix_commit", "lead_code"]),
   async handler(ctx, i) {
-    const f = await concludeFinding(ctx, i);
+    const f = await concludeFinding(ctx, i, (row, ref) => resolveFixCommit(ctx, row, ref));
     return { data: f, next: { text: f.lead_code ? `已转线索 ${f.lead_code}` : "已下结论", waiting_on: "none" } };
   },
 });

@@ -6,9 +6,7 @@ import { insertLead } from "../lead/index.ts";
 import { intakeDraft } from "../intake/service.ts";
 import { setTaskStatus } from "../../repo/task.ts";
 import { projectById, registerAfterReport, taskRef } from "../task/repo.ts";
-import { designNameOf } from "../../ports/desk-contract.ts";
-import { plannedNewBrief, type ArchGateFacts, type PlannedNewBrief } from "../evidence/arch-gate.ts";
-import type { SketchFacts } from "../evidence/sketch.ts";
+import { designNameOf, plannedNewBrief, type PlannedNewBrief, type PlannedNewGate, type PlannedNewSketch } from "../../ports/desk-contract.ts";
 
 /**
  * G11 合入后自建任务（55 号 §3 / X10，C6）：合入事件后让执行机在目标分支的新头上跑 `arch stale`，
@@ -75,7 +73,7 @@ export function staleLeadText(projectKey: string, mrIid: number, head: string, f
 /** 第二轮 R3：合入的任务在架构检查证据里留下的「约定新建、代码已落」的模块（取最近一份带 gate / 草图核对结果的证据）；没有为 null */
 export async function plannedNewOfTask(q: ServiceDeps["db"], taskId: string | null): Promise<PlannedNewBrief | null> {
   if (!taskId) return null;
-  const r = await q.query<{ id: string; code: string; ag: ArchGateFacts | null; sc: SketchFacts | null }>(
+  const r = await q.query<{ id: string; code: string; ag: PlannedNewGate | null; sc: PlannedNewSketch | null }>(
     `select e.id, c.code, e.facts->'arch_gate' as ag, e.facts->'sketch_check' as sc
        from evidence e join "check" c on c.id = e.check_id
       where c.task_id = $1 and c.category = 'architecture' and c.status = 'active' and (e.facts ? 'arch_gate' or e.facts ? 'sketch_check')

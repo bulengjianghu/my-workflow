@@ -7,8 +7,6 @@ import { GixError, notFound } from "../../tools/result.ts";
 import { runWrite, type WriteScope } from "../../write/run-write.ts";
 import { loadTask } from "../evidence/repo.ts";
 import { requireLiveReviewSession } from "./session.ts";
-import { projectById } from "../task/repo.ts";
-import { forgeName, forgeOf } from "../../forge/index.ts";
 
 /** 审核意见：只记事实与结论；未结论的意见挡合入门（G8）。 */
 
@@ -138,7 +136,10 @@ export interface ConcludeInput {
   lead?: string;
 }
 
-export async function concludeFinding(ctx: ToolCtx, i: ConcludeInput) {
+/** 第二轮 R4（L-90）：核 fix_commit 的函数（工具层给；返回完整提交号，核不到就抛） */
+export type FixResolver = (row: { task_id: string; project_id: string; task_code: string }, ref: string) => Promise<string>;
+
+export async function concludeFinding(ctx: ToolCtx, i: ConcludeInput, resolveFix: FixResolver | null = null) {
   if (i.conclusion === "fixed" && !i.fix_commit) throw new GixError("bad_input", "「已改」要给改它的提交", "fix_commit = 提交号");
   if (i.conclusion === "wont_fix" && !i.detail) throw new GixError("bad_input", "「不改」要写理由", "detail = 为什么不改");
   const r0 = await ctx.deps.db.query(`select f.*, t.project_id, t.code as task_code from review_finding f join task t on t.id = f.task_id join project p on p.id = t.project_id where p.key = $1 and f.id::text like $2`, [
@@ -157,33 +158,12 @@ export async function concludeFinding(ctx: ToolCtx, i: ConcludeInput) {
     if (changed.rows[0]) throw new GixError("conflict", `审核意见的结论已改过一次（现在是 ${row.conclusion}）`, "结论只能改一次；还要改请人在审阅页处理");
     change = { from: row.conclusion as string };
   }
-  // 第二轮 R4（L-90）：「已改」的提交要在这个任务的合入请求上找得到，存完整提交号
-  const fix = i.conclusion === "fixed" ? await resolveFixCommit(ctx, row, i.fix_commit!) : null;
+  // 第二轮 R4（L-90）：「已改」的提交要在这个任务的合入请求上找得到，存完整提交号（核法由调用方给：工具层问托管端）
+  const fix = i.conclusion === "fixed" && resolveFix ? await resolveFix(row, i.fix_commit!) : null;
   const i2 = fix ? { ...i, fix_commit: fix } : i;
   return runWrite(ctx.deps.db, ctx.actor, { action: "review.conclude", projectId: row.project_id, requestId: ctx.requestId }, (w) => concludeInTx(w, row, i2, ctx.deps.now(), change));
 }
 
-/**
- * 第二轮 R4（L-90）：fix_commit 要是真提交，且在这个任务的合入请求上（是合入请求的头提交，或托管端说这个提交属于它）。
- * 任务还没有合入请求时只核提交在不在。返回完整提交号。托管端不通报 port_error（过一会重试）。
- */
-async function resolveFixCommit(ctx: ToolCtx, row: { task_id: string; project_id: string; task_code: string }, ref: string): Promise<string> {
-  const want = ref.trim();
-  if (!/^[0-9a-f]{7,40}$/i.test(want)) throw new GixError("bad_input", `fix_commit「${ref}」不是提交号`, "填改它的那个提交的提交号（7–40 位十六进制，git rev-parse HEAD 拿到的）");
-  const mrs = (await ctx.deps.db.query<{ mr_iid: number; head_sha: string | null }>("select mr_iid, head_sha from task_mr where task_id = $1", [row.task_id])).rows;
-  // 就是合入请求现在的头提交（最常见）：不用问托管端
-  const head = mrs.find((m) => m.head_sha?.toLowerCase().startsWith(want.toLowerCase()))?.head_sha;
-  if (head) return head.toLowerCase();
-  const project = await projectById(ctx.deps.db, row.project_id);
-  const forge = forgeOf(ctx.deps, project);
-  const c = await forge.getCommit(project.gitlab_path, want.toLowerCase());
-  if (!c) throw new GixError("bad_input", `fix_commit ${want} 在${forgeName(project)}上找不到`, "先把改动推到合入请求的分支上，再用推上去的提交号下结论");
-  const sha = c.id.toLowerCase();
-  if (!mrs.length) return sha;
-  const on = new Set((await forge.listMrsForCommit(project.gitlab_path, sha)).map((m) => m.iid));
-  if (mrs.some((m) => on.has(m.mr_iid))) return sha;
-  throw new GixError("bad_input", `fix_commit ${sha.slice(0, 8)} 不在 ${row.task_code} 的合入请求（${mrs.map((m) => `!${m.mr_iid}`).join("、")}）上`, "填这个任务合入请求分支上的那个提交；提交在别的分支上就先合过来再下结论");
-}
 
 /** 下结论（写事务内）：范围外没给线索号时自动录一条线索（W2-D7）。round_report 汇报带结论时也走这里（W3-D10）。 */
 export async function concludeInTx(
