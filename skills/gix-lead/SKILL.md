@@ -1,7 +1,7 @@
 ---
 name: gix-lead
 description: 把对话里冒出来的需求 / 缺陷原样录成 GIX 线索（原话 + 来源，不查代码、不加工；录前查重：相似的改写已有线索或并入在做的任务），也用来改写结论、撤回、标重复、并入任务、列线索。用户说「记一下 / 录成线索 / 提个缺陷 / 这个以后做 / 记到 GIX」，或讨论、会议、客户反馈、审核里出现不在当前任务范围内的新问题时使用。取代旧的 gix-signal。
-version: 5.1.0
+version: 5.2.0
 ---
 
 # gix-lead：录线索
@@ -27,7 +27,7 @@ version: 5.1.0
 | `new` | 看过返回的 `similar`、确认是新的一件事时填 `true` 再录（见下「先查重」） |
 | `source_type` | `conversation` 对话 / `meeting` 会议 / `document` 文档 / `gitlab_issue` / `customer_feedback` 客户反馈 / `mr_review` 合入请求审核 / `during_work` 执行中发现 |
 | `source_ref` | 能找回出处的东西：issue 链接、文档路径、会议名 + 日期；对话里录的写 `session:${CLAUDE_SESSION_ID}`；执行某个任务时发现的写 `task:<项目#iid>` |
-| `decided` | 只有人**明说**「就做 / 一定要做」才填 `true`（以后立项卡会跳过）；否则不填 |
+| `decided` | 只有人**明说**「就做 / 一定要做」才填 `true`（以后立项卡会跳过），**同时**把人那句原话照抄进 `decided_quote`（不带 GIX 拒收）；否则不填 |
 | `sessionId` | 本会话 id（所有写调用都带）：录出来的记录人记到这个会话，方便溯源，不再是「来路不明」 |
 
 示例：
@@ -54,7 +54,7 @@ version: 5.1.0
 ## 改结论、撤回、标重复、并入、列
 
 - 讨论有了新结论：`lead_amend { project, lead: "L-3", conclusion: "<当前结论>" }`——覆盖结论，**原话不动**；改前的内容记在历史里
-- 人补充 / 更正原话：`lead_amend { project, lead, text?, kind?, source_ref?, decided? }`
+- 人补充 / 更正原话：`lead_amend { project, lead, text?, kind?, source_ref?, decided?, decided_quote? }`（`decided: true` 同样要带人的原话）
 - 看一条线索和它的历史（录入、每次改写改前改后、并入）：`lead_get { project, lead }`
 - 并进进行中的任务：`lead_merge { project, leads: ["L-5"], task: "<项目#iid>", scope_do? }`——线索标「已并入」、任务范围追加、任务页时间线留痕、领任务的智能体在新动静里收到；只能并进行中的任务（关了的报 `task_closed`）。**那个任务已经开工（有开工约定）时，并入等于扩大它的范围**（第 17 版 M3）：GIX 不直接并，而是在那个任务上发一笔回开始门的提案（返回 `pending_authorization: true` 和卡号 `back`），人授权「并入」后线索才标「已并入」；授权前那个任务照原约定做，没答就按原约定合入时提案作废、线索回到待立项。把返回的 `next.text` 原样告诉人
 - 不要了：`lead_withdraw { project, lead, reason }`（reason 写人的原话）

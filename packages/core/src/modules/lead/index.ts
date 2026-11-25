@@ -20,12 +20,26 @@ import { similarLeads, similarTasks, type SimilarLead, type SimilarTask } from "
 
 const Proj = z.string().optional().describe("项目 key，如 h5player；只登记一个项目时可省");
 
+/**
+ * 第三轮 S5：智能体标「已决定做」必须带人的原话（任务 A 的失误：没人说过就标了 decided，立项跳过了立项卡）。
+ * 人自己调（界面 / CLI）不用带；旧写法 decided: false / 不带照收。
+ */
+export function assertDecidedQuote(actor: { kind: string }, i: { decided?: boolean; decided_quote?: string | null }): void {
+  if (!i.decided || actor.kind !== "agent" || i.decided_quote?.trim()) return;
+  throw new GixError(
+    "bad_input",
+    "标「已决定做」要带人的原话（decided_quote）",
+    "decided: true 时把人在对话里明说要做的那句原样放进 decided_quote；人没明说就别标 decided（立项会照常出卡问人）",
+  );
+}
+const DecidedQuote = z.string().min(1).optional().describe("decided: true 时必带（智能体调用）：人明说要做的那句原话，照抄");
+
 const STATUS_LABEL: Record<string, string> = { pending: "待立项", merged: "已并入", parked: "先放着", withdrawn: "已撤回", rejected: "不做" };
 
 export async function insertLead(
   w: WriteScope,
   projectId: string,
-  i: { kind: "requirement" | "defect"; text: string; conclusion?: string | null; source_type: z.infer<typeof LeadSourceType>; source_ref?: string | null; decided?: boolean },
+  i: { kind: "requirement" | "defect"; text: string; conclusion?: string | null; source_type: z.infer<typeof LeadSourceType>; source_ref?: string | null; decided?: boolean; decided_quote?: string | null },
 ): Promise<Lead> {
   const { no, code } = await allocNo(w.tx, projectId, "L");
   const r = await w.tx.query(
@@ -33,7 +47,7 @@ export async function insertLead(
     [projectId, no, code, i.kind, i.text, i.conclusion ?? null, i.source_type, i.source_ref ?? null, actorText(w.actor), i.decided ?? false],
   );
   const lead = Lead.parse(r.rows[0]);
-  w.emit({ action: "lead.record", projectId, subjectType: "lead", subjectId: lead.id, payload: { lead: code, kind: i.kind, source_type: i.source_type, decided: lead.decided } });
+  w.emit({ action: "lead.record", projectId, subjectType: "lead", subjectId: lead.id, payload: { lead: code, kind: i.kind, source_type: i.source_type, decided: lead.decided, ...(lead.decided && i.decided_quote?.trim() ? { decided_quote: i.decided_quote.trim() } : {}) } });
   return lead;
 }
 
@@ -61,13 +75,15 @@ export const leadRecord = defineTool({
     conclusion: z.string().min(1).optional().describe("当前结论（讨论已有结论时写；以后有新结论用 lead_amend 覆盖）"),
     source_type: LeadSourceType.describe("来源：conversation 对话 / meeting 会议 / document 文档 / gitlab_issue / customer_feedback 客户反馈 / mr_review 合入请求审核 / during_work 执行中发现"),
     source_ref: z.string().optional().describe("来源链接或会话 id"),
-    decided: z.boolean().optional().describe("人已明说要做（一批线索全部已决定做时立项才不出卡）"),
+    decided: z.boolean().optional().describe("人已明说要做（一批线索全部已决定做时立项才不出卡）；要同时带 decided_quote"),
+    decided_quote: DecidedQuote,
     new: z.boolean().optional().describe("看过 similar、确认是新的一件事：照记（智能体有相似候选时必须带才会记）"),
   }),
   http: { method: "POST", path: "/api/leads" },
   // 瘦身 S3：MCP 只回编号、状态和查重结果，不回显原话（HTTP 不变）
   mcpResult: (d) => ((d as Obj).recorded === false ? d : pickKeys(d as Obj, ["code", "kind", "status", "decided", "recorded", "similar"])),
   async handler(ctx, i) {
+    assertDecidedQuote(ctx.actor, i);
     const p = await resolveProject(ctx.deps.db, i.project);
     const probe = `${i.text}\n${i.conclusion ?? ""}`;
     const similar = { leads: await similarLeads(ctx.deps.db, p.id, probe), tasks: await similarTasks(ctx.deps.db, p.id, p.key, probe) };
@@ -112,10 +128,12 @@ export const leadAmend = defineTool({
     kind: TaskKind.optional(),
     source_ref: z.string().optional(),
     decided: z.boolean().optional(),
+    decided_quote: DecidedQuote,
   }),
   // 瘦身 S3：MCP 只回编号和状态，不回显改后的全文（HTTP 不变）
   mcpResult: (d) => pickKeys(d as unknown as Obj, ["code", "kind", "status", "decided", "merged_into", "duplicate_of"]),
   async handler(ctx, i) {
+    assertDecidedQuote(ctx.actor, i);
     const lead0 = await resolveLead(ctx.deps.db, i.lead, i.project);
     const out = await runWrite(ctx.deps.db, ctx.actor, { action: "lead.amend", projectId: lead0.project_id, requestId: ctx.requestId }, async (w) => {
       // 锁住线索再复核（出卡也先锁线索），并发下不会出现卡面是旧结论、确认时写进新结论（Codex RV-18c38571 5c95d08f）
@@ -133,7 +151,7 @@ export const leadAmend = defineTool({
   },
 });
 
-async function amendLocked(w: WriteScope, lead: Lead, i: { text?: string; conclusion?: string; kind?: "requirement" | "defect"; source_ref?: string; decided?: boolean }): Promise<Lead> {
+async function amendLocked(w: WriteScope, lead: Lead, i: { text?: string; conclusion?: string; kind?: "requirement" | "defect"; source_ref?: string; decided?: boolean; decided_quote?: string }): Promise<Lead> {
   const r = await w.tx.query(
     `update lead set text = coalesce($2, text), kind = coalesce($3, kind), source_ref = coalesce($4, source_ref), decided = coalesce($5, decided), conclusion = coalesce($6, conclusion), updated_at = now()
      where id = $1 returning *`,
@@ -148,6 +166,7 @@ async function amendLocked(w: WriteScope, lead: Lead, i: { text?: string; conclu
       lead: lead.code,
       before: { text: lead.text, conclusion: lead.conclusion, kind: lead.kind, source_ref: lead.source_ref, decided: lead.decided },
       changes: { text: i.text, conclusion: i.conclusion, kind: i.kind, source_ref: i.source_ref, decided: i.decided },
+      ...(i.decided && i.decided_quote?.trim() ? { decided_quote: i.decided_quote.trim() } : {}),
     },
   });
   return Lead.parse(r.rows[0]);
@@ -157,6 +176,8 @@ export const leadWithdraw = defineTool({
   name: "lead_withdraw",
   description: "撤回一条待立项线索（必填理由，如「业务已改需求」）。",
   input: z.object({ project: Proj, lead: z.string(), reason: z.string().min(1).describe("撤回理由（必填）") }),
+  // 第三轮 S5：MCP 只回编号和状态，不回显原话、结论（HTTP 不变）
+  mcpResult: (d) => pickKeys(d as unknown as Obj, ["code", "status"]),
   async handler(ctx, i) {
     const lead0 = await resolveLead(ctx.deps.db, i.lead, i.project);
     const out = await runWrite(ctx.deps.db, ctx.actor, { action: "lead.withdraw", projectId: lead0.project_id, requestId: ctx.requestId }, async (w) => {
@@ -227,6 +248,16 @@ export const leadList = defineTool({
   },
 });
 
+/** lead_get 的 MCP 摘要：线索本身照给（原话不截，智能体读线索就是为了它），历史去掉改前 / 改后全文和事件原文 */
+export function leadGetSlim(d: Obj): Obj {
+  const hist = (d.history as Obj[] | undefined) ?? [];
+  return {
+    ...pickKeys(d, ["code", "kind", "status", "status_label", "text", "conclusion", "decided", "source_type", "source_ref", "merged_into", "duplicate_of", "withdraw_reason"]),
+    history: hist.map((h) => ({ at: h.at, by: h.by, label: h.label, ...(h.changes ? { changed: Object.keys(h.changes as Obj).filter((k) => (h.changes as Obj)[k] !== undefined) } : {}) })),
+    history_note: "历史只列谁、何时、做了什么；改前改后的全文带 detail: \"full\" 再看",
+  };
+}
+
 const HISTORY_ACTIONS = ["lead.record", "lead.amend", "lead.mark_duplicate", "lead.withdraw", "lead.merge"];
 const HISTORY_LABEL: Record<string, string> = { "lead.record": "录入", "lead.amend": "改写", "lead.mark_duplicate": "标可能重复", "lead.withdraw": "撤回", "lead.merge": "并入任务" };
 
@@ -236,6 +267,8 @@ export const leadGet = defineTool({
   input: z.object({ project: Proj, lead: z.string().describe("线索编号 L-n") }),
   readOnly: true,
   http: { method: "GET", path: "/api/leads/:lead" },
+  // 第三轮 S5：MCP 默认给原话、当前结论、状态和历史摘要（每条只写谁、何时、做了什么、改了哪几项），不回显每次改前改后的全文；带 detail: "full" 给全量（HTTP 不变）
+  mcpResult: (d, raw) => (raw.detail === "full" ? d : leadGetSlim(d as unknown as Obj)),
   async handler(ctx, i) {
     const lead = await resolveLead(ctx.deps.db, i.lead, i.project);
     const into = lead.merged_into ? (await ctx.deps.db.query<{ code: string; key: string }>("select t.code, p.key from task t join project p on p.id = t.project_id where t.id = $1", [lead.merged_into])).rows[0] : null;

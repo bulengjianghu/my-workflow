@@ -45,7 +45,7 @@ describe("线索", () => {
     const b = (await call(env, "lead_record", { kind: "defect", text: "弹幕挡住字幕了", source_type: "customer_feedback", source_ref: "doc://x" }, HUMAN)).data;
     expect(a).toMatchObject({ code: "L-1", status: "pending", recorder: "agent:sess-a" });
     expect(b.recorder).toBe("human:qingkong");
-    await call(env, "lead_amend", { lead: a.code, text: "弹幕层挡住字幕", decided: true });
+    await call(env, "lead_amend", { lead: a.code, text: "弹幕层挡住字幕", decided: true, decided_quote: "这个做" });
     expect(await raw(env, "lead_withdraw", { lead: a.code })).toMatchObject({ ok: false, code: "bad_input" });
     await call(env, "lead_mark_duplicate", { lead: b.code, of: a.code });
     await call(env, "lead_withdraw", { lead: a.code, reason: "业务已改需求，弹幕下线" });

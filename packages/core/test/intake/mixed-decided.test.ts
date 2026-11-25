@@ -14,7 +14,7 @@ beforeAll(async () => {
 afterAll(() => env.cleanup());
 
 const lead = (text: string, decided = false) =>
-  call(env, "lead_record", { kind: "requirement", text, source_type: "conversation", new: true, ...(decided ? { decided: true } : {}) }, agent("U")).then((r) => r.data.code as string);
+  call(env, "lead_record", { kind: "requirement", text, source_type: "conversation", new: true, ...(decided ? { decided: true, decided_quote: "就做" } : {}) }, agent("U")).then((r) => r.data.code as string);
 
 const intent = {
   readiness: "ready", reason: "线索说得清楚",

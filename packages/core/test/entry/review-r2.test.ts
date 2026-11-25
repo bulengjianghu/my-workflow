@@ -64,7 +64,7 @@ describe("审核第 2 轮：并发", () => {
     };
     try {
       for (let n = 0; n < ROUNDS; n++) {
-        const l = await lead(`直接立项抢线索 ${n}`, { decided: true });
+        const l = await lead(`直接立项抢线索 ${n}`, { decided: true, decided_quote: "就做" });
         const [i, m] = await Promise.all([
           raw(env, "intake_draft", { ...intakeBase, kind: "requirement", title: `直接立项 ${n}`, leads: [l] }, agent("U")),
           raw(env, "lead_merge", { leads: [l], task: "h5player#1101" }, agent("V")),
