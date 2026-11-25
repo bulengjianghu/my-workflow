@@ -49,7 +49,7 @@ describe("W5 界面托管", () => {
 
   it("evidence_list 列证据（不挂 MCP）；task_get 带 review_findings", async () => {
     const { ok, env } = t;
-    await ok("lead_record", { project: "h5player", kind: "requirement", text: "界面样例", source_type: "conversation", decided: true });
+    await ok("lead_record", { project: "h5player", kind: "requirement", text: "界面样例", source_type: "conversation", decided: true, decided_quote: "就做" });
     const d = await ok("intake_draft", { project: "h5player", kind: "requirement", title: "界面样例", leads: ["L-1"], summary: "x", scope: { do: ["x"] }, priority: { level: "low", reason: "x" }, issue: { mode: "create" }, decided_reason: "就做" });
     const task = d.data.task as string;
     await ok("review_finding_add", { project: "h5player", task, text: "缓存没上限", by_kind: "human", by: "qingkong" });
