@@ -60,7 +60,7 @@ describe("下一步和放行门同一份挡门项清单", () => {
     await call(env, "evidence_fetch", { project: P, task: "#502", source: "manual", check: "C1", outcome: "pass" }, HUMAN);
     const v = await view(task);
     expect(v.release_state.blockers.some((b: { who: string }) => b.who === "human")).toBe(false);
-    expect(v.board.todo.filter((x: { group: string; kind: string }) => x.group === "release" && x.kind === "release" && x.act === "去处理")).toEqual([]);
+    expect(v.board.todo.filter((x: { group: string; kind: string; act: string }) => x.group === "release" && x.kind === "release" && x.act === "去处理")).toEqual([]);
     // 勾完 GIX 自动重判：门绿了就是等你合入，不再说要你勾 C1
     const n = await nextOf(task);
     expect(v.release_state.k).toBe("ok");
