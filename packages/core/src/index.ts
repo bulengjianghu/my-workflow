@@ -10,6 +10,7 @@ export * from "./ports/index.ts";
 export * from "./tools/result.ts";
 export * from "./tools/define.ts";
 export * from "./tools/invoke.ts";
+export * from "./tools/publish.ts";
 export * from "./repo/project.ts";
 export * from "./repo/task.ts";
 export { MODULES, allTools } from "./modules/registry.ts";

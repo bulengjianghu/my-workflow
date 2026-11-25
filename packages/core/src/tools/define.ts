@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { Actor } from "../domain/actor.ts";
 import type { ToolCtx } from "../context.ts";
 import type { Next } from "./result.ts";
+import type { SchemaSlim } from "./publish.ts";
 
 export interface ToolOk<O> {
   data: O;
@@ -30,6 +31,8 @@ export interface ToolDef<I extends z.ZodType = z.ZodType, O = unknown> {
   actors?: ReadonlyArray<Actor["kind"]>;
   /** 暴露面；默认 MCP 与 HTTP 都有 */
   expose?: { mcp?: boolean; http?: boolean };
+  /** 瘦身 S1：只改 MCP 公布给智能体的入参定义（删重复写法、压说明）；校验永远用 input，接受什么不变。见 publish.ts */
+  mcpSchema?: SchemaSlim;
   handler(ctx: ToolCtx, input: z.output<I>): Promise<ToolOk<O>>;
 }
 

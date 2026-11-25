@@ -4,23 +4,25 @@ import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError, typ
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { Logger } from "pino";
 import { z } from "zod";
-import { invokeTool, type Actor, type AnyToolDef, type ServiceDeps } from "@gix3/core";
+import { invokeTool, slimSchema, type Actor, type AnyToolDef, type ServiceDeps } from "@gix3/core";
 import { actorFromHeaders, MCP_FALLBACK_ACTOR } from "../auth.ts";
 
 export const MCP_SERVER_NAME = "gix3";
 export const MCP_SERVER_VERSION = "0.1.0";
 
-function toMcpTool(def: AnyToolDef): Tool {
+/** 智能体一侧 sessionId 的说明（每个工具都挂一份，压短；瘦身 S1） */
+export const SESSION_ID_DESC = "智能体会话号（可选，记账用）";
+
+/** MCP 公布的工具定义：入参由 zod 生成，再按工具的 mcpSchema 做减法（瘦身 S1，只改公布的定义，校验仍用 zod） */
+export function toMcpTool(def: AnyToolDef): Tool {
   const js = z.toJSONSchema(def.input as z.ZodType, { io: "input", target: "draft-7", unrepresentable: "any" }) as Record<string, unknown>;
   delete js.$schema;
+  slimSchema(js, def.mcpSchema);
   // L10 / 审核 66486bf3【中】：schema 未声明 sessionId 的工具在 MCP 定义里补一个可选入参，
   // 智能体看工具定义就知道可以带会话号；strict 工具也因 properties 有了该键而不拒。
   const props = js.properties as Record<string, unknown> | undefined;
   if (props && !props.sessionId) {
-    props.sessionId = {
-      type: "string",
-      description: "智能体会话号（可选）：记账身份记到该会话（agent:<sessionId>），方便溯源；不带时没有 actor 头的调用记作 anonymous",
-    };
+    props.sessionId = { type: "string", description: SESSION_ID_DESC };
   }
   return { name: def.name, description: def.description, inputSchema: js as Tool["inputSchema"] };
 }

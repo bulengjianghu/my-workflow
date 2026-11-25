@@ -9,12 +9,10 @@ const WHO_TEXT: Record<GateWho, string> = { agent: "你补", human: "要人定",
 export const gateCheckTool = defineTool({
   name: "gate_check",
   description: [
-    "合入门：判定并回写 GitLab。智能体只负责让门变绿（补证据、修问题、交图解），不合入；合入由人在 GitLab 点（CI job gix-gate 读 GIX 写的提交状态）。",
-    "MR 必须先经 round_report（带 mr_iid）登记到任务，否则返回 mr_not_reported。",
-    "GIX 取 MR 最新头提交，先写提交状态 gix/gate=pending，按执行段汇报里的证据位置去取证、取头提交的 CI（判据改过的重取），改动命中的项目规则下限自动补成「规则要求」检查项，再判（只问证据，不看走了哪条路）：本任务全部「合入前」检查项（单测按头提交、真机 / 冒烟按绑在头提交上的包）+ 项目规则缺项（按 MR 实际改动 ∪ 影响范围；取不到改动 = 环境异常不放行）+ MR 头提交的整条流水线（GitLab 项目；失败 / 还在跑 / 取不到都不放行）+ 未结论的审核意见 + 交叉审核（在审、最近一次没审成）+ 依赖是否已合入（只认合入请求真合入）。",
-    "每条缺项带 who：agent（你能补）/ human（要人定）/ gix（GIX 不支持或环境问题，等环境）。图解核对、头提交在最近一次交叉审核之后又改过只放在 attention 里提示，不挡门。",
-    "判完给头提交写提交状态 gix/gate（success / failed，描述一句话，链接到合入审阅页），并在 MR 上写 / 改同一条 GIX 备注（结果 + 缺项清单 + 审阅页链接）；GitLab 写失败不改判定，返回 gitlab 里带错误。",
-    "之后取证（evidence_fetch）或交新方案（plan_submit）时 GIX 会自动重判这个 MR。门判后再推提交要重判。",
+    "合入门：判定并回写托管端（GitLab 写提交状态 gix/gate 和 MR 上的 GIX 备注）。智能体只负责让门变绿（补证据、修问题、交图解），不合入，合入由人点。",
+    "MR 必须先登记到任务（mr_open，或 round_report 带 mr_iid），否则返回 mr_not_reported。",
+    "只问证据：本任务「合入前」检查项、项目规则缺项（自动补成「规则要求」检查项）、头提交的流水线、审核意见与交叉审核、依赖是否已合入。每条缺项带 who：agent 你能补 / human 要人定 / gix 环境问题；attention 只提示、不挡门。",
+    "之后取证（evidence_fetch）或交新方案（plan_submit）时 GIX 自动重判；推了新提交要再调。",
   ].join("\n"),
   input: z.object({
     project: z.string(),

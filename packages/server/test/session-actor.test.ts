@@ -4,6 +4,7 @@ import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestEnv, type TestEnv } from "@gix3/core/testing";
 import { createApp } from "../src/app.ts";
+import { SESSION_ID_DESC } from "../src/routes/mcp.ts";
 
 const TOKEN = "gix3_test_token";
 let env: TestEnv;
@@ -104,7 +105,7 @@ describe("写调用带 sessionId，记录人不再是 anonymous（L10）", () =>
       expect(props.sessionId?.description ?? "").toContain("会话号");
       const claim = tools.find((t) => t.name === "task_claim");
       const claimProps = (claim!.inputSchema as { properties?: Record<string, { description?: string }> }).properties ?? {};
-      expect(claimProps.sessionId?.description ?? "").not.toContain("记账身份记到该会话");
+      expect(claimProps.sessionId?.description ?? "").not.toBe(SESSION_ID_DESC);
     } finally {
       await client.close();
     }

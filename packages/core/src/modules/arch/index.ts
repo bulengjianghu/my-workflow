@@ -27,6 +27,8 @@ export const archDecisionRequest = defineTool({
     "GIX 出一张「说明书」卡（不挂任务），进「等你」的「说明书」组；人选「同意」后执行机在架构台仓库执行 after 里的 arch own / arch baseline 并提交到描述分支（提交说明带 GIX-Card: K-n）。" +
     "同一 request_id 重复发返回原来那张卡（duplicate: true）；原请求落盘失败时则照原卡的决定重新执行（duplicate: false、requeued: true，65 号 C-3）。返回 X6 §6.4 回执 { card, state, url, duplicate }。",
   input: DecisionRequest,
+  // 瘦身 D3：架构台走 HTTP /api/arch/*，不挂在智能体的 MCP 上
+  expose: { mcp: false },
   async handler(ctx, i) {
     const r = await requestDecision(ctx, i);
     return { data: r, next: { text: r.duplicate ? `${r.card} 已在 GIX（同一 request_id），状态：${r.state}` : `已出说明书卡 ${r.card}，等人在 GIX「等你」里决定`, waiting_on: r.state === "waiting" ? "human" : "none" } };
@@ -38,6 +40,8 @@ export const archDecisionGet = defineTool({
   description: "查一份说明书决定请求的状态（55 号 §1）：卡号、state（waiting 等你 / decided 已决定 / withdrawn 已作废）、卡地址；决定后带 decision（选项、人的原话、谁、何时）和执行机落盘 exec（命令、分支、提交号、退出码）。",
   input: z.object({ request_id: z.string().min(1).max(200) }),
   readOnly: true,
+  // 瘦身 D3：架构台走 HTTP /api/arch/*，不挂在智能体的 MCP 上
+  expose: { mcp: false },
   async handler(ctx, i) {
     return { data: await getDecision(ctx, i.request_id) };
   },
@@ -94,6 +98,8 @@ export const taskHistoryByPaths = defineTool({
     "履历（契约 X7，R2）：按仓库路径查改过它们的任务——按合入请求实际改到的文件算，返回任务号、标题、状态、合入时间、合入请求、命中的文件、开工约定摘要（要做到什么、怎样算做完）、放行门上的偏离数（其中结构偏离）、方案里「动了哪里」。按时间倒序，超过 limit 标 truncated。",
   input: HistoryQuery,
   readOnly: true,
+  // 瘦身 D3：架构台走 HTTP /api/arch/*，不挂在智能体的 MCP 上
+  expose: { mcp: false },
   async handler(ctx, i) {
     return { data: await historyOf(ctx, i) };
   },
@@ -119,6 +125,8 @@ export const archSketchGet = defineTool({
   description: "取约定草图原文（契约 X7 / X5 深链的 sketch 引用，55 号 §2）：ref = <任务号>/plan/<版本>，返回那版开始档案里约定的草图 YAML（架构台草图格式）；那版没有草图时 yaml 为 null，任务或版本不存在是 not_found。",
   input: z.object({ ref: z.string().min(1).max(300) }),
   readOnly: true,
+  // 瘦身 D3：架构台走 HTTP /api/arch/*，不挂在智能体的 MCP 上
+  expose: { mcp: false },
   async handler(ctx, i) {
     return { data: await sketchOf(ctx, i.ref) };
   },
@@ -129,6 +137,8 @@ export const archLeadRecord = defineTool({
   description:
     "架构台记线索（55 号 X11，R3 设计拆任务 type=design / R4 核对里的「待修」type=fix）：GIX 只录成线索（原话 + 来源 arch），不自动立项；立项照 GIX 现有流程（gix-intake → 立项卡 → 人确认）。同一 request_id 只记一次。返回 { lead: L-n, url, duplicate }。",
   input: ArchLeadRequest,
+  // 瘦身 D3：架构台走 HTTP /api/arch/*，不挂在智能体的 MCP 上
+  expose: { mcp: false },
   async handler(ctx, i) {
     const r = await recordArchLead(ctx, i);
     return { data: r, next: { text: `${r.duplicate ? "已记过" : "已记"} ${r.lead}（来源：架构台）；要立项时让智能体：在 GIX 上给线索 ${r.lead} 立项`, waiting_on: "none" } };
@@ -140,6 +150,8 @@ export const archLeadGet = defineTool({
   description: "查架构台记的线索去向（55 号 X11）：{ lead, state（pending 待立项 / merged 已并入任务 / parked / withdrawn / rejected）, task? }。",
   input: z.object({ request_id: z.string().min(1).max(200) }),
   readOnly: true,
+  // 瘦身 D3：架构台走 HTTP /api/arch/*，不挂在智能体的 MCP 上
+  expose: { mcp: false },
   async handler(ctx, i) {
     return { data: await archLeadState(ctx, i.request_id) };
   },
@@ -190,6 +202,8 @@ export const archPending = defineTool({
   description: "架构台画布角标（55 号 §5，A2）：这个架构台项目在 GIX 里待处理的件数 = 「说明书」组的卡 + 架构台记的、还没关的线索和任务（含合入后检查自建的说明书任务）；url 指向 GIX「等你」过滤到这个项目。",
   input: z.object({ archProject: z.string().min(1).max(100) }),
   readOnly: true,
+  // 瘦身 D3：架构台走 HTTP /api/arch/*，不挂在智能体的 MCP 上
+  expose: { mcp: false },
   async handler(ctx, i) {
     return { data: await pendingOf(ctx.deps, i.archProject) };
   },

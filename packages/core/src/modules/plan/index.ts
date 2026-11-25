@@ -7,7 +7,8 @@ import { CheckInput, upsertChecks } from "./checks.ts";
 import { probeChecks } from "./probe.ts";
 import { explainUrl, resolveExplain, taskSlug } from "./explain.ts";
 import { Rejected, submitPlan } from "./service.ts";
-import { Intent, lintUpper, upperText } from "./start.ts";
+import { INTENT_MCP_SLIM, Intent, lintUpper, upperText } from "./start.ts";
+import { mergeSlim, prefixSlim } from "../../tools/publish.ts";
 import { checkIntent } from "./intent-lint.ts";
 import { AreaDecl, DeviationDecl, lintBrief } from "./brief.ts";
 import { lintSummary } from "../explain/lint.ts";
@@ -50,6 +51,13 @@ export const planSubmit = defineTool({
       .string()
       .optional()
       .describe("不画图解时写一句为什么（交了图解就不写）；见 gix-claim 的 explain.md"),
+  }),
+  // 瘦身 S1：intent 与 intake_draft 共用一份精简说明；deviations 每个字段的写法只在 plan.md 讲
+  mcpSchema: mergeSlim(prefixSlim("intent", INTENT_MCP_SLIM), {
+    terse: ["deviations[]"],
+    describe: {
+      "deviations[]": "一处偏离：what 标题、agreed / actual / why，reach / worst / fallback / back_cost，verify { claim, commit?, refs: [check:Cn…] }，asked（人答过的回开始门卡 K-n），anchor，covers（覆盖哪些差异键），class substantive / decided / wording；写法见 plan.md",
+    },
   }),
   async handler(ctx, i) {
     const t0 = await resolveTask(ctx.deps.db, i.task, i.project);
@@ -111,6 +119,8 @@ export const checksUpsert = defineTool({
     checks: z.array(CheckInput).default([]),
     remove: z.array(z.string()).default([]).describe("要删的检查项编号（只能删智能体加的）"),
   }),
+  // 瘦身 S1：执行命令只公布顶层 run 一处；criteria.run 是同义旧写法，服务端照旧接受（两处都写须一致）
+  mcpSchema: { omit: ["checks[].criteria.run"] },
   async handler(ctx, i) {
     const t0 = await resolveTask(ctx.deps.db, i.task, i.project);
     const out = await runWrite(ctx.deps.db, ctx.actor, { action: "checks.upsert", projectId: t0.project_id, requestId: ctx.requestId }, async (w) =>

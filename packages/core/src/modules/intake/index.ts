@@ -5,7 +5,8 @@ import { computeNext } from "../task/next.ts";
 import { resolveExplain } from "../plan/explain.ts";
 import { IntakeInput, intakeDraft } from "./service.ts";
 import { checkIntent } from "../plan/intent-lint.ts";
-import { lintUpper, upperText } from "../plan/start.ts";
+import { INTENT_MCP_SLIM, lintUpper, upperText } from "../plan/start.ts";
+import { prefixSlim } from "../../tools/publish.ts";
 
 /** 立项：intake_draft（K1：只用于没 issue 的线索）。 */
 export const intakeDraftTool = defineTool({
@@ -14,6 +15,8 @@ export const intakeDraftTool = defineTool({
     "给还没有 issue 的线索写立项草稿：合并 / 拆分线索、整合结论、范围、轻重缓急、依赖，可带任务模型 intent（同 plan_submit phase=start）和任务说明图（explain_html / explain_path 二选一）；生成立项卡等人确认，确认后 GIX 建 issue 和任务，任务模型成为第一版开始档案。" +
     "不出卡直接建的情形（一批线索全部已决定做——混批里有一条没决定照样出卡 / 人明说就做 / 严重或线上回归）、指向已有 issue（issue.mode=link，已在做就并入）、重写被退回的卡（带 card）、攒批（返回 batch_candidates）、画不画图，见技能 gix-intake。",
   input: IntakeInput,
+  // 瘦身 S1：intent 与 plan_submit 共用一份精简说明（写法见 gix-claim/intake-model.md）
+  mcpSchema: prefixSlim("intent", INTENT_MCP_SLIM),
   http: { method: "POST", path: "/api/intake" },
   async handler(ctx, i) {
     const p0 = await resolveProject(ctx.deps.db, i.project);

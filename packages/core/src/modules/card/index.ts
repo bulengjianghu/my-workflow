@@ -242,6 +242,8 @@ export const startBack = defineTool({
     task: z.string().describe("任务：项目#号 / #号"),
     sessionId: z.string().optional().describe("智能体会话 id"),
   }),
+  // 瘦身 S1：选项里的检查项结构同 checks_upsert，公布的定义不再整份嵌一遍；服务端照旧用同一个 zod（CheckInput）校验
+  mcpSchema: { loose: { "options[].checks.upsert": "授权后增改的检查项：每项同 checks_upsert 的 checks[] 一项（带 code 改那条，不带新增；服务端按同一份校验）" } },
   async handler(ctx, i) {
     const t = await resolveTask(ctx.deps.db, i.task, i.project);
     const actor = roundActor(ctx.actor, i.sessionId);
@@ -257,12 +259,9 @@ export const startBack = defineTool({
 export const askHuman = defineTool({
   name: "ask_human",
   description:
-    "【第 17 版起不用于普通中途问题】中途问人直接在你自己的对话里问，并调 chat_wait 报「停在对话里等人」；要改开工约定里的条文用 start_back 回开始门。本工具只为旧会话保留，仍可用：" +
-    "向人发问（出一张发问卡，进「等你」）。只在你自己认为必须找人时用：判断不了、或判断错了代价大。" +
-    "写清题干、问题背景、选项、你的建议与理由（不预选）、为什么需要人；可附一屏图解。mode：blocking = 答之前我先停下；proceeding = 我先按建议做，人可以改。" +
-    "让人看得懂（发问卡模板）：context 用业务语言讲背景（不限字数）；每个选项带 effect（业务上会看到什么）和 change_cost（以后改的代价）；reversible 说能否回退、已做到哪、换选项要返工多少。blocking 卡缺这些不拒，但返回 hint 提示补。" +
-    "要补齐或改写一张还没答的发问卡：带 replaces: \"K-n\" 重发，旧卡自动作废（不带 replaces 重发，旧卡会继续挡着等人）。" +
-    "人的回答用 card_get(K-n) 或 updates 看；领取任务时任务包里也有。问答原话进合入审阅页的过程时间线。",
+    "【只为旧会话保留】中途问人直接在对话里问并调 chat_wait；要改开工约定用 start_back。" +
+    "本工具出一张发问卡进「等你」：题干、业务背景 context、选项（effect / change_cost）、reversible、建议（不预选）、why_human；mode blocking 先停下等 / proceeding 先按建议做。" +
+    "改一张没答的卡带 replaces: \"K-n\" 重发（旧卡作废）。人的回答用 card_get / updates 看。",
   input: z.object({
     project: Proj,
     task: z.string().describe("任务：项目#号 / #号 / issue 链接"),

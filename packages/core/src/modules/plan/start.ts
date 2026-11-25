@@ -1,3 +1,4 @@
+import type { SchemaSlim } from "../../tools/publish.ts";
 import { AreaDecl, DeviationDecl } from "./brief.ts";
 import { IntentStructure } from "./structure.ts";
 import { z } from "zod";
@@ -85,6 +86,26 @@ export type Plain = z.infer<typeof Plain>;
 
 /** 结构约定（融合 W2 G7 / W3 G1）：落点、约定的连线、草图原文；定义在 structure.ts。必须写进 schema——zod 默认剥掉不认识的字段 */
 export { IntentStructure };
+
+/**
+ * 瘦身 S1：intent 在 MCP 公布的定义里只留结构和几条短说明（plan_submit、intake_draft 共用）。
+ * 每个字段怎么写只在技能里讲一遍：立项看 gix-claim/intake-model.md，领取后看 gix-claim/start.md。
+ * GIX 自己写的字段（结构条文上的 human、structure.revisions）不公布，服务端照旧接受（zod 不变）。
+ */
+export const INTENT_MCP_SLIM: SchemaSlim = {
+  terse: [""],
+  omit: ["structure.modules[].human", "structure.links[].human", "structure.revisions"],
+  describe: {
+    "": "任务模型：statements 条文（每条标来源）、readiness、line、worth、cost、plain 三句人话、可选 structure 结构约定；各字段写法见 gix-claim 的 intake-model.md（立项）/ start.md（领取后）",
+    statements: "条文：现在 now → 做完 goal → 不做 out → 怎么算做到 done →（复杂时）how；每条 text 一句人话 + source",
+    "statements[].source.ref": "出处：code 写 path:line；design 写 <设计>#<部分>",
+    "statements[].source.why": "kind=agent 必填：为什么这样定、以后怎么改回",
+    readiness: "ready 直接开工 / needs_alignment 出开始门卡",
+    cost: "代价：size 多大、hard 难撤回（不动给 []）、hard_arch 照抄架构台判定、lines、hold / drop（线索立项时）",
+    plain: "三句人话 problem / impact / change（开始门首屏），可选 each 逐项、refs 指回条文",
+    structure: "结构约定（有架构描述的项目、改结构的任务才写）：modules 落点、links 连线、sketch 架构台草图原文；见 start.md「结构约定」",
+  },
+};
 
 export const Intent = z.object({
   statements: z.array(IntentStatement).min(1).describe("任务模型：现在 → 做完 → 不做 → 怎么算做到 →（复杂时）大致怎么做"),
