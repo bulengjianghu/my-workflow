@@ -507,7 +507,9 @@ export async function startContractOf(q: Queryable, taskId: string): Promise<Sta
   const st = r.rows.find((x) => x.version === c.doc_version)?.s ?? null;
   // 人改写过结构条文后，智能体照抄条文、只换草图重交了一版（约定不变）：落点按约定，草图按最新那版，不再算「没跟上」
   const later = [...r.rows].reverse().find((x) => x.version > c.doc_version! && x.s?.sketch && x.s.sketch !== st?.sketch)?.s ?? null;
-  return { ...c, landing: landingOf(st && later ? { ...st, sketch: later.sketch, revisions: undefined } : st) };
+  // 第二轮 R2（L-88）：第二轮前立项卡确认的那版档案没存结构约定，之后智能体重交时补上了：落点取补上的那版
+  const lateSt = st ? null : ([...r.rows].reverse().find((x) => x.version > c.doc_version! && x.s)?.s ?? null);
+  return { ...c, landing: landingOf(st && later ? { ...st, sketch: later.sketch, revisions: undefined } : st ?? lateSt) };
 }
 
 async function contractOf(q: Queryable, taskId: string): Promise<StartContract | null> {
@@ -551,8 +553,10 @@ async function contractOf(q: Queryable, taskId: string): Promise<StartContract |
   });
   // 确认之后又交了新版开始档案（中途回开始门，P2）：按新档案推，人确认过的同文条文仍算 you。
   // gix#10014（C4）：新档案条文和确认时一字不差（智能体只是照抄重交，或只改了图解 / 三句人话）不算「新版」，约定仍是「你确认过的」
+  // 第二轮 R2（L-88）：只比人在卡上看到过的条文——老立项卡没显示结构条文（a1..），之后档案里的结构条文不算「确认后新加」
+  const structSeen = lastBind ? await structShown(q, lastBind, lastConfirm) : true;
   const later = lastDoc && lastBind && lastDoc.version > (lastBind.doc_version ?? 0) ? lastDoc : null;
-  const newerDoc = later && (pending || !sameItems(later, lastBind!.items)) ? later : null;
+  const newerDoc = later && (pending || !sameItems(later, lastBind!.items, structSeen)) ? later : null;
   const pres0 = presentation(docs, newerDoc?.version ?? lastDoc?.version ?? null);
   const docOf = (v: number | null) => (v === null ? null : docs.find((d) => d.version === v) ?? null);
   // 视图里的 plain 换成显示条文的 id；plainDoc 不往外给
@@ -581,7 +585,7 @@ async function contractOf(q: Queryable, taskId: string): Promise<StartContract |
   const status = pending ? "pending" : "unreviewed";
   const items = itemsOfDoc(d, lastBind?.items ?? []);
   // gix#10014（C4）：确认（或授权）过、之后智能体又交了内容不同的一版：状态如实写「你没确认过」，但只点名改了的那几条，其余仍是「你确认过的」
-  const changed = lastBind && !pending ? changedAfter(items, lastBind.items) : null;
+  const changed = lastBind && !pending ? changedAfter(structSeen ? items : items.filter((x) => !isStructId(x.id)), lastBind.items) : null;
   return {
     status,
     // 改的是你确认过的（改写或去掉）才说「你确认过的条文里……」；只动了没人看过的、或新加的，状态照实写并注明又改了几条（审核 RV-52406b97 第 1 条）
@@ -605,9 +609,25 @@ async function contractOf(q: Queryable, taskId: string): Promise<StartContract |
 
 const itemKey = (x: { part: string; text: string }) => `${x.part}\u0000${x.text}`;
 
-/** 新档案的条文（去掉智能体定的）和确认 / 授权时的条文（去掉智能体定的）一字不差 */
-function sameItems(d: PlanDocRow, bound: ContractItem[]): boolean {
-  const a = cardItemsOf({ statements: d.intent?.statements ?? [], structure: d.intent?.structure }).filter((x) => x.source.kind !== "agent").map(itemKey).sort();
+/**
+ * 第二轮 R2（L-88）：人定下约定时在卡上看没看到过结构条文（a1..）。定下的条文里有结构条文，或那次确认的卡上列过结构条文（人删光了也算看过）→ 看过；
+ * 老立项卡（第二轮前）只列任务模型条文，人没看过结构条文 → 之后档案里的结构条文不算「确认后新加」。
+ */
+async function structShown(q: Queryable, bound: ConfirmRow, confirm: ConfirmRow | null): Promise<boolean> {
+  if (bound.items.some((x) => isStructId(x.id))) return true;
+  const cardId = confirm?.card_id ?? bound.card_id;
+  if (!cardId) return true;
+  const r = await q.query<{ type: string; items: CardItem[] | null }>("select type, payload->'items' as items from card where id = $1", [cardId]);
+  const row = r.rows[0];
+  if (!row) return true;
+  // 开始门卡一向列结构条文；只有立项卡在第二轮前不列
+  if (row.type !== "intake") return true;
+  return (row.items ?? []).some((x) => isStructId(x.id));
+}
+
+/** 新档案的条文（去掉智能体定的）和确认 / 授权时的条文（去掉智能体定的）一字不差；structSeen=false 时不比结构条文 */
+function sameItems(d: PlanDocRow, bound: ContractItem[], structSeen = true): boolean {
+  const a = cardItemsOf({ statements: d.intent?.statements ?? [], structure: d.intent?.structure }).filter((x) => x.source.kind !== "agent" && (structSeen || !isStructId(x.id))).map(itemKey).sort();
   const b = bound.filter((x) => x.origin !== "ai").map(itemKey).sort();
   return a.length === b.length && a.every((k, i) => k === b[i]);
 }

@@ -27,12 +27,14 @@ describe("开始门改造集成", () => {
     await call(env, "task_open", { task: "#31" });
     await call(env, "plan_submit", { task: "#31", phase: "start", intent: intent() });
     tick(5);
-    await call(env, "checks_upsert", { task: "#31", checks: [{ name: "单测", category: "unit", criteria: { text: "x" } }] });
+    // 第二轮 R2：第一次 checks_upsert 时 GIX 已照抄追加一版拍基线（v2）；智能体按旧技能再原样重交（v3）也照收，同样不算改过
+    const up = await call(env, "checks_upsert", { task: "#31", checks: [{ name: "单测", category: "unit", criteria: { text: "x" } }] });
+    expect(up.data.baseline_auto).toMatchObject({ version: 2, from: 1, checks: ["C1"] });
     await call(env, "plan_submit", { task: "#31", phase: "start", intent: intent() });
     const v = (await call(env, "task_get", { task: "#31", detail: "full" }, HUMAN)).data;
     expect(v.attention.filter((a: { kind: string }) => a.kind === "intent_changed")).toEqual([]);
     expect(v.deviations.filter((d: { kind: string }) => d.kind === "intent_changed")).toEqual([]);
-    expect(v.checks_diff).toMatchObject({ baseline_version: 2, added: [], removed: [], changed: [] });
+    expect(v.checks_diff).toMatchObject({ baseline_version: 3, added: [], removed: [], changed: [] });
   });
 
   it("追问进视图：没回答 → deviations human_question；回答后消失，时间线有问有答；打回进时间线", async () => {

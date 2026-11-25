@@ -4,7 +4,7 @@ import { assertQuestions } from "./question-lint.ts";
 import type { ServiceDeps } from "../../context.ts";
 import { CardQuestion, type Lead, type Project } from "../../domain/entities.ts";
 import { Severity, TaskKind } from "../../domain/enums.ts";
-import { GixError } from "../../tools/result.ts";
+import { GixError, GixErrorWithDetails } from "../../tools/result.ts";
 import { PortError } from "../../ports/index.ts";
 import type { WriteScope } from "../../write/run-write.ts";
 import { createCard } from "../card/create.ts";
@@ -146,6 +146,24 @@ function issueBody(d: Draft, leads: Lead[]): string {
   return lines.join("\n");
 }
 
+/** 第二轮 R2：占着线索的立项卡摘要（卡号、标题、状态、条文要点、提交时间；不带条文全文和出处） */
+export function holderOf(c: CardRow) {
+  const items = ((c.payload.items as CardItem[] | undefined) ?? []).map((x) => ({ id: x.id, part: x.part, gist: (x.gist?.trim() || x.text).slice(0, 80) }));
+  const d = c.payload.draft as Partial<Draft> | undefined;
+  return {
+    code: c.code,
+    title: c.title.replace(/^立项 · /, ""),
+    status: c.status,
+    status_label: c.status === "revise" ? "被退回重写" : "等人确认",
+    created_at: new Date(c.created_at as unknown as string).toISOString(),
+    leads: d?.lead_codes ?? [],
+    line: typeof c.payload.line === "string" ? c.payload.line : null,
+    items,
+    has_structure: !!(c.payload.landing || items.some((x) => /^a\d+$/.test(x.id))),
+    checks: Array.isArray(c.payload.checks) ? (c.payload.checks as Array<{ name?: string }>).length : 0,
+  };
+}
+
 /**
  * 线索 → 本次草稿：先按编号锁线索（锁顺序：立项卡 → 线索 → 任务，与 lead_merge / lead_amend 一致），在锁内复核状态与卡占用，
  * 之后才出卡 / 建 issue（Codex RV-18c38571 5c95d08f、203e3df4）。
@@ -162,11 +180,21 @@ async function leadsOf(w: WriteScope, project: Project, codes: string[], ownCard
   for (const r0 of resolved) {
     const l = locked.get(r0.id)!;
     if (l.status !== "pending") throw new GixError("lead_not_pending", `${l.code} 已是「${l.status}」`, "只能并入待立项的线索；用 lead_list 看状态");
-    const other = await w.tx.query<{ code: string }>(
-      "select code from card where project_id = $1 and type = 'intake' and status in ('pending','revise') and payload->'draft'->'lead_codes' ? $2 and ($3::text is null or code <> $3) limit 1",
+    const other = await w.tx.query<CardRow>(
+      "select * from card where project_id = $1 and type = 'intake' and status in ('pending','revise') and payload->'draft'->'lead_codes' ? $2 and ($3::text is null or code <> $3) limit 1",
       [project.id, l.code, ownCard],
     );
-    if (other.rows[0]) throw new GixError("lead_not_pending", `${l.code} 已在立项卡 ${other.rows[0].code} 里`, `等 ${other.rows[0].code} 拍板，或带 card: ${other.rows[0].code} 重写那张卡`);
+    if (other.rows[0]) {
+      // 第二轮 R2：把占着线索的那张卡摘要一起给，智能体不用写完整份草稿才发现、也不用再查一次
+      const c = CardRow.parse(other.rows[0]);
+      const holder = holderOf(c);
+      throw new GixErrorWithDetails(
+        "lead_not_pending",
+        `${l.code} 已在立项卡 ${c.code}（${holder.status_label}，${holder.created_at.slice(0, 10)} 提交）里：「${holder.title}」`,
+        `先看 details.card 里那张卡讲的是不是同一件事：是就带 card: ${c.code} 重写那张卡（沿用它的条文、补上要改的），不是就等 ${c.code} 拍板、或把这条线索从草稿里拿掉`,
+        { lead: l.code, card: holder },
+      );
+    }
     out.push(l);
   }
   return out;

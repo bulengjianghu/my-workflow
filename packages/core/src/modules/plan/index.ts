@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { cutText, omitKeys, pickKeys, type Obj } from "../../tools/mcp-view.ts";
 import { defineModule, defineTool } from "../../tools/define.ts";
@@ -8,7 +9,7 @@ import { CheckInput, upsertChecks } from "./checks.ts";
 import { probeChecks } from "./probe.ts";
 import { explainUrl, resolveExplain, taskSlug } from "./explain.ts";
 import { Rejected, submitPlan } from "./service.ts";
-import { INTENT_MCP_SLIM, Intent, lintUpper, upperText } from "./start.ts";
+import { autoBaseline, INTENT_MCP_SLIM, Intent, lintUpper, upperText } from "./start.ts";
 import { mergeSlim, prefixSlim } from "../../tools/publish.ts";
 import { checkIntent } from "./intent-lint.ts";
 import { AreaDecl, DeviationDecl, lintBrief } from "./brief.ts";
@@ -17,6 +18,16 @@ import { rejudgeIfJudged } from "../gate/service.ts";
 import { CardQuestion } from "../../domain/entities.ts";
 
 /** 方案档案与检查项（K1，X3 / X4）：plan_submit、checks_upsert。都不出卡、不拦执行。 */
+
+/** 增量提交沿用上一版的图解：读回 HTML 核锚点（读不到当没有） */
+async function readCarried(path: string | null): Promise<string | null> {
+  if (!path) return null;
+  try {
+    return await readFile(path, "utf8");
+  } catch {
+    return null;
+  }
+}
 
 const Proj = z.string().optional().describe("项目 key；task 写成 项目#号 时可省");
 const TaskArg = z.string().describe("任务：项目#issue号（如 media-platform#104）、#号 + project、或 issue 链接");
@@ -52,6 +63,10 @@ export const planSubmit = defineTool({
       .string()
       .optional()
       .describe("不画图解时写一句为什么（交了图解就不写）；见 gix-claim 的 explain.md"),
+    patch: z
+      .boolean()
+      .optional()
+      .describe("只交改动（方案档案）：只带要改的字段，其余沿用上一版；deviations 按 what 逐条改或追加；GIX 合成完整的一版"),
   }),
   // 瘦身 S1：intent 与 intake_draft 共用一份精简说明；deviations 每个字段的写法只在 plan.md 讲
   mcpSchema: mergeSlim(prefixSlim("intent", INTENT_MCP_SLIM), {
@@ -83,7 +98,8 @@ export const planSubmit = defineTool({
     // gix#10017：上层（三句人话、逐项列表）指回的条文 / 检查项编号在不在：只提示，照样收下
     const upper = start ? lintUpper(out.doc.intent!, (out.doc.checks_baseline ?? []).map((c) => c.code)) : null;
     const hint = [out.hint, upper ? upperText(upper) : null].filter(Boolean).join(" ") || null;
-    const brief = start ? null : lintBrief({ outcome: i.outcome, deviations: i.deviations, areas: i.areas, explainHtml: ex?.html ?? null });
+    // 第二轮 R2：增量提交按合成后的完整一版核（沿用的图解按上一版的文件核锚点）
+    const brief = start ? null : lintBrief(i.patch ? { outcome: out.doc.outcome, deviations: out.doc.deviations, areas: out.doc.areas, explainHtml: ex?.html ?? (await readCarried(out.doc.explain_path)) } : { outcome: i.outcome, deviations: i.deviations, areas: i.areas, explainHtml: ex?.html ?? null });
     const extra =
       (start
         ? `这是开始档案（${out.doc.intent!.readiness === "ready" ? "任务清楚，直接开工；开工约定标「开工时智能体的理解，你没确认过」，放行门会一并摆给人" : `需要找人对齐：已出开始门卡 ${out.card}，人逐条标对错、选方向后确认（停下等人，期间不要动手改代码）`}；检查项基线 ${out.doc.checks_baseline!.length} 条）。`
@@ -107,10 +123,11 @@ export const planSubmit = defineTool({
         explain_sha256: ex?.sha256 ?? null,
         explain_lint: out.lint,
         ...(brief ? { outcome: out.doc.outcome, brief_lint: brief } : {}),
+        ...(out.patched ? { patched: out.patched } : {}),
         rule_added: out.rule_added,
         ...(regate ? { regate } : {}),
       },
-      next: { ...next, text: `${start ? "开始档案" : "方案档案"} v${out.doc.version} 已记。${extra}${next.text}` },
+      next: { ...next, text: `${start ? "开始档案" : "方案档案"} v${out.doc.version} 已记${out.patched ? `（只交改动：改了 ${out.patched.fields.join("、") || "无"}，其余沿用 v${out.patched.from}）` : ""}。${extra}${next.text}` },
     };
   },
 });
@@ -135,9 +152,13 @@ export const checksUpsert = defineTool({
   },
   async handler(ctx, i) {
     const t0 = await resolveTask(ctx.deps.db, i.task, i.project);
-    const out = await runWrite(ctx.deps.db, ctx.actor, { action: "checks.upsert", projectId: t0.project_id, requestId: ctx.requestId }, async (w) =>
-      upsertChecks(w, await lockTask(w.tx, t0.id), i.checks, i.remove),
-    );
+    const out = await runWrite(ctx.deps.db, ctx.actor, { action: "checks.upsert", projectId: t0.project_id, requestId: ctx.requestId }, async (w) => {
+      const t = await lockTask(w.tx, t0.id);
+      const r = await upsertChecks(w, t, i.checks, i.remove);
+      // 第二轮 R2（Q3）：约定还没有检查项基线 → 这次的检查项直接拍进基线，不用再原样重交开始档案
+      const baseline_auto = await autoBaseline(w, ctx.deps, t);
+      return { ...r, ...(baseline_auto ? { baseline_auto } : {}) };
+    });
     const task = await taskById(ctx.deps.db, t0.id);
     const p = await projectById(ctx.deps.db, task.project_id);
     const all = await ctx.deps.db.query(
@@ -165,7 +186,7 @@ export const checksUpsert = defineTool({
       },
       next: {
         ...next,
-        text: `检查项已更新（新增 ${out.added.length}、改 ${out.updated.length}、删 ${out.removed.length}${out.rule_added.length ? `、规则要求自动补 ${out.rule_added.join("、")}` : ""}）。${probe.blocks.length || probe.warns.length || probe.cases_unmatched.length ? `预检：${warn}` : "预检：各条证据都取得到。"}${next.text}`,
+        text: `检查项已更新（新增 ${out.added.length}、改 ${out.updated.length}、删 ${out.removed.length}${out.rule_added.length ? `、规则要求自动补 ${out.rule_added.join("、")}` : ""}）。${out.baseline_auto ? `约定原来没有检查项基线：GIX 已照抄开始档案 v${out.baseline_auto.from} 追加 v${out.baseline_auto.version}，把 ${out.baseline_auto.checks.join("、")} 拍进基线（约定不变，不用你重交开始档案）。` : ""}${probe.blocks.length || probe.warns.length || probe.cases_unmatched.length ? `预检：${warn}` : "预检：各条证据都取得到。"}${next.text}`,
       },
     };
   },

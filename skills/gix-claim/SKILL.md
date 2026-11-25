@@ -1,7 +1,7 @@
 ---
 name: gix-claim
 description: '做 / 继续做一个 GIX 任务（任务 = GitLab issue，编号写 项目#iid）：task_claim 领任务包 → 开始：用人的语言写任务模型、判断信息齐不齐（不齐才找人对齐）→ 自己定做法 → 期间按需报节点、在对话里问人并报「在等人」、要改开工约定就回开始门、交方案档案与图解、增改检查项、回答人的追问、记审核意见、取证 → 建合入请求并登记 → 让合入门变绿（不合入，人在 GitLab 点）。用户说「做 media-platform#104」「做 #104」「继续做 #104」「继续做 media-platform#104」「接手 / 开始做 GIX 任务」「有哪些 GIX 任务 / 领一个」时使用。'
-version: 5.6.0
+version: 5.7.0
 ---
 
 # gix-claim：领任务包 → 开始 → 自己做 → 必须上报的都报 → 让门变绿
@@ -73,7 +73,7 @@ MCP 上只有智能体用得到的工具；规则 / 回归场景、发版、溯�
 | null 还没开始档案 | **先读 `start.md`**，按它：查 → `checks_upsert` 建检查项初版（`checks.md`）→ 写任务模型（每条标来源）→ 判 `readiness` → `plan_submit { phase: "start", intent, direction? }` |
 
 - `ready`：交完就开工，不出卡。`needs_alignment`：GIX 自动出开始门卡（不要再发 `ask_human`），按下面等人。
-- 立项来的约定没有检查项基线（`checks_baseline.checks` 为空）：建好检查项后原样重交一版开始档案（细则 `start.md`）。
+- 立项来的约定没有检查项基线（`checks_baseline.checks` 为空）：直接 `checks_upsert` 建检查项，GIX 自动拍进基线，**不用重交开始档案**。
 - 人确认后不用你再交：重新 `task_get` 读 `start_contract` 照做。人退回重写 / 要撤销确认：读 `start.md`。
 
 **出卡后等人**（开始门卡、回开始门卡，人不在对话里时）：用 `gix3 wait` 等到有动静再返回，人在 GIX 上一确认你就接着做。

@@ -26,6 +26,8 @@ export interface ErrEnvelope {
   message: string;
   hint: string;
   class: ErrorClass;
+  /** 第二轮 R2：少数错误带结构化的现状（如 lead_not_pending 带占着线索的那张卡），智能体不用再查一次 */
+  details?: unknown;
 }
 export type Envelope<T = unknown> = OkEnvelope<T> | ErrEnvelope;
 
@@ -63,6 +65,17 @@ export class GixError extends Error {
     this.hint = hint;
     this.details = details;
     this.cls = cls ?? classOf(code);
+  }
+  /** details 是否放进失败信封（默认不放：旧错误的 details 只给服务内部用） */
+  get exposeDetails(): boolean {
+    return false;
+  }
+}
+
+/** 第二轮 R2：details 要放进失败信封的业务错误 */
+export class GixErrorWithDetails extends GixError {
+  override get exposeDetails(): boolean {
+    return true;
   }
 }
 

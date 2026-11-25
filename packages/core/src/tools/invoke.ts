@@ -10,7 +10,7 @@ import { GixError, type Envelope } from "./result.ts";
  * 精简改造 D1：信封带 class——GixError 按码推或自带；PortError / internal 为 transient；约束冲突为 input。
  */
 export function toErrEnvelope(e: unknown): Envelope<never> & { ok: false } {
-  if (e instanceof GixError) return { ok: false, code: e.code, message: e.message, hint: e.hint, class: e.cls };
+  if (e instanceof GixError) return { ok: false, code: e.code, message: e.message, hint: e.hint, class: e.cls, ...(e.exposeDetails && e.details !== undefined ? { details: e.details } : {}) };
   if (e instanceof PortError) return { ok: false, code: "port_error", message: `${e.port}：${e.message}`, hint: "外部服务出错，稍后重试；持续失败请人看服务日志", class: "transient" };
   const pgCode = (e as { code?: unknown })?.code;
   if (pgCode === "23505") return { ok: false, code: "conflict", message: `重复：${(e as Error).message}`, hint: "对象已存在或已在途，先查询现状再决定", class: "input" };

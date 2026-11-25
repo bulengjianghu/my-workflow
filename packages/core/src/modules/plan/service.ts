@@ -75,14 +75,73 @@ export interface PlanSubmitInput {
   no_explain?: string;
   /** K3：核对篇幅下限用的改动规模（handler 在事务外取开着的合入请求的；没有为 null） */
   lint_changes?: { files: number; lines: number | null } | null;
+  /** 第二轮 R2：只交改动（方案档案）；其余字段沿用上一版方案档案，服务端合成完整快照 */
+  patch?: boolean;
+}
+
+/** 增量提交时改了哪些字段（返回给智能体一句话用） */
+export type Patched = { from: number; fields: string[]; deviations: { replaced: string[]; added: string[] } };
+
+/** 增量提交能带的字段（方案档案）；deviations 按 what 合并，其余整字段替换 */
+const PATCH_FIELDS = ["body", "impact_paths", "summary", "outcome", "deviations", "areas", "rejected", "asks", "no_explain"] as const;
+
+/**
+ * 第二轮 R2（Q4）：plan_submit patch=true。以最新一版方案档案为底，只换入参里给了的字段；deviations 按 what 逐条替换、没有的追加。
+ * 图解没重交就沿用上一版的文件和核对结果。历史仍是完整快照（门判、审阅只读完整版本，不改读的一侧）。
+ */
+async function mergePatch(q: Queryable, taskId: string, i: PlanSubmitInput): Promise<{ i: PlanSubmitInput; base: PlanDocRow; patched: Patched }> {
+  if ((i.phase ?? "plan") !== "plan") throw new GixError("bad_input", "patch 只用于方案档案", "开始档案每版都是完整的任务模型：去掉 patch，或改交方案档案（phase 不填）");
+  const base = await latestPlanDoc(q, taskId);
+  if (!base) throw new GixError("bad_input", "还没有方案档案，不能只交改动", "第一版方案档案要完整交（去掉 patch）");
+  const given = PATCH_FIELDS.filter((k) => i[k] !== undefined);
+  const replaced: string[] = [];
+  const added: string[] = [];
+  let deviations = base.deviations;
+  if (i.deviations) {
+    deviations = [...base.deviations];
+    for (const d of i.deviations) {
+      const k = deviations.findIndex((x) => x.what.trim() === d.what.trim());
+      if (k >= 0) {
+        deviations[k] = d;
+        replaced.push(d.what);
+      } else {
+        deviations.push(d);
+        added.push(d.what);
+      }
+    }
+  }
+  const merged: PlanSubmitInput = {
+    ...i,
+    body: i.body ?? base.body ?? undefined,
+    impact_paths: i.impact_paths ?? base.impact_paths,
+    summary: i.summary ?? (i.explain_html ? undefined : base.summary ?? undefined),
+    outcome: i.outcome ?? base.outcome ?? undefined,
+    deviations,
+    areas: i.areas ?? base.areas,
+    rejected: i.rejected ?? (base.rejected as PlanSubmitInput["rejected"]),
+    asks: i.asks ?? base.ask_codes,
+    no_explain: i.no_explain ?? (i.explain_html ? undefined : base.no_explain ?? undefined),
+  };
+  return { i: merged, base, patched: { from: base.version, fields: [...given, ...(i.explain_html ? ["explain"] : [])], deviations: { replaced, added } } };
 }
 
 export async function submitPlan(
   w: WriteScope,
   deps: ServiceDeps,
   taskId: string,
-  i: PlanSubmitInput,
-): Promise<{ doc: PlanDocRow; rule_added: string[]; lint: LintResult | null; hint: string | null; card: string | null }> {
+  i0: PlanSubmitInput,
+): Promise<{ doc: PlanDocRow; rule_added: string[]; lint: LintResult | null; hint: string | null; card: string | null; patched?: Patched }> {
+  let i = i0;
+  let carried: PlanDocRow | null = null;
+  let patched: Patched | undefined;
+  if (i0.patch) {
+    // 先锁任务再取底版：并发的两次增量提交不会叠在同一底版上
+    await lockTask(w.tx, taskId);
+    const m = await mergePatch(w.tx, taskId, i0);
+    i = m.i;
+    patched = m.patched;
+    if (!i0.explain_html) carried = m.base;
+  }
   const phase = i.phase ?? "plan";
   if (i.direction && phase !== "start") throw new GixError("bad_input", "direction 只用于开始档案", "方向题带 phase: \"start\"");
   if (i.direction && i.intent?.readiness === "ready")
@@ -127,10 +186,15 @@ export async function submitPlan(
   const r = await w.tx.query(
     `insert into plan_doc(task_id, version, body, summary, explain_path, explain_sha256, impact_paths, rejected, ask_codes, created_by, created_at, outcome, deviations, areas, no_explain)
      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) returning *`,
-    [task.id, n, i.body, summary, explainPath, i.explain_sha256 ?? null, i.impact_paths, JSON.stringify(i.rejected ?? []), asks, actorText(w.actor), deps.now().toISOString(),
-      i.outcome?.trim() || null, JSON.stringify(i.deviations ?? []), JSON.stringify(i.areas ?? []), explainPath ? null : i.no_explain?.trim() || null],
+    [task.id, n, i.body, summary, explainPath ?? carried?.explain_path ?? null, i.explain_sha256 ?? carried?.explain_sha256 ?? null, i.impact_paths, JSON.stringify(i.rejected ?? []), asks, actorText(w.actor), deps.now().toISOString(),
+      i.outcome?.trim() || null, JSON.stringify(i.deviations ?? []), JSON.stringify(i.areas ?? []), explainPath || carried?.explain_path ? null : i.no_explain?.trim() || null],
   );
   const doc = PlanDocRow.parse(r.rows[0]);
+  // 增量提交沿用上一版图解：核对结果一并带上（门判、审阅页按这一版读）
+  if (carried?.explain_path && carried.explain_lint) {
+    await w.tx.query("update plan_doc set explain_lint = $2 where id = $1", [doc.id, JSON.stringify(carried.explain_lint)]);
+    doc.explain_lint = carried.explain_lint;
+  }
   w.emit({
     action: "plan.submit",
     projectId: task.project_id,
@@ -141,7 +205,7 @@ export async function submitPlan(
   await w.tx.query("update task set updated_at = now() where id = $1", [task.id]);
   const rule_added = await ensureRuleChecks(w, task);
   const lint = i.explain_html ? await backfillLint(w, task, doc, i) : null;
-  return { doc, rule_added, lint, hint: null, card: null };
+  return { doc, rule_added, lint, hint: null, card: null, ...(patched ? { patched } : {}) };
 }
 
 /** K3（X7）：规则要求项补上后再核图解（引用的检查项要存在），结果回填进这一版（plan_doc 唯一允许的一次更新） */

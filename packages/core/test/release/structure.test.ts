@@ -290,7 +290,9 @@ describe("集成：结构偏离出现在放行门「和约定对照」、深链�
       expect(v.brief.structure).toMatchObject({ open: 1, check: code });
       // 卡上的建议是结构专用的说法：哪个模块、去架构台看图、不拦合入
       expect(card.advice).toMatch(/^「门的判定」.*和约定的草图不一样，点页头「在架构台里看 ↗」能看图；这只是提示，不拦合入/);
-      const ver = sd.rows[0].version;
+      // 第二轮 R2：第一次 checks_upsert 时 GIX 照抄开始档案追加一版拍基线，约定草图取最新那版（草图原文不变）
+      const ver = (await env.db.query(`select max(version)::int as v from plan_doc p join task t on t.id = p.task_id where t.issue_iid = 51 and p.phase = 'start'`)).rows[0].v;
+      expect(ver).toBeGreaterThan(sd.rows[0].version);
       expect(v.brief.arch_link).toBe(
         `http://localhost:5720/#/p/h5p/t/h5player%2351?head=${head}&base=${"c".repeat(40)}&m=core.gate,core.evidence,core.ui&sel=m:core.gate&sketch=h5player%2351%2Fplan%2F${ver}&sketchYaml=${encodeURIComponent(SKETCH)}&from=gix&back=${encodeURIComponent(`${env.deps.config.reviewBaseUrl ?? env.deps.config.publicUrl}/ui/#/tasks/h5player-51`)}`,
       );

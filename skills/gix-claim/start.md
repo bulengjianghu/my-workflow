@@ -5,7 +5,7 @@
 ## 什么时候做
 
 - `start_contract` 为 null：按下面 1–3 节做（查 → 写任务模型 → 先建检查项初版 → 提交）。
-- 立项时生成的那版没有检查项基线（`checks_baseline.checks` 为空，立项时还没有检查项）：先 `checks_upsert` 建检查项初版，再**原样重交**一版 `phase: "start"`（`statements` 的文字和来源、`readiness`、`reason`、`line` 都照抄），基线就换成这一版；陈述没变的重交不算「任务模型改过」。已确认的约定（`confirmed`）不要改写陈述，要改先请人撤销确认（见文末）。任务包里条文只在 `start_contract.items`（出处压成 `src` 一行）；原样重交要照抄结构化出处时用 `task_get detail=full` 的 `intent.statements`。
+- 约定已在（立项卡确认过、或立项直接建的）：**不用再交开始档案**。立项带了检查项草案的，检查项和基线都已建好；没带的，第一次 `checks_upsert` 时 GIX 自动把当时的检查项拍进基线（返回 `baseline_auto`），约定的确认状态不变。已确认的约定（`confirmed`）不要改写陈述，要改先请人撤销确认（见文末）或回开始门（`back.md`）。
 
 ## 1. 查
 

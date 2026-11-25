@@ -307,6 +307,35 @@ export async function snapshotChecks(q: Queryable, taskId: string): Promise<Base
   return r.rows.map((x) => BaselineCheck.parse(x));
 }
 
+/** 第二轮 R2：GIX 代拍检查项基线时那版开始档案的记录人 */
+export const BASELINE_ACTOR = "system:baseline";
+
+/**
+ * 第二轮 R2（Q3）：约定还没有检查项基线时，第一次 checks_upsert 由 GIX 把当前检查项拍进基线——不再要智能体「原样重交」开始档案。
+ * 「还没有基线」= 最新一版开始档案（放行门对照的就是它）的基线里没有一条非规则补的检查项（立项来的约定、没带检查项草案的那种）。
+ * plan_doc 只追加（库里有触发器），所以 GIX 照抄最新一版开始档案追加一版（任务模型、审法、图解原样，记录人 system:baseline），基线随之快照；
+ * 条文一字不差，约定的确认状态不动（contractOf 按「照抄重交不算新版」判）。返回新版本和拍进去的编号；不用拍为 null。
+ */
+export async function autoBaseline(w: WriteScope, deps: ServiceDeps, task: Pick<TaskRow, "id" | "project_id" | "code">): Promise<{ version: number; from: number; checks: string[] } | null> {
+  const last = await latestStartDoc(w.tx, task.id);
+  if (!last?.intent) return null;
+  if ((last.checks_baseline ?? []).some((c) => c.source !== "rule")) return null;
+  const now = await snapshotChecks(w.tx, task.id);
+  if (!now.some((c) => c.source !== "rule")) return null;
+  const doc = await insertStartDoc(w, deps, task, {
+    intent: last.intent, body: last.body, impact_paths: last.impact_paths, summary: last.summary, asks: last.ask_codes,
+    explain_path: last.explain_path, explain_sha256: last.explain_sha256, created_by: BASELINE_ACTOR,
+  });
+  w.emit({
+    action: "checks.baseline_auto",
+    projectId: task.project_id,
+    subjectType: "plan_doc",
+    subjectId: doc.id,
+    payload: { task_id: task.id, task: task.code, version: doc.version, from_version: last.version, from: (last.checks_baseline ?? []).map((c) => c.code), to: now.map((c) => c.code) },
+  });
+  return { version: doc.version, from: last.version, checks: now.map((c) => c.code) };
+}
+
 export const startDocs = async (q: Queryable, taskId: string): Promise<PlanDocRow[]> =>
   (await q.query("select * from plan_doc where task_id = $1 and phase = 'start' order by version", [taskId])).rows.map((x) => PlanDocRow.parse(x));
 
