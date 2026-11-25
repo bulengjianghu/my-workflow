@@ -1,4 +1,5 @@
 import { SMALL_FILES_MAX, type Tier } from "../plan/tier.ts";
+import { lastLegend } from "../plan/contract.ts";
 import type { ServiceDeps } from "../../context.ts";
 import { processHeadline, trailCost, trailsOf } from "../trail/service.ts";
 import { taskCostSplit, taskSlices, taskWindow, VOID_AT_SQL } from "../trail/slices.ts";
@@ -641,6 +642,9 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   )).rows[0];
   const overrun = tierOverrun(tierCard?.tier ?? null, tierCard?.code ?? null, brief);
   if (overrun) Object.assign(brief, { tier_overrun: overrun });
+  // 第三轮 S2：放行门的落点图例——交方案时存的；旧方案档案没有就用卡上存的（开工约定那张），再没有不出这个键
+  const legend = (plan as { arch_legend?: unknown } | null)?.arch_legend ?? (await lastLegend(q, t.id));
+  if (legend) Object.assign(brief, { legend });
   const lastReviewRun = (await q.query<{ status: string; waive_reason: string | null }>("select status, waive_reason from review_run where task_id = $1 order by created_at desc limit 1", [t.id])).rows[0] ?? null;
   // gix#10016：每次 GIX 拉起的审核（第几轮、审核者、模型、推理强度、谁配的），任务页和放行门都看得到
   const reviewRuns = (

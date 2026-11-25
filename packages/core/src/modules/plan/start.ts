@@ -261,6 +261,8 @@ export async function agreedSketchOf(q: Queryable, taskId: string): Promise<{ ve
 
 export const PlanDocRow = PlanDoc.extend({
   phase: z.enum(["start", "plan"]).default("plan"),
+  /** 第三轮 S2（1090）：方案档案存的落点图例（旧版本、开始档案为 null） */
+  arch_legend: z.record(z.string(), z.unknown()).nullable().default(null),
   intent: StoredIntent.nullable().default(null),
   checks_baseline: z.array(BaselineCheck).nullable().default(null),
   /** 1011 放行门：结果一句话、偏离说明、动了哪里（旧版本为 null / 空） */

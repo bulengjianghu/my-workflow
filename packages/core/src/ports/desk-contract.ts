@@ -24,7 +24,37 @@ export const ARCH_CLI = {
   stale: (project: string, base: string, head: string): string[] => ["stale", "--project", project, "--base", base, "--head", head, "--schema", "1", "--json"],
   /** X10「合入后尝试归档」（C-8）：三关都过才执行；项目也可由设计推出，这里照样带上 */
   sketchArchive: (project: string, design: string): string[] => ["sketch", "archive", design, "--project", project],
+  /** 第三轮 S2：模块一句话（只读）——`arch summary --project <id> --ids <a,b> --json` */
+  summary: (project: string, ids: string[]): string[] => ["summary", "--project", project, "--ids", ids.join(","), "--json"],
 };
+
+/**
+ * 第三轮 S2：`arch summary` 的返回（契约假设：数组 `{ id, name, summary, stratum, parent, deepLink }`；也认 `{ modules: [...] }` 外壳）。
+ * 认不出的字段一律当没有；没有 id 的项丢掉。deepLink 是架构台里这个模块的地址（绝对地址或 `#/…` / `/#/…` 路径，GIX 拼上架构台根）。
+ */
+export interface ArchModuleSummary {
+  id: string;
+  name: string;
+  summary: string | null;
+  stratum: string | null;
+  parent: string | null;
+  deep_link: string | null;
+}
+export function parseArchSummary(json: unknown): ArchModuleSummary[] | null {
+  const arr = Array.isArray(json) ? json : json && typeof json === "object" && Array.isArray((json as { modules?: unknown }).modules) ? (json as { modules: unknown[] }).modules : null;
+  if (!arr) return null;
+  const str = (v: unknown, n = 400) => (typeof v === "string" && v.trim() ? v.trim().slice(0, n) : null);
+  const strat = (v: unknown) => str(v) ?? (v && typeof v === "object" ? str((v as { name?: unknown }).name) ?? str((v as { id?: unknown }).id) : null);
+  const out: ArchModuleSummary[] = [];
+  for (const x of arr) {
+    if (!x || typeof x !== "object") continue;
+    const o = x as Record<string, unknown>;
+    const id = str(o.id, 200);
+    if (!id) continue;
+    out.push({ id, name: str(o.name, 200) ?? id, summary: str(o.summary), stratum: strat(o.stratum), parent: str(o.parent, 200), deep_link: str(o.deepLink ?? o.deep_link, 2000) });
+  }
+  return out;
+}
 
 /** X6 一个 after 动作对应的命令参数 */
 export function afterArgs(a: ArchAfter, req: { archProject: string; files: Array<{ path: string }>; modules?: string[] }): string[] {

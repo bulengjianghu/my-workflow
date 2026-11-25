@@ -18,6 +18,7 @@ import { executorFamily, resolvedDefault } from "../review/executor.ts";
 import { stableJson } from "../evidence/hash.ts";
 import { isStructId, landingOf, structureAfter, structureItems } from "./structure.ts";
 import { tierOf, tierForcedBy } from "./tier.ts";
+import type { Legend } from "./legend.ts";
 
 /**
  * 开工约定（P1，第 17 版 S5–S8）：开始门的确认、按修订确认、撤销确认都是**追加**——
@@ -192,7 +193,7 @@ export async function openStartCard(
   deps: ServiceDeps,
   task: TaskRow,
   doc: PlanDocRow,
-  o: { direction?: CardQuestion | null; questions?: CardQuestion[]; revokedFrom?: { card: string | null; seq: number } | null; prefill?: Record<string, unknown> | null; explainUrl?: string | null; explainVersion?: number | null },
+  o: { direction?: CardQuestion | null; questions?: CardQuestion[]; revokedFrom?: { card: string | null; seq: number } | null; prefill?: Record<string, unknown> | null; explainUrl?: string | null; explainVersion?: number | null; legend?: Legend | null },
 ): Promise<CardRow> {
   const intent = doc.intent!;
   // 融合 W3 G1：结构条文（a1..）跟在任务模型条文后面，同样逐条标对错、改写
@@ -231,6 +232,8 @@ export async function openStartCard(
       items,
       // 融合 W3 G1：架构落点（动到哪些模块、约定的连线、有没有草图）；不改结构的任务为 null，开始门不出这一块
       landing: landingOf(intent.structure),
+      // 第三轮 S2：落点图例（开始档案时查的；撤销重开的卡沿用这个任务上一张卡存的）
+      legend: o.legend !== undefined ? o.legend : intent.structure?.modules?.length ? await lastLegend(w.tx, task.id) : null,
       rewrite: prev ? rewriteOf(prev, items) : null,
       revoked_from: o.revokedFrom ?? null,
       prefill: o.prefill ?? null,
@@ -240,6 +243,12 @@ export async function openStartCard(
   });
   for (const p of prevs) await voidReplaced(w, p, card.code);
   return card;
+}
+
+/** 第三轮 S2：这个任务上最近一张存了图例的卡（撤销重开、没查架构台时沿用） */
+export async function lastLegend(q: Queryable, taskId: string): Promise<Legend | null> {
+  const r = await q.query<{ legend: Legend }>("select payload->'legend' as legend from card where task_id = $1 and type in ('intake', 'start') and payload->'legend' is not null and payload->'legend' <> 'null'::jsonb order by no desc limit 1", [taskId]);
+  return r.rows[0]?.legend ?? null;
 }
 
 /** 卡上「怎么审」一块：预填 + 一句话 + 本机可选项 + 执行者种类（认得出时界面上不让选同一种） */

@@ -1,3 +1,4 @@
+import type { Legend } from "./legend.ts";
 import { z } from "zod";
 import type { AreaDecl, DeviationDecl } from "./brief.ts";
 import { blocking } from "../explain/lint.ts";
@@ -77,6 +78,8 @@ export interface PlanSubmitInput {
   lint_changes?: { files: number; lines: number | null } | null;
   /** 第二轮 R2：只交改动（方案档案）；其余字段沿用上一版方案档案，服务端合成完整快照 */
   patch?: boolean;
+  /** 第三轮 S2：handler 在事务外查好的落点图例（开始档案存进开始门卡，方案档案存进 arch_legend） */
+  legend?: Legend | null;
 }
 
 /** 增量提交时改了哪些字段（返回给智能体一句话用） */
@@ -180,14 +183,14 @@ export async function submitPlan(
     const lint = i.explain_html ? await backfillLint(w, task, doc, i) : null;
     const hint = [intentHint(i.intent!), i.intent!.lint ? lintText(i.intent!.lint) : null].filter(Boolean).join(" ") || null;
     // P1：需要对齐 → 出开始门卡（推断 + 方向题 + 全部条文的确认清单），不再用普通发问卡；ready → 直接开工，约定标「开工时智能体的理解，你没确认过」
-    const card = i.intent!.readiness === "needs_alignment" ? (await openStartCard(w, deps, task, doc, { direction: i.direction ?? null, explainUrl: explainPath ? explainUrl(deps.config, project.key, taskSlug(task), n) : null, explainVersion: explainPath ? n : null })).code : null;
+    const card = i.intent!.readiness === "needs_alignment" ? (await openStartCard(w, deps, task, doc, { direction: i.direction ?? null, legend: i.legend ?? null, explainUrl: explainPath ? explainUrl(deps.config, project.key, taskSlug(task), n) : null, explainVersion: explainPath ? n : null })).code : null;
     return { doc, rule_added, lint, hint, card };
   }
   const r = await w.tx.query(
-    `insert into plan_doc(task_id, version, body, summary, explain_path, explain_sha256, impact_paths, rejected, ask_codes, created_by, created_at, outcome, deviations, areas, no_explain)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) returning *`,
+    `insert into plan_doc(task_id, version, body, summary, explain_path, explain_sha256, impact_paths, rejected, ask_codes, created_by, created_at, outcome, deviations, areas, no_explain, arch_legend)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) returning *`,
     [task.id, n, i.body, summary, explainPath ?? carried?.explain_path ?? null, i.explain_sha256 ?? carried?.explain_sha256 ?? null, i.impact_paths, JSON.stringify(i.rejected ?? []), asks, actorText(w.actor), deps.now().toISOString(),
-      i.outcome?.trim() || null, JSON.stringify(i.deviations ?? []), JSON.stringify(i.areas ?? []), explainPath || carried?.explain_path ? null : i.no_explain?.trim() || null],
+      i.outcome?.trim() || null, JSON.stringify(i.deviations ?? []), JSON.stringify(i.areas ?? []), explainPath || carried?.explain_path ? null : i.no_explain?.trim() || null, i.legend ? JSON.stringify(i.legend) : null],
   );
   const doc = PlanDocRow.parse(r.rows[0]);
   // 增量提交沿用上一版图解：核对结果一并带上（门判、审阅页按这一版读）

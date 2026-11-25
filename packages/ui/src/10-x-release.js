@@ -178,7 +178,9 @@ function rgJudgeHTML(t,b){
   return `<section class="card rgjudge" id="rg-judge"><div class="rgr-h">${head}</div>${body}${stn}${pun}${pnm}${tov}</section>`;
 }
 function rgDiagramHTML(t){
-  return `<section class="rgmain card" id="explain"><div class="rgt-h"><h3 class="rgh3">方案图解</h3><span class="xs faint">画在任务图解的同一副骨架上，每个节点写这次怎么解决的</span>${t.x&&t.x.file?`<a class="tlink xs sp" href="#/explain/${t.key}">看完整方案图解 ›</a>`:""}</div>${rgExplainHTML(t)}</section>`;
+  // 第三轮 S2：图下面的图例（交方案时存的；12-start-gate.js 的 sgLegendHTML，立项卡 / 开始门同一个）
+  const b=rgB(t), lg=b&&b.legend&&typeof sgLegendHTML==="function"?sgLegendHTML(b.legend):"";
+  return `<section class="rgmain card" id="explain"><div class="rgt-h"><h3 class="rgh3">方案图解</h3><span class="xs faint">画在任务图解的同一副骨架上，每个节点写这次怎么解决的</span>${t.x&&t.x.file?`<a class="tlink xs sp" href="#/explain/${t.key}">看完整方案图解 ›</a>`:""}</div>${rgExplainHTML(t)}${lg}</section>`;
 }
 
 /* ── 第 2 层：动了哪里 / 检查项 / 审核 ── */

@@ -283,6 +283,18 @@ function sgBackHTML(c,st){
   return rs.length?`<ol class="sm">${rs.map(r=>{const it=((s.items||[]).find(x=>x.id===r.id))||{text:r.id};return `<li>${esc(it.text)} → ${r.mode==="del"?"删掉":String(r.text||"").trim()?"「"+esc(r.text.trim())+"」":'<span class="warnt">没写清，这条不会交上去（写清改写，或撤回标错）</span>'}</li>`}).join("")}</ol>`:'<div class="sm">没有标错的条目，写一句哪里不对</div>';
 }
 
+/* 第三轮 S2：落点图的图例（立项卡、开始门、放行门三处同一个）——逐模块一行：名字、一句话、在哪一层，新建的再说放在哪下面；
+   每行「架构台 ↗」去这个模块（深链 sel=m:<模块>），上面一句读图说明和「GIX 架构总览 ↗」。链接都在图解外面（G9 不变）。
+   GIX 出卡时调架构台 arch summary 存好的；架构台没接上时只列名字、不给链接。 */
+const SG_LGCHG={add:"新",change:"改",remove:"撤"};
+function sgLegendHTML(lg,landing){
+  const ms=lg&&(lg.modules||[]).length?lg.modules:null; if(!ms)return "";
+  const ext=(t,u)=>`<a class="ext" href="${esc(u)}" target="_blank" rel="noopener">${esc(t)} ↗</a>`;
+  const intro=`<p class="xs sg-lgi">这是 GIX 自己的模块地图：灰的没动，蓝的这次要动。${lg.connected&&lg.overview?" "+ext("GIX 架构总览",lg.overview):""}</p>`;
+  const row=m=>`<li class="sg-lgr"><div class="grow"><b>${esc(m.name)}</b>${SG_LGCHG[m.change]?` <span class="pill k">${SG_LGCHG[m.change]}</span>`:""}${m.summary||m.stratum?` <span class="sm">${[m.summary,m.stratum].filter(Boolean).map(esc).join(" · ")}</span>`:""}${m.new_note?`<div class="xs faint">${esc(m.new_note)}</div>`:""}</div>${m.deep_link?`<span class="xs">${ext("架构台",m.deep_link)}</span>`:""}</li>`;
+  return `<div class="sg-lg" aria-label="图例">${intro}<div class="xs faint sg-lgh">图例 · 这次动到的 ${ms.length} 个模块${lg.connected?"":"（架构台没接上，只列名字）"}</div><ul class="sg-lgl">${ms.map(row).join("")}</ul></div>`;
+}
+
 /* 第三轮 S3：档（GIX 判；旧卡没有为 null，照标准档画）。标题下写「小档 / 标准档」，小档再出一行 GIX 判的理由 */
 const sgTier=c=>(c.start&&c.start.tier)||null;
 const sgSmall=c=>{const t=sgTier(c);return !!(t&&t.level==="small")};
@@ -651,6 +663,9 @@ document.addEventListener("toggle",e=>{const d=e.target;if(!d||!d.dataset)return
 .sg .sg-rvr{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px}.sg .sg-rvr li{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .sg .sg-rv .sel{border:1px solid var(--line-2);border-radius:6px;padding:3px 6px;background:var(--surface);color:var(--fg)}
 .sg-ct{max-width:960px}
+.sg-lg{margin-top:10px;padding-top:8px;border-top:1px dashed var(--line-2)}.sg-lgi{margin:0 0 4px;color:var(--fg-2)}.sg-lgh{margin-bottom:2px}
+.sg-lg .pill.k{display:inline-block;font-size:11px;border-radius:4px;padding:0 5px;background:var(--human-soft);color:var(--human)}
+.sg-lgl{list-style:none;margin:0;padding:0}.sg-lgr{display:flex;gap:8px;align-items:baseline;padding:4px 0;border-top:1px solid var(--line)}.sg-lgr:first-child{border-top:0}
 .sg .sg-sub{display:block;margin-top:2px}
 .sg .sg-grp{padding:8px 0;border-top:1px solid var(--line)}.sg .sg-grp:first-child{border-top:0;padding-top:0}
 .sg .sg-gh2{font-weight:600;font-size:14px;display:inline-flex;gap:8px;align-items:center;margin-bottom:4px}.sg .sg-gh2 .btn.on{background:var(--ok-soft);color:var(--ok);border-color:var(--ok)}

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterArgs, ARCH_CLI, hasTaskTrailer, isRunnerCommit, taskTrailer, type ArchApplyRecord, type ArchApplyRequest, type ArchArchiveRequest, type ArchDiffRecord, type ArchDiffRequest, type ArchPort, type ArchStaleRecord, type ArchStaleRequest, type ArchStep, type ArchTaskCommit, type ArchTaskCommitsRecord, type ArchTaskCommitsRequest } from "@gix3/core";
+import { afterArgs, ARCH_CLI, hasTaskTrailer, isRunnerCommit, taskTrailer, type ArchApplyRecord, type ArchApplyRequest, type ArchArchiveRequest, type ArchDiffRecord, type ArchDiffRequest, type ArchPort, type ArchStaleRecord, type ArchStaleRequest, type ArchStep, type ArchTaskCommit, type ArchTaskCommitsRecord, type ArchTaskCommitsRequest, type ArchSummaryRecord, type ArchSummaryRequest, parseArchSummary } from "@gix3/core";
 
 /**
  * 执行机调架构台（融合 W4；core/ports/arch.ts）：
@@ -30,6 +30,8 @@ export interface ArchExecOptions {
   reviewTimeoutSec?: number;
   archiveTimeoutSec?: number;
   staleTimeoutSec?: number;
+  /** 第三轮 S2：arch summary（出卡时同步调，要短） */
+  summaryTimeoutSec?: number;
   /** 提交人（缺省「GIX 执行机」） */
   committer?: { name: string; email: string };
 }
@@ -111,7 +113,7 @@ export class ArchExec implements ArchPort {
   private queue: Promise<unknown> = Promise.resolve();
 
   constructor(o: ArchExecOptions = {}) {
-    this.o = { env: {}, bash: "/bin/bash", ownTimeoutSec: 300, baselineTimeoutSec: 1800, reviewTimeoutSec: 300, archiveTimeoutSec: 600, staleTimeoutSec: 300, committer: { name: "GIX 执行机", email: "gix-runner@localhost" }, ...o };
+    this.o = { env: {}, bash: "/bin/bash", ownTimeoutSec: 300, baselineTimeoutSec: 1800, reviewTimeoutSec: 300, archiveTimeoutSec: 600, staleTimeoutSec: 300, summaryTimeoutSec: 20, committer: { name: "GIX 执行机", email: "gix-runner@localhost" }, ...o };
   }
 
   private archDesk(): string | null {
@@ -386,6 +388,26 @@ export class ArchExec implements ArchPort {
       out.commits.push(strip(got));
     }
     return out;
+  }
+
+  /** 第三轮 S2：`arch summary --project --ids --json`（只读，在 $ARCH_DESK 里跑；短超时，查不到不挡出卡） */
+  async summary(req: ArchSummaryRequest): Promise<ArchSummaryRecord> {
+    const desk = this.archDesk();
+    if (!desk) return { modules: [], error: "执行机环境没有 ARCH_DESK" };
+    if (!existsSync(path.join(desk, "package.json"))) return { modules: [], error: `ARCH_DESK=${desk} 下没有 package.json` };
+    if (!req.ids.length) return { modules: [], error: null };
+    const args = ARCH_CLI.summary(req.archProject, req.ids);
+    const o = await this.arch(args, { cwd: desk, env: this.env({ ARCH_DESK: desk }), timeoutSec: this.o.summaryTimeoutSec });
+    if (o.spawnError) return { modules: [], error: `命令没起来：${o.spawnError}` };
+    if (o.code !== 0) return { modules: [], error: `arch summary 退出码 ${o.code}：${o.stderr.trim().slice(-300)}` };
+    let json: unknown = null;
+    try {
+      json = JSON.parse(o.stdout.trim());
+    } catch {
+      return { modules: [], error: "arch summary 的输出不是 JSON" };
+    }
+    const modules = parseArchSummary(json);
+    return modules ? { modules, error: null } : { modules: [], error: "arch summary 的输出认不出（要数组或 { modules }）" };
   }
 
   async stale(req: ArchStaleRequest): Promise<ArchStaleRecord> {

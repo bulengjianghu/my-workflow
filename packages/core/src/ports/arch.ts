@@ -1,4 +1,4 @@
-import type { ArchAfter } from "./desk-contract.ts";
+import type { ArchAfter, ArchModuleSummary } from "./desk-contract.ts";
 
 /**
  * 执行机调架构台（融合 W4）：两件事都在跑 GIX 的这台机器上做，架构台检出目录沿用执行机环境 `runner.env.ARCH_DESK`。
@@ -134,6 +134,17 @@ export interface ArchTaskCommitsRecord {
   error: string | null;
 }
 
+/** 第三轮 S2：查模块一句话（只读） */
+export interface ArchSummaryRequest {
+  archProject: string;
+  ids: string[];
+}
+export interface ArchSummaryRecord {
+  modules: ArchModuleSummary[];
+  /** 没查成（没有 ARCH_DESK、命令不在、超时、返回认不出）；查成了为 null */
+  error: string | null;
+}
+
 export interface ArchPort {
   apply(req: ArchApplyRequest): Promise<ArchApplyRecord>;
   diff(req: ArchDiffRequest): Promise<ArchDiffRecord>;
@@ -142,4 +153,6 @@ export interface ArchPort {
   archive(req: ArchArchiveRequest): Promise<ArchApplyRecord>;
   /** 65 号 C-1：描述分支上带 GIX-Task 的提交（只读） */
   taskCommits(req: ArchTaskCommitsRequest): Promise<ArchTaskCommitsRecord>;
+  /** 第三轮 S2：模块的名字、一句话、层、父模块、深链（只读；失败不抛，写 error） */
+  summary(req: ArchSummaryRequest): Promise<ArchSummaryRecord>;
 }

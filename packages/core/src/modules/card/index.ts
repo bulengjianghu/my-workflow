@@ -68,6 +68,8 @@ function startBlock(payload: Record<string, unknown>) {
     landing: payload.landing ?? null,
     // 第三轮 S3：小档 / 标准档（旧卡为 null，界面照标准档画）
     tier: payload.tier ?? null,
+    // 第三轮 S2：落点图例（旧卡、不改结构的为 null）
+    legend: payload.legend ?? null,
   };
 }
 

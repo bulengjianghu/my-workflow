@@ -22,6 +22,7 @@ import { actorText } from "../../domain/actor.ts";
 import { applyRevisions, cardItemsOf, confirmContract, confirmedReview, costBlock, itemsOfScope, itemsOfStatements, reviewBlock, rewriteOf, type CardItem, type Revision } from "../plan/contract.ts";
 import { landingOf } from "../plan/structure.ts";
 import { tierOf, tierForcedBy } from "../plan/tier.ts";
+import type { Legend } from "../plan/legend.ts";
 import { defaultReview, projectPolicy, suggestReview, type ReviewPlan } from "../review/plan.ts";
 import type { DecideVia } from "../../domain/enums.ts";
 import { similarLeads, type SimilarLead } from "../lead/similar.ts";
@@ -325,7 +326,7 @@ export const intakeExplainUrl = (cfg: Pick<ServiceDeps["config"], "publicUrl">, 
 /**
  * opts.via：不出卡直接建时记的来路（缺省 intake）。融合 W4 G11 合入后检查自建任务传 post_merge（不是工具入参，智能体传不了）。
  */
-export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i0: IntakeInput, explainHtml: string | null = null, intentLint: IntentLint | null = null, opts: { via?: "intake" | "post_merge" } = {}): Promise<IntakeResult> {
+export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i0: IntakeInput, explainHtml: string | null = null, intentLint: IntentLint | null = null, opts: { via?: "intake" | "post_merge"; legend?: Legend | null } = {}): Promise<IntakeResult> {
   const via = opts.via ?? "intake";
   assertQuestions(i0.questions);
   // 任务模型：旧写法归一（「智能体定」→ agent），连同 GIX 的核对结果一起存（IQ-D3）
@@ -486,6 +487,8 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i0: IntakeIn
       cost,
       tier,
       landing: landingOf(i.intent?.structure),
+      // 第三轮 S2：落点图例（架构台 arch summary 的结果；没改结构为 null）
+      legend: opts.legend ?? null,
       accept: acceptBlock(i.checks),
       rewrite: old ? rewriteOf(old, items, { title: old.title === `立项 · ${i.title}` ? null : { from: old.title.replace(/^立项 · /, ""), to: i.title } }) : null,
       // gix#10016：「怎么审」预填（项目默认优先，没设用 GIX 按预计改动路径和难撤回动作算的建议）

@@ -5,6 +5,7 @@ import { computeNext } from "../task/next.ts";
 import { resolveExplain } from "../plan/explain.ts";
 import { IntakeInput, intakeDraft } from "./service.ts";
 import { questionLengthLint, questionLengthText } from "./question-lint.ts";
+import { buildLegend } from "../plan/legend.ts";
 import { checkIntent } from "../plan/intent-lint.ts";
 import { INTENT_MCP_SLIM, lintUpper, upperText } from "../plan/start.ts";
 import { mergeSlim, prefixSlim } from "../../tools/publish.ts";
@@ -40,8 +41,10 @@ export const intakeDraftTool = defineTool({
     const ex = await resolveExplain(i);
     // 任务模型核对（IQ）：agent 缺理由硬拒；出处 / 术语只提示，结果存进卡上的任务模型
     const iq = i.intent ? await checkIntent(ctx.deps, p0.id, i.intent) : null;
+    // 第三轮 S2：落点图例在写事务外先查好（调架构台 arch summary，查不到只显示名字），存进立项卡
+    const legend = i.intent?.structure ? await buildLegend(ctx.deps, p0.key, i.intent.structure) : null;
     const out = await runWrite(ctx.deps.db, ctx.actor, { action: "intake.draft", projectId: p0.id, requestId: ctx.requestId }, (w) =>
-      intakeDraft(w, ctx.deps, iq ? { ...i, intent: iq.intent } : i, ex?.html ?? null, iq?.lint ?? null),
+      intakeDraft(w, ctx.deps, iq ? { ...i, intent: iq.intent } : i, ex?.html ?? null, iq?.lint ?? null, { legend }),
     );
     const intent_lint = iq?.lint ?? null;
     // gix#10017：上层指回的编号在不在（立项时还没有检查项：C 编号认「怎么算做到」里写过的 Cn：）；只提示

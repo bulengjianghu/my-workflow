@@ -1,4 +1,4 @@
-import type { ArchApplyRecord, ArchApplyRequest, ArchArchiveRequest, ArchDiffRecord, ArchDiffRequest, ArchPort, ArchStaleRecord, ArchStaleRequest, ArchTaskCommitsRecord, ArchTaskCommitsRequest } from "../arch.ts";
+import type { ArchApplyRecord, ArchApplyRequest, ArchArchiveRequest, ArchDiffRecord, ArchDiffRequest, ArchPort, ArchStaleRecord, ArchStaleRequest, ArchSummaryRecord, ArchSummaryRequest, ArchTaskCommitsRecord, ArchTaskCommitsRequest } from "../arch.ts";
 
 /** 假执行机调架构台：记下调用；stale 默认「没有过期」（count 0），测试可用 staleResult / applyResult 换结果。 */
 export class FakeArch implements ArchPort {
@@ -71,6 +71,13 @@ export class FakeArch implements ArchPort {
       else commits.push(of(c));
     }
     return { repo: "fake-arch-desk", branch: "fusion/main", commits, rejected, error: null };
+  }
+  /** 第三轮 S2：默认「架构台没接」（图例只显示名字）；测试往 summaryResult 里放假数据 */
+  readonly summarized: ArchSummaryRequest[] = [];
+  summaryResult: (req: ArchSummaryRequest) => ArchSummaryRecord | Promise<ArchSummaryRecord> = () => ({ modules: [], error: "假架构台：没接" });
+  async summary(req: ArchSummaryRequest): Promise<ArchSummaryRecord> {
+    this.summarized.push(req);
+    return this.summaryResult(req);
   }
   async stale(req: ArchStaleRequest): Promise<ArchStaleRecord> {
     this.staled.push(req);

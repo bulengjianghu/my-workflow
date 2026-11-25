@@ -1,3 +1,6 @@
+import type { ServiceDeps } from "../../context.ts";
+import { buildLegend } from "./legend.ts";
+import type { IntentStructure } from "./structure.ts";
 import { questionLengthLint, questionLengthText } from "../intake/question-lint.ts";
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
@@ -87,8 +90,10 @@ export const planSubmit = defineTool({
     const ex = await resolveExplain(i);
     // 任务模型核对（IQ）：agent 缺理由硬拒；出处 / 术语只提示，结果随开始档案存下
     const iq = i.intent && i.phase === "start" ? await checkIntent(ctx.deps, t0.project_id, i.intent) : null;
+    // 第三轮 S2：落点图例在写事务外先查好——开始档案按它的结构约定；方案档案按最新开始档案（开工约定）的落点
+    const legend = await legendFor(ctx.deps, t0, i.phase === "start" ? (i.intent?.structure ?? null) : undefined);
     const out = await runWrite(ctx.deps.db, ctx.actor, { action: "plan.submit", projectId: t0.project_id, requestId: ctx.requestId }, (w) =>
-      submitPlan(w, ctx.deps, t0.id, { ...i, direction: i.direction, intent: iq ? { ...iq.intent, lint: iq.lint } : i.intent, explain_html: ex?.html, explain_sha256: ex?.sha256, lint_changes: null }),
+      submitPlan(w, ctx.deps, t0.id, { ...i, direction: i.direction, intent: iq ? { ...iq.intent, lint: iq.lint } : i.intent, explain_html: ex?.html, explain_sha256: ex?.sha256, lint_changes: null, legend }),
     );
     // 门判过的任务：图解变了要重判（commit status 跟着变）
     const regate = await rejudgeIfJudged(ctx, t0.id);
@@ -135,6 +140,16 @@ export const planSubmit = defineTool({
     };
   },
 });
+
+/** 第三轮 S2：structure 不给（方案档案）= 取最新开始档案的结构约定 */
+async function legendFor(deps: ServiceDeps, t: { id: string; project_id: string }, st: IntentStructure | null | undefined) {
+  const p = await projectById(deps.db, t.project_id);
+  const s0 =
+    st !== undefined
+      ? st
+      : ((await deps.db.query<{ s: IntentStructure | null }>("select intent->'structure' as s from plan_doc where task_id = $1 and phase = 'start' order by version desc limit 1", [t.id])).rows[0]?.s ?? null);
+  return s0 ? buildLegend(deps, p.key, s0) : null;
+}
 
 export const checksUpsert = defineTool({
   name: "checks_upsert",
