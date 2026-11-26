@@ -201,7 +201,8 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
       diffStat = null;
     }
   if (!diffStat && !structural.length) diffStat = { files: changedPaths.length, lines: null };
-  const ruleAdded = await runWrite(deps.db, { kind: "system", id: "gate" }, { action: "check.rule_added", projectId: project.id, requestId: ctx.requestId }, (w) => ensureRuleChecks(w, task, changedPaths));
+  // L-74：真补了规则检查项才记事件（ensureRuleChecks 逐条 emit），没补不补记空事件
+  const ruleAdded = await runWrite(deps.db, { kind: "system", id: "gate" }, { action: "check.rule_added", projectId: project.id, requestId: ctx.requestId, quiet: true }, (w) => ensureRuleChecks(w, task, changedPaths));
 
   const checks = (await listChecks(deps.db, task.id)).filter((c) => c.run_when === "pre_merge");
   // F1-3：包指纹只认登记 / 证据里绑头提交的；调用方给的只做核对
