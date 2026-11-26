@@ -168,9 +168,10 @@ export async function reconcileProject(deps: ServiceDeps, p: ProjectT, o: Partia
   } catch (e) {
     errors.push({ what: "gate_bypass", message: (e as Error).message });
   }
-  const res = await runWrite(deps.db, SYSTEM, { action: "reconcile.run", projectId: p.id }, async (w) => {
+  // L-74：空跑（没开 / 关提醒、没出错）不记事件，审计日志只记状态变化
+  const res = await runWrite(deps.db, SYSTEM, { action: "reconcile.run", projectId: p.id, quiet: true }, async (w) => {
     const r = await applyWants(w, p, kinds, wants, deps.now());
-    w.emit({ action: "reconcile.run", projectId: p.id, subjectType: "project", subjectId: p.id, payload: { kinds, opened: r.opened.length, resolved: r.resolved.length, errors: errors.length } });
+    if (r.opened.length || r.resolved.length || errors.length) w.emit({ action: "reconcile.run", projectId: p.id, subjectType: "project", subjectId: p.id, payload: { kinds, opened: r.opened.length, resolved: r.resolved.length, errors: errors.length } });
     return r;
   });
   return { project: p.key, kinds, ...res, open: wants.map((x) => ({ kind: x.kind, key: x.key, ...x.detail })), mr_merged: mr.merged, advanced, desk_closed: deskClosed.map((x) => ({ task: x.task, commit: x.commit })), bypass_scan: scanned, errors };
