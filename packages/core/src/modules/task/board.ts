@@ -122,7 +122,8 @@ export function boardOf(o: BoardInput, now: Date): TaskBoard {
   if (open)
     for (const b of pendingBacks)
       todo.push({
-        id: `bk-${b.code}`, group: "start", kind: "back", pill: "回开始门", act: "去授权", title: head,
+        // gix#10031（L-102）：标题以卡号开头，和立项卡那几行一样——智能体在对话里说「去授权 K-n」，人在等你里对得上
+        id: `bk-${b.code}`, group: "start", kind: "back", pill: "回开始门", act: "去授权", title: `${b.code} ${head}`,
         sub: `${b.case_label}：${b.title} · 等你重新授权（不挡合入；按原约定合入时自动作废）${chat ? " · 这个任务另有 1 件停在对话里等你" : ""}`,
         readonly: false, dev: false, task: o.ref, card: b.code, since: b.asked_at, waited_minutes: b.waited_minutes, target: { page: "back", task: o.ref, card: b.code },
       });
