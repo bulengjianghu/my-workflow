@@ -345,7 +345,7 @@ describe("审核 RV-e4f656a4 第 2 轮的 4 条意见", () => {
     const { invokeTool } = await import("../../src/tools/invoke.ts");
     const { reviewFindingAdd } = await import("../../src/modules/review/index.ts");
     env.deps.ports.reviewer.script(async (req: ReviewerRequest) => {
-      await invokeTool(reviewFindingAdd, { deps: env.deps, actor: { kind: "agent", id: req.sessionId }, requestId: null }, { project: "h5player", task: "h5player#9123", text: "[高] 一条", by_kind: "model", by: "gpt" });
+      await invokeTool(reviewFindingAdd, { deps: env.deps, actor: { kind: "agent", id: req.sessionId }, requestId: null }, { project: "h5player", task: "h5player#9123", text: "[高] 一条", by_kind: "model", by: "gpt", severity: "high", category: "正确性", file: "src/a.ts" });
       return { exit_code: 1, stderr: "崩了" };
     });
     tick();
@@ -423,6 +423,28 @@ describe("审核 RV-eafd8693 第 4 轮的 4 条意见", () => {
     const g = await call(env, "gate_check", { project: "h5player", mr_iid: 9141 }, A);
     expect(g.data.missing.some((m: { kind: string }) => m.kind === "review_run")).toBe(true);
     expect((await contract(9141)).review_summary.state).toBe("failed");
+  });
+
+  it("gix#10023（审核 RV-03d4c8ef 第 1 条）：收敛后又改了代码，没人确认过的预填免审免不掉收尾复核（缺项归人）", async () => {
+    seedIssue(env, 9149, { title: "先改代码" });
+    await call(env, "task_open", { task: "#9149" });
+    await call(env, "task_claim", { task: "h5player#9149", sessionId: A.id }, A);
+    const ready = (paths: string[]) => call(env, "plan_submit", { task: "#9149", project: "h5player", phase: "start", intent: { ...intent(9149), readiness: "ready", reason: "清楚", statements: intent(9149).statements.map((x) => (x.source.kind === "inferred" ? { ...x, source: { kind: "issue", ref: "原文" } } : x)) }, impact_paths: paths, sessionId: A.id }, A);
+    await ready(["src/a.ts"]);
+    await withMr(9149);
+    env.deps.ports.reviewer.script(async (req: ReviewerRequest) => {
+      await call(env, "review_done", { project: "h5player", task: "h5player#9149", findings: 0, summary: "没有阻塞问题" }, { kind: "agent", id: req.sessionId });
+      return { output: "没有阻塞问题" };
+    });
+    tick();
+    const r = await call(env, "review_run", { project: "h5player", task: "h5player#9149", sessionId: A.id, wait_seconds: 5 }, A);
+    expect(r.data).toMatchObject({ status: "done", converged: true });
+    env.deps.ports.gitlab.seedMr(GL, { iid: 9149, sha: sha("8") }); // 收敛后又提交了修复
+    await env.db.query("update task set impact_paths = '{}' where issue_iid = 9149");
+    await ready(["docs/a.md"]); // 智能体再交一版：GIX 预填免审，但人没确认
+    expect((await contract(9149)).start_contract).toMatchObject({ review: { mode: "skip", by: "gix" }, review_locked: false });
+    const g = await call(env, "gate_check", { project: "h5player", mr_iid: 9149 }, A);
+    expect(g.data.missing).toContainEqual(expect.objectContaining({ kind: "review_run", state: "recheck", who: "human" }));
   });
 
   it("第 2 条：执行者种类分不清、默认审核者对它们不一样 → 预填每轮写明审核者；没写的确认时拒", async () => {

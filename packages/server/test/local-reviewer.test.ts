@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, writeFil
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
+import { failReasonOf } from "@gix3/core";
 import { LocalReviewer } from "../src/adapters/local-reviewer.ts";
 
 /**
@@ -142,5 +143,15 @@ describe("交叉审核拉起（本机真实现）", () => {
     expect(missing.env_error).toContain("找不到命令");
     const noCommit = await new LocalReviewer({ mcpUrl: "x", token: "t" }).review({ ...req("codex", "gggg7777"), commit: "0".repeat(40) });
     expect(noCommit.env_error).toContain("没有提交");
+  }, 30000);
+
+  it("gix#10023 C6：codex 额度用完——失败事件在 --json 的标准输出里，原样交回；GIX 从中取出真实原因（不是错误输出的最后几行）", async () => {
+    process.env.FAKE_LOG = path.join(dir, "credits.json");
+    const ev = JSON.stringify({ type: "turn.failed", error: { message: "Your workspace is out of credits" } });
+    const bin = fakeBin("codex-credits", `echo '{"type":"thread.started","thread_id":"t1"}'; echo '${ev}'; echo "Reading prompt from stdin..." >&2; exit 1`);
+    const r = await new LocalReviewer({ mcpUrl: "x", token: "t", codexBin: bin }).review(req("codex", "hhhh8888"));
+    expect(r).toMatchObject({ exit_code: 1, env_error: null, timed_out: false });
+    expect(r.stdout).toContain("turn.failed");
+    expect(failReasonOf(r.stdout, r.stderr)).toEqual({ text: "Your workspace is out of credits", env: true });
   }, 30000);
 });

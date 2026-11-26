@@ -122,12 +122,13 @@ export function deriveBlockers(f: BlockerFacts): Blocker[] {
     }
     if (m.kind === "review_run") {
       // 门判后审核已免 / 后一轮审完：门里那条不再要人定，改成待重判、归智能体
-      if ((last === "waived" || last === "done") && m.state !== "running") {
+      // gix#10023（审核 RV-03d4c8ef 第 3 条）：只有「没审成」那条在之后审完 / 豁免时才转重判；收尾复核、重复问题是审完之后的有效缺项，照原样归属
+      if ((last === "waived" || last === "done") && (m.state === "failed" || m.state === "aborted")) {
         push({ kind: "rejudge", ref: m.ref ?? null, who: "agent", state: last, headSha: head, action: last === "waived" ? "审核已免，重跑判门" : "审核已审完，重跑判门" });
         continue;
       }
       const who = whoOfMissing(m.who);
-      push({ kind: "review_run", ref: m.ref ?? null, who, state: m.state ?? null, headSha: judged, action: m.state === "running" ? "等交叉审核审完" : who === "human" ? "定：修好环境重审，或决定这次不审" : "处理审核" });
+      push({ kind: "review_run", ref: m.ref ?? null, who, state: m.state ?? null, headSha: judged, action: m.state === "running" ? "等交叉审核审完" : m.state === "recheck" ? (who === "human" ? "定：确认免审，或回开始门改成要审" : "补一次只看修复的收尾复核") : m.state === "repeat" ? "定：回开始门，还是接着修（放行再审一轮）" : who === "human" ? "定：修好环境重审，或决定这次不审" : "处理审核" });
       continue;
     }
     const who = whoOfMissing(m.who);

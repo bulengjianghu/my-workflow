@@ -7,6 +7,7 @@ import { GixError, notFound } from "../../tools/result.ts";
 import { runWrite, type WriteScope } from "../../write/run-write.ts";
 import { loadTask } from "../evidence/repo.ts";
 import { requireLiveReviewSession } from "./session.ts";
+import { SEVERITY_LABEL, type Severity } from "./converge.ts";
 
 /** 审核意见：只记事实与结论；未结论的意见挡合入门（G8）。 */
 
@@ -23,6 +24,12 @@ export interface AddInput {
   /** 新开审核轮次时保存的审核提示词与原始输出。 */
   prompt?: string;
   raw_output?: string;
+  /** gix#10023：结构化标签。GIX 拉起的审核者必填 severity / category / file；人工意见可不填（判停按「高」算） */
+  severity?: Severity;
+  category?: string;
+  in_scope?: boolean;
+  regression?: boolean;
+  file?: string;
 }
 
 /** MCP 没带 sessionId 时的兜底身份（server/auth.ts MCP_FALLBACK_ACTOR），不能当审核者会话。 */
@@ -48,6 +55,13 @@ export async function addFinding(ctx: ToolCtx, i: AddInput) {
     const sid = ctx.actor.kind === "agent" ? ctx.actor.id : "";
     const launched = await requireLiveReviewSession(w.tx, sid, task.id, task.code);
     if (launched && i.by_kind !== "model") throw new GixError("bad_input", "GIX 拉起的审核者只记模型审核意见", "by_kind 填 model");
+    // gix#10023 s19：GIX 拉起的模型审核必须带标签，否则 GIX 判不了能不能停
+    if (launched && (!i.severity || !i.category?.trim() || !i.file?.trim()))
+      throw new GixError(
+        "bad_input",
+        `GIX 拉起的审核意见要带标签：缺 ${[!i.severity && "severity", !i.category?.trim() && "category", !i.file?.trim() && "file"].filter(Boolean).join("、")}`,
+        `severity 填 ${Object.entries(SEVERITY_LABEL).map(([k, v]) => `${k}（${v}）`).join(" / ")}；category 一两个词；file 主要涉及的文件；另可带 in_scope、regression`,
+      );
     let batch = i.batch;
     if (batch) {
       // 追加：锁住这一轮，只许同一审核者、同一种意见、还没收尾时追加（否则意见和原话对不上）
@@ -83,15 +97,23 @@ export async function addFinding(ctx: ToolCtx, i: AddInput) {
       );
       batch = b.rows[0]!.id as string;
     }
-    const r = await w.tx.query(`insert into review_finding(task_id, round_id, batch, text, by_kind, by, created_at) values ($1,$2,$3,$4,$5,$6,$7) returning *`, [
-      task.id,
-      round.rows[0]?.id ?? null,
-      batch,
-      i.text,
-      i.by_kind,
-      i.by ?? actorText(ctx.actor),
-      ctx.deps.now().toISOString(),
-    ]);
+    const r = await w.tx.query(
+      `insert into review_finding(task_id, round_id, batch, text, by_kind, by, created_at, severity, category, in_scope, regression, file) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning *`,
+      [
+        task.id,
+        round.rows[0]?.id ?? null,
+        batch,
+        i.text,
+        i.by_kind,
+        i.by ?? actorText(ctx.actor),
+        ctx.deps.now().toISOString(),
+        i.severity ?? null,
+        i.category?.trim() || null,
+        i.in_scope ?? null,
+        i.regression ?? null,
+        i.file?.trim() || null,
+      ],
+    );
     const f = ReviewFinding.parse(r.rows[0]);
     w.emit({ action: "review.add", projectId: project.id, subjectType: "review_finding", subjectId: f.id, payload: { task: task.code, by_kind: f.by_kind, by: f.by, batch } });
     return f;

@@ -1,3 +1,4 @@
+import { SEVERITIES } from "./converge.ts";
 import { pickKeys, type Obj } from "../../tools/mcp-view.ts";
 import { z } from "zod";
 import { defineModule, defineTool } from "../../tools/define.ts";
@@ -29,6 +30,11 @@ export const reviewFindingAdd = defineTool({
     reviewer_executor: z.string().regex(/^[a-z0-9_-]+$/).max(100).optional().describe("审核者执行端（自报），如 codex / claude_code；模型审核新开一轮时必填"),
     prompt: z.string().min(1).max(40000).optional().describe("本轮审核提示词原文；只在新建审核轮次时传"),
     raw_output: z.string().min(1).max(100000).optional().describe("审核者原始输出；可在首条意见时传，或审核进程结束后由执行者用 review_batch_finalize 补一次完整输出"),
+    severity: z.enum(SEVERITIES).optional().describe("严重度：critical 严重 / high 高 / medium 中 / low 低；只有高、严重挡门。GIX 拉起的审核者必填"),
+    category: z.string().trim().min(1).max(40).optional().describe("类别，一两个词（正确性 / 并发 / 数据 / 安全 / 契约 / 测试…）；GIX 拉起的审核者必填"),
+    file: z.string().trim().min(1).max(400).optional().describe("主要涉及的文件路径；GIX 拉起的审核者必填"),
+    in_scope: z.boolean().optional().describe("是否属于本任务范围"),
+    regression: z.boolean().optional().describe("是否上一轮修复引起的新问题（回归也挡门）"),
   }),
   http: { method: "POST", path: "/api/review/findings" },
   async handler(ctx, i) {
@@ -125,6 +131,15 @@ const reviewNext = (v: ReviewRunView): Next => {
     case "aborted":
       return { text: `${v.run} 没审成（${v.error ?? v.status}）；不算一轮，修好环境后重调 review_run`, waiting_on: "agent" };
     case "done":
+      // gix#10023：判停结论在前——收敛了明说「不必再审」；没收敛说挡门的几条；重复出现交人
+      if (v.converge) {
+        const what = v.kind === "recheck" ? `${v.run} 收尾复核` : `${v.run} 第 ${v.n} 轮`;
+        if (v.converge.converged)
+          return { text: `${what}：${v.converge_text}${v.open ? `；还有 ${v.open} 条意见没结论，逐条下结论` : ""}；之后又提交修复的话，GIX 会要求补一次只看修复的复核；可以 gate_check`, waiting_on: "agent" };
+        if (v.converge.repeat.length)
+          return { text: `${what}：${v.converge_text}。合入门上有一条归人的缺项，等人决定回开始门还是接着修；先把意见逐条下结论`, waiting_on: "human" };
+        return { text: `${what}：${v.converge_text}；逐条修、用 review_finding_conclude 下结论，修完再调 review_run（只审修复）${(v.n ?? 0) >= v.limit ? `（${limitText(v)}，只是提示，不拦）` : ""}`, waiting_on: "agent" };
+      }
       // G12：轮数只作提示，不转等人；以前出过的「到上限」卡（v.card）只在数据里展示，不左右下一步
       if (v.open) return { text: `${v.run} 第 ${v.n} 轮：${v.findings} 条阻塞意见，逐条修、用 review_finding_conclude 下结论；需要时修完再调 review_run 审第 ${(v.n ?? 0) + 1} 轮${(v.n ?? 0) >= v.limit ? `（${limitText(v)}，只是提示，不拦）` : ""}`, waiting_on: "agent" };
       return { text: `${v.run} 第 ${v.n} 轮：${v.findings ? "意见都已下结论" : "没有阻塞问题"}；可以 gate_check`, waiting_on: "agent" };
@@ -135,7 +150,7 @@ export const reviewRun = defineTool({
   name: "review_run",
   description: [
     "门前交叉审核：GIX 按开工约定里的审法（人在开始门配的 / 项目默认 / GIX 建议）自己拉起和执行者不同的模型做只读审核，你不用拉起、也不转述；免审就不拉起（报 review_skipped）。约定里的审法要改走 start_back。",
-    `审核者自己记意见，审完你逐条下结论；建议 ${MAX_REVIEW_ROUNDS} 轮内收敛，超了只提示（over_limit）。合入门只要求：不在审、最近一次审成了、意见都有结论。`,
+    `审核者自己记意见（带严重度等标签），审完你逐条下结论。每次审完 GIX 判停：没有「高 / 严重」和修复引起的回归就算收敛、不必再审，剩下的中低意见自动录成线索；第 2 轮起只审上一次审过的提交 → 头提交（即修复）；收敛后又提交修复，再调一次就是只看修复的收尾复核（不算轮数）。合入门要求：不在审、最近一次审成了、意见都有结论、收敛后的修复复核过。`,
     "默认立即返回审核号（后台在审）；给 wait_seconds 等结果。带 sessionId（执行者自己的会话号）。",
   ].join("\n"),
   input: z

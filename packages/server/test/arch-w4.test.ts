@@ -272,7 +272,14 @@ describe("65 号 C-1 执行机找 / 核描述分支上带 GIX-Task 的提交（A
         { commit: "不是号", why: "不是提交号" },
       ]);
       expect((await ex.taskCommits({ archProject: "gix3", task: "gix3#9" })).commits).toEqual([]);
-      expect((await new ArchExec({ env: {} }).taskCommits({ archProject: "gix3", task: "gix3#1" })).error).toContain("ARCH_DESK");
+      // 没配 ARCH_DESK 时会退到服务进程环境；GIX 本机替跑时进程环境里有 ARCH_DESK，这里临时去掉才测得到「没配」（gix#10023 C8 替跑时发现）
+      const saved = process.env.ARCH_DESK;
+      delete process.env.ARCH_DESK;
+      try {
+        expect((await new ArchExec({ env: {} }).taskCommits({ archProject: "gix3", task: "gix3#1" })).error).toContain("ARCH_DESK");
+      } finally {
+        if (saved !== undefined) process.env.ARCH_DESK = saved;
+      }
     } finally {
       rmSync(d.root, { recursive: true, force: true });
     }
