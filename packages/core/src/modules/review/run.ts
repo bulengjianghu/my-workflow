@@ -320,6 +320,17 @@ export async function startReview(ctx: ToolCtx, i: StartReviewInput): Promise<Re
     await lockTask(w.tx, task.id);
     const busy = await w.tx.query<{ id: string }>(`select id from review_run where task_id = $1 and status = 'running' limit 1`, [task.id]);
     if (busy.rows[0]) throw new GixError("review_busy", `${reviewRunCode(busy.rows[0].id)} 还在审`, `等它结束：review_run_status run=${reviewRunCode(busy.rows[0].id)} wait_seconds=…`);
+    // gix#10023（审核 RV-03d4c8ef 第 2 条）：最近一次审成的判出「同一处同一类连续两次」→ 停下等人；人放行再审一轮（review_allow）之前不起新一轮，免得新一轮把待人决定的缺项盖掉
+    const lastJudged = (await w.tx.query<{ id: string; finished_at: string | null; converge: Converge | null }>(`select id, finished_at, converge from review_run where task_id = $1 and status = 'done' order by created_at desc limit 1`, [task.id])).rows[0];
+    if (lastJudged?.converge && !lastJudged.converge.converged && lastJudged.converge.repeat?.length) {
+      const allowed = (await w.tx.query("select 1 from review_allowance where task_id = $1 and created_at >= $2 limit 1", [task.id, lastJudged.finished_at])).rows[0];
+      if (!allowed)
+        throw new GixError(
+          "conflict",
+          `${reviewRunCode(lastJudged.id)} 判出同一处同一类问题连续两次出现（${lastJudged.converge.repeat.map((x) => `${x.file} · ${x.category}`).join("；")}），等人决定回开始门还是接着修`,
+          `先把意见逐条下结论，把情况告诉人：要改做法就回开始门（start_back）；人决定接着修会放行再审一轮（gix3 call review_allow '{"project":"${project.key}","task":"${task.code}","reason":"…"}'），之后再调 review_run`,
+        );
+    }
     const done = await w.tx.query<{ n: number }>(`select count(*)::int as n from review_run where task_id = $1 and status = 'done' and kind = 'round'`, [task.id]);
     const rounds = done.rows[0]!.n;
     // B2：轮数上限只作提示（view.over_limit），不拦；gix#10016：配了审法按配的轮数提示「超出你设的 N 轮」

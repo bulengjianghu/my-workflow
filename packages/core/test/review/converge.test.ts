@@ -5,6 +5,7 @@ import { resetW2Hooks } from "../../src/modules/evidence/hooks.ts";
 import { gateCheckTool } from "../../src/modules/gate/index.ts";
 import { reviewAllow, reviewDone, reviewFindingAdd, reviewFindingConclude, reviewRun } from "../../src/modules/review/index.ts";
 import { judge, failReasonOf } from "../../src/modules/review/converge.ts";
+import { deriveBlockers } from "../../src/modules/task/blockers.ts";
 import type { Actor } from "../../src/domain/actor.ts";
 import type { ToolCtx } from "../../src/context.ts";
 import type { ReviewerRequest } from "../../src/ports/reviewer.ts";
@@ -163,6 +164,12 @@ describe("交叉审核收敛（gix#10023）", () => {
     const m = g.missing.find((x: { kind: string; state?: string }) => x.kind === "review_run" && x.state === "repeat");
     expect(m).toMatchObject({ who: "human" });
     expect(m.hint).toContain("请你决定是否回开始门");
+    // 审核 RV-03d4c8ef 第 2 条：人没决定之前，不能直接起下一轮把它盖掉
+    const again = await invokeTool(reviewRun, env.ctx(mcpAgent), { project: "h5player", task: s.code, sessionId: `exec-${s.code}` });
+    expect(again).toMatchObject({ ok: false, code: "conflict" });
+    // 审核 RV-03d4c8ef 第 3 条：挡门项清单保留「重复问题」归人，不改成「重跑判门」
+    const bs = deriveBlockers({ gate: { state: "fail", head_sha: sha("4"), judged_head_sha: sha("4"), missing: g.missing }, checks: null, review: { last: "done" } });
+    expect(bs).toContainEqual(expect.objectContaining({ kind: "review_run", state: "repeat", who: "human" }));
     // 人决定接着修：放行再审一轮 → 这条缺项消失（意见本身仍要结论）
     tick();
     await call(reviewAllow, { project: "h5player", task: s.code, reason: "接着修" }, human);
@@ -180,6 +187,9 @@ describe("交叉审核收敛（gix#10023）", () => {
     expect(m).toMatchObject({ state: "recheck", who: "agent" });
     expect(m.reason).toContain("还没复核");
 
+    // 审核 RV-03d4c8ef 第 3 条：挡门项清单保留「补收尾复核」归智能体，不改成「重跑判门」
+    const bs = deriveBlockers({ gate: { state: "fail", head_sha: sha("5"), judged_head_sha: sha("5"), missing: g1.missing }, checks: null, review: { last: "done" } });
+    expect(bs).toContainEqual(expect.objectContaining({ kind: "review_run", state: "recheck", who: "agent", action: "补一次只看修复的收尾复核" }));
     env.deps.ports.reviewer.script(reviewer(s.code, []));
     const r2 = await run(s);
     const prompt = env.deps.ports.reviewer.calls.at(-1)!.prompt;

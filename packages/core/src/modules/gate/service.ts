@@ -428,16 +428,21 @@ async function reviewMissingInTx(q: Queryable, project: Project, task: Task, hea
         hint: `请人决定：修好环境后重调 review_run 再审（可换审核者）；或人决定这次不审：gix3 call review_waive '{"project":"${project.key}","task":"${task.code}","reason":"…"}'`,
         who: "human",
       });
-    // gix#10023 s13：收敛后又提交了修复 → 缺一次只看修复的收尾复核（不再只是提示）；免审的约定不要求
-    else if (lastRun.status === "done" && lastRun.converge?.converged && head && lastRun.commit_sha !== head && cNow?.review?.mode !== "skip")
+    // gix#10023 s13：收敛后又提交了修复 → 缺一次只看修复的收尾复核（不再只是提示）；只有经人确认 / 授权的免审才不要求（审核 RV-03d4c8ef 第 1 条）
+    else if (lastRun.status === "done" && lastRun.converge?.converged && head && lastRun.commit_sha !== head && !skipNow) {
+      // 没人确认过的预填免审：智能体拉不起审核（review_skipped），只能人定
+      const unconfirmedSkip = cNow?.review?.mode === "skip";
       run.push({
         kind: "review_run",
         ref: code,
         state: "recheck",
         reason: `审核已收敛（${code} 审的是 ${lastRun.commit_sha.slice(0, 8)}），之后又提交了修复（头提交 ${head.slice(0, 8)}），这段修复还没复核`,
-        hint: "调 review_run：GIX 只拉起看这段修复的收尾复核（不算轮数），复核完这一项消失",
-        who: "agent",
+        hint: unconfirmedSkip
+          ? "约定里的免审是预填的、你没确认过：请你确认免审（开始门）或让智能体回开始门改成要审，之后补收尾复核"
+          : "调 review_run：GIX 只拉起看这段修复的收尾复核（不算轮数），复核完这一项消失",
+        who: unconfirmedSkip ? "human" : "agent",
       });
+    }
     // gix#10023 s12：没收敛、同一文件同一类挡门意见连续两次 → 设计问题，交人定（人放行再审一轮 review_allow 即视为「接着修」）
     else if (lastRun.status === "done" && lastRun.converge && !lastRun.converge.converged && lastRun.converge.repeat?.length && !(await allowedAfter(q, task.id, lastRun.finished_at)))
       run.push({
