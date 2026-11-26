@@ -40,20 +40,26 @@ const nextOf = (v: RunView, cmdCheck: string): Next => {
 };
 
 /**
- * 瘦身 S3（L-82）：MCP 通道里一次执行的样子——不回显命令原文和内部号；
- * 没过（fail / env_error）时带失败那一步 stdout + stderr 的最后 40 行，智能体不用再去 ~/.gix3/evidence 里翻。
+ * 瘦身 S3（L-82）：MCP 通道里一次执行的样子——不回显命令原文和内部号。
+ * 失败输出（fail_output）由工具本身带上（withFailOutput），MCP 和 HTTP / 命令行一样，这里只是照搬。
  */
 const TAIL_LINES = 40;
-async function runForAgent(ctx: ToolCtx, v: Obj): Promise<Obj> {
+function runForAgent(v: Obj): Obj {
   const out: Obj = omitKeys(v, ["run_id", "commands", "requested_by", "created_at", "started_at", "head_source", "commit"]);
   if (Array.isArray(v.side_effects) && !v.side_effects.length) delete out.side_effects;
   for (const k of ["consent", "card"]) if (out[k] == null) delete out[k];
   if (v.commit) out.commit = String(v.commit).slice(0, 12);
-  if ((v.outcome === "fail" || v.outcome === "env_error") && v.evidence_id) {
-    const tail = await failTail(ctx, String(v.evidence_id));
-    if (tail) out.fail_output = tail;
-  }
   return out;
+}
+
+/**
+ * L-106：没过（fail / env_error）的执行带失败那一步 stdout + stderr 的最后 40 行，智能体不用再去 ~/.gix3/evidence 里翻。
+ * 放在工具本身的返回里：智能体等长跑检查常走命令行（gix3 call，HTTP 通道），以前只有 MCP 带，命令行看不到。
+ */
+async function withFailOutput<T extends RunView>(ctx: ToolCtx, v: T): Promise<T & { fail_output?: Obj }> {
+  if ((v.outcome !== "fail" && v.outcome !== "env_error") || !v.evidence_id) return v;
+  const tail = await failTail(ctx, String(v.evidence_id));
+  return tail ? { ...v, fail_output: tail } : v;
 }
 
 async function failTail(ctx: ToolCtx, evidenceId: string): Promise<Obj | null> {
@@ -102,8 +108,8 @@ export const checkRun = defineTool({
   http: { method: "POST", path: "/api/runner/run" },
   // 跑的是调用那一刻 MR 头提交的干净检出：断线补发会替旧提交跑出证据，不入队（L-27）
   noOfflineQueue: true,
-  // 瘦身 S3：MCP 不回显命令；没过时带失败输出最后 40 行（HTTP 不变）
-  mcpResult: (d, _raw, ctx) => runForAgent(ctx, d as unknown as Obj),
+  // 瘦身 S3：MCP 不回显命令；失败输出两个通道都带（L-106）
+  mcpResult: (d) => runForAgent(d as unknown as Obj),
   async handler(ctx, i) {
     const r = await startRun(ctx, i);
     let view = r.view;
@@ -111,7 +117,7 @@ export const checkRun = defineTool({
       await awaitRun(view.run_id, i.wait_seconds * 1000);
       view = (await listRuns(ctx, { project: i.project, task: i.task, run: view.run }))[0]!;
     }
-    return { data: { ...view, started: r.started }, next: nextOf(view, i.check) };
+    return { data: { ...(await withFailOutput(ctx, view)), started: r.started }, next: nextOf(view, i.check) };
   },
 });
 
@@ -129,13 +135,13 @@ export const checkRunStatus = defineTool({
     .strict(),
   readOnly: true,
   // 瘦身 S3：同 check_run
-  mcpResult: async (d, _raw, ctx) => ({ ...(d as Obj), runs: await Promise.all(((d as { runs: Obj[] }).runs ?? []).map((v) => runForAgent(ctx, v))) }),
+  mcpResult: (d) => ({ ...(d as Obj), runs: ((d as { runs: Obj[] }).runs ?? []).map((v) => runForAgent(v)) }),
   async handler(ctx, i) {
     if (i.run && i.wait_seconds) {
       const [v] = await listRuns(ctx, { project: i.project, task: i.task, run: i.run });
       if (v?.status === "running") await awaitRun(v.run_id, i.wait_seconds * 1000);
     }
-    const runs = await listRuns(ctx, i);
+    const runs = await Promise.all((await listRuns(ctx, i)).map((v) => withFailOutput(ctx, v)));
     return { data: { runs }, next: runs[0] ? nextOf(runs[0], i.check ?? runs[0].check) : { text: "还没有执行记录：调 check_run", waiting_on: "agent" } };
   },
 });

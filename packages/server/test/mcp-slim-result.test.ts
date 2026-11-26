@@ -70,9 +70,10 @@ describe("写调用：HTTP 照旧回显，MCP 不回显入参", () => {
     expect(a.raw).not.toContain("改后的结论");
   });
 
-  it("check_run：HTTP 带命令原文；MCP 不带命令，没过时带失败输出最后 40 行（L-82）", async () => {
+  it("check_run：HTTP 带命令原文；MCP 不带命令；没过时两个通道都带失败输出最后 40 行（L-82、L-106）", async () => {
     const h = await t.ok("check_run", { project: "h5player", task: "B-701", check: "C1", wait_seconds: 60 });
     expect(h.data).toMatchObject({ outcome: "pass", commands: ["bash ok.sh"], commit: head });
+    expect(h.data.fail_output).toBeUndefined();
     const ok = await mcp("check_run", { project: "h5player", task: "B-701", check: "C1", wait_seconds: 60 });
     expect(ok.data).toMatchObject({ outcome: "pass", run: expect.stringMatching(/^RUN-/) });
     expect(ok.data.commands).toBeUndefined();
@@ -89,10 +90,22 @@ describe("写调用：HTTP 照旧回显，MCP 不回显入参", () => {
     // check_run_status 同样带
     const st = await mcp("check_run_status", { project: "h5player", task: "B-701", check: "C2" });
     expect((st.data.runs as Array<{ fail_output?: unknown }>)[0]!.fail_output).toBeDefined();
-    // HTTP 不变：没有 fail_output
+    // L-106：HTTP（命令行 gix3 call 走的通道）同样带，内容和 MCP 一致；命令原文照旧带
     const hs = await t.ok("check_run_status", { project: "h5player", task: "B-701", check: "C2" });
-    expect(hs.data.runs[0].fail_output).toBeUndefined();
+    const httpTail = hs.data.runs[0].fail_output;
+    console.log(`[L-106] HTTP check_run_status 没过的执行：fail_output ${httpTail ? "有" : "无"}`);
+    expect(httpTail).toEqual((st.data.runs as Array<{ fail_output?: unknown }>)[0]!.fail_output);
     expect(hs.data.runs[0].commands).toEqual(["bash bad.sh"]);
+    // 按执行号查（L-106 的原场景）也带
+    const byRun = await t.ok("check_run_status", { project: "h5player", task: "B-701", run: hs.data.runs[0].run });
+    expect(byRun.data.runs[0].fail_output).toEqual(httpTail);
+    // HTTP 的 check_run 没过时也带
+    const hb = await t.ok("check_run", { project: "h5player", task: "B-701", check: "C2", wait_seconds: 60 });
+    expect(hb.data).toMatchObject({ outcome: "fail", commands: ["bash bad.sh"] });
+    expect(hb.data.fail_output).toMatchObject({ exit_code: 3, omitted_lines: 21 });
+    // 通过的不带
+    const hp = await t.ok("check_run_status", { project: "h5player", task: "B-701", check: "C1" });
+    expect(hp.data.runs[0].fail_output).toBeUndefined();
   });
 });
 
