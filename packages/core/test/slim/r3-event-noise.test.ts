@@ -47,7 +47,7 @@ describe("L-74 事件日志只记状态变化", () => {
       expect(g.data.rule_added).toEqual([]);
     }
     const c = await countSince(since);
-    console.log(`[L-74 改后] 6 次操作新增事件 ${c.total} 条：reconcile.run ${c.reconcile} 条（${pct(c.reconcile, c.total)}）、check.rule_added ${c.ruleAdded.length} 条（${pct(c.ruleAdded.length, c.total)}）；改前同场景 reconcile.run 3、check.rule_added 3`);
+    console.log(`[L-74] 6 次操作新增事件 ${c.total} 条：reconcile.run ${c.reconcile} 条（${pct(c.reconcile, c.total)}）、check.rule_added ${c.ruleAdded.length} 条（${pct(c.ruleAdded.length, c.total)}）`);
     expect(c.reconcile).toBe(0);
     expect(c.ruleAdded).toHaveLength(0);
   });
