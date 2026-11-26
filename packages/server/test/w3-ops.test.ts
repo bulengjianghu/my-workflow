@@ -18,21 +18,25 @@ describe("在途对账定时任务", () => {
   });
   afterAll(() => env.cleanup());
 
-  it("按间隔跑 reconcileAll，记 reconcile.run 事件；stop 后不再跑", async () => {
-    const job = startReconcileJob(env.deps, { intervalMinutes: 30, intervalMs: 40 });
+  it("按间隔跑 reconcileAll；空跑不记 reconcile.run 事件（gix#10028）；stop 后不再跑", async () => {
+    // 空跑不再留事件，用 deps.now() 的调用次数当「跑过」的信号（每次对账都会取当前时间）
+    let ticks = 0;
+    const deps = { ...env.deps, now: () => (ticks++, env.deps.now()) };
+    const job = startReconcileJob(deps, { intervalMinutes: 30, intervalMs: 40 });
     const until = Date.now() + 3000;
-    let n = 0;
+    let runs = 0;
     while (Date.now() < until) {
-      n = (await env.db.query("select count(*)::int as n from event where action = 'reconcile.run'")).rows[0].n;
-      if (n >= 2) break;
+      runs = ticks;
+      if (runs >= 2) break;
       await new Promise((r) => setTimeout(r, 30));
     }
     job.stop();
-    expect(n).toBeGreaterThanOrEqual(2);
+    expect(runs).toBeGreaterThanOrEqual(2);
     await new Promise((r) => setTimeout(r, 120));
-    const after = (await env.db.query("select count(*)::int as n from event where action = 'reconcile.run'")).rows[0].n;
+    const after = ticks;
     await new Promise((r) => setTimeout(r, 120));
-    expect((await env.db.query("select count(*)::int as n from event where action = 'reconcile.run'")).rows[0].n).toBe(after);
+    expect(ticks).toBe(after);
+    expect((await env.db.query("select count(*)::int as n from event where action = 'reconcile.run'")).rows[0].n).toBe(0);
   });
 });
 
