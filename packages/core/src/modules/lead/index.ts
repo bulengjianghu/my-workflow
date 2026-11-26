@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { allocNo } from "../../db/numbering.ts";
+import type { Queryable } from "../../db/pool.ts";
 import { actorText } from "../../domain/actor.ts";
 import { Lead } from "../../domain/entities.ts";
 import { LeadSourceType, LeadStatus, TaskKind } from "../../domain/enums.ts";
@@ -35,6 +36,41 @@ export function assertDecidedQuote(actor: { kind: string }, i: { decided?: boole
 const DecidedQuote = z.string().min(1).optional().describe("decided: true 时必带（智能体调用）：人明说要做的那句原话，照抄");
 
 const STATUS_LABEL: Record<string, string> = { pending: "待立项", merged: "已并入", parked: "先放着", withdrawn: "已撤回", rejected: "不做" };
+
+/** L-98：线索被待定的卡占着（判据同 intake_draft / lead_merge 挡人的那一步），看线索时就写明卡号，智能体写草稿前就知道 */
+export interface LeadHolder {
+  code: string;
+  type: "intake" | "back";
+  status_label: string;
+}
+export async function leadHolders(q: Queryable, projectId: string, codes: string[]): Promise<Map<string, LeadHolder>> {
+  const out = new Map<string, LeadHolder>();
+  if (codes.length === 0) return out;
+  const r = await q.query<{ code: string; type: "intake" | "back"; status: string; leads: string[] | null }>(
+    `select code, type, status,
+            case when type = 'intake' then payload->'draft'->'lead_codes' else payload->'lead'->'leads' end as leads
+       from card
+      where project_id = $1
+        and ((type = 'intake' and status in ('pending','revise') and payload->'draft'->'lead_codes' ?| $2::text[])
+          or (type = 'back' and status = 'pending' and payload->'lead'->'leads' ?| $2::text[]))
+      order by no`,
+    [projectId, codes],
+  );
+  for (const c of r.rows)
+    for (const l of c.leads ?? []) {
+      if (!codes.includes(l) || out.has(l)) continue;
+      out.set(l, {
+        code: c.code,
+        type: c.type,
+        status_label:
+          c.type === "back"
+            ? `在回开始门的提案 ${c.code} 里（等人授权并入）`
+            : `在立项卡 ${c.code} 里（${c.status === "revise" ? "被退回重写" : "等人确认"}）`,
+      });
+    }
+  return out;
+}
+const pendingLabel = (h: LeadHolder | undefined) => (h ? `待立项 · ${h.status_label}` : STATUS_LABEL.pending);
 
 export async function insertLead(
   w: WriteScope,
@@ -216,7 +252,7 @@ export const leadMarkDuplicate = defineTool({
 
 export const leadList = defineTool({
   name: "lead_list",
-  description: "列线索（可按状态、类型、来源筛），带去向（已并入哪个任务）与「可能重复 · 同一件事 N 处来源」标记。",
+  description: "列线索（可按状态、类型、来源筛），带去向（已并入哪个任务；被待定的立项卡 / 回开始门提案占着时 in_card 写卡号）与「可能重复 · 同一件事 N 处来源」标记。",
   input: z.object({ project: Proj, status: z.array(LeadStatus).optional(), kind: TaskKind.optional(), source_type: z.array(LeadSourceType).optional() }),
   readOnly: true,
   http: { method: "GET", path: "/api/leads" },
@@ -232,9 +268,11 @@ export const leadList = defineTool({
        order by l.no desc`,
       [p.id, i.status ?? null, i.kind ?? null, i.source_type ?? null],
     );
+    const holders = await leadHolders(ctx.deps.db, p.id, r.rows.filter((x) => x.status === "pending").map((x) => x.code as string));
     const leads = r.rows.map((x) => ({
       ...Lead.parse(x),
-      status_label: x.status === "merged" && x.merged_into_code ? `已并入 ${x.merged_into_code}` : STATUS_LABEL[x.status],
+      status_label: x.status === "merged" && x.merged_into_code ? `已并入 ${x.merged_into_code}` : x.status === "pending" ? pendingLabel(holders.get(x.code)) : STATUS_LABEL[x.status],
+      in_card: holders.get(x.code) ?? null,
       merged_into_code: x.merged_into_code as string | null,
       duplicate_of_code: x.duplicate_of_code as string | null,
       marks: [
@@ -252,7 +290,7 @@ export const leadList = defineTool({
 export function leadGetSlim(d: Obj): Obj {
   const hist = (d.history as Obj[] | undefined) ?? [];
   return {
-    ...pickKeys(d, ["code", "kind", "status", "status_label", "text", "conclusion", "decided", "source_type", "source_ref", "merged_into", "duplicate_of", "withdraw_reason"]),
+    ...pickKeys(d, ["code", "kind", "status", "status_label", "text", "conclusion", "decided", "source_type", "source_ref", "merged_into", "duplicate_of", "withdraw_reason", "in_card"]),
     history: hist.map((h) => ({ at: h.at, by: h.by, label: h.label, ...(h.changes ? { changed: Object.keys(h.changes as Obj).filter((k) => (h.changes as Obj)[k] !== undefined) } : {}) })),
     history_note: "历史只列谁、何时、做了什么；改前改后的全文带 detail: \"full\" 再看",
   };
@@ -263,7 +301,7 @@ const HISTORY_LABEL: Record<string, string> = { "lead.record": "录入", "lead.a
 
 export const leadGet = defineTool({
   name: "lead_get",
-  description: "看一条线索：原话、当前结论、状态 / 去向，以及历史（录入、每次改写的改前内容和改了什么、标重复、并入、撤回，按时间）。",
+  description: "看一条线索：原话、当前结论、状态 / 去向（被待定的立项卡 / 回开始门提案占着时 in_card 写卡号），以及历史（录入、每次改写的改前内容和改了什么、标重复、并入、撤回，按时间）。",
   input: z.object({ project: Proj, lead: z.string().describe("线索编号 L-n") }),
   readOnly: true,
   http: { method: "GET", path: "/api/leads/:lead" },
@@ -277,9 +315,17 @@ export const leadGet = defineTool({
       [lead.id, HISTORY_ACTIONS],
     );
     const history = ev.rows.map((e) => ({ at: e.at, by: e.actor, action: e.action, label: HISTORY_LABEL[e.action] ?? e.action, before: (e.payload.before as Record<string, unknown> | undefined) ?? null, changes: (e.payload.changes as Record<string, unknown> | undefined) ?? null, payload: e.payload }));
+    const holder = lead.status === "pending" ? (await leadHolders(ctx.deps.db, lead.project_id, [lead.code])).get(lead.code) : undefined;
     return {
-      data: { ...lead, status_label: lead.status === "merged" && into ? `已并入 ${into.code.startsWith("#") ? into.key + into.code : into.code}` : STATUS_LABEL[lead.status], history },
-      next: { text: `${lead.code}：${history.length} 条历史`, waiting_on: "none" },
+      data: {
+        ...lead,
+        status_label: lead.status === "merged" && into ? `已并入 ${into.code.startsWith("#") ? into.key + into.code : into.code}` : lead.status === "pending" ? pendingLabel(holder) : STATUS_LABEL[lead.status],
+        in_card: holder ?? null,
+        history,
+      },
+      next: holder
+        ? { text: `${lead.code} ${holder.status_label}：要立项先 card_get ${holder.code} 看是不是同一件事，是就带 card: ${holder.code} 重写，不要另写一份`, waiting_on: "none" }
+        : { text: `${lead.code}：${history.length} 条历史`, waiting_on: "none" },
     };
   },
 });
