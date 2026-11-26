@@ -51,12 +51,16 @@ async function setup(code: string, mrIid: number, executor: { session: string; e
   return s;
 }
 
+/** gix#10023：GIX 拉起的审核意见要带标签；按正文开头的「[高]」等取严重度（没写按高） */
+const SEV: Record<string, string> = { 严重: "critical", 高: "high", 中: "medium", 低: "low" };
+const tagsOf = (text: string) => ({ severity: SEV[/^\[(严重|高|中|低)/.exec(text)?.[1] ?? "高"], category: "正确性", file: `src/${text.replace(/^\[[^\]]*\]\s*/, "")}.ts` });
+
 /** 假审核者：逐条记意见，再交回执（receipt 可改：null = 不交，数字 = 报的条数） */
 const reviewer = (code: string, texts: string[], o: { output?: string; receipt?: number | null } = {}) => async (req: ReviewerRequest) => {
   const ctx = await reviewerCtx(req);
   let batch: string | undefined;
   for (const text of texts) {
-    const r = await ok(reviewFindingAdd, { project: "h5player", task: code, text, by_kind: "model", by: "gpt-5.5", ...(batch ? { batch } : { raw_output: "审核者中途给的不算收尾" }) }, ctx);
+    const r = await ok(reviewFindingAdd, { project: "h5player", task: code, text, by_kind: "model", by: "gpt-5.5", ...tagsOf(text), ...(batch ? { batch } : { raw_output: "审核者中途给的不算收尾" }) }, ctx);
     batch = r.data.batch;
   }
   const receipt = o.receipt === undefined ? texts.length : o.receipt;
@@ -160,7 +164,7 @@ describe("交叉审核拉起（review_run）", () => {
     env.deps.ports.reviewer.script(reviewer("B-309", []));
     const d = await run("B-309", "exec-309");
     expect(d.data).toMatchObject({ status: "done", n: 1, findings: 0 });
-    expect(d.next.text).toContain("没有阻塞问题");
+    expect(d.next.text).toContain("不必再审"); // gix#10023：没有意见 = 收敛
   });
 
   it("追加意见：已收尾的不能追加；模型批次只许同一审核者追加；人工批次不收模型意见", async () => {
@@ -260,7 +264,9 @@ describe("交叉审核拉起（review_run）", () => {
     env.deps.ports.reviewer.script(reviewer("B-304", ["[中] 第三轮"]));
     const r3 = await run("B-304", "exec-304");
     expect(r3.data).toMatchObject({ status: "done", n: 3, limit: 2, over_limit: true, card: null });
-    expect(r3.next.text).toContain("只是提示");
+    // gix#10023：第三轮只剩一条中 → 收敛、自动录成线索；超出建议轮数仍不拦
+    expect(r3.data).toMatchObject({ converged: true, open: 0 });
+    expect(r3.next.text).toContain("不必再审");
   });
 
   it("人放行（gix#10010 / L-35）：只给人、必填原因、留痕；建议轮数 +1", async () => {
@@ -305,7 +311,7 @@ describe("审核第 1 轮（Codex）F5 / F6 / F16", () => {
     let probes: Record<string, unknown> = {};
     env.deps.ports.reviewer.script(async (req) => {
       const ctx = await reviewerCtx(req);
-      const add = await ok(reviewFindingAdd, { project: "h5player", task: "B-320", text: "[高] 一条", by_kind: "model", by: "gpt-5.5" }, ctx);
+      const add = await ok(reviewFindingAdd, { project: "h5player", task: "B-320", text: "[高] 一条", by_kind: "model", by: "gpt-5.5", ...tagsOf("[高] 一条") }, ctx);
       // 经 MCP 时 actor 是 anonymous、会话号在入参里：schema 自己声明了 sessionId 的工具（round_report）也要认出来
       const viaArg = (def: Def, input: Record<string, unknown>) => invokeTool(def, env.ctx(mcpAgent), { ...input, sessionId: req.sessionId });
       probes = {

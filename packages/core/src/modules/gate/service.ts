@@ -402,8 +402,8 @@ export async function mergeCheckOf(deps: ServiceDeps, project: Project, mrIid: n
  */
 async function reviewMissingInTx(q: Queryable, project: Project, task: Task, head: string): Promise<{ findings: GateMissing[]; run: GateMissing[]; attention: GateAttention[] }> {
   const lastRun = (
-    await q.query<{ id: string; status: string; n: number | null; commit_sha: string; error: string | null }>(
-      `select id, status, n, commit_sha, error from review_run where task_id = $1 order by created_at desc limit 1 for share`,
+    await q.query<{ id: string; status: string; n: number | null; commit_sha: string; error: string | null; kind: string; finished_at: string | null; converge: { converged: boolean; repeat: Array<{ file: string; category: string }> } | null }>(
+      `select id, status, n, commit_sha, error, kind, finished_at, converge from review_run where task_id = $1 order by created_at desc limit 1 for share`,
       [task.id],
     )
   ).rows[0];
@@ -428,10 +428,37 @@ async function reviewMissingInTx(q: Queryable, project: Project, task: Task, hea
         hint: `请人决定：修好环境后重调 review_run 再审（可换审核者）；或人决定这次不审：gix3 call review_waive '{"project":"${project.key}","task":"${task.code}","reason":"…"}'`,
         who: "human",
       });
+    // gix#10023 s13：收敛后又提交了修复 → 缺一次只看修复的收尾复核（不再只是提示）；免审的约定不要求
+    else if (lastRun.status === "done" && lastRun.converge?.converged && head && lastRun.commit_sha !== head && cNow?.review?.mode !== "skip")
+      run.push({
+        kind: "review_run",
+        ref: code,
+        state: "recheck",
+        reason: `审核已收敛（${code} 审的是 ${lastRun.commit_sha.slice(0, 8)}），之后又提交了修复（头提交 ${head.slice(0, 8)}），这段修复还没复核`,
+        hint: "调 review_run：GIX 只拉起看这段修复的收尾复核（不算轮数），复核完这一项消失",
+        who: "agent",
+      });
+    // gix#10023 s12：没收敛、同一文件同一类挡门意见连续两次 → 设计问题，交人定（人放行再审一轮 review_allow 即视为「接着修」）
+    else if (lastRun.status === "done" && lastRun.converge && !lastRun.converge.converged && lastRun.converge.repeat?.length && !(await allowedAfter(q, task.id, lastRun.finished_at)))
+      run.push({
+        kind: "review_run",
+        ref: code,
+        state: "repeat",
+        reason: `同一处同一类问题连续两轮出现（${lastRun.converge.repeat.map((x) => `${x.file} · ${x.category}`).join("；")}），可能是设计问题，不建议接着往下审`,
+        hint: `请你决定是否回开始门：要改做法 → 让智能体回开始门（start_back）；接着修 → gix3 call review_allow '{"project":"${project.key}","task":"${task.code}","reason":"…"}'`,
+        who: "human",
+      });
     else if (lastRun.status === "done" && head && lastRun.commit_sha !== head)
       attention.push({ kind: "review_run", ref: code, text: `第 ${lastRun.n} 轮交叉审核审的是 ${lastRun.commit_sha.slice(0, 8)}，头提交已是 ${head.slice(0, 8)}（之后又改过）；需要时再调 review_run（只提示，不挡门）` });
   }
   return { findings, run, attention };
+}
+
+/** gix#10023：这次审完之后人有没有放行再审（review_allow）——有就视为人决定「接着修」 */
+async function allowedAfter(q: Queryable, taskId: string, at: string | null): Promise<boolean> {
+  if (!at) return false;
+  const r = await q.query("select 1 from review_allowance where task_id = $1 and created_at >= $2 limit 1", [taskId, at]);
+  return !!r.rows[0];
 }
 
 /** 门里的图解核对结果（K3；S5 只核引用与页面）：最新方案档案那一版图解按当前检查项重核；changes 只回显实际改动规模 */

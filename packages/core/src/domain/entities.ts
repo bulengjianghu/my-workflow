@@ -356,6 +356,12 @@ export const ReviewFinding = z.object({
   lead_id: Nullable(Id),
   created_at: Ts,
   concluded_at: Nullable(Ts),
+  /** gix#10023：结构化标签（旧意见没有：判停按「高」算） */
+  severity: Nullable(z.enum(["critical", "high", "medium", "low"])).optional(),
+  category: Nullable(z.string()).optional(),
+  in_scope: Nullable(z.boolean()).optional(),
+  regression: Nullable(z.boolean()).optional(),
+  file: Nullable(z.string()).optional(),
 });
 
 /** 一次审核的原始交接记录；意见经 ReviewFinding.batch 关联到这一轮。 */

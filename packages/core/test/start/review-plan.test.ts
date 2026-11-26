@@ -345,7 +345,7 @@ describe("审核 RV-e4f656a4 第 2 轮的 4 条意见", () => {
     const { invokeTool } = await import("../../src/tools/invoke.ts");
     const { reviewFindingAdd } = await import("../../src/modules/review/index.ts");
     env.deps.ports.reviewer.script(async (req: ReviewerRequest) => {
-      await invokeTool(reviewFindingAdd, { deps: env.deps, actor: { kind: "agent", id: req.sessionId }, requestId: null }, { project: "h5player", task: "h5player#9123", text: "[高] 一条", by_kind: "model", by: "gpt" });
+      await invokeTool(reviewFindingAdd, { deps: env.deps, actor: { kind: "agent", id: req.sessionId }, requestId: null }, { project: "h5player", task: "h5player#9123", text: "[高] 一条", by_kind: "model", by: "gpt", severity: "high", category: "正确性", file: "src/a.ts" });
       return { exit_code: 1, stderr: "崩了" };
     });
     tick();

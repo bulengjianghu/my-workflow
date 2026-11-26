@@ -39,7 +39,7 @@ describe("审核会话号关联（/mcp）", () => {
       expect(req).not.toHaveProperty("token");
       const c = await mcp(t.base);
       const anon = sc(await c.callTool({ name: "review_done", arguments: { project: "h5player", task: "B-401", findings: 0, summary: "冒充" } }));
-      const add = sc(await c.callTool({ name: "review_finding_add", arguments: { project: "h5player", task: "B-401", text: "[高] 一条", by_kind: "model", by: "gpt", sessionId: req.sessionId } }));
+      const add = sc(await c.callTool({ name: "review_finding_add", arguments: { project: "h5player", task: "B-401", text: "[高] 一条", by_kind: "model", by: "gpt", severity: "high", category: "正确性", file: "src/a.ts", sessionId: req.sessionId } }));
       const done = sc(await c.callTool({ name: "review_done", arguments: { project: "h5player", task: "B-401", findings: 1, summary: "一条", sessionId: req.sessionId } }));
       await c.close();
       seen = { anon: anon.code, add_ok: add.ok, done_ok: done.ok };
@@ -62,7 +62,7 @@ describe("审核会话号关联（/mcp）", () => {
     env.deps.ports.reviewer.script(async (req: ReviewerRequest) => {
       const c = await mcp(t.base);
       const sid = { sessionId: req.sessionId };
-      const add = sc(await c.callTool({ name: "review_finding_add", arguments: { project: "h5player", task: "B-402", text: "[高] 一条", by_kind: "model", by: "gpt", ...sid } }));
+      const add = sc(await c.callTool({ name: "review_finding_add", arguments: { project: "h5player", task: "B-402", text: "[高] 一条", by_kind: "model", by: "gpt", severity: "high", category: "正确性", file: "src/a.ts", ...sid } }));
       const get = sc(await c.callTool({ name: "task_get", arguments: { project: "h5player", task: "B-402", ...sid } }));
       // ping 经 runWrite 记审计事件：不是只读工具，审核会话要保持拒绝（审核 RV-438384f2 第 1 条）
       const pinged = sc(await c.callTool({ name: "ping", arguments: { echo: "x", ...sid } }));
@@ -92,7 +92,7 @@ describe("审核会话号关联（/mcp）", () => {
     env.deps.ports.reviewer.script(async (req: ReviewerRequest) => {
       const c = await mcp(t.base, reviewActor(req.sessionId));
       const call = async (name: string, args: Record<string, unknown>) => sc(await c.callTool({ name, arguments: args }));
-      const add = await call("review_finding_add", { project: "h5player", task: "B-404", text: "[高] 一条", by_kind: "model", by: "gpt" });
+      const add = await call("review_finding_add", { project: "h5player", task: "B-404", text: "[高] 一条", by_kind: "model", by: "gpt", severity: "high", category: "正确性", file: "src/a.ts" });
       const fid = add.data?.finding;
       const conclude = { project: "h5player", finding: fid, conclusion: "wont_fix", detail: "自己关" };
       seen = {
