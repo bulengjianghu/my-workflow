@@ -125,6 +125,11 @@ describe("board（纯函数）：任务阶段、门结论、当前待办分开",
     expect(b.todo.map((t) => `${t.group}:${t.act}`)).toEqual(["release:去合入", "start:去授权", "chat:看对话位置"]);
     expect(b.todo.find((t) => t.group === "chat")).toMatchObject({ readonly: true });
     expect(b.count).toBe(3);
+    // gix#10031（L-102）：回开始门那一行标题以卡号开头，和立项卡那几行一样，人对着智能体说的 K-n 能找到它
+    const bk = b.todo.find((t) => t.kind === "back")!;
+    console.log(`[C1] 回开始门那一行标题：${bk.title}`);
+    expect(bk.title.startsWith("K-9 ")).toBe(true);
+    expect(bk.card).toBe("K-9");
   });
 });
 
