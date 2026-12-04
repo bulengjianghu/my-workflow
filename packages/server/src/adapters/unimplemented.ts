@@ -11,6 +11,7 @@ function notWired<T extends object>(port: string): T {
 
 export const unimplementedPorts = (): Ports => ({
   gitlab: notWired("gitlab"),
+  github: notWired("github"),
   remote: notWired("remote"),
   localSmoke: notWired("localSmoke"),
   gitLocal: notWired("gitLocal"),

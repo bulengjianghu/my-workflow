@@ -11,7 +11,8 @@ import { createCard } from "../card/create.ts";
 import { insertLead } from "../lead/index.ts";
 import { createTaskFromIssue } from "../task/create.ts";
 import { CardRow, lockTask, resolveCard, resolveLead, resolveProject, resolveTask, taskRef, TaskRow } from "../task/repo.ts";
-import { forgeOf } from "../../forge/index.ts";
+import { forgeName, forgeOf } from "../../forge/index.ts";
+import { assertProjectActive } from "../../repo/project.ts";
 import { acceptRow, CheckInput, checkDraftChecks, ensureRuleChecks, upsertChecks } from "../plan/checks.ts";
 import { insertStartDoc, Intent, intentCounts, intentHint, nextDocVersion, StoredIntent } from "../plan/start.ts";
 import { lintText, normalizeIntent, type IntentLint } from "../plan/intent-lint.ts";
@@ -227,7 +228,12 @@ async function createIssueNow(deps: ServiceDeps, project: Project, d: Draft, lea
   try {
     return await forgeOf(deps, project).createIssue(project.gitlab_path, { title: d.title, description: issueBody(d, leads), labels: ["gix", d.kind === "defect" ? "bug" : "feature"] });
   } catch (e) {
-    if (e instanceof PortError) throw new GixError("port_error", `GitLab 建 issue 失败：${e.message}`, "任务要按 issue 建：GitLab 恢复可达（内网 / NO_PROXY）后再确认 / 重试");
+    if (e instanceof PortError)
+      throw new GixError(
+        "port_error",
+        `${forgeName(project)} 建 issue 失败：${e.message}`,
+        project.forge === "gitlab" ? "任务要按 issue 建：GitLab 恢复可达（内网 / NO_PROXY）后再确认 / 重试" : `任务要按 issue 建：${forgeName(project)} 恢复可达（令牌 / 网络）后再确认 / 重试`,
+      );
     throw e;
   }
 }
@@ -342,6 +348,8 @@ export async function intakeDraft(w: WriteScope, deps: ServiceDeps, i0: IntakeIn
     if (old.type !== "intake" || !["revise", "pending"].includes(old.status)) throw new GixError("bad_input", `${old.code} 不是还没确认的立项卡`, "只有「要改」或还在等人确认的立项卡能重写");
   }
   const project = old ? (await tx.query("select * from project where id = $1", [old.project_id])).rows[0] as Project : await resolveProject(tx, i.project);
+  // PA-D1：归档项目只读。放在最前面——不出卡的立项会在托管端建 issue，不能等写事务末尾的兜底来拒（那样 issue 已经建出去了）
+  assertProjectActive(project);
   // 草稿线索 + 判重涉及的线索一次按编号锁齐，后面再改 duplicate_of 不会打乱锁序（Codex RV-4902afc2 15610227）
   const preIds: string[] = [];
   for (const code of new Set([...i.leads, ...(i.duplicates ?? []).flatMap((x) => [x.lead, x.of])])) preIds.push((await resolveLead(tx, code, project.key)).id);
@@ -515,6 +523,8 @@ export async function confirmIntake(
   c: { answers: Record<string, string>; revisions: Revision[]; via: DecideVia; quote: string | null; review?: ReviewPlan | null } = { answers: {}, revisions: [], via: "ui", quote: null },
 ): Promise<{ task_id: string; task: string; issue: { iid: number; url: string | null }; start_version: number | null }> {
   const project = (await w.tx.query("select * from project where id = $1", [card.project_id])).rows[0] as Project;
+  // PA-D1：归档时在途的立项卡不动，但人确认时不能再去托管端建 issue（下面建 issue 在写事务的兜底之前）
+  assertProjectActive(project);
   const d = card.payload.draft as Draft;
   // 卡已被 card_decide 锁住；再按编号锁线索、复核，之后才在 GitLab 建 issue（不留没有任务的 issue，Codex RV-18c38571 203e3df4）
   const ids = d.lead_codes.length ? (await w.tx.query<{ id: string }>("select id from lead where project_id = $1 and code = any($2)", [project.id, d.lead_codes])).rows.map((r) => r.id) : [];

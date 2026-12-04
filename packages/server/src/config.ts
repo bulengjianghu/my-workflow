@@ -31,6 +31,19 @@ export const ConfigFile = z.object({
       token: z.string().optional(),
     })
     .default({ host: "gitlab.iptco.me" }),
+  /**
+   * GitHub 托管（GH-D1）：forge = github 的项目走它。host 默认 github.com，企业版写自己的域名。
+   * 令牌写 token，或 tokenFile 指向一个 0600 的文件（推荐，和 review.glm.apiKeyFile 同一个做法）；都不写才试 `gh auth token`。
+   */
+  github: z
+    .object({
+      host: z.string().default("github.com"),
+      /** API 根地址，默认 https://api.github.com（企业版 https://<host>/api/v3）；只给本机验证指向假 GitHub 用 */
+      baseUrl: z.string().url().optional(),
+      token: z.string().optional(),
+      tokenFile: z.string().optional(),
+    })
+    .default({ host: "github.com" }),
   /** 在途对账（W3，G10）：定时间隔与阈值 */
   reconcile: z
     .object({

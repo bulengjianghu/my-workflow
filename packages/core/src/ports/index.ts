@@ -18,6 +18,8 @@ export { DEFAULT_REVIEWER_OPTIONS, REVIEW_EFFORTS } from "./reviewer.ts";
 /** 服务层用到的全部外部依赖。生产由 server 装真实现，测试装 fakes/。 */
 export interface Ports {
   gitlab: GitLabPort;
+  /** GitHub 托管（GH-D1）：和 gitlab 同一个接口，按 project.forge 在 forge/index.ts 的 forgeOf 里选 */
+  github: GitLabPort;
   remote: RemotePort;
   localSmoke: LocalSmokePort;
   gitLocal: GitLocalPort;

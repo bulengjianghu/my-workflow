@@ -78,6 +78,6 @@ function renderLeads(){
       <select class="sel" data-act="lfilter" data-k="source" aria-label="来源"><option value="">全部来源</option>${LEAD_SRC.map(s=>`<option ${fsrc===s?"selected":""}>${s}</option>`).join("")}</select>
       <input class="inp" id="lsearch" data-act="lsearch" placeholder="搜线索编号、原文" value="${esc(LQ)}"></div>
     <div class="card"><table class="tbl ldt"><thead class="sthead"><tr><th style="width:36px"></th><th style="width:56px">线索</th><th style="width:104px">来源</th><th style="width:56px">类型</th><th>原文（首行）</th><th style="width:124px">记录</th><th style="width:132px">状态</th><th style="width:112px"></th></tr></thead><tbody>${rows||'<tr><td colspan="8" class="muted">没有符合条件的线索</td></tr>'}</tbody></table></div>
-    <p class="xs faint" style="margin-top:12px">线索只记来源和原文，不是决定。GitLab issue 同步来的直接成为任务，不出立项卡。</p>
+    <p class="xs faint" style="margin-top:12px">线索只记来源和原文，不是决定。托管端（GitLab / GitHub）的 issue 建成任务的，直接成为任务，不出立项卡。</p>
     ${sel.length?`<div class="selbar">已选 ${sel.length} 条 · <code>在 GIX 上给线索 ${sel.join("、")} 立项</code><button class="btn sm" data-act="copy-lx">复制立项指令</button><button class="btn sm ghost" data-act="lead-clear">清除</button></div>`:""}</div>`;
 }

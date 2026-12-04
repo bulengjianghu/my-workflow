@@ -1,6 +1,7 @@
 /**
- * GitLab 接口（W0 只定义 + 内存假实现；真实现放 packages/server/src/adapters/gitlab-http.ts，W2 写）。
- * projectPath 一律是 GitLab 项目路径（如 web/h5player），由 project.gitlab_path 给。
+ * 托管端接口。名字沿用 GitLabPort：GH-D1 起三种托管端共用它——GitLab 适配器、GitHub 适配器（都是 GitLabPort 的实现）和本地托管 LocalForge。
+ * projectPath 是项目在托管端的路径，由 project.gitlab_path 给（GitLab 如 web/h5player，GitHub 是 owner/repo；本地托管是登记时的占位路径）。
+ * iid / mr_iid 等字段名沿用 GitLab 的叫法：GitHub 上是 issue / PR 的 number，本地托管从 10001 起。
  * 查不到返回 null，不抛；网络 / 权限错抛 PortError。
  */
 
@@ -155,6 +156,13 @@ export interface GitLabPort {
   addIssueNote(projectPath: string, iid: number, body: string): Promise<GlNote>;
   /** 改那条评论（状态变了时更新）；评论不存在返回 null */
   updateIssueNote(projectPath: string, iid: number, noteId: number, body: string): Promise<GlNote | null>;
+
+  /**
+   * 建合入请求（GH-D2，可选）：只有 GitHub 适配器实现，mr_open 用——令牌留在服务端，不让智能体自己建。
+   * GitLab 的合入请求仍由智能体用 glab 建再 round_report 登记；本地托管的合入请求是本机仓库里的分支，见 modules/forge/service.ts。
+   * 同一源分支已有开着的合入请求时抛 PortError（调用方先查，这里只兜底）。
+   */
+  createMr?(projectPath: string, input: { source_branch: string; target_branch: string; title: string; description: string }): Promise<GlMr>;
 
   getMr(projectPath: string, iid: number): Promise<GlMr | null>;
   addMrNote(projectPath: string, iid: number, body: string): Promise<GlNote>;

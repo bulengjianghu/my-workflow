@@ -2,6 +2,7 @@ import path from "node:path";
 import type { Ports } from "@gix3/core";
 import { expandHome, type ResolvedConfig } from "../config.ts";
 import { GitLabHttp } from "./gitlab-http.ts";
+import { GitHubHttp } from "./github-http.ts";
 import { GitLocalCli } from "./git-local-cli.ts";
 import { LocalSmokeFile } from "./local-smoke-file.ts";
 import { LocalRunner } from "./local-runner.ts";
@@ -21,6 +22,8 @@ export function createPorts(config: ResolvedConfig): Ports {
   return {
     ...unimplementedPorts(),
     gitlab: new GitLabHttp({ host: config.gitlab.host, token: config.gitlab.token, baseUrl: config.gitlab.baseUrl }),
+    // GH-D1：GitHub 托管；令牌文件的 ~ 展开
+    github: new GitHubHttp({ host: config.github.host, token: config.github.token, tokenFile: config.github.tokenFile ? expandHome(config.github.tokenFile) : undefined, baseUrl: config.github.baseUrl }),
     remote: new RemoteMediactl({ exportRoot: path.join(config.home, "remote-export") }),
     localSmoke: new LocalSmokeFile(),
     gitLocal: new GitLocalCli(),

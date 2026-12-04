@@ -46,12 +46,14 @@ function rgTopHTML(t,from){
   const rs=rgRS(t);
   const mr=t.mr?`合入请求 ${extA(t.mr,t.mrUrl)}`:"还没有合入请求";
   const nxt=from?nextAfter("rv-"+t.key):null;
-  const gl=t.glFail?`<p class="watchl">⚠ 门的结果没写到 GitLab：${esc(t.glFail)}（下次判定再写）</p>`:"";
+  const gl=t.glFail?`<p class="watchl">⚠ 门的结果没写到托管端：${esc(t.glFail)}（下次判定再写）</p>`:"";
+  // PA-D1：归档项目只读（任务历史照常可查，写操作服务端一律拒绝）
+  const archivedNote=t.archived?`<p class="watchl">⛔ 项目 ${esc(t.repo)} 已归档：只读，历史照常查；要继续用先恢复（gix3 project unarchive ${esc(t.repo)}）</p>`:"";
   // 融合 W2 G9：去架构台的深链只放在页面外框（图解里禁外部链接），地址由服务端按配置拼好
-  const b=rgB(t), arch=b&&b.arch_link?` · ${extA("在架构台里看",b.arch_link)}`:"";
-  return `<header class="rghead" id="concl"><div class="trow">${tyTag(t.type)}<h1><span class="ref">${esc(t.ref)}</span> ${esc(t.title)}</h1><span class="meta">${esc(t.repo)} · ${mr} · issue ${t.issueUrl?`<a class="ext" href="${esc(t.issueUrl)}" target="_blank" rel="noopener">↗</a>`:"—"}${arch}${nxt?` · <a class="nextone" href="${nxt.href}">下一件 →</a>`:""}</span></div></header>
+  const b=rgB(t), archLink=b&&b.arch_link?` · ${extA("在架构台里看",b.arch_link)}`:"";
+  return `<header class="rghead" id="concl"><div class="trow">${tyTag(t.type)}<h1><span class="ref">${esc(t.ref)}</span> ${esc(t.title)}</h1><span class="meta">${esc(t.repo)} · ${mr} · issue ${t.issueUrl?`<a class="ext" href="${esc(t.issueUrl)}" target="_blank" rel="noopener">↗</a>`:"—"}${archLink}${nxt?` · <a class="nextone" href="${nxt.href}">下一件 →</a>`:""}</span></div></header>
     <div class="rgstrip card" id="rgstrip"><div class="rgs-l">${rgVerdict(rs)}</div><div class="rgs-r">${rgActions(t,rs)}</div></div>
-    ${rgRejAllHTML(t)}${qThread(t,"task:all")}${gl}`;
+    ${rgRejAllHTML(t)}${qThread(t,"task:all")}${gl}${archivedNote}`;
 }
 
 const rgS=x=>x?String(x).slice(0,7):"";
@@ -67,7 +69,7 @@ function rgOpenRegDiff(t,id){
   const from=r.passed_commit||(r.fixed&&r.fixed.commit)||null, to=r.head;
   const how=!from?`<p class="sm muted">没有通过过的提交可比，看这个合入请求的全部改动。</p>`:t.forge==="local"
     ?`<p class="sm">在本机仓库看两次提交之间改了什么：</p><pre class="code">git diff ${esc(rgS(from))}..${esc(rgS(to))}</pre>`
-    :t.base?`<p>${extA(`在 GitLab 比较 ${rgS(from)}…${rgS(to)}`,`${t.base}/-/compare/${from}...${to}`)}</p>`:`<pre class="code">git diff ${esc(rgS(from))}..${esc(rgS(to))}</pre>`;
+    :t.base?`<p>${extA(`在 ${lvForge(t.forge)} 比较 ${rgS(from)}…${rgS(to)}`,lvCompareUrl(t.base,t.forge,from,to))}</p>`:`<pre class="code">git diff ${esc(rgS(from))}..${esc(rgS(to))}</pre>`;
   openDrawer(rgDrawerHead(`回归相关改动 · ${esc(r.name)}`,`${from?`${esc(rgS(from))} 通过 → `:""}${esc(rgS(to))} 未通过`)+`<div class="dr-b">${how}
     ${r.fixed?`<p class="sm">审核时修过：「${esc(cutT(r.fixed.text,120))}」${r.fixed.commit?`（提交 <span class="mono">${esc(rgS(r.fixed.commit))}</span>）`:""}</p>`:""}
     <p><button class="btn sm" data-act="ev" data-key="${t.key}" data-id="${esc(r.check)}">看失败报告（${esc(r.check)}）</button>${(rgB(t)||{}).areas?` <button class="btn sm" data-act="rg-area" data-key="${t.key}" data-i="all">这次合入请求的全部改动</button>`:""}</p></div>`,"rg");
@@ -312,10 +314,11 @@ function rgDrawerHead(title,sub){return `<div class="dr-h"><div class="grow"><h3
 function rgOpenArea(t,i){
   const b=rgB(t); if(!b||!b.areas)return;
   const as=i==="all"?b.areas:[b.areas[+i]].filter(Boolean);
-  const diff=t.mrUrl?t.mrUrl+"/diffs":null;
+  // 改动页按托管端拼（GitHub 是 /pull/<n>/files）；任务对象没带 diffUrl 的（原型 / 测试夹具）退回合入请求地址 + /diffs
+  const diff=t.diffUrl||(t.mrUrl?t.mrUrl+"/diffs":null);
   const body=as.map(a=>`<h4 class="rgdh">${esc(a.name)} <small class="faint">${a.n} 个文件${a.added!=null?` · +${a.added} −${a.removed}`:""}</small></h4>
     ${a.files.map(f=>`<div class="rgfile"><span class="mono xs grow">${esc(f.path)}</span>${f.hard.map(h=>`<span class="tg warn">${esc(h)}</span>`).join("")}${f.in_scope===false?'<span class="chg xs">超出</span>':""}<span class="num xs nw">${f.added==null?"—":`<span class="okt">+${f.added}</span> <span class="badt">−${f.removed}</span>`}</span><button class="tlink xs" data-act="code" data-key="${t.key}" data-ref="code:${esc(f.path)}">看代码</button></div>`).join("")}`).join("");
-  openDrawer(rgDrawerHead(i==="all"?"代码改动":`动了哪里 · ${esc(as[0]?as[0].name:"")}`,`合入请求 ${esc(t.mr||"—")}${t.commit?" · 头提交 "+esc(t.commit):""}`)+`<div class="dr-b">${diff?`<p>${extA(t.forge==="local"?"看合入请求的改动":"在 GitLab 看改动",diff)}</p>`:""}${body}</div>`,"rg",{cls:"wide"});
+  openDrawer(rgDrawerHead(i==="all"?"代码改动":`动了哪里 · ${esc(as[0]?as[0].name:"")}`,`合入请求 ${esc(t.mr||"—")}${t.commit?" · 头提交 "+esc(t.commit):""}`)+`<div class="dr-b">${diff?`<p>${extA(t.forge==="local"?"看合入请求的改动":`在 ${lvForge(t.forge)} 看改动`,diff)}</p>`:""}${body}</div>`,"rg",{cls:"wide"});
 }
 function rgOpenRaw(t){
   const H=t.intentH||[], a=H[0], z=H[H.length-1];
@@ -344,7 +347,7 @@ function rgOpenRevert(t){
   const b=rgB(t), m=t.merged||{}, tgt=m.target||"目标分支";
   const how=t.forge==="local"
     ?`<p class="sm">在本机仓库的 ${esc(tgt)} 上撤销这次合入${m.commit?`（合入提交 <span class="mono">${esc(m.commit)}</span>）`:""}：</p><pre class="code">git revert -m 1 ${esc(m.commit||"<合入提交>")}</pre><p class="sm muted">回退提交照常走一个新任务：建合入请求、过合入门再合入。</p>`
-    :`<p class="sm">在 GitLab 合入请求页点 <b>Revert</b>${m.commit?`（合入提交 <span class="mono">${esc(m.commit)}</span>）`:""}，GitLab 会建一个回退的合入请求，照常过合入门再合入。${t.mrUrl?` ${extA("打开合入请求",t.mrUrl)}`:""}</p>`;
+    :`<p class="sm">在 ${esc(lvForge(t.forge))} 合入请求页点 <b>Revert</b>${m.commit?`（合入提交 <span class="mono">${esc(m.commit)}</span>）`:""}，${esc(lvForge(t.forge))} 会建一个回退的合入请求，照常过合入门再合入。${t.mrUrl?` ${extA("打开合入请求",t.mrUrl)}`:""}</p>`;
   const hard=(b&&b.areas||[]).filter(a=>a.hard.length);
   const H={"数据库表":"回退代码不会撤掉已经执行的迁移：要另写一个回退迁移，或确认旧代码能读新表结构","对外接口":"调用方可能已经按新接口改了：先确认没人在用新字段 / 新工具再回退","技能":"已经装到智能体上的技能要重装：回退后跑一次技能同步，正在跑的智能体重连"};
   const hardHTML=hard.length?`<h4 class="rgdh">难撤回的部分</h4>${hard.map(a=>`<div class="blk"><b>${esc(a.name)}</b>${a.hard.map(h=>{const own=(a.hard_text||[]).find(x=>x!==h&&x.startsWith(h+"（"));return `<p class="sm">${esc(own||h)}：${esc(H[h]||"回退前先确认影响")}</p>`}).join("")}</div>`).join("")}`:`<p class="sm muted">这次没有动数据库、对外接口或技能，整批回退只是代码回退。</p>`;

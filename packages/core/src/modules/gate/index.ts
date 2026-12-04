@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { pickKeys, type Obj } from "../../tools/mcp-view.ts";
 import { defineModule, defineTool } from "../../tools/define.ts";
+import { forgeName } from "../../forge/index.ts";
 import { gateCheck, scanBypass, setGateEnforced, type GateWho } from "./service.ts";
 
 const WHO_TEXT: Record<GateWho, string> = { agent: "你补", human: "要人定", gix: "等环境" };
@@ -10,7 +11,7 @@ const WHO_TEXT: Record<GateWho, string> = { agent: "你补", human: "要人定",
 export const gateCheckTool = defineTool({
   name: "gate_check",
   description: [
-    "合入门：判定并回写托管端（GitLab 写提交状态 gix/gate 和 MR 上的 GIX 备注）。智能体只负责让门变绿（补证据、修问题、交图解），不合入，合入由人点。",
+    "合入门：判定并回写托管端（GitLab、GitHub 写提交状态 gix/gate 和合入请求上的 GIX 备注；本地托管存本机库）。智能体只负责让门变绿（补证据、修问题、交图解），不合入，合入由人点。",
     "MR 必须先登记到任务（mr_open，或 round_report 带 mr_iid），否则返回 mr_not_reported。",
     "只问证据：本任务「合入前」检查项、项目规则缺项（自动补成「规则要求」检查项）、头提交的流水线、审核意见与交叉审核、依赖是否已合入。每条缺项带 who：agent 你能补 / human 要人定 / gix 环境问题；attention 只提示、不挡门。",
     "之后取证（evidence_fetch）或交新方案（plan_submit）时 GIX 自动重判；推了新提交要再调。",
@@ -34,7 +35,10 @@ export const gateCheckTool = defineTool({
   async handler(ctx, i) {
     const r = await gateCheck(ctx, i);
     const pass = r.decision.result === "pass";
-    const hn = r.head_note ? `【${r.head_note}，GitLab 恢复后重跑 gate_check 核对】` : "";
+    // GH-D5：提示文字按托管端（GitHub 是 PR，别的叫 MR）
+    const where = forgeName({ forge: r.forge });
+    const mrWord = r.forge === "github" ? "PR" : "MR";
+    const hn = r.head_note ? `【${r.head_note}，${where} 恢复后重跑 gate_check 核对】` : "";
     const statusWhere = r.forge === "local" ? "本地提交状态" : "提交状态";
     // Codex 审核 r4 I2：同一 MR + 头提交上有更新的门判，这次没（全部）回写，以更新的那条为准
     const sup = r.gitlab.superseded;
@@ -48,7 +52,7 @@ export const gateCheckTool = defineTool({
       return {
         data,
         next: {
-          text: `${hn}这次门判（${pass ? "通过" : `缺 ${r.missing.length} 项`}）发布时，同一 MR 头提交上已有更新的门判，${sup.at === "before_status" ? `没回写${statusWhere}和 MR 备注` : "MR 备注没写"}，以更新的门判为准；重跑 gate_check 看最新结果`,
+          text: `${hn}这次门判（${pass ? "通过" : `缺 ${r.missing.length} 项`}）发布时，同一合入请求头提交上已有更新的门判，${sup.at === "before_status" ? `没回写${statusWhere}和 ${mrWord} 备注` : `${mrWord} 备注没写`}，以更新的门判为准；重跑 gate_check 看最新结果`,
           waiting_on: "agent" as const,
         },
       };
@@ -57,7 +61,7 @@ export const gateCheckTool = defineTool({
       next: pass
         ? { text: `${hn}门绿（版本 ${r.version}）：${r.gitlab.status.ok ? `已给头提交写${statusWhere} gix/gate=success` : `${statusWhere}没写上（${r.gitlab.status.error}），重跑 gate_check 再写`}。等人看审阅页 ${r.review_url} 后${r.merge_where}；你不要合入`, waiting_on: "human" }
         : {
-            text: `${hn}门还不能合，缺 ${r.missing.length} 项：${r.missing.map((m) => `${m.ref}${m.state ? ` ${m.state}` : ""}（${WHO_TEXT[m.who]}）`).join("、")}；${r.missing.some((m) => m.who === "agent") ? "你能补的补齐后再 gate_check" : "没有你能补的，等人 / 等环境"}${r.gitlab.status.ok ? "" : `；另外${statusWhere} gix/gate=failed 没写上（${r.gitlab.status.error}），GitLab 上仍是旧状态，重跑 gate_check 再写`}`,
+            text: `${hn}门还不能合，缺 ${r.missing.length} 项：${r.missing.map((m) => `${m.ref}${m.state ? ` ${m.state}` : ""}（${WHO_TEXT[m.who]}）`).join("、")}；${r.missing.some((m) => m.who === "agent") ? "你能补的补齐后再 gate_check" : "没有你能补的，等人 / 等环境"}${r.gitlab.status.ok ? "" : `；另外${statusWhere} gix/gate=failed 没写上（${r.gitlab.status.error}），${where} 上仍是旧状态，重跑 gate_check 再写`}`,
             waiting_on: r.missing.some((m) => m.who === "agent") ? "agent" : r.missing.some((m) => m.who === "human") ? "human" : "evidence",
           },
     };

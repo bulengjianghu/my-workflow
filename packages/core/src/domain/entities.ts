@@ -19,10 +19,16 @@ export const Project = z.object({
   gitlab_path: z.string(),
   default_branch: z.string(),
   local_repo_path: Nullable(z.string()),
-  /** 托管端（决策 LF-D1）：gitlab = GitLab；local = issue / 合入请求存本机库、合入在本机仓库做 */
-  forge: z.enum(["gitlab", "local"]).default("gitlab"),
+  /**
+   * 托管端（决策 LF-D1、GH-D1）：gitlab = GitLab；local = issue / 合入请求存本机库、合入在本机仓库做；
+   * github = issue / 合入请求 / 评论 / 提交状态存 GitHub，合入由人在 GitHub 点（gitlab_path 存 owner/repo）
+   */
+  forge: z.enum(["gitlab", "local", "github"]).default("gitlab"),
   /** 显式禁止改成本地托管（必须连内网走 GitLab，如 media-platform） */
   local_forbidden: z.boolean().default(false),
+  /** 归档（决策 PA-D1）：只打标记不删数据；有值 = 已归档，读不限、写拒绝，列表与对账默认跳过 */
+  archived_at: Nullable(Ts).default(null),
+  archived_by: Nullable(z.string()).default(null),
   created_at: Ts,
   updated_at: Ts,
 });

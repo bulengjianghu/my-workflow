@@ -36,6 +36,8 @@ function load(o: { backs?: unknown[]; bar?: unknown } = {}): any {
     mergeLocal: () => (orig.push("mergeLocal"), Promise.resolve()),
     clickGitlab: () => orig.push("clickGitlab"),
     rgTopHTML: () => `<header><h1>#1 标题</h1></header>`,
+    // 10-map.js 的托管端名字（真函数在 map.test.ts 里测；这里只载入 16-r3-task.js）
+    lvForge: (f: string) => ({ local: "本地托管", github: "GitHub" } as Record<string, string>)[f] ?? "GitLab",
   };
   const ctx = vm.createContext(stub);
   vm.runInContext(`${readFileSync(path.join(SRC_DIR, "16-r3-task.js"), "utf8")}\n;globalThis.__X={mergeLocal,clickGitlab,rgTopHTML,r3SetStatus,R3,r3MenuItems};`, ctx);
@@ -72,6 +74,12 @@ describe("S4-a 合入时还有待答的卡", () => {
     const { X, bars, orig } = load({ backs: [back] });
     await X.clickGitlab(task({ forge: "gitlab" }));
     expect(bars[0]!.text).toContain("去 GitLab 合入 !10018");
+    expect(orig).toEqual(["clickGitlab"]);
+  });
+  it("GitHub 托管（GH-D1）：提醒里写 GitHub 和 PR 号，确认了才打开", async () => {
+    const { X, bars, orig } = load({ backs: [back] });
+    await X.clickGitlab(task({ forge: "github", mr: "#12", mrIid: 12 }));
+    expect(bars[0]!.text).toContain("去 GitHub 合入 #12");
     expect(orig).toEqual(["clickGitlab"]);
   });
 });

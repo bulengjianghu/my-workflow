@@ -8,7 +8,7 @@ import { SRC_DIR } from "../src/build.ts";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const M: any = (() => {
   const ctx = vm.createContext({});
-  vm.runInContext(`${readFileSync(path.join(SRC_DIR, "10-map.js"), "utf8")}\n;globalThis.__M={lvSelfItems,lvJudgeDev,lvNeedsAlign,lvCheckMark,lvValTxt,lvTask,lvGate,lvCheck,lvAsk,lvPolicy,lvLead,lvRelease,lvExplainCheck,lvExplainBlock,lvExplainPath,lvRefKey,lvRefTokens,lvShortPath,lvCost,lvTokens,lvTimeline,lvComments,lvDur,lvPlain};`, ctx);
+  vm.runInContext(`${readFileSync(path.join(SRC_DIR, "10-map.js"), "utf8")}\n;globalThis.__M={lvSelfItems,lvJudgeDev,lvNeedsAlign,lvCheckMark,lvValTxt,lvTask,lvGate,lvCheck,lvAsk,lvPolicy,lvLead,lvRelease,lvExplainCheck,lvExplainBlock,lvExplainPath,lvRefKey,lvRefTokens,lvShortPath,lvCost,lvTokens,lvTimeline,lvComments,lvDur,lvPlain,lvBase,lvForge,lvMrMark,lvMrUrl,lvDiffUrl,lvCompareUrl,lvBlobUrl};`, ctx);
   return (ctx as { __M: unknown }).__M;
 })();
 
@@ -345,5 +345,70 @@ describe("开始门与放行门（S1–S7）", () => {
     const p = M.lvPolicy({ code: "K-9", type: "intake", title: "立项", payload: { draft: { lead_codes: ["L-35"], title: "首帧口径" } }, intake: { authorize: { leads: [], priority: "medium", depends_on: [] }, intent: { statements: [], readiness: "needs_alignment", reason: "回补没说", inferred: 1 } } }, "me");
     expect(p.authorize.priority).toBe("medium");
     expect(p.intent.inferred).toBe(1);
+  });
+});
+
+describe("GitHub 托管（GH-D1）：项目根地址、合入请求的写法和地址形状按托管端", () => {
+  const GH = "https://github.com/bulengjianghu/archdeck";
+  it("项目根地址：GitHub 的 issue 地址没有 /-/ 也认；GitLab、本地托管照旧", () => {
+    expect(M.lvBase(`${GH}/issues/12`)).toBe(GH);
+    expect(M.lvBase(`${GH}/issues/12#comment-3`)).toBe(GH);
+    expect(M.lvBase("https://gitlab.x/g/h5player/-/issues/505")).toBe("https://gitlab.x/g/h5player");
+    expect(M.lvBase("http://127.0.0.1:7331/local/gix/-/issues/7")).toBe("http://127.0.0.1:7331/local/gix");
+    expect(M.lvBase(null)).toBeNull();
+    expect(M.lvBase("not a url")).toBeNull();
+  });
+  it("PR / 改动 / 比较 / 文件页：GitHub 的路径不带 /-/；GitLab 和本地托管带", () => {
+    expect(M.lvMrMark(9, "github")).toBe("#9");
+    expect(M.lvMrMark(9, "gitlab")).toBe("!9");
+    expect(M.lvMrMark(3, "local")).toBe("!3");
+    expect(M.lvMrUrl(GH, "github", 9)).toBe(`${GH}/pull/9`);
+    expect(M.lvDiffUrl(GH, "github", 9)).toBe(`${GH}/pull/9/files`);
+    expect(M.lvCompareUrl(GH, "github", "a1b2c3d", "e4f5a6b")).toBe(`${GH}/compare/a1b2c3d...e4f5a6b`);
+    expect(M.lvBlobUrl(GH, "github", "a1b2c3d", "src/x.ts", 12)).toBe(`${GH}/blob/a1b2c3d/src/x.ts#L12`);
+    expect(M.lvBlobUrl(GH, "github", "a1b2c3d", "/src/x.ts", "")).toBe(`${GH}/blob/a1b2c3d/src/x.ts`);
+    expect(M.lvMrUrl("https://gitlab.x/g/h", "gitlab", 3)).toBe("https://gitlab.x/g/h/-/merge_requests/3");
+    expect(M.lvDiffUrl("https://gitlab.x/g/h", "gitlab", 3)).toBe("https://gitlab.x/g/h/-/merge_requests/3/diffs");
+    expect(M.lvCompareUrl("https://gitlab.x/g/h", "gitlab", "a", "b")).toBe("https://gitlab.x/g/h/-/compare/a...b");
+    expect(M.lvBlobUrl("https://gitlab.x/g/h", "gitlab", null, "src/x.ts", 3)).toBe("https://gitlab.x/g/h/-/blob/HEAD/src/x.ts#L3");
+    expect(M.lvMrUrl("http://127.0.0.1:7331/local/gix", "local", 3)).toBe("http://127.0.0.1:7331/local/gix/-/merge_requests/3");
+    // 根地址、提交号缺了就不拼（界面显示成点不了的灰字），不拼半个地址出来
+    expect(M.lvMrUrl(null, "github", 9)).toBeNull();
+    expect(M.lvDiffUrl(GH, "github", null)).toBeNull();
+    expect(M.lvCompareUrl(GH, "github", "a", null)).toBeNull();
+    expect(M.lvBlobUrl(null, "github", "a", "x.ts", 1)).toBeNull();
+  });
+  it("任务：GitHub 项目的合入请求写 #号、地址是 PR 页和 PR 的改动页、来源写 GitHub issue", () => {
+    const t = M.lvTask(view({
+      project: "archdeck", ref: "archdeck#12", code: "#12", issue_iid: 12, forge: "github",
+      issue: { iid: 12, url: `${GH}/issues/12`, title: "加一个按钮", fetched: true },
+      mr: { iid: 9, head_sha: "d".repeat(40), state: "open", merged_at: null },
+      archive: { leads: [], issues: [{ role: "main", issue_iid: 12 }], dependencies: [] },
+    }), { me: "me", now: NOW, evidence: EV });
+    expect(t.key).toBe("archdeck-12");
+    expect(t.mr).toBe("#9");
+    expect(t.base).toBe(GH);
+    expect(t.mrUrl).toBe(`${GH}/pull/9`);
+    expect(t.diffUrl).toBe(`${GH}/pull/9/files`);
+    expect(t.forge).toBe("github");
+    expect(t.src).toBe("GitHub issue archdeck#12");
+  });
+  it("登记时给了合入请求地址就用它（本地托管、GitHub 建的 PR 都带 web_url）", () => {
+    const t = M.lvTask(view({ forge: "github", issue: { iid: 12, url: `${GH}/issues/12`, fetched: false }, mr: { iid: 9, head_sha: "d".repeat(40), state: "open", web_url: "https://github.com/x/y/pull/9" } }), { me: "me", now: NOW });
+    expect(t.mrUrl).toBe("https://github.com/x/y/pull/9");
+    expect(t.diffUrl).toBe(`${GH}/pull/9/files`);
+  });
+  it("托管端的名字；没给托管端按 GitLab 算，行为和以前一样", () => {
+    expect(M.lvForge("github")).toBe("GitHub");
+    expect(M.lvForge("local")).toBe("本地托管");
+    expect(M.lvForge("gitlab")).toBe("GitLab");
+    expect(M.lvForge(undefined)).toBe("GitLab");
+    const t = M.lvTask(view(), { me: "me", now: NOW });
+    expect(t.forge).toBe("gitlab");
+    expect(t.mr).toBe("!306");
+    expect(t.diffUrl).toBe("https://gitlab.x/g/h5player/-/merge_requests/306/diffs");
+    expect(t.src).toBe("GitLab issue h5player#505");
+    const l = M.lvTask(view({ forge: "local", archive: { leads: [], issues: [{ role: "main", issue_iid: 5 }], dependencies: [] } }), { me: "me", now: NOW });
+    expect(l.src).toBe("本地 issue h5player#505");
   });
 });

@@ -3,7 +3,7 @@ import { recordRunScope } from "../task/run-scope.ts";
 import { GateDecision, type Project, type Task } from "../../domain/entities.ts";
 import type { ServiceDeps, ToolCtx } from "../../context.ts";
 import { allocNo } from "../../db/numbering.ts";
-import { getProject } from "../../repo/project.ts";
+import { assertProjectActive, getProject } from "../../repo/project.ts";
 import { getTaskByCode } from "../../repo/task.ts";
 import type { Queryable } from "../../db/pool.ts";
 import { lockTask, parseIssueRef } from "../task/repo.ts";
@@ -14,7 +14,7 @@ import { runWrite } from "../../write/run-write.ts";
 import { shortFp } from "../evidence/hash.ts";
 import { w2Hooks, type MissingRuleItem } from "../evidence/hooks.ts";
 import { listChecks } from "../evidence/repo.ts";
-import { fetchCi, fetchFromRoundReports, LOCAL_CI_HINT, noteTestChanged, testFilesOf, testFingerprintAt, type FetchResult } from "../evidence/service.ts";
+import { fetchCi, fetchFromRoundReports, noteTestChanged, testFilesOf, testFingerprintAt, type FetchResult } from "../evidence/service.ts";
 import { openFindings } from "../review/service.ts";
 import { startContractOf } from "../plan/contract.ts";
 import { hasRunSpec, judgeCheck, persistVerdict, subjectKindOf, type CheckVerdict } from "../verdict/service.ts";
@@ -26,7 +26,7 @@ import { lintForTask, readExplainFile } from "../explain/service.ts";
 import { blocking, lintSummary, type LintResult } from "../explain/lint.ts";
 import { publishGate, reviewPageUrl, writePending, type GitlabSync } from "./gitlab.ts";
 import { headNote, resolveMrHead } from "./head.ts";
-import { forgeName, forgeOf, isLocalForge, mergeWhere, resolveMrPipeline, targetRefFor, type MrPipelinePick } from "../../forge/index.ts";
+import { forgeHasCi, forgeName, forgeOf, mergeWhere, mrRef, noCiOf, resolveMrPipeline, targetRefFor, type MrPipelinePick } from "../../forge/index.ts";
 import type { GlPipeline, MrMergeability } from "../../ports/index.ts";
 
 /** 合入门（G8）与绕过核对。 */
@@ -110,11 +110,13 @@ export async function headBoundPackageFp(q: Queryable, taskId: string, head: str
   return e.rows[0]?.subject_fingerprint ?? null;
 }
 
-/** LF-D6：本地托管项目里没登记执行命令的单测项缺证据 → 提示改用本机 runner（不给 CI 的提示） */
-function localCiHint(project: Project, checks: Array<Parameters<typeof hasRunSpec>[0] & { id: string; category: string }>, v: CheckVerdict): string | null {
-  if (!isLocalForge(project) || v.category !== "unit" || v.state !== "missing") return null;
+/**
+ * LF-D6、GH-D3：没有 CI 的托管端（本地托管 / GitHub）里，没登记执行命令的单测项缺证据 → 提示改用本机 runner（不给 CI 的提示）
+ */
+function noCiHint(project: Project, checks: Array<Parameters<typeof hasRunSpec>[0] & { id: string; category: string }>, v: CheckVerdict): string | null {
+  if (forgeHasCi(project) || v.category !== "unit" || v.state !== "missing") return null;
   const c = checks.find((x) => x.id === v.check_id);
-  return c && !hasRunSpec(c) ? LOCAL_CI_HINT : null;
+  return c && !hasRunSpec(c) ? noCiOf(project)!.hint : null;
 }
 
 const RULE_HINT = "项目规则要求这类检查项：GIX 会自动补成「规则要求」检查项，取到证据即可；确实不需要走豁免";
@@ -122,10 +124,12 @@ const RULE_HINT = "项目规则要求这类检查项：GIX 会自动补成「规
 export async function gateCheck(ctx: ToolCtx, i: GateInput) {
   const { deps } = ctx;
   const project = await getProject(deps.db, i.project);
+  // PA-D1：归档项目只读，门判是写操作（提交状态、备注、门判记录）
+  assertProjectActive(project);
   // R-D12：GitLab 不通时退回 GIX 记录的头提交（门判结果标明「未经 GitLab 实时核对」）
   const mr = await resolveMrHead(deps, project, i.mr_iid);
   const headSource = mr.source.source === "gitlab" ? null : mr.source;
-  if (mr.state !== "opened") throw new GixError("bad_input", `MR !${i.mr_iid} 状态是 ${mr.state}，不是待合入`, "合入门只判开着的 MR");
+  if (mr.state !== "opened") throw new GixError("bad_input", `${project.forge === "github" ? "PR" : "MR"} ${mrRef(project, i.mr_iid)} 状态是 ${mr.state}，不是待合入`, "合入门只判开着的合入请求");
   const task = await taskForMr(deps, project, i.mr_iid, i.task);
   const head = mr.sha;
   // K3（X8）：先给头提交写 pending（判定中），CI job 看到会等；写失败不挡
@@ -134,18 +138,19 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
   // L-40：能不能干净合进目标分支（本地托管 git merge-tree；GitLab 读冲突状态字段）。判门时记下目标分支头，之后目标分支前进 → 这次门判过期
   const merge = await mergeCheckOf(deps, project, i.mr_iid, !!headSource);
 
-  // 精简改造 D1：GitLab 项目读 MR 头提交的整条流水线；本地托管没有流水线，不出这一项。
+  // 精简改造 D1：GitLab 项目读 MR 头提交的整条流水线；没有 CI 的托管端（本地托管 / GitHub，forgeHasCi）没有流水线，不出这一项。
   // Codex 审核 r2 G3：头提交来自回退记录 → 不读流水线，明确缺 pipeline（env_error / gix）；G2：优先用 MR 详情里的 head_pipeline
   // r3 G2：判流水线前重读一次 MR 详情：用它实时返回的 sha 与门绑定的头提交分开比，head_pipeline 也取这次的
   // r4 H2：流水线在取证之前选一次，CI 自动取证与门判共用这一次的选择（ciPick），门判只认受测 SHA 对得上这条流水线的 CI 证据
-  const pipeline = isLocalForge(project) ? null : headSource ? unverifiedHeadPipeline(head, headSource.reason) : await pipelineOf(deps, project, head, { mrIid: i.mr_iid, liveMr: true });
+  const hasCi = forgeHasCi(project);
+  const pipeline = !hasCi ? null : headSource ? unverifiedHeadPipeline(head, headSource.reason) : await pipelineOf(deps, project, head, { mrIid: i.mr_iid, liveMr: true });
   const ciPick = pipeline && "pick" in pipeline ? pipeline.pick : null;
-  /** 门判核 CI 证据用的受测 SHA：本地托管不核（没有 CI）；没选出流水线 = null（CI 证据一律不算） */
-  const ciTestedSha: string | null | undefined = isLocalForge(project) ? undefined : ciPick?.pipeline ? ciPick.tested_sha : null;
+  /** 门判核 CI 证据用的受测 SHA：没有 CI 的托管端不核；没选出流水线 = null（CI 证据一律不算） */
+  const ciTestedSha: string | null | undefined = !hasCi ? undefined : ciPick?.pipeline ? ciPick.tested_sha : null;
   /** r5 H2：门判核 CI 证据还要来自这条流水线（重跑 = 新流水线 id、受测 SHA 不变）；取值规则同 ciTestedSha */
-  const ciPipelineId: number | null | undefined = isLocalForge(project) ? undefined : ciPick?.pipeline ? ciPick.pipeline.id : null;
+  const ciPipelineId: number | null | undefined = !hasCi ? undefined : ciPick?.pipeline ? ciPick.pipeline.id : null;
   /** GitLab 不通 / 头提交走回退 → 流水线读不到（不是「确实没有流水线」）：走 CI 的单测缺证据归 gix */
-  const ciUnavailable = !isLocalForge(project) && (pipeline?.missing as { state?: string } | undefined)?.state === "env_error";
+  const ciUnavailable = hasCi && (pipeline?.missing as { state?: string } | undefined)?.state === "env_error";
 
   // 先取证：汇报里的证据位置 + 这次选中流水线的 CI（取不到不挡，按缺证据判）
   let auto: FetchResult | null = null;
@@ -157,10 +162,10 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
       autoErrors.push({ what: "round_report", message: (e as Error).message });
     }
     const units = (await listChecks(deps.db, task.id)).filter((c) => c.category === "unit" && c.run_when === "pre_merge");
-    // LF-D6：本地托管没有 CI，不去取；登记了执行命令的单测项靠本机 runner，没登记的按缺证据判并提示改用 runner
-    if (isLocalForge(project)) {
+    // LF-D6、GH-D3：没有 CI 的托管端不去取；登记了执行命令的单测项靠本机 runner，没登记的按缺证据判并提示改用 runner
+    if (!hasCi) {
       const noRun = units.filter((c) => !hasRunSpec(c));
-      if (noRun.length) autoErrors.push({ what: "ci", message: `本地托管项目没有 CI：${noRun.map((c) => c.code).join("、")} 没登记执行命令，取不到证据（${LOCAL_CI_HINT}）` });
+      if (noRun.length) autoErrors.push({ what: "ci", message: `${project.forge === "local" ? "本地托管项目没有 CI" : "GitHub 托管项目还没接 CI 取证"}：${noRun.map((c) => c.code).join("、")} 没登记执行命令，取不到证据（${noCiOf(project)!.hint}）` });
     } else if (units.length) {
       // r4 I6：不再按「同源头同判据有没有任意 CI 证据」决定要不要取——一律按这次选中的流水线取，
       // fetchCi 只跳过同一流水线同一作业已完成（不是 incomplete、作业已终态）、同判据（F1-4）的记录
@@ -186,10 +191,10 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
       // 目标分支的引用和执行机注入的 $GIX_TARGET_REF 同一个口径（本地托管用分支名，GitLab 用 origin/<分支>）
       return deps.ports.gitLocal.changedFiles(project.local_repo_path, targetRefFor(project, merge.view?.target_branch || project.default_branch || "main")!, head);
     });
-    if (ch === null) throw new Error(`GitLab 没返回 MR !${i.mr_iid} 的改动`);
+    if (ch === null) throw new Error(`${forgeName(project)} 没返回合入请求 ${mrRef(project, i.mr_iid)} 的改动`);
     changedPaths = ch;
   } catch (e) {
-    structural.push({ kind: "env", ref: `!${i.mr_iid} 改动`, state: "env_error", reason: `取不到合入请求的改动文件，规则缺项没法核对：${(e as Error).message}`, hint: "环境恢复（切内网 / GitLab 可达）后重跑 gate_check", who: "gix" });
+    structural.push({ kind: "env", ref: `${mrRef(project, i.mr_iid)} 改动`, state: "env_error", reason: `取不到合入请求的改动文件，规则缺项没法核对：${(e as Error).message}`, hint: `环境恢复（${project.forge === "github" ? "GitHub 可达 / 令牌有效" : "切内网 / GitLab 可达"}）后重跑 gate_check`, who: "gix" });
   }
   // K1（X4）：改动命中的规则下限自动补成「规则要求」检查项，再逐项判
   // K3（X7）：图解核对按最新一版 + MR 实际改动规模再核一次（篇幅下限要实际改动）
@@ -224,7 +229,7 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
       const files = testFilesOf(c);
       if (!files.length) continue;
       if (headSource) {
-        fpAttention.push({ kind: "test_fingerprint", ref: c.code, text: `头提交未经 GitLab 实时核对，没在头提交上重算测试指纹（测试文件改没改过这次没核对，只提示，不挡门）` });
+        fpAttention.push({ kind: "test_fingerprint", ref: c.code, text: `头提交未经 ${forgeName(project)} 实时核对，没在头提交上重算测试指纹（测试文件改没改过这次没核对，只提示，不挡门）` });
         continue;
       }
       try {
@@ -262,7 +267,7 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
     ...(merge.missing ? [merge.missing] : []),
     ...structural,
     ...(pipeline?.missing ? [pipeline.missing] : []),
-    ...verdicts.filter((v) => v.state !== "pass").map((v) => ({ kind: "check" as const, ref: v.code, state: v.state, reason: v.reason, hint: localCiHint(project, checks, v) ?? v.hint, who: checkWho(v.state, v.category, ciUnavailable && v.category === "unit" && !hasRunSpec(checks.find((c) => c.code === v.code)!)) })),
+    ...verdicts.filter((v) => v.state !== "pass").map((v) => ({ kind: "check" as const, ref: v.code, state: v.state, reason: v.reason, hint: noCiHint(project, checks, v) ?? v.hint, who: checkWho(v.state, v.category, ciUnavailable && v.category === "unit" && !hasRunSpec(checks.find((c) => c.code === v.code)!)) })),
     ...missingRule.map((m) => ({ kind: "rule" as const, ref: m.scenario ? `${m.category} ↺${m.scenario.replace(/^↺/, "")}` : m.category, state: "missing", reason: `项目规则要求：${m.reason}`, hint: RULE_HINT, who: "agent" as const })),
   ];
   const depMissing: GateMissing[] = deps0.rows
@@ -315,10 +320,10 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
       projectId: project.id,
       subjectType: "gate_decision",
       subjectId: d.id,
-      payload: { task: task.code, mr_iid: i.mr_iid, head_sha: head, package_fingerprint: d.package_fingerprint, result: d.result, missing_count: missing.length, missing_kinds: missing.map((m) => m.kind), missing_who: missing.map((m) => m.who), pipeline: pipeline?.view.state ?? null, pipeline_id: pipeline?.view.pipeline_id ?? null, pipeline_via: pipeline?.view.via ?? null, merge: merge.view?.state ?? null, merge_target_sha: merge.view?.target_sha ?? null, rules_version: GATE_RULES_VERSION, explain_ok: explain.check?.ok ?? null, changed_paths: changedPaths.length, head_note: headNote(headSource) || null },
+      payload: { task: task.code, mr_iid: i.mr_iid, head_sha: head, package_fingerprint: d.package_fingerprint, result: d.result, missing_count: missing.length, missing_kinds: missing.map((m) => m.kind), missing_who: missing.map((m) => m.who), pipeline: pipeline?.view.state ?? null, pipeline_id: pipeline?.view.pipeline_id ?? null, pipeline_via: pipeline?.view.via ?? null, merge: merge.view?.state ?? null, merge_target_sha: merge.view?.target_sha ?? null, rules_version: GATE_RULES_VERSION, explain_ok: explain.check?.ok ?? null, changed_paths: changedPaths.length, head_note: headNote(headSource, forgeName(project)) || null },
     });
-    // F1-6：门判通过只记 gate_decision，不改任务事实；MR 真合入后由对账记 merged（F1-8）
-    await syncIssueNote(w, deps, project, await lockTask(w.tx, task.id), `${pass ? `门：通过（!${i.mr_iid} @ ${head.slice(0, 8)}），等人看审阅页后${mergeWhere(project, i.mr_iid)}` : `门：还不能合（!${i.mr_iid} 缺 ${missing.length} 项），智能体在补`}${headSource ? `；${headNote(headSource)}` : ""}`);
+    // F1-6：门判通过只记 gate_decision，不改任务事实；合入请求真合入后由对账记 merged（F1-8）
+    await syncIssueNote(w, deps, project, await lockTask(w.tx, task.id), `${pass ? `门：通过（${mrRef(project, i.mr_iid)} @ ${head.slice(0, 8)}），等人看审阅页后${mergeWhere(project, i.mr_iid)}` : `门：还不能合（${mrRef(project, i.mr_iid)} 缺 ${missing.length} 项），智能体在补`}${headSource ? `；${headNote(headSource, forgeName(project))}` : ""}`);
     return { decision: d, missing, pass };
   });
 
@@ -332,7 +337,7 @@ export async function gateCheck(ctx: ToolCtx, i: GateInput) {
     head_sha: head,
     /** R-D12：null = GitLab 实时核对；否则头提交来自 GIX 记录（GitLab 不通） */
     head_source: headSource ? { ...headSource, changes_from: changesFrom } : null,
-    head_note: headNote(headSource) || null,
+    head_note: headNote(headSource, forgeName(project)) || null,
     package_fingerprint: packageFp,
     version,
     verdicts,

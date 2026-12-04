@@ -11,6 +11,7 @@ import { advanceAfterMerge } from "../release/acceptance.ts";
 import { checkConclusion, recordReportFindings } from "../review/service.ts";
 import { releaseRefOf } from "../release/rounds.ts";
 import { GixError } from "../../tools/result.ts";
+import { assertProjectActive } from "../../repo/project.ts";
 import { buildTaskPackage } from "./package.ts";
 import { registerSession } from "../trail/service.ts";
 import { addMilestone, claimRound, reassignMr, releaseRound, renewRound, reportRound, roundActor } from "./service.ts";
@@ -40,6 +41,8 @@ const Base = {
 
 async function prep(ctx: ToolCtx, i: { project?: string; task: string; sessionId?: string }) {
   const t = await resolveTask(ctx.deps.db, i.task, i.project);
+  // PA-D1：归档项目只读——续期、释放、报节点、汇报都是写，动手之前就说清楚
+  assertProjectActive(await projectById(ctx.deps.db, t.project_id));
   return { t, actor: roundActor(ctx.actor, i.sessionId) };
 }
 

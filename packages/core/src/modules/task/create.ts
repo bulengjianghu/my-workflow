@@ -6,12 +6,13 @@ import type { GlIssue } from "../../ports/gitlab.ts";
 import { PortError } from "../../ports/index.ts";
 import { GixError, notFound } from "../../tools/result.ts";
 import type { WriteScope } from "../../write/run-write.ts";
+import { assertProjectActive } from "../../repo/project.ts";
 import { lockTask, resolveIssueRef, taskRef, TaskRow } from "./repo.ts";
-import { forgeOf } from "../../forge/index.ts";
+import { forgeName, forgeOf } from "../../forge/index.ts";
 
 /**
- * 任务 = GitLab issue（K1，X9）。已有 issue 直接建任务（不出立项卡）；线索没 issue 时立项卡确认后先建 issue 再走这里。
- * GitLab 上只写一条评论：GIX 任务页链接 + 一行状态（状态变了改这条评论）。
+ * 任务 = 托管端上的 issue（K1，X9；GitLab / GitHub / 本地托管，GH-D1）。已有 issue 直接建任务（不出立项卡）；线索没 issue 时立项卡确认后先建 issue 再走这里。
+ * 托管端上只写一条评论：GIX 任务页链接 + 一行状态（状态变了改这条评论）。
  */
 
 /** issue 标签里有 bug / defect / 缺陷 / 故障 → 缺陷，否则需求 */
@@ -107,23 +108,26 @@ export async function createTaskFromIssue(w: WriteScope, deps: ServiceDeps, proj
 }
 
 /**
- * 任务参数 → 任务；任务还没有但 GitLab 上有这个 issue → 直接建任务（K1-D2：task_open 与 task_claim 都走这里）。
+ * 任务参数 → 任务；任务还没有但托管端上有这个 issue → 直接建任务（K1-D2：task_open 与 task_claim 都走这里）。
  * 参数认不出 / 不是 issue 号（旧编号）时返回 null，调用方按旧编号找。
  */
 export async function ensureTaskForIssue(w: WriteScope, deps: ServiceDeps, ref: string, projectKey: string | null | undefined, o: Omit<CreateFromIssueOpts, "via"> & { via: CreateFromIssueOpts["via"] }): Promise<{ task: TaskRow; project: Project; created: boolean } | null> {
   const ir = await resolveIssueRef(w.tx, ref, projectKey);
   if (!ir) return null;
+  // PA-D1：归档项目只读；开任务 / 领取都是写，动手之前就说清楚
+  assertProjectActive(ir.project);
   const ex = await w.tx.query("select * from task where project_id = $1 and issue_iid = $2", [ir.project.id, ir.iid]);
   if (ex.rows[0]) return { task: TaskRow.parse(ex.rows[0]), project: ir.project, created: false };
+  const where = forgeName(ir.project);
   let issue: GlIssue | null;
   try {
     issue = await forgeOf(deps, ir.project).getIssue(ir.project.gitlab_path, ir.iid);
   } catch (e) {
-    if (e instanceof PortError) throw new GixError("port_error", `读不到 GitLab issue ${ir.project.key}#${ir.iid}：${e.message}`, "GitLab 恢复可达（内网 / NO_PROXY）后重试；任务要按 issue 建，读不到 issue 就建不了");
+    if (e instanceof PortError) throw new GixError("port_error", `读不到 ${where} 上的 issue ${ir.project.key}#${ir.iid}：${e.message}`, ir.project.forge === "github" ? "GitHub 恢复可达 / 令牌有效后重试；任务要按 issue 建，读不到 issue 就建不了" : "GitLab 恢复可达（内网 / NO_PROXY）后重试；任务要按 issue 建，读不到 issue 就建不了");
     throw e;
   }
-  if (!issue) throw notFound(`GitLab issue ${ir.project.key}#${ir.iid}`, `核对 issue 号（项目 ${ir.project.gitlab_path}）；还没有 issue 的事先录线索再立项（lead_record → intake_draft）`);
-  if (issue.state === "closed") throw new GixError("bad_input", `issue ${ir.project.key}#${ir.iid} 已关闭`, "关闭的 issue 不建任务；要做先在 GitLab 上重开");
+  if (!issue) throw notFound(`${where} 上的 issue ${ir.project.key}#${ir.iid}`, `核对 issue 号（项目 ${ir.project.gitlab_path}）；还没有 issue 的事先录线索再立项（lead_record → intake_draft）`);
+  if (issue.state === "closed") throw new GixError("bad_input", `issue ${ir.project.key}#${ir.iid} 已关闭`, `关闭的 issue 不建任务；要做先在 ${where} 上重开`);
   const out = await createTaskFromIssue(w, deps, ir.project, issue, o);
   return { ...out, project: ir.project };
 }

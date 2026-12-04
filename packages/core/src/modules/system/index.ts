@@ -2,7 +2,7 @@ import { z } from "zod";
 import { actorText } from "../../domain/actor.ts";
 import { defineModule, defineTool } from "../../tools/define.ts";
 import { runWrite } from "../../write/run-write.ts";
-import { projectList, projectRegister } from "./project.ts";
+import { projectArchive, projectList, projectRegister, projectUnarchive } from "./project.ts";
 
 /** 示例工具：经 runWrite 记一条 system.ping 事件，回显调用方与时间。HTTP / MCP 端到端测试用它。 */
 export const ping = defineTool({
@@ -41,4 +41,4 @@ export const eventCursor = defineTool({
   },
 });
 
-export const module = defineModule({ name: "system", owner: "W0", tools: [ping, projectRegister, projectList, eventCursor] });
+export const module = defineModule({ name: "system", owner: "W0", tools: [ping, projectRegister, projectList, projectArchive, projectUnarchive, eventCursor] });

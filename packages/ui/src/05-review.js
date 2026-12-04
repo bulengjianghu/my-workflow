@@ -1,9 +1,9 @@
-/* 合入按钮文字（LF-D7）：本地托管项目由 GIX 在本机仓库合入，不跳 GitLab */
-function mergeBtnLabel(t){return t&&t.forge==="local"?"合入（本机仓库）":`去 GitLab 合入 ${ICON.ext}`}
+/* 合入按钮文字（LF-D7、GH-D1）：本地托管项目由 GIX 在本机仓库合入，不跳外链；其余去各自的托管端合入 */
+function mergeBtnLabel(t){return t&&t.forge==="local"?"合入（本机仓库）":`去 ${lvForge(t&&t.forge)} 合入 ${ICON.ext}`}
 /* ════════════ 审阅页（Z3：一个任务只有一个详情页） ════════════ */
 const UI={jAll:{},intentOpen:{},rej:{},rejErr:{},ckAll:{},chg:{},chgText:{},chgErr:{},showFailed:{},procQA:{},oldOpen:{},rvOpen:{},cmtAll:{},hlFile:null,hlRow:null};
 const FH={};   /* 图解 iframe 高度缓存（按 src） */
-const GLGRAY='<p class="xs faint glgray">证据不够，GitLab 上的合入按钮是灰的（门挡住了合入）</p>';
+const GLGRAY='<p class="xs faint glgray">证据不够，先别合入（门挡住了合入）</p>';
 const ext=(label)=>`<a class="ext" href="#" data-act="ext" data-what="${esc(label)}">${esc(label)} ${ICON.ext}</a>`;
 function nudgeText(t){
   const g=gate(t);
@@ -210,7 +210,7 @@ const hex4=s=>{let h=0;for(const c of s)h=(h*31+c.charCodeAt(0))>>>0;return (h%6
 function codeBlock(o){
   const hl=new Set(o.hl||[]);
   const body=o.lines.map((l,i)=>{const n=(o.start||1)+i;const m=o.marks&&o.marks[i];return `<div class="ln ${hl.has(n)?"hl":""} ${m||""}"><i>${n}</i>${esc(l)}</div>`}).join("");
-  return `<div class="code"><div class="code-h"><span class="p">${esc(o.path)}</span>${o.range?`<span>${esc(o.range)}</span>`:""}${o.commit?`<span>提交 ${esc(o.commit)}</span>`:""}<span class="sp">${ext("在 GitLab 打开")}</span></div><div class="code-b">${body}</div></div>`;
+  return `<div class="code"><div class="code-h"><span class="p">${esc(o.path)}</span>${o.range?`<span>${esc(o.range)}</span>`:""}${o.commit?`<span>提交 ${esc(o.commit)}</span>`:""}<span class="sp">${ext("在托管端打开")}</span></div><div class="code-b">${body}</div></div>`;
 }
 function testSnippet(t,c){
   const dev=/真机/.test(c.kind),smoke=c.kind==="本机冒烟",man=c.kind==="人工看";

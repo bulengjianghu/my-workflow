@@ -1,25 +1,26 @@
 import { z } from "zod";
 import { cutText, omitKeys, pickKeys, type Obj } from "../../tools/mcp-view.ts";
 import { defineModule, defineTool } from "../../tools/define.ts";
-import { getLocalMr, listLocalMrs, mergeLocalMr, openLocalMr } from "./service.ts";
+import { assertProjectActive, findProject } from "../../repo/project.ts";
+import { getLocalMr, listLocalMrs, mergeLocalMr, openGithubMr, openLocalMr } from "./service.ts";
 
 /**
- * 本地托管的合入请求工具（决策 LF-D4）：mr_open（智能体登记分支）、mr_list（看）、mr_merge（人合入）。
- * 只用于 forge = local 的项目；GitLab 项目调用一律 bad_input，提示去 GitLab。
+ * 合入请求工具：mr_open（智能体建合入请求：本地托管登记分支、GitHub 托管建 PR）、mr_list（看本地托管的）、mr_merge（人合入本地托管的）。
+ * mr_list / mr_merge 只用于 forge = local 的项目；GitLab 项目的合入请求在 GitLab 上建，调用一律 bad_input。
  */
 
 export const mrOpen = defineTool({
   name: "mr_open",
   description: [
-    "本地托管项目（project_list 里 forge = local，如 gix）建合入请求：把本机仓库里你的分支登记成合入请求（相对项目默认分支），同时登记合入请求 ↔ 任务（等于 round_report 带 mr_iid）。",
-    "不用推送：分支在登记的本机仓库或它的 git worktree 里即可。每个任务用自己的分支和 worktree（如 git worktree add <目录> -b gix/<issue号> <默认分支>），同一分支只能挂一个开着的合入请求。",
-    "之后合入请求的头提交实时跟分支走：再提交不用重新登记。接着 gate_check(project, mr_iid)。GitLab 项目不用这个，在 GitLab 上建。",
+    "建合入请求并登记合入请求 ↔ 任务（等于 round_report 带 mr_iid）。本地托管项目（project_list 里 forge = local，如 gix）：把本机仓库里你的分支登记成合入请求（相对项目默认分支），不用推送。",
+    "GitHub 托管项目（forge = github，如 archdeck）：先把分支推送到 origin，再调这个，GIX 建合入请求（PR）——不要用 gh / glab 自己建。",
+    "每个任务用自己的分支和 worktree（任务包 package.forge.setup 给了命令），同一分支只能挂在一个任务上。之后头提交跟着分支走：再提交不用重新登记。接着 gate_check(project, mr_iid)。GitLab 项目不用这个，在 GitLab 上建。",
   ].join("\n"),
   input: z
     .object({
-      project: z.string().describe("项目 key，如 gix"),
+      project: z.string().describe("项目 key，如 gix / archdeck"),
       task: z.string().describe("任务：项目#issue号 / #号"),
-      source_branch: z.string().min(1).describe("源分支名（本机仓库里的分支）"),
+      source_branch: z.string().min(1).describe("源分支名（本地托管的在本机仓库里；GitHub 托管的已推送到 origin）"),
       title: z.string().optional().describe("不给用「任务号 标题」"),
       description: z.string().optional(),
     })
@@ -27,6 +28,17 @@ export const mrOpen = defineTool({
   // 瘦身 S3：MCP 只回合入请求号、分支、头提交和状态（HTTP 不变）
   mcpResult: (d) => pickKeys(d as unknown as Obj, ["project", "mr_iid", "task", "state", "source_branch", "target_branch", "head_sha", "web_url", "created", "commits"]),
   async handler(ctx, i) {
+    // PA-D1：归档项目只读，先说这个（再说托管端对不对）
+    const p = await findProject(ctx.deps.db, i.project);
+    if (p) assertProjectActive(p);
+    // GH-D2：GitHub 托管项目走建 PR；其余（本地托管 / GitLab / 没这个项目）照旧由 openLocalMr 处理和报错
+    if (p?.forge === "github") {
+      const r = await openGithubMr(ctx, i);
+      return {
+        data: { ...r.mr, created: r.created, commits: r.commits },
+        next: { text: `${r.created ? "已建" : "已有"} GitHub 合入请求 #${r.mr.mr_iid}（${r.mr.source_branch} → ${r.mr.target_branch}）：${r.mr.web_url}；接着 round_report 带 mr_iid: ${r.mr.mr_iid}，再 gate_check(project: ${r.mr.project}, mr_iid: ${r.mr.mr_iid})`, waiting_on: "agent" },
+      };
+    }
     const r = await openLocalMr(ctx, i);
     return {
       data: { ...r.mr, created: r.created, commits: r.commits },

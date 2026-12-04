@@ -189,13 +189,19 @@ export const waitingList = defineTool({
   name: "waiting_list",
   description:
     "「等你」（第 17 版 X2）：现在要人做的事，按两道门分组——放行门（审查偏离 / 去合入 / 去处理）、开始门（立项卡看立项 / issue 开始门看验收 / 回开始门去授权）、智能体自建（去处理：留着或叫停）、停在对话里等你（只读：看对话位置）。" +
-    "每件带 group / kind / pill / act（按钮动作词）/ title / sub / waited_minutes / target；total = 各组件数之和（单位「件」），侧栏角标同口径。任务上的条目取自任务看板记录（task_get 的 board.todo），任务列表也读同一份。不给 project 列全部项目。",
+    "每件带 group / kind / pill / act（按钮动作词）/ title / sub / waited_minutes / target；total = 各组件数之和（单位「件」），侧栏角标同口径。任务上的条目取自任务看板记录（task_get 的 board.todo），任务列表也读同一份。不给 project 列全部没归档的项目；已归档的项目不在里面（它的卡和任务用 card_list / task_list 查）。",
   input: z.object({ project: z.string().optional().describe("项目 key；不给 = 全部项目") }),
   readOnly: true,
   http: { method: "GET", path: "/api/waiting" },
   async handler(ctx, i) {
     const q = ctx.deps.db;
-    const ps = i.project ? [await resolveProject(q, i.project)] : (await q.query<{ id: string; key: string }>("select id, key from project order by key")).rows;
+    // PA-D1：归档的项目只读，它在途的卡、待合入的任务都不算「等你」——不带 project 时跳过它，指名要也只回空的（历史用 card_list / task_list 查）
+    const one = i.project ? await resolveProject(q, i.project) : null;
+    if (one?.archived_at) {
+      const w = await waitingOf(q, ctx.deps, []);
+      return { data: w as unknown as Record<string, unknown>, next: { text: `项目 ${one.key} 已归档：没有要你做的事（历史照常查）`, waiting_on: "none" } };
+    }
+    const ps = one ? [one] : (await q.query<{ id: string; key: string }>("select id, key from project where archived_at is null order by key")).rows;
     const w = await waitingOf(q, ctx.deps, ps.map((p) => ({ id: p.id, key: p.key })));
     return { data: w as unknown as Record<string, unknown>, next: { text: w.text, waiting_on: w.total ? "human" : "none" } };
   },

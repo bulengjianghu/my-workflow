@@ -5,7 +5,7 @@
 const LV_VST={pass:"ok",fail:"fail",missing:"miss",incomplete:"part",env_error:"env",conflict:"conf"};
 const LV_STLAB={ok:"通过",fail:"未通过",miss:"缺证据",part:"证据不完整",env:"环境异常",conf:"冲突"};
 const LV_LEVEL={independent:"ind",sealed:"seal",runner:"runner",self_report:"self"};
-const LV_SRC={conversation:"对话",meeting:"会议",document:"文档",gitlab_issue:"GitLab issue",customer_feedback:"客户反馈",mr_review:"合入请求审核",during_work:"执行中发现"};
+const LV_SRC={conversation:"对话",meeting:"会议",document:"文档",gitlab_issue:"GitLab issue",github_issue:"GitHub issue",customer_feedback:"客户反馈",mr_review:"合入请求审核",during_work:"执行中发现"};
 const LV_SRC_R=Object.fromEntries(Object.entries(LV_SRC).map(([a,b])=>[b,a]));
 const LV_LEADST={pending:"wait",merged:"merged",parked:"shelf",withdrawn:"gone",rejected:"no"};
 const LV_WHEN={pre_merge:"合入前",post_merge:"合入后",release:"发版时"};
@@ -28,8 +28,17 @@ const lvIsMe=(by,me)=>by==="你"||by===me||by==="human:"+me;
 function lvKey(project,code){const n=String(code||"").replace(/^#/,"");return `${project}-${n}`}
 /* 依赖引用（"#505" / "h5player#505" / 迁移前的旧编号）→ key */
 function lvRefKey(ref,project){const m=/^(?:([\w.-]+)#|#)?(\S+)$/.exec(String(ref||""));if(!m)return null;return lvKey(m[1]||project,m[2])}
-/* GitLab 项目网页地址：从 issue 地址推（.../-/issues/<iid>） */
-function lvBase(issueUrl){const m=/^(.*?)\/-\/issues\/\d+/.exec(issueUrl||"");return m?m[1]:null}
+/* 托管端的名字和网页地址形状（GH-D1）：GitLab 和本地托管（照搬 GitLab 的地址形状）的合入请求写 !n，
+   GitHub 的 PR 写 #n，PR / 比较 / 文件页的路径也不带 /-/ */
+const LV_FORGE={gitlab:"GitLab",local:"本地托管",github:"GitHub"};
+const lvForge=f=>LV_FORGE[f]||"GitLab";
+const lvMrMark=(iid,forge)=>forge==="github"?"#"+iid:"!"+iid;
+/* 项目网页根地址：从 issue 地址推（GitLab / 本地托管 .../-/issues/<iid>；GitHub .../<owner>/<repo>/issues/<n>） */
+function lvBase(issueUrl){const s=issueUrl||"";let m=/^(.*?)\/-\/issues\/\d+/.exec(s);if(m)return m[1];m=/^(https?:\/\/[^/]+\/[\w.-]+\/[\w.-]+)\/issues\/\d+/.exec(s);return m?m[1]:null}
+function lvMrUrl(base,forge,iid){if(!base||!iid)return null;return forge==="github"?`${base}/pull/${iid}`:`${base}/-/merge_requests/${iid}`}
+function lvDiffUrl(base,forge,iid){if(!base||!iid)return null;return forge==="github"?`${base}/pull/${iid}/files`:`${base}/-/merge_requests/${iid}/diffs`}
+function lvCompareUrl(base,forge,from,to){if(!base||!from||!to)return null;return forge==="github"?`${base}/compare/${from}...${to}`:`${base}/-/compare/${from}...${to}`}
+function lvBlobUrl(base,forge,sha,path,line){if(!base)return null;const ref=sha||"HEAD",p=String(path||"").replace(/^\/+/,"");return forge==="github"?`${base}/blob/${ref}/${p}${line?"#L"+line:""}`:`${base}/-/blob/${ref}/${p}${line?"#L"+line:""}`}
 /* 图解托管路径（K1-D14 /explain/<项目>/<iid>/v<n>）：取 /explain/ 之后的部分 */
 function lvExplainPath(u){if(!u)return null;const m=/\/explain\/(.+?)(?:[?#].*)?$/.exec(u);return m?m[1]:null}
 /* 花费（K2）：数字或 {cny, tokens}；没有给 null */
@@ -218,7 +227,7 @@ function lvTask(v,o){
   const plan=v.plan, ex=o.explain||null, xc=lvExplainCheck((v.gate&&v.gate.explain_check)||(plan&&plan.explain_lint));
   const sum=(v.process&&v.process.summary)||{};
   const base=lvBase(v.issue&&v.issue.url);
-  const mr=v.mr||null;
+  const mr=v.mr||null, forge=v.forge||"gitlab";
   const ruleChecks=checks.filter(c=>c.src==="rule");
   const ruleMiss=((v.gate&&v.gate.missing)||[]).filter(x=>x.kind==="rule").map(x=>({cat:x.reason||"规则要求的检查项",after:ruleChecks.length?ruleChecks[ruleChecks.length-1].id:null}));
   const watchA=(v.attention||[]).find(a=>LV_WATCH[a.kind]);
@@ -230,7 +239,7 @@ function lvTask(v,o){
   const t={
     key,repo:v.project,num:v.issue_iid??v.code,code:v.code,ref:o.mainProject&&v.project!==o.mainProject?v.ref:v.code,
     type:v.kind==="defect"?"bug":"req",title:(v.issue&&v.issue.fetched&&v.issue.title)||v.title,
-    mr:mr?"!"+mr.iid:null,mrIid:mr?mr.iid:null,commit:lvShort((v.gate&&v.gate.head_sha)||(mr&&mr.head_sha))||null,
+    mr:mr?lvMrMark(mr.iid,forge):null,mrIid:mr?mr.iid:null,commit:lvShort((v.gate&&v.gate.head_sha)||(mr&&mr.head_sha))||null,
     now:(v.now&&v.now.text)||((v.process&&v.process.timeline||[]).slice(-1)[0]||{}).text||"—",ago:lvAgo((v.now&&v.now.at)||((v.process&&v.process.timeline||[]).slice(-1)[0]||{}).at,now),
     cost,costPartial:!!(sum.cost&&sum.cost.partial),dur:lvDur(sum.duration_ms),tok:lvTokens(sum.cost),asked:sum.asks||0,headline:sum.headline||null,
     sessions:((v.process&&v.process.sessions)||[]).map(x=>({id:x.session_id,model:x.model||x.executor||"—",dur:lvDur(x.duration_ms),cost:x.cost_cny??null,path:x.transcript_path||null,summary:lvPlain(x.summary),at:lvMd(x.started_at)})),
@@ -248,7 +257,7 @@ function lvTask(v,o){
     checks,ruleMiss,
     files:v.changes&&v.changes.fetched&&(v.changes.files||[]).length?v.changes.files.map(f=>[f.path,f.additions??null,f.deletions??null,f.new_file?"新":null,f.in_scope]):null,
     comments,tl:lvTimeline(v,comments,me,plan&&plan.version),
-    src:leads.length?`线索 ${leads.map(l=>l.code||l).join("、")}`:`${v.forge==="local"?"本地 issue":"GitLab issue"} ${v.ref}`,links:otherIssues.join("、")||"—",
+    src:leads.length?`线索 ${leads.map(l=>l.code||l).join("、")}`:`${forge==="local"?"本地 issue":forge==="github"?"GitHub issue":"GitLab issue"} ${v.ref}`,links:otherIssues.join("、")||"—",
     deps:deps.map(d=>d.key),depsInfo:deps,depBy:[],
     merged:merged?{at:lvMd(mr&&mr.merged_at),by:"—",commit:lvShort(mr&&mr.merge_commit_sha,8)||null,target:(v.gate&&v.gate.merge_check&&v.gate.merge_check.target_branch)||null}:null,done:v.status==="done",
     shelf:v.status==="shelved",dropped:v.status==="dropped",
@@ -257,7 +266,8 @@ function lvTask(v,o){
     model:(sum.cost&&(sum.cost.models||[]).length?sum.cost.models.join("、"):null)||(segs.length?lvWho(segs[segs.length-1].actor,me):"—"),
     rules:((v.checks&&v.checks.rules_hit)||[]).flatMap(r=>r.paths||[]),noRule:!!(v.checks&&v.checks.none_required),
     gateAt:v.gate&&v.gate.at,glFail:v.gate&&v.gate.gitlab&&v.gate.gitlab.ok===false?([v.gate.gitlab.status&&v.gate.gitlab.status.error,v.gate.gitlab.note&&v.gate.gitlab.note.error].filter(Boolean).join("；")||"写入失败"):null,pageUrl:v.page_url,issueUrl:v.issue&&v.issue.url,base,
-    mrUrl:mr&&mr.web_url?mr.web_url:base&&mr?`${base}/-/merge_requests/${mr.iid}`:null,forge:v.forge||"gitlab",
+    /* 合入请求页：登记时给了地址用它的，没有就按托管端从项目根地址拼；diffUrl 是这个合入请求的改动页 */
+    mrUrl:mr&&mr.web_url?mr.web_url:lvMrUrl(base,forge,mr&&mr.iid),diffUrl:mr?lvDiffUrl(base,forge,mr.iid):null,forge,
     nextCmd:v.next&&(v.next.claim_command||v.next.command)||null,
     /* 开始门（S1 / S2 / S4 / S6）与追问 / 打回（S7）：服务端算好的，前端只渲染 */
     intent:v.intent||null,intentH:v.intent_history||[],checksDiff:v.checks_diff||null,dev:v.deviations||[],
@@ -305,7 +315,7 @@ function lvPolicy(c,me){
     const ib=c.intake||null;
     return Object.assign(base,{kind:"intake",authorize:ib&&ib.authorize||null,intent:ib&&ib.intent||p.intent||null,lead:(d.lead_codes||[]).join("、")||"—",leads:p.leads||[],title:d.title||c.title,type:d.kind==="defect"?"bug":"req",one:d.summary||p.summary||c.title,draft:d,scope:d.scope||p.scope||{},priority:d.priority||p.priority||null,deps:d.depends_on||[],issueMode:(p.issue&&p.issue.mode)||"create",split:p.split_out||[],dups:p.duplicates||[],explain:lvExplainPath(c.explain_url),explainUrl:c.explain_url||null})}
   if(c.type==="bypass"){const q=(c.questions||[])[0]||null;
-    return Object.assign(base,{kind:"bypass",title:c.title,waitedTxt:`已等 ${c.waited_minutes||0} 分钟`,one:c.reason_text||"门没有记录就在 GitLab 合入了",q,mr:p.mr_iid||null,paths:p.paths||[],who:p.merged_by||"—",at:lvMd(p.merged_at),commit:lvShort(p.head_sha)})}
+    return Object.assign(base,{kind:"bypass",title:c.title,waitedTxt:`已等 ${c.waited_minutes||0} 分钟`,one:c.reason_text||"门没有记录就合入了",q,mr:p.mr_iid||null,paths:p.paths||[],who:p.merged_by||"—",at:lvMd(p.merged_at),commit:lvShort(p.head_sha)})}
   const waiver=!!p.waiver_id;
   const at=p.attribution||null;
   return Object.assign(base,{kind:waiver?"waiver":"rule",title:c.title.replace(/^审批 · /,""),one:waiver?`只作用于 ${p.release||"本版"} 发版`:(p.change?lvRuleTxt(p.change):c.title),

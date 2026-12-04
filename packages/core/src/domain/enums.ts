@@ -7,8 +7,8 @@ import { z } from "zod";
 
 /** 需求 / 缺陷 */
 export const TaskKind = z.enum(["requirement", "defect"]);
-/** 线索来源：对话 / 会议 / 文档 / GitLab issue / 客户反馈 / 合入请求审核 / 执行中发现 / 架构台（融合 W4 X11）/ 合入后检查（融合 W4 G11） */
-export const LeadSourceType = z.enum(["conversation", "meeting", "document", "gitlab_issue", "customer_feedback", "mr_review", "during_work", "arch", "post_merge"]);
+/** 线索来源：对话 / 会议 / 文档 / GitLab issue / GitHub issue（GH-D1）/ 客户反馈 / 合入请求审核 / 执行中发现 / 架构台（融合 W4 X11）/ 合入后检查（融合 W4 G11） */
+export const LeadSourceType = z.enum(["conversation", "meeting", "document", "gitlab_issue", "github_issue", "customer_feedback", "mr_review", "during_work", "arch", "post_merge"]);
 /** 线索状态：待立项 / 已并入 / 先放着 / 已撤回 / 不做 */
 export const LeadStatus = z.enum(["pending", "merged", "parked", "withdrawn", "rejected"]);
 /** 任务存的事实（K1，X1）：进行中 / 已合入 / 完成 / 不做 / 先放着 */

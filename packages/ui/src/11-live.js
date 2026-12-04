@@ -8,7 +8,9 @@
 const BOOT=window.GIX3_BOOT||{};
 const ME=String(BOOT.actor||"human:me").replace(/^human:/,"");
 const PENDING=new Set();      // 已在界面上处理、还没提交到服务端的卡（撤销窗口内）
-const LV={projects:[],main:null,explain:{},stats:{},glossary:{},loaded:false};
+const LV={projects:[],main:null,explain:{},stats:{},glossary:{},loaded:false,
+  /* PA-D1：归档的项目。默认不列；设置里打开「显示已归档项目」才连它们的历史一起读（只读） */
+  archived:new Set(),projPath:{},showArchived:store.get("gix-show-archived")==="1"};
 let LOADING=null, OFFT=null;
 
 /* ── 调工具 ── */
@@ -33,11 +35,16 @@ async function loadAll(){
   if(LOADING)return LOADING;
   LOADING=(async()=>{
     try{
-      const pl=await api("project_list",{});
-      LV.projects=(pl.data.projects||[]).map(p=>p.key);
-      LV.main=BOOT.project&&LV.projects.includes(BOOT.project)?BOOT.project:LV.projects[0]||null;
+      const pl=await api("project_list",LV.showArchived?{include_archived:true}:{});
+      const rows=pl.data.projects||[];
+      LV.projects=rows.map(p=>p.key);
+      LV.archived=new Set(rows.filter(p=>p.archived_at).map(p=>p.key));
+      LV.projPath=Object.fromEntries(rows.map(p=>[String(p.gitlab_path||"").toLowerCase(),p.key]));
+      // 默认项目只在没归档的里挑：归档的项目只读，不在这上面新建任务、录线索
+      const active=LV.projects.filter(k=>!LV.archived.has(k));
+      LV.main=BOOT.project&&active.includes(BOOT.project)?BOOT.project:active[0]||LV.projects[0]||null;
       const per=await Promise.all(LV.projects.map(async project=>{
-        const P={project};
+        const P={project}, frozen=LV.archived.has(project);
         // C1：发版冻结，界面不再读 release_status；规则只读（rule_list 读不到不影响别的页）
         const [tl,cl,ll,rl,st,gl]=await Promise.all([api("task_list",{...P,include_closed:true}),api("card_list",P),api("lead_list",P),soft(api("rule_list",P)),soft(api("stats",P)),soft(api("glossary_get",P))]);
         const tasks=await Promise.all(tl.data.tasks.map(async row=>{
@@ -46,7 +53,8 @@ async function loadAll(){
           const [ev,ex]=await Promise.all([hasCk?soft(api("evidence_list",{...P,task:row.ref})).then(x=>x?x.data.evidence:[]):[],v.plan?explainBlock(v.plan.explain_url):null]);
           return {v,ev,ex};
         }));
-        const cards=await Promise.all(cl.data.cards.map(c=>api("card_get",{...P,card:c.code}).then(x=>x.data)));
+        // PA-D1：归档项目在途的卡不再进「等你」（只读历史），不取卡详情
+        const cards=await Promise.all((frozen?[]:cl.data.cards).map(c=>api("card_get",{...P,card:c.code}).then(x=>x.data)));
         return {project,tasks,cards,leads:ll.data.leads,rules:rl?rl.data.rules:[],scen:rl?rl.data.scenarios||[]:[],rels:[],stats:st&&st.data,glossary:gl&&gl.data};
       }));
       const keep={answers:S.answers,polDone:S.polDone,handled:S.handled,notify:S.notify,serverMode:S.serverMode};
@@ -54,10 +62,12 @@ async function loadAll(){
       NS.tasks=[];NS.asks={};NS.askList=[];NS.pol={};NS.leads=[];NS.rules=[];NS.rel={};NS.startCards=[];NS.backCards=[];NS.archCards=[];
       SCENARIOS.splice(0,SCENARIOS.length);
       for(const k in REVIEW_WAIT)delete REVIEW_WAIT[k];
-      let glOk=null;
+      let glOk=null, ghOk=null;
       for(const p of per){
         LV.stats[p.project]=p.stats;LV.glossary[p.project]=p.glossary||null;
-        p.tasks.forEach(({v,ev,ex})=>{const t=lvTask(v,{me:ME,mainProject:LV.main,evidence:ev,explain:ex});NS.tasks.push(t);if(v.issue)glOk=(glOk||false)||!!v.issue.fetched});
+        p.tasks.forEach(({v,ev,ex})=>{const t=lvTask(v,{me:ME,mainProject:LV.main,evidence:ev,explain:ex});if(LV.archived.has(p.project))t.archived=true;NS.tasks.push(t);
+          // 连接状态按托管端分开看（GH-D1）：GitHub 项目取到 issue 算 GitHub 通，其余算 GitLab 通
+          if(v.issue){const got=!!v.issue.fetched;if(v.forge==="github")ghOk=(ghOk||false)||got;else glOk=(glOk||false)||got}});
         const intakeOf={};
         p.cards.forEach(c=>{
           if(PENDING.has(c.code))return;
@@ -75,9 +85,9 @@ async function loadAll(){
         p.rels.forEach(r=>{const x=lvRelease(r,p.project);x.project=p.project;NS.rel[NS.rel[r.version]?`${p.project}:${r.version}`:r.version]=x});
       }
       NS.tasks.forEach(t=>t.deps.forEach(d=>{const o=NS.tasks.find(x=>x.key===d);if(o)o.depBy.push(t.key)}));
-      NS.tasks.forEach(t=>{if(t._g.k==="green"||t._g.k==="re")REVIEW_WAIT[t.num]=lvMins(t.gateAt)});
+      NS.tasks.forEach(t=>{if((t._g.k==="green"||t._g.k==="re")&&!t.archived)REVIEW_WAIT[t.num]=lvMins(t.gateAt)});
       NS.askList.sort((a,b)=>(a.mode==="stop"?0:1)-(b.mode==="stop"?0:1)||b.waited-a.waited);
-      NS.conn={gitlab:glOk,remote:null,ci:null};
+      NS.conn={gitlab:glOk,github:ghOk,remote:null,ci:null};
       S=NS;LV.loaded=true;
       if(OFFT){clearInterval(OFFT);OFFT=null}
     }catch(e){
@@ -152,10 +162,10 @@ function queue(){
   (S.askList||[]).forEach(a=>{if(S.answers[a.id])return;const t=T(a.task);if(!t)return;
     it.push({id:"ask-"+a.id,kind:a.mode==="stop"?"ask-stop":"ask-go",grp:a.mode==="stop"?1:3,t,a,waited:a.waited,lab:a.mode==="stop"?"发问 · 停着等你":"发问 · 先按建议做",one:a.q+(a.mode==="go"&&a.hasRec?`（按建议 ${a.opts[a.recIdx].t} 在做）`:""),href:"#/waiting/ask-"+a.id,f:"ask"})});
   // Codex r3 F11：旧规则下的门判（服务端 gate.stale===true）不进合入审阅队列；lvGate 已把它判成红，这里再按服务端标志兜一层
-  S.tasks.forEach(t=>{const g=gate(t);if((g.k==="green"||g.k==="re")&&!t.merged&&!g.legacy&&!lvLegacyGate(t))it.push({id:"rv-"+t.key,kind:"review",grp:2,t,waited:REVIEW_WAIT[t.num]||0,lab:"合入审阅",one:g.rs?g.rs.line:t.title,href:`#/tasks/${t.key}?from=waiting`,f:"review",re:g.k==="re"})});
+  S.tasks.forEach(t=>{const g=gate(t);if((g.k==="green"||g.k==="re")&&!t.merged&&!t.archived&&!g.legacy&&!lvLegacyGate(t))it.push({id:"rv-"+t.key,kind:"review",grp:2,t,waited:REVIEW_WAIT[t.num]||0,lab:"合入审阅",one:g.rs?g.rs.line:t.title,href:`#/tasks/${t.key}?from=waiting`,f:"review",re:g.k==="re"})});
   Object.values(S.pol).forEach(p=>{if(S.polDone[p.id])return;const lab={intake:"立项",rule:"审批 · 规则变更",waiver:"审批 · 发版豁免",bypass:"绕过"}[p.kind];
     it.push({id:p.id,kind:p.kind,grp:p.kind==="intake"?4:5,p,waited:p.waited,lab,one:p.one,href:"#/waiting/"+p.id,f:p.kind==="intake"?"intake":"policy"})});
-  lvSelfItems(S.tasks).forEach(x=>{if(!S.polDone[x.id])it.push(x)});
+  lvSelfItems(S.tasks.filter(t=>!t.archived)).forEach(x=>{if(!S.polDone[x.id])it.push(x)});
   // P1 开始门卡（12-start-gate.js）：和立项同一组
   (S.startCards||[]).forEach(c=>{const id="st-"+c.code;if(S.polDone[id])return;const t=c.task?T(lvRefKey(c.task.ref,c.project)):null;
     it.push({id,kind:"start",grp:4,t,c,waited:c.waited_minutes||0,lab:c.payload&&c.payload.revoked_from?"开始门 · 撤销后重新确认":c.payload&&c.payload.rewrite?"开始门 · 重写回来":"开始门",one:(c.start&&c.start.line)||c.title,href:"#/waiting/"+id,f:"intake"})});
@@ -181,7 +191,7 @@ function nudgeText(t){
 function conclHTML(t,from){
   const g=gate(t), re=g.k==="re";
   const yb=re?`<div class="ybar" role="status">↻ 你打开后又有新提交 <b>${esc(t.commit||"")}</b>，正在重新判定</div>`:"";
-  const watch=(t.watch&&!t.merged?`<p class="watchl">${t.watch.ic} 需要留意 · ${esc(t.watch.t)}${t.watch.d?" · "+esc(t.watch.d):""}</p>`:"")+(t.glFail?`<p class="watchl">⚠ 门的结果没写到 GitLab：${esc(t.glFail)}（下次判定再写）</p>`:"");
+  const watch=(t.watch&&!t.merged?`<p class="watchl">${t.watch.ic} 需要留意 · ${esc(t.watch.t)}${t.watch.d?" · "+esc(t.watch.d):""}</p>`:"")+(t.glFail?`<p class="watchl">⚠ 门的结果没写到托管端：${esc(t.glFail)}（下次判定再写）</p>`:"")+(t.archived?`<p class="watchl">⛔ 项目 ${esc(t.repo)} 已归档：只读，历史照常查</p>`:"");
   const mr=t.mr?`合入请求 ${extA(t.mr,t.mrUrl)}`:"还没有合入请求";
   return `<section class="concl card" id="concl">
     <div class="cm">
@@ -360,11 +370,12 @@ function openCode(t,ref){
   const m=/^(.*?):(\d+)(?:-(\d+))?$/.exec(ref); const path=m?m[1]:ref, line=m?m[2]:"";
   t=t||(CUR.parts[1]&&T(CUR.parts[1]))||null;
   const sha=t&&t.commit?(t._v.gate&&t._v.gate.head_sha)||(t._v.mr&&t._v.mr.head_sha):null;
-  const url=t&&t.base?`${t.base}/-/blob/${sha||"HEAD"}/${path}${line?"#L"+line:""}`:null;
+  // GH-D1：文件页的地址按托管端拼（GitHub 不带 /-/）
+  const url=t?lvBlobUrl(t.base,t.forge,sha,path,line):null;
   if(DR.mode&&DR.mode!=="new")DR.hist.push(DR.cur);
   const hist=DR.hist.slice();
   openDrawer((hist.length?`<button class="drback" data-act="dr-back">${ICON.back} 返回</button>`:"")+`<div class="dr-h"><div class="grow"><h3>代码 <span class="mono">${esc(path)}${line?":"+esc(line):""}</span></h3><div class="sub">${sha?"提交 "+esc(lvShort(sha)):"最新提交"}</div></div><button class="iconbtn dr-x" data-act="close-drawer" aria-label="关闭">${ICON.x}</button></div>
-    <div class="dr-b"><p class="sm">代码片段在 GitLab 上看（GIX 不存代码）：</p><p>${extA("在 GitLab 打开",url)}</p></div>`,"code",{cls:"wide"});
+    <div class="dr-b"><p class="sm">代码片段在 ${esc(t?lvForge(t.forge):"托管端")} 上看（GIX 不存代码）：</p><p>${extA(`在 ${t?lvForge(t.forge):"托管端"} 打开`,url)}</p></div>`,"code",{cls:"wide"});
   DR.hist=hist; DR.cur={k:"code",key:t?t.key:null,ref};
   setQ("code",ref);setQ("ev",null);
 }
@@ -384,7 +395,8 @@ function clickGitlab(t){
   const g=gate(t); if(g.k!=="green")return;
   if(t.forge==="local"){mergeLocal(t);return}
   if(t.mrUrl)window.open(t.mrUrl,"_blank","noopener");
-  toast(`${t.mrUrl?"已在新标签页打开":"去 GitLab 打开"} 合入请求 ${t.mr}`,{line2:"在 GitLab 点合入后，GIX 对账同步成「已合入」"});
+  const where=lvForge(t.forge);
+  toast(`${t.mrUrl?"已在新标签页打开":`去 ${where} 打开`} 合入请求 ${t.mr}`,{line2:`在 ${where} 点合入后，GIX 对账同步成「已合入」`});
 }
 /* 本地托管合入（LF-D7）：人点了、在确认条上确认后让 GIX 在本机仓库合入（mr_merge 再核一遍门与头提交），不用 5 秒撤销——合入后撤不回 */
 function mergeLocal(t){
@@ -594,7 +606,7 @@ function bypassCard(x){
     <label class="f">${needWhy?"理由（必填）":"一句说明（可选）"}</label><textarea class="ta ${st.err?"err":""}" data-act="by-why" data-id="${x.id}">${esc(st.why||"")}</textarea>${st.err?'<span class="errtxt">写一句理由</span>':""}</div>
     ${hintLine(x.id)}${abar(x,"",`<button class="btn human" data-act="by-submit" data-id="${x.id}" data-submit>提交 <kbd>⌘↵</kbd></button>`)}`;
   const main=`<div class="card pad"><dl class="kv"><dt>合入请求</dt><dd>${esc(p.title)} ${gateTag({k:"bypass"},true)}</dd><dt>为什么算绕过</dt><dd>${esc(p.one)}</dd>${p.paths.length?`<dt>改了哪些路径</dt><dd class="mono">${p.paths.map(esc).join("<br>")}</dd>`:""}${p.commit?`<dt>最终提交</dt><dd class="mono">${esc(p.commit)}</dd>`:""}</dl></div>
-    <p class="sm muted">GIX 每天核对 GitLab：已合入的合入请求在最终提交上没有门的通过记录就算绕过。不管怎么处理，绕过记录都保留，统计照算。</p>`;
+    <p class="sm muted">GIX 每天核对托管端（GitLab / GitHub）：已合入的合入请求在最终提交上没有门的通过记录就算绕过。不管怎么处理，绕过记录都保留，统计照算。</p>`;
   return `<div class="acard">${cardHead(x,`<span class="ty gen">合入请求</span><h2>${esc(p.title)}</h2>`,esc(p.waitedTxt))}<div class="ac-grid"><div class="ac-main stack">${main}</div><aside class="ac-side ${UI.sheet?"open":""}"><button class="sheet-h" data-act="sheet">怎么处理 <small>${UI.sheet?"收起":"点开"}</small></button>${side}</aside></div></div>`;
 }
 function submitBypass(id){
@@ -610,7 +622,7 @@ function submitBypass(id){
 }
 
 /* ════════ 覆盖：任务列表、线索、规则、发版、统计、外壳、新建、设置 ════════ */
-function repoOpts(sel,all){return (all?`<option value="">${all}</option>`:"")+LV.projects.map(p=>`<option value="${esc(p)}" ${sel===p?"selected":""}>${esc(p)}</option>`).join("")}
+function repoOpts(sel,all){return (all?`<option value="">${all}</option>`:"")+LV.projects.map(p=>`<option value="${esc(p)}" ${sel===p?"selected":""}>${esc(p)}${LV.archived.has(p)?"（已归档）":""}</option>`).join("")}
 function renderTasks(){
   const q=CUR.qs, c=taskCounts();
   const ty=q.get("type")||"", st=q.get("status")||"", repo=q.get("repo")||"", watch=q.get("watch")==="1", from=q.get("from")==="stats", ids=(q.get("ids")||"").split(",").filter(Boolean), rel=q.get("rel")||"";
@@ -740,7 +752,7 @@ function mxCell(v){
 }
 /* C1：发版冻结——入口隐藏；直接打开旧链接时说明一句，不再显示就绪矩阵 */
 function renderReleases(){
-  return `<div class="page"><div class="empty"><h2>发版已冻结</h2><p class="muted">精简改造后 GIX 只管「证据 → 判定 → 合入门 → 人在 GitLab 合入」；版本就绪矩阵、版本级检查、发版豁免暂不在界面维护。</p><p><a class="golink" href="#/tasks">去任务 →</a></p></div></div>`;
+  return `<div class="page"><div class="empty"><h2>发版已冻结</h2><p class="muted">精简改造后 GIX 只管「证据 → 判定 → 合入门 → 人在托管端合入」；版本就绪矩阵、版本级检查、发版豁免暂不在界面维护。</p><p><a class="golink" href="#/tasks">去任务 →</a></p></div></div>`;
 }
 /* C4 / C5：统计只留花费与耗时（含 D2「谁在等」切片）；首轮过门率、验证复用、漏网、绕过、问人与打回不再展示 */
 function renderStats(){
@@ -773,8 +785,8 @@ function sideHTML(){
   const c=qcounts(), on=CUR.page, from=CUR.qs.get("from")==="waiting";
   const nav=(href,ic,lab,k,extra)=>`<a href="${href}" class="${k?"on":""}" title="${lab}">${ICON[ic]}<span class="lbl-t">${lab}</span>${extra||""}</a>`;
   const sugg=ruleSugg(null).length>0;
-  const svc=[["GitLab",S.conn.gitlab],["Remote",S.conn.remote],["CI",S.conn.ci],["服务端",!S.offline]];
-  return `<div class="brand"><div class="logo">GIX</div><div class="lbl-t"><b>GIX</b><small>${esc(LV.projects.join(" · ")||"—")}</small></div></div>
+  const svc=[["GitLab",S.conn.gitlab],["GitHub",S.conn.github],["Remote",S.conn.remote],["CI",S.conn.ci],["服务端",!S.offline]];
+  return `<div class="brand"><div class="logo">GIX</div><div class="lbl-t"><b>GIX</b><small>${esc(LV.projects.filter(p=>!LV.archived.has(p)).join(" · ")||"—")}</small></div></div>
     <button class="new-btn" data-act="new" title="新建（N）">${ICON.plus}<span class="lbl-t">新建</span><kbd class="lbl-t">N</kbd></button>
     <nav class="nav">${nav("#/waiting","inbox","等你",on==="waiting"||from,`<span class="count ${c.all?"":"zero"}" id="badge">${c.all}</span>`)}${nav("#/tasks","tasks","任务",on==="tasks"&&!from)}${nav("#/rules","rules","规则",on==="rules",sugg?'<span class="gdot" title="有待批的规则建议"></span>':"")}
     <div class="nav-sep lbl-t">不常用</div>${nav("#/stats","stats","统计",on==="stats")}</nav>
@@ -790,12 +802,14 @@ function palItems(qs){
   it.push({g:"动作",t:"记一条线索",fn:()=>openNew("lead")},{g:"动作",t:"做一条已有 issue",fn:()=>openNew("issue")},{g:"动作",t:"切换深浅色",fn:()=>setTheme(effTheme()==="dark"?"light":"dark")});
   return q?it.filter(x=>x.t.toLowerCase().includes(q)||(x.r||"").includes(q)):it.filter(x=>x.g!=="线索"&&x.g!=="合入请求");
 }
-function parseIssue(v){v=String(v||"").trim();let m=/([\w.-]+)?#(\d+)/.exec(v);if(m)return {repo:m[1]||LV.main,num:+m[2]};m=/\/([\w.-]+)\/-\/issues\/(\d+)/.exec(v);if(m)return {repo:m[1],num:+m[2],url:v};m=/^(\d+)$/.exec(v);return m?{repo:LV.main,num:+m[1]}:null}
+function parseIssue(v){v=String(v||"").trim();let m=/([\w.-]+)?#(\d+)/.exec(v);if(m)return {repo:m[1]||LV.main,num:+m[2]};m=/\/([\w.-]+)\/-\/issues\/(\d+)/.exec(v);if(m)return {repo:m[1],num:+m[2],url:v};
+  // GH-D1：GitHub 的 issue 链接（<host>/<owner>/<repo>/issues/<n>）按登记的托管端路径找到项目 key
+  m=/\/([\w.-]+)\/([\w.-]+)\/issues\/(\d+)/.exec(v);if(m){const path=`${m[1]}/${m[2]}`.toLowerCase();return {repo:LV.projPath[path]||path,num:+m[3],url:v}}m=/^(\d+)$/.exec(v);return m?{repo:LV.main,num:+m[1]}:null}
 function previewIssue(){
   const p=parseIssue(NF.iss);
   if(!p){NF.prev=NF.iss.trim()?{none:true}:null;drawNew();return}
   const key=`${p.repo}-${p.num}`, ref=p.repo===LV.main?"#"+p.num:`${p.repo}#${p.num}`;
-  NF.prev=T(key)?{ref,task:key}:(LV.projects.includes(p.repo)?{ref,key,repo:p.repo,num:p.num,title:"生成时从 GitLab 取标题、标签和类型",labels:[],who:p.repo}:{none:true});
+  NF.prev=T(key)?{ref,task:key}:(LV.projects.includes(p.repo)?{ref,key,repo:p.repo,num:p.num,title:"生成时从托管端取标题、标签和类型",labels:[],who:p.repo}:{none:true});
   drawNew();const i=$("#nf-iss");if(i){i.focus();i.setSelectionRange(i.value.length,i.value.length)}
 }
 function genTask(){
@@ -823,12 +837,13 @@ function renderSettings(){
   const nav=[["conn","连接"],["server","服务端"],["evidence","证据保存"],["notify","通知"],["look","外观"],["demo","数据"]];
   const st=v=>v===true?'<span class="okt sm">已连接</span>':v===false?'<span class="badt sm">断开</span>':'<span class="faint sm">—</span>';
   let body="";
-  if(sec==="conn")body=`<div class="card">${[["gitlab","GitLab","读 issue、合入请求、流水线；把门的状态写到合入请求上（按最近一次取 issue 是否成功判断）"],["remote","Remote","真机平台 · 按作业号取原始报告"],["ci","CI","GitLab 流水线 · 自动测试结果"]].map(([k,n,d])=>`<div class="conn"><i class="dot ${S.conn[k]===false?"bad":""}" ${S.conn[k]==null?'style="opacity:.3"':""}></i><div><div class="nm">${n}</div><div class="sm muted">${d}</div></div>${st(S.conn[k])}</div>`).join("")}</div><p class="xs faint" style="margin-top:12px">Remote、CI 的连通状态服务端还没单独报，显示「—」。Meet、群聊机器人：二期。</p>`;
+  if(sec==="conn")body=`<div class="card">${[["gitlab","GitLab","读 issue、合入请求、流水线；把门的状态写到合入请求上（按 GitLab 项目最近一次取 issue 是否成功判断）"],["github","GitHub","读 issue、PR、评论；把门的状态写到提交上（按 GitHub 项目最近一次取 issue 是否成功判断）"],["remote","Remote","真机平台 · 按作业号取原始报告"],["ci","CI","GitLab 流水线 · 自动测试结果"]].map(([k,n,d])=>`<div class="conn"><i class="dot ${S.conn[k]===false?"bad":""}" ${S.conn[k]==null?'style="opacity:.3"':""}></i><div><div class="nm">${n}</div><div class="sm muted">${d}</div></div>${st(S.conn[k])}</div>`).join("")}</div>
+    <div class="card" style="margin-top:12px"><div class="conn"><span></span><div><div class="nm">显示已归档项目</div><div class="sm muted">归档的项目不再对账、不能写；打开后它的历史任务、线索照常可查</div></div><button class="sw ${LV.showArchived?"on":""}" data-act="show-archived" aria-label="显示已归档项目" aria-pressed="${LV.showArchived?"true":"false"}"></button></div></div><p class="xs faint" style="margin-top:12px">没登记哪一类项目时，它的状态显示「—」。Remote、CI 的连通状态服务端还没单独报。Meet、群聊机器人：二期。</p>`;
   if(sec==="server")body=`<div class="card pad"><h3>服务端</h3><p class="sm muted">现阶段在本机（${esc(location.host)}）；门的状态由 GIX 写到合入请求上，CI 里的门照着读。上内网放到二期。</p></div>`;
   if(sec==="evidence")body=`<div class="card pad"><h3>证据保存</h3><p class="sm">判定结论常驻；原始记录副本存在 GIX 数据目录。</p></div>`;
   if(sec==="notify")body=`<div class="card">${[["ask","等你的新事：发问"],["review","等你的新事：合入审阅"],["intake","等你的新事：立项"],["policy","等你的新事：审批与绕过"],["remind30","智能体停着等你超过 30 分钟再提醒一次"]].map(([k,l])=>`<div class="conn"><span></span><div class="nm">${l}</div><button class="sw ${S.notify[k]?"on":""}" data-act="notify" data-k="${k}" aria-label="${l}"></button></div>`).join("")}</div><p class="xs faint" style="margin-top:12px">通知还没接（只存在本页）；群聊机器人通知、手机提醒放到二期。</p>`;
   if(sec==="look")body=`<div class="card pad"><h3>外观</h3><div class="seg" style="margin-top:8px">${[["system","跟随系统"],["light","浅色"],["dark","深色"]].map(([k,l])=>`<button class="${themePref===k?"on":""}" data-act="theme" data-v="${k}">${l}</button>`).join("")}</div></div>`;
-  if(sec==="demo")body=`<div class="card pad"><dl class="kv"><dt>项目</dt><dd>${esc(LV.projects.join("、")||"—")}</dd><dt>界面身份</dt><dd class="mono">${esc(BOOT.actor||"")}</dd><dt>地址</dt><dd class="mono">${esc(location.origin)}</dd></dl><div class="row wrap" style="margin-top:12px"><button class="btn" data-act="reset">重新读取</button></div><p class="tip">处理卡在 5 秒撤销窗口过后才提交到服务端；其他数据每分钟自动刷新。</p></div>`;
+  if(sec==="demo")body=`<div class="card pad"><dl class="kv"><dt>项目</dt><dd>${esc(LV.projects.map(p=>LV.archived.has(p)?`${p}（已归档）`:p).join("、")||"—")}</dd><dt>界面身份</dt><dd class="mono">${esc(BOOT.actor||"")}</dd><dt>地址</dt><dd class="mono">${esc(location.origin)}</dd></dl><div class="row wrap" style="margin-top:12px"><button class="btn" data-act="reset">重新读取</button></div><p class="tip">处理卡在 5 秒撤销窗口过后才提交到服务端；其他数据每分钟自动刷新。</p></div>`;
   return `<div class="page"><div class="setg"><nav class="setnav">${nav.map(([k,l])=>`<a class="${sec===k?"on":""}" href="#/settings/${k}">${l}</a>`).join("")}<p class="about xs faint">GIX · 智能体放手做，人凭证据放心合</p></nav><div class="setb"><h1 style="font-size:20px;margin-bottom:16px">${nav.find(n=>n[0]===sec)[1]}</h1>${body}</div></div></div>`;
 }
 
@@ -843,6 +858,7 @@ function liveAct(a,d,el,e,t){
     case "in-one":{const st=AN[d.id]||(AN[d.id]={});st.oneOpen=!st.oneOpen;render();return true}
     case "dr-back":{const c=DR.hist[DR.hist.length-1];if(!c||!["lead","snip","src"].includes(c.k))return false;DR.hist.pop();const hist=DR.hist.slice();DR.mode=null;DR.cur=null;reopenDr(c);DR.hist=hist;return true}
     case "ext":toast(`${d.what||"这个链接"}：服务端没给地址`);return true;
+    case "show-archived":LV.showArchived=!LV.showArchived;store.set("gix-show-archived",LV.showArchived?"1":"0");toast(LV.showArchived?"已显示归档的项目（只读）":"已隐藏归档的项目");reload();return true;
     case "reset":case "reconnect":toast("重新读取…");reload();return true;
     case "sim-offline":case "sim-commit":case "sim-merge":case "drill":case "drill-next":case "drill-prev":case "drill-restart":case "drill-exit":toast("真实界面里没有演示开关");return true;
     case "server":toast("切换服务端放到二期");return true;

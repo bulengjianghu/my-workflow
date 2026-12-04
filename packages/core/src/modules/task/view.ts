@@ -56,7 +56,7 @@ const GATE_LABEL: Record<string, string> = {
 /** GitLab issue 原文（实时取；取不到用库里存的标题） */
 
 import { headNote, type HeadSource } from "../gate/head.ts";
-import { forgeOf, localBaseUrl } from "../../forge/index.ts";
+import { forgeName, forgeOf, localBaseUrl } from "../../forge/index.ts";
 import type { MrMergeability } from "../../ports/index.ts";
 import { feedbackOf, type Feedback } from "../feedback/service.ts";
 /** 第三轮 S3：小档实际超出——测试不算；立项时申报的「只改 import 路径或注释」的文件数照样扣掉（放行门看不到改动内容，按申报扣） */
@@ -253,7 +253,7 @@ export interface TargetMoved {
   to: string;
 }
 
-async function gateOf(q: Queryable, t: TaskRow, head: string | null, mr: { mr_iid: number; state: string } | null, branchHead?: (branch: string) => Promise<string | null>) {
+async function gateOf(q: Queryable, t: TaskRow, head: string | null, mr: { mr_iid: number; state: string } | null, branchHead?: (branch: string) => Promise<string | null>, forge: Project["forge"] = "gitlab") {
   if (t.status === "merged" || t.status === "done") {
     // 第 17 条：已合入的任务按合入前最后一次门绿说「验的是哪个提交」，不再拿合入后的头提交比
     const pass = mr ? (await q.query("select head_sha, created_at from gate_decision where task_id = $1 and mr_iid = $2 and result = 'pass' order by created_at desc limit 1", [t.id, mr.mr_iid])).rows[0] : null;
@@ -283,7 +283,7 @@ async function gateOf(q: Queryable, t: TaskRow, head: string | null, mr: { mr_ii
     /** L-40：判门时核对的能不能干净合入（之前的门判为 null）与目标分支是否已前进 */
     merge_check: mc,
     target_moved: targetMoved,
-    head_source: (d.head_source ?? null) as HeadSource | null, head_note: headNote(d.head_source) || null,
+    head_source: (d.head_source ?? null) as HeadSource | null, head_note: headNote(d.head_source, forgeName({ forge })) || null,
     ...(legacy ? { stale: true as const, stale_note: LEGACY_GATE_NOTE, rules_version: (d.rules_version ?? null) as number | null } : {}),
   };
 }
@@ -469,7 +469,7 @@ export async function taskView(q: Queryable, deps: ServiceDeps, t: TaskRow) {
   const mr = mrs.find((m) => m.state === "opened") ?? mrs.find((m) => m.state === "merged") ?? mrs[mrs.length - 1] ?? null;
   const head = groups.subject.head_sha;
   const forge0 = forgeOf(deps, p);
-  const gate = await gateOf(q, t, head, mr ? { mr_iid: mr.mr_iid, state: groups.subject.mr_iid === mr.mr_iid && groups.subject.mr_state ? groups.subject.mr_state : mr.state } : null, forge0.getBranchHead ? (b) => forge0.getBranchHead!(p.gitlab_path, b) : undefined);
+  const gate = await gateOf(q, t, head, mr ? { mr_iid: mr.mr_iid, state: groups.subject.mr_iid === mr.mr_iid && groups.subject.mr_state ? groups.subject.mr_state : mr.state } : null, forge0.getBranchHead ? (b) => forge0.getBranchHead!(p.gitlab_path, b) : undefined, p.forge);
   const asks = await asksOf(q, t.id);
   // P2：对话里等人、回开始门的提案、免审
   const chatWait = await chatWaitOf(q, t.id, deps.now());
