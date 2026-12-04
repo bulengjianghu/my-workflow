@@ -66,8 +66,8 @@ async function loadAll(){
       for(const p of per){
         LV.stats[p.project]=p.stats;LV.glossary[p.project]=p.glossary||null;
         p.tasks.forEach(({v,ev,ex})=>{const t=lvTask(v,{me:ME,mainProject:LV.main,evidence:ev,explain:ex});if(LV.archived.has(p.project))t.archived=true;NS.tasks.push(t);
-          // 连接状态按托管端分开看（GH-D1）：GitHub 项目取到 issue 算 GitHub 通，其余算 GitLab 通
-          if(v.issue){const got=!!v.issue.fetched;if(v.forge==="github")ghOk=(ghOk||false)||got;else glOk=(glOk||false)||got}});
+          // 连接状态按托管端分开看（GH-D1）：各自的项目取到 issue 才算通；本地托管的项目不算到 GitLab 头上
+          if(v.issue){const got=!!v.issue.fetched;if(v.forge==="github")ghOk=(ghOk||false)||got;else if(v.forge!=="local")glOk=(glOk||false)||got}});
         const intakeOf={};
         p.cards.forEach(c=>{
           if(PENDING.has(c.code))return;
