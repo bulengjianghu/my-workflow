@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta name="arch-basis" content="v1 7b605be5bb329ea8 flow.start.plan#abstraction=8bdc3d82 flow.start.plan#children=a46ba354 flow.start.plan#excludes=781b489e flow.start.plan#invariants=cc605c13 flow.start.plan#responsibility=17ddd2ec flow.start.plan#summary=ab5f856a flow.start.plan.arch-link#summary=26501367 flow.start.plan.back#summary=bae20aee flow.start.plan.brief#summary=f27c52e6 flow.start.plan.checks#summary=f5811c2c flow.start.plan.contract#summary=1e510a34 flow.start.plan.explain#summary=13d3ba02 flow.start.plan.legend#summary=71735945 flow.start.plan.start#summary=3389f95e flow.start.plan.structure#summary=f41840de flow.start.plan.submit#summary=c0a5a84d flow.start.plan.tier#summary=d2fa7e47 rel:rel.start.back-contract=1ae43635 rel:rel.start.back-structure=39c1b30e rel:rel.start.contract-structure=953fa54d rel:rel.start.contract-tier=ec2dd712 rel:rel.start.submit-brief=d3b8e9b3 rel:rel.start.submit-card=411d2dd2 rel:rel.start.submit-checks=377f90fd rel:rel.start.submit-explain=6a27cea6 rel:rel.start.submit-intent=ebf00a60 rel:rel.start.submit-legend=614a3347 rel:rel.start.submit-probe=51b8fcb4 rel:rel.start.submit-start=0ba25c20 rel:rel.start.tier-structure=c431fde1">
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>方案档案与开工约定 · 一个入口、一本账、两张快照</title>
+    <style>
+      :root {
+        --bg: #ffffff;
+        --text: #1f2328;
+        --text-2: #57606a;
+        --line: #d0d7de;
+        --soft: #f6f8fa;
+        --flow: #2e9e7a;
+        --flow-soft: #e6f5ef;
+        --human: #b7791f;
+        --human-soft: #fdf3dc;
+        --gray: #8c959f;
+        color-scheme: light dark;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0d1117;
+          --text: #e6edf3;
+          --text-2: #9da7b3;
+          --line: #30363d;
+          --soft: #161b22;
+          --flow: #4fc79f;
+          --flow-soft: #12302a;
+          --human: #e3b341;
+          --human-soft: #3b2e0a;
+          --gray: #6e7681;
+        }
+      }
+      body {
+        margin: 0;
+        padding: 16px 16px 28px;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.7 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif;
+      }
+      h1 { font-size: 16px; margin: 0 0 4px; }
+      h2 { font-size: 14px; margin: 20px 0 6px; }
+      .lede { color: var(--text-2); margin: 0 0 10px; }
+      figure { margin: 8px 0 4px; }
+      figcaption { font-size: 12px; color: var(--text-2); margin-top: 4px; }
+      svg { width: 100%; height: auto; display: block; }
+      svg text { font-family: inherit; fill: var(--text); font-size: 12px; }
+      svg .muted { fill: var(--text-2); font-size: 11px; }
+      svg .t { font-weight: 600; font-size: 12.5px; }
+    </style>
+  </head>
+  <body>
+    <h1>方案档案与开工约定：一个入口、一本账、两张快照</h1>
+    <p class="lede">
+      每一版都从<span data-arch="flow.start.plan.submit">方案提交</span>进来，分给<span data-arch="flow.start.plan.start">开始档案</span>、<span data-arch="flow.start.plan.brief">方案与偏离</span>、<span data-arch="flow.start.plan.explain">图解存档</span>与<span data-arch="flow.start.plan.checks">检查项落库</span>；约定的变化归<span data-arch="flow.start.plan.contract">开工约定</span>与<span data-arch="flow.start.plan.back">回开始门</span>，结构上的约定由<span data-arch="flow.start.plan.structure">结构约定</span>换成可逐条确认的条文，去架构台的地址由<span data-arch="flow.start.plan.arch-link">架构台深链</span>拼；出卡时由<span data-arch="flow.start.plan.tier">分档判定</span>判小档还是标准档，卡上落点图的图例由<span data-arch="flow.start.plan.legend">落点图例</span>向架构台查好存下（这两块没画在下图里）。灰色虚线框都在本模块之外。
+    </p>
+
+    <h2>开始档案：智能体先写下自己的理解</h2>
+    <figure>
+      <svg viewBox="0 0 480 170" role="img" aria-label="方案提交收下开始档案，先补规则要求的检查项，再存档案并给检查项拍一张基线快照；需要对齐时请卡模块出卡">
+        <defs>
+          <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)" />
+          </marker>
+        </defs>
+        <rect x="6" y="62" width="70" height="40" rx="6" fill="var(--soft)" stroke="var(--line)" />
+        <text x="41" y="86" text-anchor="middle">智能体</text>
+        <g data-arch="flow.start.plan.submit">
+          <rect x="96" y="56" width="90" height="52" rx="8" fill="var(--flow-soft)" stroke="var(--flow)" stroke-width="2" />
+          <text x="141" y="79" text-anchor="middle" class="t">方案提交</text>
+          <text x="141" y="96" text-anchor="middle" class="muted">唯一入口</text>
+        </g>
+        <line x1="76" y1="82" x2="94" y2="82" stroke="var(--text-2)" marker-end="url(#a)" />
+        <g data-arch="flow.start.plan.checks">
+          <rect x="226" y="10" width="110" height="40" rx="6" fill="var(--flow-soft)" stroke="var(--flow)" />
+          <text x="281" y="28" text-anchor="middle">① 补规则要求项</text>
+          <text x="281" y="43" text-anchor="middle" class="muted">检查项落库</text>
+        </g>
+        <g data-arch="flow.start.plan.start">
+          <rect x="226" y="62" width="110" height="40" rx="6" fill="var(--flow-soft)" stroke="var(--flow)" />
+          <text x="281" y="80" text-anchor="middle">② 存档案 + 基线</text>
+          <text x="281" y="95" text-anchor="middle" class="muted">开始档案</text>
+        </g>
+        <g data-arch="flow.start.plan.contract">
+          <rect x="226" y="114" width="110" height="40" rx="6" fill="var(--flow-soft)" stroke="var(--flow)" />
+          <text x="281" y="132" text-anchor="middle">③ 要对齐才出卡</text>
+          <text x="281" y="147" text-anchor="middle" class="muted">开工约定</text>
+        </g>
+        <line x1="186" y1="70" x2="224" y2="34" stroke="var(--text-2)" marker-end="url(#a)" />
+        <line x1="186" y1="82" x2="224" y2="82" stroke="var(--text-2)" marker-end="url(#a)" />
+        <line x1="186" y1="94" x2="224" y2="130" stroke="var(--text-2)" marker-end="url(#a)" />
+        <rect x="376" y="114" width="96" height="40" rx="6" fill="none" stroke="var(--gray)" stroke-dasharray="4 3" />
+        <text x="424" y="138" text-anchor="middle" class="muted">卡（开始门卡）</text>
+        <line x1="336" y1="134" x2="374" y2="134" stroke="var(--text-2)" marker-end="url(#a)" />
+        <text x="424" y="40" text-anchor="middle" class="muted">顺序要紧：先补齐</text>
+        <text x="424" y="56" text-anchor="middle" class="muted">再拍快照，基线里</text>
+        <text x="424" y="72" text-anchor="middle" class="muted">才有规则项</text>
+      </svg>
+      <figcaption>开始档案里的每条理解都带出处，出处是智能体自己定的就得写理由，这样人在开始门一眼看出哪些是猜的。检查项基线就是此刻的快照，后面加减多少都能对出来。</figcaption>
+    </figure>
+
+    <h2>开工约定：四种走法都只是再记一行</h2>
+    <figure>
+      <svg viewBox="0 0 480 200" role="img" aria-label="约定从待确认或未经人看出发，人确认或修订后确认进入已确认；撤销回到待确认并出新卡；回开始门经人授权后仍是已确认，但多了一版">
+        <defs>
+          <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)" />
+          </marker>
+        </defs>
+        <rect x="10" y="30" width="104" height="44" rx="22" fill="var(--soft)" stroke="var(--line)" />
+        <text x="62" y="49" text-anchor="middle">待确认</text>
+        <text x="62" y="64" text-anchor="middle" class="muted">卡在等人</text>
+        <rect x="10" y="120" width="104" height="44" rx="22" fill="var(--soft)" stroke="var(--line)" stroke-dasharray="4 3" />
+        <text x="62" y="139" text-anchor="middle">未经人看</text>
+        <text x="62" y="154" text-anchor="middle" class="muted">信息齐就先开工</text>
+        <rect x="200" y="70" width="110" height="54" rx="27" fill="var(--flow-soft)" stroke="var(--flow)" stroke-width="2" />
+        <text x="255" y="94" text-anchor="middle" class="t">已确认</text>
+        <text x="255" y="111" text-anchor="middle" class="muted">放行门照它对照</text>
+        <line x1="114" y1="52" x2="198" y2="88" stroke="var(--human)" stroke-width="1.5" marker-end="url(#b)" />
+        <text x="150" y="56" class="muted">确认 / 修订后确认</text>
+        <path d="M200 110 C 150 140, 90 110, 70 78" fill="none" stroke="var(--human)" stroke-width="1.5" marker-end="url(#b)" />
+        <text x="112" y="104" class="muted">撤销 → 新卡</text>
+        <line x1="114" y1="140" x2="198" y2="112" stroke="var(--human)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#b)" />
+        <text x="130" y="170" class="muted">开工后要改：回开始门</text>
+        <g data-arch="flow.start.plan.back">
+          <path d="M310 84 C 380 50, 400 140, 312 110" fill="none" stroke="var(--human)" stroke-width="1.5" marker-end="url(#b)" />
+          <text x="372" y="70" class="muted">回开始门</text>
+          <text x="372" y="84" class="muted">人授权一个选项</text>
+          <text x="372" y="98" class="muted">→ 新一版约定</text>
+        </g>
+        <text x="240" y="192" text-anchor="middle" class="muted">橙线都要人拍板；每一条箭头都在账上追加一行，不回头改</text>
+      </svg>
+      <figcaption>回开始门与撤销分开：撤销是人说「重新定」，整张重来；回开始门是智能体干到一半发现要改，只就那几条给选项请人授权，约定不中断。提案发出后约定若已变，授权会被判过期，免得按旧前提改。</figcaption>
+    </figure>
+
+    <h2>方案与偏离：给放行门备好对照</h2>
+    <figure>
+      <svg viewBox="0 0 480 160" role="img" aria-label="左边是开工约定与检查项基线，右边是方案档案里的结果、偏离与现在的检查项；放行门把两边对齐看">
+        <rect x="10" y="10" width="190" height="104" rx="8" fill="var(--soft)" stroke="var(--line)" />
+        <text x="105" y="30" text-anchor="middle" class="t">开工时</text>
+        <text x="105" y="56" text-anchor="middle">约定的条文</text>
+        <text x="105" y="90" text-anchor="middle">检查项基线（快照）</text>
+        <g data-arch="flow.start.plan.brief">
+          <rect x="280" y="10" width="190" height="104" rx="8" fill="var(--flow-soft)" stroke="var(--flow)" stroke-width="1.5" />
+          <text x="375" y="30" text-anchor="middle" class="t">交方案时</text>
+          <text x="375" y="50" text-anchor="middle">结果一句话 · 动了哪里</text>
+          <text x="375" y="66" text-anchor="middle" class="muted">偏离：约定 / 实际 / 为什么 / 影响</text>
+          <text x="375" y="90" text-anchor="middle">现在的检查项</text>
+        </g>
+        <g stroke="var(--text-2)" stroke-dasharray="3 3">
+          <line x1="200" y1="56" x2="280" y2="56" />
+          <line x1="200" y1="90" x2="280" y2="90" />
+        </g>
+        <rect x="150" y="124" width="180" height="30" rx="6" fill="none" stroke="var(--gray)" stroke-dasharray="4 3" />
+        <text x="240" y="144" text-anchor="middle" class="muted">放行门：逐行对照</text>
+      </svg>
+      <figcaption>偏离由智能体自己申报，写全「约定是什么、实际怎样、为什么」，人才能当场判断能不能接受。写得不全只提示不拒收：拦住提交只会逼人绕开，提示留在放行门上更管用。</figcaption>
+    </figure>
+
+    <h2>结构约定：草图跟着档案走，人改的是条文不是草图</h2>
+    <figure>
+      <svg viewBox="0 0 480 150" role="img" aria-label="开始档案每一版都可带一份草图原文；执行机做架构检查时取最新一版的草图，审阅页取草图的版本号交给架构台深链；深链缺根地址、项目对应或头提交时不出">
+        <defs>
+          <marker id="c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)" />
+          </marker>
+        </defs>
+        <g data-arch="flow.start.plan.start">
+          <rect x="20" y="14" width="120" height="76" rx="6" fill="var(--soft)" stroke="var(--line)" />
+          <rect x="14" y="20" width="120" height="76" rx="6" fill="var(--soft)" stroke="var(--line)" />
+          <rect x="8" y="26" width="120" height="76" rx="6" fill="var(--flow-soft)" stroke="var(--flow)" stroke-width="1.5" />
+          <text x="68" y="48" text-anchor="middle" class="t">开始档案 · 最新版</text>
+          <text x="68" y="68" text-anchor="middle">任务模型</text>
+          <text x="68" y="86" text-anchor="middle" class="muted">+ 草图原文</text>
+        </g>
+        <rect x="200" y="14" width="120" height="32" rx="6" fill="none" stroke="var(--gray)" stroke-dasharray="4 3" />
+        <text x="260" y="35" text-anchor="middle" class="muted">执行机（架构检查）</text>
+        <rect x="200" y="74" width="120" height="32" rx="6" fill="none" stroke="var(--gray)" stroke-dasharray="4 3" />
+        <text x="260" y="95" text-anchor="middle" class="muted">审阅页</text>
+        <line x1="128" y1="44" x2="198" y2="30" stroke="var(--text-2)" marker-end="url(#c)" />
+        <text x="140" y="26" class="muted">草图本身</text>
+        <line x1="128" y1="86" x2="198" y2="90" stroke="var(--text-2)" marker-end="url(#c)" />
+        <text x="140" y="104" class="muted">第几版</text>
+        <g data-arch="flow.start.plan.arch-link">
+          <rect x="352" y="64" width="120" height="52" rx="8" fill="var(--flow-soft)" stroke="var(--flow)" stroke-width="1.5" />
+          <text x="412" y="86" text-anchor="middle" class="t">架构台深链</text>
+          <text x="412" y="104" text-anchor="middle" class="muted">只拼地址，不查库</text>
+        </g>
+        <line x1="320" y1="90" x2="350" y2="90" stroke="var(--text-2)" marker-end="url(#c)" />
+        <text x="240" y="138" text-anchor="middle" class="muted">没配架构台 / 项目没对上 / 还没有头提交 → 不给链接，页面上就不出入口</text>
+      </svg>
+      <figcaption>草图和任务模型存在同一版档案里，落点与连线派生成结构条文，和任务条文一样逐条 ✓ ✕、改写，哪一版被确认过一查就清楚。人改写的只回写到结构里，GIX 不动草图原文，只标出草图没跟上，由智能体照改写更新草图再走回开始门。链接由服务端按配置拼，缺一样就不给，免得人点进一个打不开或指错版本的页面。</figcaption>
+    </figure>
+  </body>
+</html>

@@ -1,0 +1,177 @@
+# 区域：线索与立项（gix3 packages/core/src/modules/lead、intake）
+# 2026-11-24 由 AI 生成（fx-model 区域子代理，读 gix3 fusion/main @ 9ad323f）。第二级 flow.inflow 在骨架里，这里只写补充条目与之下的内容。
+# 2026-11-25 按 gix3 fusion/main @ b2d88b6 补齐（融合 W3 / W4，fx-model2）。
+
+modules:
+  - id: flow.inflow
+    name: 线索与立项
+    summary: 把冒出来的需求与缺陷原样记下、查重，再变成任务
+    abstraction: 线索只记原话与结论、不加工；立项才看代码、写草稿、出立项卡，建任务交给任务模块、写开始档案交给方案模块
+    excludes: [按已有 issue 建任务 → flow.work.task, 立项卡的拍板入口 → flow.start.card, 开工约定的确认落实 → flow.start.plan]
+
+  # ───────────────────────── flow.inflow.lead ─────────────────────────
+  - id: flow.inflow.lead
+    parent: flow.inflow
+    name: 线索
+    kind: component
+    summary: 原样记下线索并查重，能并入在做的任务
+    responsibility: >-
+      线索 = 原话 + 来源 + 当前结论：lead_record（录前查重相似线索与进行中任务）/ lead_amend / lead_withdraw / lead_mark_duplicate / lead_list / lead_get / lead_merge；
+      并入进行中任务（追加范围、留痕、通知在做的智能体）；已开工的任务并入改为在那个任务上发回开始门提案。不查代码、不立项。
+    codeRefs: [packages/core/src/modules/lead/**]
+    abstraction: 工具、查重、并入、并入提案各一个文件：查重是纯计算加一次取数，并入只改线索与任务范围，已开工时交回开始门
+
+  - id: flow.inflow.lead.tools
+    parent: flow.inflow.lead
+    name: 线索工具
+    kind: component
+    summary: 提供录入、改结论、撤回、标重复、列看与并入线索的工具
+    responsibility: '七个线索工具与 insertLead（分配 L-n、记 lead.record）；智能体录入有相似候选时先不记，由它选改结论、并入或确认是新的。第三轮 S5：智能体带 decided: true 必须带 decided_quote（人的原话），否则 bad_input，原话记进事件；lead_withdraw 的 MCP 只回 code / status，lead_get 的 MCP 给线索本身与历史摘要（detail: full 给全量）。gix#10033（L-98）：leadHolders 按 intake_draft / lead_merge 挡人的同一判据查占着线索的待定卡（立项卡等人确认 / 被退回重写、回开始门提案等人授权），lead_get / lead_list 给 in_card 并把状态写成「待立项 · 在立项卡 K-n 里（…）」，MCP 摘要也带，lead_get 的 next 提示先看那张卡。'
+    codeRefs: [packages/core/src/modules/lead/index.ts]
+
+  - id: flow.inflow.lead.similar
+    parent: flow.inflow.lead
+    name: 查重
+    kind: component
+    summary: 按文字相似度找出相近的线索与进行中任务
+    responsibility: 二元组 Dice 与包含度判相似（grams / similarity），列出相似的待立项线索与进行中任务；放行汇总判措辞调整也借用它。
+    codeRefs: [packages/core/src/modules/lead/similar.ts]
+
+  - id: flow.inflow.lead.merge
+    parent: flow.inflow.lead
+    name: 并入任务
+    kind: component
+    summary: 把待立项线索并进进行中任务并追加范围
+    responsibility: lockLeads / assertMergeable（待立项、同项目、不在待定立项卡里）/ mergeLeadsIntoTask（线索标已并入、任务范围「做什么」追加、事件 task.scope_append 通知在做的执行段）。
+    codeRefs: [packages/core/src/modules/lead/merge.ts]
+
+  - id: flow.inflow.lead.propose
+    parent: flow.inflow.lead
+    name: 并入提案
+    kind: component
+    summary: 任务已开工时把并入变成一笔回开始门提案
+    responsibility: mergeNeedsProposal（有开工约定且进行中即算已开工）、proposeLeadMerge（按「范围变了」发回开始门提案，人授权并入后才并）。
+    codeRefs: [packages/core/src/modules/lead/propose.ts]
+
+  # ───────────────────────── flow.inflow.intake ─────────────────────────
+  - id: flow.inflow.intake
+    parent: flow.inflow
+    name: 立项
+    kind: component
+    summary: 把没有 issue 的线索写成立项草稿，出立项卡，确认后建 issue 与任务
+    responsibility: >-
+      intake_draft（只用于还没 issue 的线索）：合并 / 拆分线索、任务模型、范围、轻重缓急、依赖、范围题；issue.mode=link 直接按 issue 建任务，
+      严重缺陷或人已明说要做时不出卡直接建；否则出立项卡，人确认后建 issue、建任务、写第一版开始档案与开工约定；先放着 / 不做时处理线索去向。
+      方向题与范围题的人话核对（question-lint）。不负责拍板入口。
+    codeRefs: [packages/core/src/modules/intake/**]
+    abstraction: 工具只编排；草稿与确认落实在 service，复用线索、任务、方案模块的服务，不自己写它们的表
+
+  - id: flow.inflow.intake.tools
+    parent: flow.inflow.intake
+    name: 立项工具
+    kind: component
+    summary: 提供写立项草稿的工具
+    responsibility: intake_draft 工具：核对任务模型与上层引用（带检查项草案时 C 编号按草案顺序核）、读入任务说明图、开写事务调 intakeDraft、组织下一步；MCP 上公布检查项草案 checks。第三轮：intake_draft 在写事务外先按结构约定调 buildLegend 取图例交给草稿（S2）；返回带档的一句（S3）与 questionLengthLint 的超长提醒 question_lint（S1-a）。
+    codeRefs: [packages/core/src/modules/intake/index.ts]
+
+  - id: flow.inflow.intake.draft
+    parent: flow.inflow.intake
+    name: 立项草稿与确认
+    kind: component
+    summary: 出立项卡或直接建任务，人确认后建 issue 与任务
+    responsibility: >-
+      intakeDraft（校验线索、拆出新线索、查重提示、出 / 重写立项卡或直接建任务；直接建时记来路，缺省 intake，合入后检查自建传 post_merge——不是工具入参，智能体传不了）、confirmIntake（建 issue、建任务、并线索、按卡上的检查项草案建检查项（C1..）、补规则项、确认开工约定并拍进检查项基线、结构约定随卡进约定）；立项卡就是开始门：卡上列任务模型条文、结构条文（a1..）与落点、「怎么验收」（检查项草案逐条：编号、名字、类别、取证命令），草案先按 checks_upsert 的规则核；同一线索被另一张待定立项卡占着时 lead_not_pending 带那张卡的摘要（holderOf）、closeIntake（线索先放着 / 不做）。
+      第三轮：出立项卡时按 tierOf 判小档 / 标准档存 payload.tier（带卡重写时 tierForcedBy 沿用「改成标准档」，S3），图例存 payload.legend（S2）。
+    codeRefs: [packages/core/src/modules/intake/service.ts]
+
+  - id: flow.inflow.intake.question-lint
+    parent: flow.inflow.intake
+    name: 出题核对
+    kind: component
+    summary: 拒收只有工具名、没有人话的拍板题
+    responsibility: lintQuestions / assertQuestions：情境要有足够人话、工具名只能放括号里；立项范围题与开始门方向题共用。拍板题长度提醒 questionLengthLint / questionLengthText（题干 40、做法 24、short 40、建议理由 60 字，缺 short 也提醒；只提醒不拒收，第三轮 S1-a）。
+    codeRefs: [packages/core/src/modules/intake/question-lint.ts]
+
+relations:
+  - { id: rel.inflow.tools-legend, from: flow.inflow.intake.tools, to: flow.start.plan.legend, type: queries, interface: if.flow.start.plan.buildLegend, purpose: 出立项卡前取落点图例, description: intake_draft 在写事务外按任务模型的结构约定调 buildLegend，交给 intakeDraft 存进立项卡。 }
+  - { id: rel.inflow.tools-qlen, from: flow.inflow.intake.tools, to: flow.inflow.intake.question-lint, type: queries, interface: if.flow.inflow.intake.questionLengthLint, purpose: 提醒拍板题太长, description: 出卡后对范围题调 questionLengthLint，超长或缺 short 时用 questionLengthText 拼进返回的提示，不拒收。 }
+  - { id: rel.inflow.draft-tier, from: flow.inflow.intake.draft, to: flow.start.plan.tier, type: queries, interface: if.flow.start.plan.tierOf, purpose: 出立项卡时判档, description: intakeDraft 调 tierOf（结构约定、难撤回、路径与预计文件数）判小档 / 标准档，带卡重写时调 tierForcedBy，结果存 payload.tier。 }
+  # ── lead ──
+  - { id: rel.inflow.record-dedup, from: flow.inflow.lead.tools, to: flow.inflow.lead.similar, type: queries, interface: if.flow.inflow.lead.similarLeads, purpose: 录入前找出可能是同一件事的, description: lead_record 先调 similarLeads / similarTasks，智能体录入有相似候选且没带 new 时不记。 }
+  - { id: rel.inflow.merge-direct, from: flow.inflow.lead.tools, to: flow.inflow.lead.merge, type: commands, interface: if.flow.inflow.lead.mergeLeadsIntoTask, purpose: 把线索并进还没开工的任务, description: lead_merge 在任务未开工时于 runWrite 里调 mergeLeadsIntoTask。 }
+  - { id: rel.inflow.merge-propose, from: flow.inflow.lead.tools, to: flow.inflow.lead.propose, type: commands, interface: if.flow.inflow.lead.proposeLeadMerge, purpose: 已开工的任务请人授权再并, description: lead_merge 先调 mergeNeedsProposal，已开工时在 runWrite（back.open）里调 proposeLeadMerge。 }
+  - { id: rel.inflow.propose-back, from: flow.inflow.lead.propose, to: flow.start.plan, type: commands, interface: if.flow.start.plan.openBack, purpose: 在那个任务上发回开始门提案, description: proposeLeadMerge 构造「范围变了」的提案（选项：并入 / 不并）调 openBack。 }
+  - { id: rel.inflow.propose-contract, from: flow.inflow.lead.propose, to: flow.start.plan, type: queries, interface: if.flow.start.plan.startContractOf, purpose: 判断任务是否已开工, description: mergeNeedsProposal 读 startContractOf 看有没有确认过或未经人看的约定。 }
+  - { id: rel.inflow.lead-task, from: flow.inflow.lead.tools, to: flow.work.task, type: queries, interface: if.flow.work.task.resolveTask, purpose: 解析并入的目标任务与线索, description: 线索工具调 resolveTask / resolveLead / resolveProject / taskRef。 }
+  - { id: rel.inflow.merge-lock, from: flow.inflow.lead.merge, to: flow.work.task, type: queries, interface: if.flow.work.task.lockTask, purpose: 锁住任务再追加范围, description: mergeLeadsIntoTask 先 lockTask。 }
+  - { id: rel.inflow.lead-write, from: flow.inflow.lead.tools, to: base.write, type: commands, interface: if.base.write.runWrite, purpose: 在一个事务里改线索并留事件, description: 线索的写工具都经 runWrite。 }
+  # ── intake ──
+  - { id: rel.inflow.intake-draft, from: flow.inflow.intake.tools, to: flow.inflow.intake.draft, type: commands, interface: if.flow.inflow.intake.intakeDraft, purpose: 落下立项草稿, description: intake_draft 在 runWrite（intake.draft）里调 intakeDraft。 }
+  - { id: rel.inflow.intake-intent, from: flow.inflow.intake.tools, to: flow.start.plan, type: queries, interface: if.flow.start.plan.checkIntent, purpose: 核对立项时写的任务模型, description: intake_draft 带 intent 时调 checkIntent 与 lintUpper。 }
+  - { id: rel.inflow.intake-explain-read, from: flow.inflow.intake.tools, to: flow.start.plan, type: queries, interface: if.flow.start.plan.resolveExplain, purpose: 读入任务说明图, description: intake_draft 调 resolveExplain。 }
+  - { id: rel.inflow.intake-next, from: flow.inflow.intake.tools, to: flow.work.task, type: queries, interface: if.flow.work.task.computeNext, purpose: 告诉智能体下一步, description: 直接建了任务时 intake_draft 调 computeNext。 }
+  - { id: rel.inflow.intake-write, from: flow.inflow.intake.tools, to: base.write, type: commands, interface: if.base.write.runWrite, purpose: 在一个事务里写草稿并留事件, description: intake_draft 经 runWrite。 }
+  - { id: rel.inflow.draft-qlint, from: flow.inflow.intake.draft, to: flow.inflow.intake.question-lint, type: queries, interface: if.flow.inflow.intake.assertQuestions, purpose: 拒收看不懂的范围题, description: intakeDraft 对 questions 调 assertQuestions。 }
+  - { id: rel.inflow.draft-card, from: flow.inflow.intake.draft, to: flow.start.card, type: commands, interface: if.flow.start.card.createCard, purpose: 出立项卡请人确认, description: 要人确认时 intakeDraft 调 createCard 建 type=intake 的卡；重写时作废旧卡。 }
+  - { id: rel.inflow.draft-split, from: flow.inflow.intake.draft, to: flow.inflow.lead.tools, type: commands, interface: if.flow.inflow.lead.insertLead, purpose: 把拆出去的部分记成新线索, description: split_out 的每一条调 insertLead。 }
+  - { id: rel.inflow.draft-similar, from: flow.inflow.intake.draft, to: flow.inflow.lead.similar, type: queries, interface: if.flow.inflow.lead.similarLeads, purpose: 提示还有没并进来的相似线索, description: intakeDraft 调 similarLeads 列出未列入的相似线索。 }
+  - { id: rel.inflow.draft-merge, from: flow.inflow.intake.draft, to: flow.inflow.lead.merge, type: commands, interface: if.flow.inflow.lead.mergeLeadsIntoTask, purpose: 关联已有任务时并入线索, description: issue.mode=link 且任务已存在时调 lockLeads / mergeLeadsIntoTask。 }
+  - { id: rel.inflow.draft-propose, from: flow.inflow.intake.draft, to: flow.inflow.lead.propose, type: commands, interface: if.flow.inflow.lead.proposeLeadMerge, purpose: 关联的任务已开工时请人授权并入, description: mergeNeedsProposal 为真时调 proposeLeadMerge。 }
+  - { id: rel.inflow.draft-task, from: flow.inflow.intake.draft, to: flow.work.task, type: commands, interface: if.flow.work.task.createTaskFromIssue, purpose: 按 issue 建任务, description: 直接建或确认立项卡后调 createTaskFromIssue（via intake / card）。 }
+  - { id: rel.inflow.draft-start, from: flow.inflow.intake.draft, to: flow.start.plan, type: commands, interface: if.flow.start.plan.insertStartDoc, purpose: 把立项时的任务模型写成第一版开始档案, description: 直接建任务且带 intent 时调 nextDocVersion / insertStartDoc。 }
+  - { id: rel.inflow.draft-contract, from: flow.inflow.intake.draft, to: flow.start.plan, type: commands, interface: if.flow.start.plan.confirmContract, purpose: 立项卡确认即定下开工约定, description: confirmIntake 按修订调 applyRevisions 与 confirmContract；出卡时用 itemsOfStatements / costBlock / reviewBlock 组条文。 }
+  - { id: rel.inflow.draft-checks, from: flow.inflow.intake.draft, to: flow.start.plan, type: commands, interface: if.flow.start.plan.ensureRuleChecks, purpose: 建任务后补齐规则要求的检查项, description: confirmIntake / 直接建任务后调 ensureRuleChecks。 }
+  - { id: rel.inflow.draft-explain, from: flow.inflow.intake.draft, to: flow.start.plan, type: commands, interface: if.flow.start.plan.saveExplain, purpose: 存下任务说明图, description: 有说明图时调 saveExplain 存档并把地址写回立项卡。 }
+  - { id: rel.inflow.draft-review, from: flow.inflow.intake.draft, to: flow.proof.review, type: queries, purpose: 给立项卡预填怎么审, description: intakeDraft 调 projectPolicy / suggestReview / defaultReview。 }
+  - { id: rel.inflow.draft-forge, from: flow.inflow.intake.draft, to: base.forge, type: commands, mode: async, interface: if.base.forge.forgeOf, purpose: 建 issue 或取已有 issue, description: confirmIntake 经 forgeOf 建 issue；issue.mode=link 时经它取 issue。 }
+
+interfaces:
+  - { id: if.flow.inflow.intake.questionLengthLint, name: questionLengthLint, owner: flow.inflow.intake.question-lint, signature: 'questionLengthLint(qs: readonly CardQuestion[] | undefined): string[]', semantics: 只提醒不拒收；题干 40、做法 24、short 40、建议理由 60 字，缺 short 也提醒。 }
+  - id: if.flow.inflow.intake.intakeDraftTool
+    name: intakeDraftTool
+    owner: flow.inflow.intake.tools
+    signature: |
+      intakeDraftTool: ToolDef<IntakeInput>   // { kind; title; leads; summary; scope; priority; issue: IssuePlan; questions?; intent?; explain_html? … }
+    semantics: |
+      - 工具 intake_draft：只用于还没 issue 的线索；严重缺陷 / 线上回归 / 人已明说就做时不出卡直接建任务
+      - 否则出立项卡（重写时带 card 作废原卡）；事件 intake.draft、card.create、task.create、lead.merge
+      - 错误 bad_input（线索不对、范围题只有工具名）、lead_not_pending
+  - id: if.flow.inflow.lead.leadRecord
+    name: leadRecord
+    owner: flow.inflow.lead.tools
+    signature: |
+      leadRecord: ToolDef<{ project?: string; kind: TaskKind; text: string; source_type: LeadSourceType; source_ref?: string; new?: boolean }>
+    semantics: 工具 lead_record：原话照记；智能体录入有相似候选且没带 new 时 recorded=false 并列出 similar；事件 lead.record。
+  - id: if.flow.inflow.lead.leadMerge
+    name: leadMerge
+    owner: flow.inflow.lead.tools
+    signature: |
+      leadMerge: ToolDef<{ project?: string; leads: string[]; task: string; scope_do?: string[] }>
+    semantics: 工具 lead_merge：未开工直接并（lead.merge、task.scope_append）；已开工发回开始门提案（back.open），授权前不并；关了的任务 task_closed。
+  - { id: if.flow.inflow.lead.insertLead, name: insertLead, owner: flow.inflow.lead.tools, signature: 'insertLead(w: WriteScope, projectId: string, i: { kind: TaskKind; text: string; source_type: LeadSourceType; source_ref?: string | null }): Promise<Lead>', semantics: 分配 L-n，事件 lead.record。 }
+  - { id: if.flow.inflow.lead.similarLeads, name: similarLeads, owner: flow.inflow.lead.similar, signature: 'similarLeads(q: Queryable, projectId: string, text: string, o?: { exclude?: string[]; paths?: string[] }): Promise<SimilarLead[]>' }
+  - { id: if.flow.inflow.lead.similarity, name: similarity, owner: flow.inflow.lead.similar, signature: 'similarity(a: Set<string>, b: Set<string>): { dice: number; contain: number; hit: boolean; score: number }', semantics: 纯函数；配 grams(s) 用。 }
+  - { id: if.flow.inflow.lead.mergeLeadsIntoTask, name: mergeLeadsIntoTask, owner: flow.inflow.lead.merge, signature: 'mergeLeadsIntoTask(w: WriteScope, project: Project, task: TaskRow, leads: Lead[], scopeDo?: string[], ownCard?: string | null): Promise<MergeResult>', semantics: 只并进行中的任务；线索须待立项、同项目、不在待定立项卡里；事件 lead.merge、task.scope_append。 }
+  - { id: if.flow.inflow.lead.proposeLeadMerge, name: proposeLeadMerge, owner: flow.inflow.lead.propose, signature: 'proposeLeadMerge(w: WriteScope, deps: ServiceDeps, project: Project, task: TaskRow, leads: Lead[], o: { scopeDo?: string[]; askedBy: string }): Promise<CardRow>' }
+  - { id: if.flow.inflow.intake.intakeDraft, name: intakeDraft, owner: flow.inflow.intake.draft, signature: 'intakeDraft(w: WriteScope, deps: ServiceDeps, i: IntakeInput, explainHtml?: string | null, intentLint?: IntentLint | null): Promise<IntakeResult>' }
+  - id: if.flow.inflow.intake.confirmIntake
+    name: confirmIntake
+    owner: flow.inflow.intake.draft
+    signature: |
+      confirmIntake(w: WriteScope, deps: ServiceDeps, card: CardRow, c: { answers: Record<string, string>; revisions: Revision[];
+        via: DecideVia; quote: string | null; review?: ReviewPlan | null }): Promise<{ task_id: string; task: string; issue: { iid: number; url: string | null }; start_version: number | null }>
+    semantics: 线索须仍待立项（lead_not_pending）；建 issue → 建任务 → 卡挂到任务 → 补规则项 → 确认开工约定。
+  - { id: if.flow.inflow.intake.closeIntake, name: closeIntake, owner: flow.inflow.intake.draft, signature: 'closeIntake(w: WriteScope, card: CardRow, decision: "shelve" | "reject", reason: string | null): Promise<void>', semantics: 线索改为先放着 / 不做。 }
+  - { id: if.flow.inflow.intake.assertQuestions, name: assertQuestions, owner: flow.inflow.intake.question-lint, signature: 'assertQuestions(qs: readonly CardQuestion[] | undefined): void', semantics: 情境人话不足或括号外出现工具名抛 bad_input。 }
+
+dataStructures:
+  - id: ds.IntakeInput
+    name: IntakeInput
+    definition: |
+      type IntakeInput = { project?: string; card?: string; kind: TaskKind; title: string; leads: string[];
+        duplicates?: Array<{ lead: string; of: string }>; split_out?: Array<{ text: string; kind: TaskKind }>;
+        summary: string; scope: { do: string[]; not: string[] }; priority: { level: "high" | "medium" | "low"; reason: string };
+        severity?: Severity; paths: string[]; depends_on?: string[]; issue: IssuePlan; questions?: CardQuestion[];
+        decided_reason?: string; intent?: Intent; explain_html?: string; explain_path?: string }
+  - { id: ds.MergeResult, name: MergeResult, definition: 'interface MergeResult { task: TaskRow; ref: string; leads: string[]; added: string[]; active_round: { n: number; actor: string } | null }' }
+  - { id: ds.SimilarLead, name: SimilarLead, definition: 'interface SimilarLead { code: string; text: string; conclusion: string | null; score: number }' }

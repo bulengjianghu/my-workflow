@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta name="arch-origin" content="v1 task=gix%2310030 url=http%3A%2F%2F127.0.0.1%3A7331%2Fui%2F%23%2Ftasks%2Fgix-10030 at=2026-11-26 via=post_merge">
+    <meta name="arch-basis" content="v1 533dd0876ede3fce flow.merge.gate#abstraction=4738a8ed flow.merge.gate#children=a77fb6e7 flow.merge.gate#excludes=bf8efcdb flow.merge.gate#invariants=ba5c90bf flow.merge.gate#responsibility=41457c00 flow.merge.gate#summary=3cf20a4d flow.merge.gate.bypass#summary=e3e8c568 flow.merge.gate.decide#summary=904b8b22 flow.merge.gate.head#summary=1ffe2bd8 flow.merge.gate.pipeline#summary=50b04a33 flow.merge.gate.publish#summary=d08063ac flow.merge.gate.tools#summary=fd854d3e rel:rel.merge.decide-head=047955a5 rel:rel.merge.decide-pipeline=e73bd476 rel:rel.merge.decide-publish=e7572e48 rel:rel.merge.tools-bypass=86239ddf rel:rel.merge.tools-decide=7ebc8b42">
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>合入门 · 先取齐事实，再在锁里落判</title>
+    <style>
+      :root {
+        --bg: #ffffff; --text: #1f2328; --text-2: #57606a; --line: #d0d7de; --soft: #f6f8fa;
+        --biz: #2e9e7a; --biz-soft: #e3f4ee;
+        --srv: #5b6fd6; --srv-soft: #e9ecfb;
+        --base: #8a8f98; --base-soft: #eef0f2;
+        --ok: #1a7f37; --bad: #cf222e; --warn: #9a6700; --warn-soft: #fff8c5;
+        color-scheme: light dark;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0d1117; --text: #e6edf3; --text-2: #9da7b3; --line: #30363d; --soft: #161b22;
+          --biz: #4cc49e; --biz-soft: #10342a;
+          --srv: #8a9af2; --srv-soft: #1c2352;
+          --base: #a9aeb6; --base-soft: #23272e;
+          --ok: #3fb950; --bad: #f85149; --warn: #d29922; --warn-soft: #3b2e0a;
+        }
+      }
+      body { margin: 0; padding: 16px 18px 28px; background: var(--bg); color: var(--text);
+        font: 13px/1.65 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif; }
+      h1 { font-size: 14px; margin: 0 0 4px; }
+      h2 { font-size: 12.5px; margin: 18px 0 4px; }
+      .lede { color: var(--text-2); margin: 0 0 8px; }
+      figure { margin: 6px 0 2px; }
+      figcaption { font-size: 11px; color: var(--text-2); margin-top: 4px; }
+      svg { width: 100%; height: auto; display: block; }
+      svg text { font-family: inherit; fill: var(--text); font-size: 11px; }
+      svg .m { fill: var(--text-2); }
+      svg .t { font-size: 12px; font-weight: 600; }
+    </style>
+  </head>
+  <body>
+    <h1>合入门：先取齐事实，再在锁里落判</h1>
+    <p class="lede">
+      在<span data-arch="flow.merge">放行门与合入</span>里，<span data-arch="flow.merge.gate">合入门</span>回答一个问题：这个提交现在能不能合。一次判门由<span data-arch="flow.merge.gate.tools">门工具</span>受理，<span data-arch="flow.merge.gate.head">头提交绑定</span>定对象，<span data-arch="flow.merge.gate.pipeline">流水线与可合并性</span>看外部状态，<span data-arch="flow.merge.gate.decide">门判</span>汇总落库，<span data-arch="flow.merge.gate.publish">回写托管端</span>把结论贴回去；<span data-arch="flow.merge.gate.bypass">绕过核对</span>事后查漏网的合入。
+    </p>
+
+    <h2>一次判门的三段</h2>
+    <figure>
+      <svg viewBox="0 0 480 214" role="img" aria-label="锁外：定头提交、写判定中、读流水线与可合并性、取证与补规则检查项；锁内：读审核、逐项判、落门判；锁外：回写">
+        <defs>
+          <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)"/></marker>
+        </defs>
+        <!-- 段标 -->
+        <text x="80" y="16" text-anchor="middle" class="m">① 锁外：取齐事实</text>
+        <text x="250" y="16" text-anchor="middle" class="m">② 锁住任务：判</text>
+        <text x="410" y="16" text-anchor="middle" class="m">③ 锁外：回写</text>
+        <rect x="178" y="24" width="144" height="180" rx="8" fill="var(--soft)" stroke="var(--biz)" stroke-dasharray="5 3"/>
+        <!-- ① -->
+        <g data-arch="flow.merge.gate.head"><rect x="10" y="28" width="140" height="30" rx="6" fill="var(--biz-soft)" stroke="var(--biz)"/><text x="80" y="47" text-anchor="middle">定头提交</text></g>
+        <g data-arch="flow.merge.gate.publish"><rect x="10" y="66" width="140" height="30" rx="6" fill="var(--biz-soft)" stroke="var(--biz)"/><text x="80" y="85" text-anchor="middle">先贴「判定中」</text></g>
+        <g data-arch="flow.merge.gate.pipeline"><rect x="10" y="104" width="140" height="30" rx="6" fill="var(--biz-soft)" stroke="var(--biz)"/><text x="80" y="123" text-anchor="middle">流水线 · 能否干净合</text></g>
+        <rect x="10" y="142" width="140" height="30" rx="6" fill="none" stroke="var(--base)" stroke-dasharray="4 3"/><text x="80" y="161" text-anchor="middle" class="m">自动取证 · 补规则项</text>
+        <text x="80" y="192" text-anchor="middle" class="m">慢、会失败，不占锁</text>
+        <line x1="80" y1="58" x2="80" y2="64" stroke="var(--text-2)"/>
+        <line x1="80" y1="96" x2="80" y2="102" stroke="var(--text-2)"/>
+        <line x1="80" y1="134" x2="80" y2="140" stroke="var(--text-2)"/>
+        <line x1="150" y1="157" x2="186" y2="60" stroke="var(--text-2)" marker-end="url(#a)"/>
+        <!-- ② -->
+        <g data-arch="flow.merge.gate.decide">
+          <rect x="190" y="40" width="120" height="30" rx="6" fill="var(--biz-soft)" stroke="var(--biz)"/><text x="250" y="59" text-anchor="middle">读最新审核与意见</text>
+          <rect x="190" y="80" width="120" height="30" rx="6" fill="var(--biz-soft)" stroke="var(--biz)"/><text x="250" y="99" text-anchor="middle">逐项判检查项</text>
+          <rect x="190" y="120" width="120" height="30" rx="6" fill="var(--biz-soft)" stroke="var(--biz)"/><text x="250" y="139" text-anchor="middle">合成缺项与提示</text>
+          <rect x="190" y="160" width="120" height="30" rx="6" fill="var(--biz)" stroke="var(--biz)"/><text x="250" y="179" text-anchor="middle" fill="var(--bg)" font-weight="600">落一条门判</text>
+        </g>
+        <line x1="250" y1="70" x2="250" y2="78" stroke="var(--text-2)"/>
+        <line x1="250" y1="110" x2="250" y2="118" stroke="var(--text-2)"/>
+        <line x1="250" y1="150" x2="250" y2="158" stroke="var(--text-2)"/>
+        <!-- ③ -->
+        <g data-arch="flow.merge.gate.publish">
+          <rect x="350" y="80" width="120" height="30" rx="6" fill="var(--biz-soft)" stroke="var(--biz)"/><text x="410" y="99" text-anchor="middle">提交状态 gix/gate</text>
+          <rect x="350" y="120" width="120" height="30" rx="6" fill="var(--biz-soft)" stroke="var(--biz)"/><text x="410" y="139" text-anchor="middle">MR 上同一条备注</text>
+        </g>
+        <line x1="310" y1="175" x2="348" y2="140" stroke="var(--text-2)" marker-end="url(#a)"/>
+        <line x1="310" y1="175" x2="348" y2="100" stroke="var(--text-2)" marker-end="url(#a)"/>
+        <text x="410" y="176" text-anchor="middle" class="m">失败只记下，不改判</text>
+      </svg>
+      <figcaption>调 GitLab、取证这类慢且会失败的事放在锁外，免得一次网络抖动卡住同一任务的其他写入。审核状态却必须在锁里读：否则「判时没有新意见」和「落库」之间能插进一条打回。</figcaption>
+    </figure>
+
+    <h2>为什么不让调用方指定提交</h2>
+    <figure>
+      <svg viewBox="0 0 480 140" role="img" aria-label="调用方不传提交，GIX 实时问托管端；不通时退回 GIX 的记录并标明，记录里的提交还要在本机存在；MR 不存在则不回退">
+        <defs>
+          <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)"/></marker>
+        </defs>
+        <rect x="8" y="50" width="86" height="36" rx="6" fill="none" stroke="var(--base)" stroke-dasharray="4 3"/>
+        <text x="51" y="66" text-anchor="middle" class="m">智能体</text>
+        <text x="51" y="80" text-anchor="middle" class="m">「判 !12」</text>
+        <line x1="94" y1="68" x2="130" y2="68" stroke="var(--text-2)" marker-end="url(#b)"/>
+        <rect x="132" y="50" width="96" height="36" rx="6" fill="var(--biz-soft)" stroke="var(--biz)"/>
+        <text x="180" y="72" text-anchor="middle">现在的头是？</text>
+        <line x1="228" y1="60" x2="276" y2="26" stroke="var(--text-2)" marker-end="url(#b)"/>
+        <line x1="228" y1="68" x2="276" y2="68" stroke="var(--text-2)" marker-end="url(#b)"/>
+        <line x1="228" y1="76" x2="276" y2="112" stroke="var(--text-2)" marker-end="url(#b)"/>
+        <rect x="278" y="10" width="194" height="32" rx="6" fill="var(--soft)" stroke="var(--ok)"/>
+        <text x="288" y="30">GitLab 答了 → 用它（常态）</text>
+        <rect x="278" y="52" width="194" height="32" rx="6" fill="var(--warn-soft)" stroke="var(--warn)"/>
+        <text x="288" y="72">不通 → 用 GIX 记录，标明出处</text>
+        <rect x="278" y="96" width="194" height="32" rx="6" fill="var(--soft)" stroke="var(--bad)"/>
+        <text x="288" y="116">MR 不存在 → 不回退，报错</text>
+      </svg>
+      <figcaption>门绿的意思是「这个提交过了」。如果调用方能报提交，就能拿旧提交的证据给新提交开绿灯。回退只为不让内网断开时完全判不了，且回退的提交得在本机仓库找得到。</figcaption>
+    </figure>
+
+    <h2>缺项按「该谁动」分</h2>
+    <figure>
+      <svg viewBox="0 0 480 138" role="img" aria-label="缺项分三列：智能体能补、要人定、等环境或 GIX">
+        <rect x="8" y="8" width="150" height="122" rx="8" fill="var(--biz-soft)" stroke="var(--biz)"/>
+        <text x="83" y="28" text-anchor="middle" class="t">智能体</text>
+        <text x="20" y="50">检查项缺证据 / 没过</text>
+        <text x="20" y="68">规则下限、依赖</text>
+        <text x="20" y="86">审核意见没结论</text>
+        <text x="20" y="104">流水线红 · 合并冲突</text>
+        <text x="20" y="122">收敛后修复没复核</text>
+        <rect x="165" y="8" width="150" height="122" rx="8" fill="var(--soft)" stroke="var(--text-2)"/>
+        <text x="240" y="28" text-anchor="middle" class="t">人</text>
+        <text x="177" y="50">人工勾选项</text>
+        <text x="177" y="68">必需的手动作业</text>
+        <text x="177" y="86">审核要人放行</text>
+        <text x="177" y="104">同一处问题反复出现</text>
+        <rect x="322" y="8" width="150" height="122" rx="8" fill="var(--base-soft)" stroke="var(--base)"/>
+        <text x="397" y="28" text-anchor="middle" class="t">环境 / GIX</text>
+        <text x="334" y="50">环境异常</text>
+        <text x="334" y="68">GitLab 读不到</text>
+        <text x="334" y="86">可合并性还在算</text>
+        <text x="334" y="104">不认识的流水线状态</text>
+      </svg>
+      <figcaption>同样是「没过」，处理的人完全不同。每条缺项带上归属，回执就能直接说下一步在等谁；智能体不会对着一个只有人能补的缺项反复重试。</figcaption>
+    </figure>
+
+    <h2>回写排队，旧判不盖新判</h2>
+    <figure>
+      <svg viewBox="0 0 480 120" role="img" aria-label="门判 5 与 6 先后落库，回写串行；5 的回写迟到时发现已被 6 取代，跳过；证据、打回、图解变化触发重判">
+        <defs>
+          <marker id="c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)"/></marker>
+        </defs>
+        <line x1="20" y1="44" x2="460" y2="44" stroke="var(--line)" stroke-width="2" marker-end="url(#c)"/>
+        <circle cx="60" cy="44" r="6" fill="var(--bad)"/><text x="60" y="26" text-anchor="middle">门判 5</text>
+        <circle cx="140" cy="44" r="6" fill="var(--ok)"/><text x="140" y="26" text-anchor="middle">门判 6</text>
+        <rect x="200" y="32" width="90" height="24" rx="5" fill="var(--biz-soft)" stroke="var(--biz)"/><text x="245" y="48" text-anchor="middle">6 写回：绿</text>
+        <rect x="320" y="32" width="130" height="24" rx="5" fill="var(--warn-soft)" stroke="var(--warn)"/><text x="385" y="48" text-anchor="middle">5 迟到：已被取代，跳过</text>
+        <text x="20" y="82" class="m">重判的触发：新证据到 · 执行机跑完 · 打回或回答 · 图解改了</text>
+        <text x="20" y="100" class="m">只重判已经判过的 MR；从没判过的不替智能体开第一次。</text>
+      </svg>
+      <figcaption>同一 MR 同一提交的回写串行，写前还查一次有没有更新的门判，所以 GitLab 上的红绿不会倒退。人若绕过门在 GitLab 直接合入，事后扫描会把它找出来，交人复核。</figcaption>
+    </figure>
+  </body>
+</html>

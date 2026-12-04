@@ -1,0 +1,28 @@
+scenario:
+  id: sc.check-run
+  name: 执行机跑检查
+  description: 智能体让 GIX 在本机执行机上跑一个登记了执行规格的检查项：GIX 定头提交、核副作用同意，在干净的 git worktree 里跑命令，按退出码与 junit 判结果，写成 runner 级证据，再让判过的合入门重判。
+  cause: 检查项登记了 run（执行规格），智能体调 check_run
+  evidence: [packages/core/test/runner/runner.test.ts, packages/server/test/runner-local.test.ts]
+  steps:
+    - call: { id: check-run, from: actor.agent, to: server.routes.mcp, label: 'check_run(task, check)' }
+    - async: { from: server.routes.mcp, to: base.tools, label: 'invokeTool(checkRun)' }
+    - async: { from: base.tools.invoke, to: flow.proof.runner.tools, label: 'handler(ctx, input)' }
+    - async: { from: flow.proof.runner.tools, to: flow.proof.runner.service, label: 'startRun(ctx, input)' }
+    - async: { from: flow.proof.runner.service, to: flow.merge.gate, relation: rel.proof.runner-head, label: 'resolveMrHead(project, mr_iid)' }
+    - async: { from: flow.proof.runner.service, to: flow.proof.runner.grant, label: 'standingConsent(task, check, effects)' }
+    - alt:
+        - when: 有副作用、没有常驻授权，也没人同意过
+          steps:
+            - async: { id: consent, from: flow.proof.runner.service, to: flow.start.card, label: 'createAsk（同意卡，等人）' }
+            - async: { from: flow.proof.runner.service, to: base.write, label: 'runWrite(runner.consent_ask)' }
+        - when: 无副作用或已同意
+          steps:
+            - async: { id: start, from: flow.proof.runner.service, to: base.write, label: 'runWrite(runner.start)' }
+            - async: { from: flow.proof.runner.service, to: server.adapters, label: 'ports.runner.run(spec, commit)（后台）' }
+            - call: { from: flow.proof.runner.service, to: flow.proof.runner.judge, label: '退出码 → 结果' }
+            - call: { from: flow.proof.runner.service, to: flow.proof.evidence.judges, label: 'parseJunit(raw)' }
+            - call: { from: flow.proof.runner.service, to: flow.proof.evidence.store, label: 'archiveRaw(output)' }
+            - async: { from: flow.proof.runner.service, to: flow.proof.evidence.fetch, label: 'writeEvidence(source=runner)' }
+            - async: { from: flow.proof.runner.service, to: flow.merge.gate, relation: rel.proof.runner-rejudge, label: 'rejudgeIfJudged(task)' }
+    - call: { id: status, from: actor.agent, to: server.routes.mcp, label: 'check_run_status(task, run)' }

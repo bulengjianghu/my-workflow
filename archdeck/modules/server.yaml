@@ -1,0 +1,396 @@
+# 区域：服务端（gix3 packages/server/src）——常驻进程：路由、端口真实现、启动与配置、定时对账。
+# 2026-11-24 由 AI 生成（fx-model 区域子代理）。第二级模块由骨架定义，此处只写补充条目并往下挂子模块。
+# 端口真实现写在地基接口的 implementedBy（base.yaml），这里不写实现关系。
+# 2026-11-24 按 gix3 fusion/main @ 580d491 补齐（融合 W1 收尾 / W2：草图核对结果、架构台深链、目标分支引用）。
+# 2026-11-25 按 gix3 fusion/main @ b2d88b6 补齐（融合 W3 / W4：架构台端点 routes/arch.ts、执行机调架构台 arch-exec.ts）。
+
+modules:
+  # ───────── 根层与第二级的补充条目（骨架已写的字段不重写） ─────────
+  - id: server
+    name: 服务端
+    summary: 把全部工具交到人和智能体手里，并接上外部系统
+    invariants:
+      - HTTP 与 MCP 的工具调用都只经地基的 invokeTool，路由不写业务规则
+      - 除健康检查、图解、本地托管页、界面与本机发来的架构台端点外，请求都要带令牌
+
+  - id: server.app
+    name: 应用与鉴权
+    summary: 组出带令牌鉴权的 HTTP 应用并挂上全部路由
+    invariants:
+      - 令牌按定长常数时间比较；免令牌的只有 /healthz、/explain/、/local/、/ 与 /ui，以及来自本机（loopback）的 /api/arch/*
+
+  - id: server.routes
+    name: 路由
+    summary: 把工具挂成 HTTP 与 MCP，开架构台端点，托管界面与图解
+    abstraction: 一种对外面一个文件：工具 HTTP、MCP、架构台端点、界面、图解、本地托管页；前三者只做协议转换，后三者只读托管
+    invariants:
+      - 每个工具（未关 http 面）都有 POST /api/tools/<名>，HTTP 与 MCP 同经 invokeTool 执行、同一个信封
+      - HTTP 工具请求没有合法 x-gix3-actor 头即 bad_input；MCP 没带时记作 agent:anonymous
+      - 图解文件路径只取库里存的，不拼 URL 路径；界面页只对本机 Host 返回
+    excludes: [工具清单的登记 → flow.assembly, 校验入参与包信封 → base.tools, 页面内容与换算 → ui]
+
+  - id: server.adapters
+    name: 端口真实现
+    summary: 用 GitLab、mediactl、本机 git、命令行与架构台命令实现地基端口
+    abstraction: 一个外部系统一个适配器文件，各自只执行和记录不判定；改 git 元数据的操作共用一把本进程仓库锁
+
+  - id: server.boot
+    name: 启动与配置
+    summary: 读配置、等库、迁移、装配端口后起服务
+    abstraction: 常驻入口、启动期工具、配置解析、运维小命令各一个文件；运维命令直连库不经 HTTP
+
+  - id: server.jobs
+    name: 定时任务
+    summary: 按间隔跑在途对账，上一次没跑完不叠跑
+
+  # ───────── server.routes ─────────
+  - id: server.routes.tools
+    parent: server.routes
+    name: 工具 HTTP 面
+    kind: component
+    summary: 把每个工具挂成 POST /api/tools/<名> 与可选别名
+    responsibility: 工具清单 GET /api/tools（名称、只读、断线不入队，CLI 离线队列据此判定）；每个工具一条 POST 路由与 http 别名（入参 = path ∪ query ∪ body）；按错误码映射 HTTP 状态。不负责执行与校验。
+    codeRefs: [packages/server/src/routes/tools.ts]
+
+  - id: server.routes.arch
+    parent: server.routes
+    name: 架构台端点
+    kind: component
+    summary: 给本机架构台开 /api/arch/*，照契约外形回载荷
+    responsibility: >-
+      registerArchRoutes：七个端点（说明书决定请求与查询、履历、约定草图、记线索与查去向、画布角标）各对应一个同名工具，经 invokeTool 执行；只收本机请求、拒带跨站 Origin 的浏览器请求，
+      免令牌（archTokenFree 给鉴权钩子用）；先判 schemaVersion，成功直接回契约载荷、失败回 arch.error；调用方由 app 注入的 actorOf 从请求头解析，没带记作 agent:arch-desk。不负责业务。
+    codeRefs: [packages/server/src/routes/arch.ts]
+    provides: [if.server.routes.registerArchRoutes]
+
+  - id: server.routes.mcp
+    parent: server.routes
+    name: MCP 服务
+    kind: component
+    summary: 以无状态 streamable HTTP 在 /mcp 提供全部工具
+    responsibility: 每个请求建一个 MCP Server（服务名 gix3）：列工具（不列 expose.mcp=false 的；入参 JSON Schema 按工具的 mcpSchema 瘦身，补一句话的可选 sessionId）、调工具走 invokeTool，成功的信封再按工具的 mcpResult 瘦身（mcpView，出错原样返回）后返回 JSON；取 User-Agent 作客户端名；wait_seconds 超过 MCP_WAIT_MAX（50 秒，客户端约 60 秒超时）截到上限并在返回里说明（L-92）；GET / DELETE 返回 405。不负责工具本身。
+    codeRefs: [packages/server/src/routes/mcp.ts]
+
+  - id: server.routes.ui
+    parent: server.routes
+    name: 界面托管
+    kind: component
+    summary: 在 /ui/ 托管拼好的单页并注入本机令牌与身份
+    responsibility: GET /ui/ 返回界面单页（缓存拼好的 HTML，每次注入令牌与 human:<本机用户名>），只认本机 Host；/ 与 /ui 重定向；/ui/explain/* 转到 /explain/*。不负责页面内容。
+    codeRefs: [packages/server/src/routes/ui.ts]
+
+  - id: server.routes.explain
+    parent: server.routes
+    name: 图解托管
+    kind: component
+    summary: 按项目、任务与版本或卡号返回存档的图解页
+    responsibility: /explain/<项目>/<任务>/v<n>、/ask/<K-n>、/intake/<K-n>[/<题号>]：从方案档案与卡里取存档路径或内联对比图并返回。不负责存图解与核对。
+    codeRefs: [packages/server/src/routes/explain.ts]
+
+  - id: server.routes.local-forge
+    parent: server.routes
+    name: 本地托管页
+    kind: component
+    summary: 照 GitLab 的地址形状展示本地 issue 与合入请求
+    responsibility: /local/<项目>/-/issues/<iid> 与 /-/merge_requests/<iid>[/diffs] 的只读页面：状态、分支、头提交、关联任务、合入门提交状态、改动文件与备注。不负责合入。
+    codeRefs: [packages/server/src/routes/local-forge.ts]
+
+  # ───────── server.adapters ─────────
+  - id: server.adapters.gitlab
+    parent: server.adapters
+    name: GitLab HTTP
+    kind: component
+    summary: 经 GitLab REST API 实现托管端口
+    responsibility: GitLabHttp：带令牌访问 GitLab（分页、产物下载），实现 issue、合入请求、备注、提交状态、流水线、测试报告、文件元信息与溯源。不负责按项目选托管端。
+    codeRefs: [packages/server/src/adapters/gitlab-http.ts]
+
+  - id: server.adapters.remote
+    parent: server.adapters
+    name: Remote 报告
+    kind: component
+    summary: 经 mediactl 或导出目录取 Remote 封存报告
+    responsibility: RemoteMediactl：调本机 mediactl 导出或读导出目录，返回报告原文、哈希、包指纹与产物逐个复核结果。不判定。
+    codeRefs: [packages/server/src/adapters/remote-mediactl.ts]
+
+  - id: server.adapters.local-smoke
+    parent: server.adapters
+    name: 本机冒烟报告
+    kind: component
+    summary: 读本机冒烟报告文件并算哈希与包指纹
+    responsibility: LocalSmokeFile：读冒烟封存报告与同目录构建清单，算原文哈希与包指纹。不判定。
+    codeRefs: [packages/server/src/adapters/local-smoke-file.ts]
+
+  - id: server.adapters.git-local
+    parent: server.adapters
+    name: 本机 git
+    kind: component
+    summary: 用 git 命令实现本机仓库端口，含本地合入
+    responsibility: GitLocalCli：分支、提交、改动、blame、文件内容、merge-tree 冲突与 --no-ff 合入（临时 worktree 里合、比较交换更新目标分支）。不负责加项目级业务锁之外的判定。
+    codeRefs: [packages/server/src/adapters/git-local-cli.ts]
+
+  - id: server.adapters.runner
+    parent: server.adapters
+    name: 本机执行机
+    kind: component
+    summary: 在临时干净 worktree 里跑检查命令并原样记录
+    responsibility: LocalRunner：缺提交时 fetch、建 detached worktree、软链缓存、按 RunSpec 跑 setup 与命令（全部带超时；注入配置给的执行机环境、目标分支 $GIX_TARGET_REF / $GIX_TARGET_SHA 与约定草图 $GIX_SKETCH）、记环境、指向 git 目录的环境变量的提交与测试文件哈希、读 junit / TAP 与草图核对输出，跑完删 worktree。不判通过与否。
+    codeRefs: [packages/server/src/adapters/local-runner.ts]
+
+  - id: server.adapters.reviewer
+    parent: server.adapters
+    name: 本机审核者
+    kind: component
+    summary: 无界面拉起 codex 或 claude 审核某提交并记下输出
+    responsibility: LocalReviewer：为提交建只读副本，带 MCP 地址与审核身份头拉起审核者（只放行只读与记意见工具），等结束后记命令、退出码与输出；列出可选模型与推理强度。不判定审核结论。
+    codeRefs: [packages/server/src/adapters/local-reviewer.ts]
+
+  - id: server.adapters.arch
+    parent: server.adapters
+    name: 执行机调架构台
+    kind: component
+    summary: 在本机架构台仓库里跑 arch 命令，按卡提交并原样记录
+    responsibility: >-
+      ArchExec：apply（确认卡上的改动在工作区里或能干净打上、卡外描述文件不脏，再按序跑 arch own / baseline / review，卡上文件与命令改到的文件一起以「GIX 执行机」提交到描述分支）、
+      diff（在描述仓库里算人拥有文件的 git diff）、stale（arch stale --json，被描述项目的源码根经 ARCH_SOURCE_ROOT_<项目> 指过去）、archive（arch sketch archive <设计>，有改动才提交）。
+      进程内排队一次一件，git 与命令都带超时；命令失败不提交、不回滚。不判要不要执行。
+      summary（第三轮 S2）：在 $ARCH_DESK 里跑 arch summary --project --ids [--sketch <临时文件>] --schema 1 --json，超时 20 秒，失败不抛、只写 error。
+    codeRefs: [packages/server/src/adapters/arch-exec.ts]
+
+  - id: server.adapters.wiring
+    parent: server.adapters
+    name: 端口装配与仓库锁
+    kind: component
+    summary: 按配置装出全部生产端口，并串行同一仓库的 git 改动
+    responsibility: >-
+      createPorts 按配置装配七个端口（执行机与架构台执行共用 runner.env 展开 ~ 后的环境；未接入的抛 PortError）；withRepoLock 让同一本机仓库上改 git 元数据的操作在本进程内串行。
+    codeRefs: [packages/server/src/adapters/index.ts, packages/server/src/adapters/unimplemented.ts, packages/server/src/adapters/repo-lock.ts]
+    provides: [if.server.adapters.withRepoLock]
+
+  # ───────── server.boot ─────────
+  - id: server.boot.main
+    parent: server.boot
+    name: 常驻入口
+    kind: component
+    summary: 等库、迁移、装配依赖后监听，退出都留因
+    responsibility: bin.ts：读配置、等库就绪、跑迁移、建连接池与 ServiceDeps、起应用并监听、优雅关闭；boot.ts：启动日志、等库、退出原因与启动期信号处理。
+    codeRefs: [packages/server/src/bin.ts, packages/server/src/boot.ts]
+
+  - id: server.boot.config
+    parent: server.boot
+    name: 配置
+    kind: component
+    summary: 读 ~/.gix3/config.yaml 与令牌，给出解析后的配置
+    responsibility: 配置文件 schema（含执行机环境 runner.env、架构台地址与项目对应 archDesk）、默认值与环境变量覆盖、令牌文件生成、非默认实例的命令环境。不负责装配。
+    codeRefs: [packages/server/src/config.ts]
+
+  - id: server.boot.ops
+    parent: server.boot
+    name: 运维命令
+    kind: component
+    summary: 不经 HTTP 直连库跑迁移、登记与列出项目
+    responsibility: ops.ts migrate / project / projects，供部署脚本调用。不负责常驻服务。
+    codeRefs: [packages/server/src/ops.ts]
+
+relations:
+  - id: rel.server.tools-invoke
+    from: server.routes.tools
+    to: base.tools
+    type: commands
+    mode: async
+    interface: if.base.tools.invokeTool
+    purpose: 执行一次 HTTP 工具调用
+    description: 每条工具路由从请求头解析调用方后，把 body（别名时合并 path、query、body）交给 invokeTool，按信封的错误码回 HTTP 状态。
+
+  - id: rel.server.mcp-invoke
+    from: server.routes.mcp
+    to: base.tools
+    type: commands
+    mode: async
+    interface: if.base.tools.invokeTool
+    purpose: 执行一次 MCP 工具调用
+    description: MCP 的 CallTool 处理器按名字找到工具定义，带调用方、请求号与客户端名调 invokeTool，把信封放进 content 与 structuredContent。
+
+  - id: rel.server.app-tools
+    from: server.app
+    to: flow.assembly
+    type: queries
+    interface: if.flow.assembly.allTools
+    purpose: 取要挂出去的全部工具
+    description: createApp 没给 tools 时调 allTools() 取全部模块的工具定义，交给工具路由与 MCP 路由。
+
+  - id: rel.server.app-hooks
+    from: server.app
+    to: flow.assembly
+    type: commands
+    interface: if.flow.assembly.installHooks
+    purpose: 起服务前接好跨模块回调
+    description: createApp 开头调 installHooks 一次，把合入门用的守下限接进证据模块的钩子。
+
+  - id: rel.server.app-job
+    from: server.app
+    to: server.jobs
+    type: commands
+    purpose: 按配置启动在途对账
+    description: 给了 reconcileJob 时 createApp 调 startReconcileJob 起定时器，应用关闭时停掉。
+
+  - id: rel.server.ui-build
+    from: server.routes.ui
+    to: ui.shell
+    type: queries
+    interface: if.ui.shell.buildUiHtml
+    purpose: 拿到拼好的界面单页
+    description: 首次访问 /ui/ 时调 buildUiHtml 把界面片段拼成一页并缓存。
+
+  - id: rel.server.ui-boot
+    from: server.routes.ui
+    to: ui.shell
+    type: queries
+    interface: if.ui.shell.injectBoot
+    purpose: 给页面带上令牌与界面身份
+    description: 每次返回 /ui/ 时调 injectBoot 把本机令牌与 human:<用户名> 注入页面的启动标记处。
+
+  - id: rel.server.local-forge-read
+    from: server.routes.local-forge
+    to: base.forge
+    type: queries
+    mode: async
+    interface: if.base.forge.LocalForge
+    purpose: 取本地合入请求的头提交、改动与规模
+    description: 合入请求页 new LocalForge(deps, project) 后调 getMrRow、liveHead、getMrChanges、getMrDiffStat 拼页面；关联任务与门状态另行直接查表。
+
+  - id: rel.server.job-reconcile
+    from: server.jobs
+    to: flow.ops.reconcile
+    type: commands
+    mode: async
+    interface: if.flow.ops.reconcile.reconcileAll
+    purpose: 定时同步在途合入请求并开关提醒
+    description: 定时器每隔 intervalMinutes（默认 30）调 reconcileAll(deps, config.reconcile)；上一次没跑完跳过，出错只记日志。
+
+  - id: rel.server.boot-migrate
+    from: server.boot.main
+    to: base.db
+    type: commands
+    mode: async
+    interface: if.base.db.migrate
+    purpose: 起服务前把库结构升到最新
+    description: bin.ts 等库就绪后调 migrate(databaseUrl, schema)，再建连接池起应用。
+
+  - id: rel.server.ops-migrate
+    from: server.boot.ops
+    to: base.db
+    type: commands
+    mode: async
+    interface: if.base.db.migrate
+    purpose: 让部署脚本单独跑迁移
+    description: ops.ts migrate 直连库调 migrate 并打印结果。
+
+  - id: rel.server.ops-write
+    from: server.boot.ops
+    to: base.write
+    type: commands
+    mode: async
+    interface: if.base.write.runWrite
+    purpose: 部署时登记项目并留事件
+    description: ops.ts project 以 system:deploy 身份开 runWrite，在其中调 upsertProject。
+
+  - id: rel.server.ops-project
+    from: server.boot.ops
+    to: base.write
+    type: commands
+    mode: async
+    interface: if.base.write.upsertProject
+    purpose: 登记或更新一个项目
+    description: ops.ts project 在 runWrite 的作用域里调 upsertProject（key、GitLab 路径、默认分支、本机仓库、托管端）。
+
+  - id: rel.server.gitlab-mergeability
+    from: server.adapters.gitlab
+    to: base.forge
+    type: queries
+    interface: if.base.forge.mergeabilityFromGitlab
+    purpose: 把冲突字段换成可合并性结论
+    description: getMrMergeability 取到合入请求详情与目标分支头后，调 mergeabilityFromGitlab 换成 clean / conflict / checking / unknown。
+
+  - id: rel.server.smoke-hash
+    from: server.adapters.local-smoke
+    to: flow.proof.evidence
+    type: queries
+    interface: if.flow.proof.evidence.buildHashOf
+    purpose: 算冒烟报告的包指纹
+    description: readReport 读到报告与构建清单后经 core 的 w2 命名空间调 sha256Hex 与 buildHashOf。适配器依赖业务模块的哈希函数（代码事实）。
+
+  - id: rel.server.runner-lock
+    from: server.adapters.runner
+    to: server.adapters.wiring
+    type: commands
+    mode: async
+    interface: if.server.adapters.withRepoLock
+    purpose: 建删 worktree 时不与别的 git 改动冲突
+    description: LocalRunner 建与删临时 worktree 时放进 withRepoLock(repo, fn) 串行。
+
+  - id: rel.server.reviewer-lock
+    from: server.adapters.reviewer
+    to: server.adapters.wiring
+    type: commands
+    mode: async
+    interface: if.server.adapters.withRepoLock
+    purpose: 建删审核副本时不与别的 git 改动冲突
+    description: LocalReviewer 建与删只读副本 worktree 时放进 withRepoLock 串行。
+
+  - id: rel.server.git-local-lock
+    from: server.adapters.git-local
+    to: server.adapters.wiring
+    type: commands
+    mode: async
+    interface: if.server.adapters.withRepoLock
+    purpose: 本地合入时独占改分支指针
+    description: GitLocalCli.mergeInto 在 withRepoLock 里建临时 worktree 合入并更新目标分支。
+
+  - id: rel.server.app-arch-routes
+    from: server.app
+    to: server.routes.arch
+    type: commands
+    interface: if.server.routes.registerArchRoutes
+    purpose: 挂上架构台端点并交出身份解析
+    description: createApp 调 registerArchRoutes(app, deps, tools, actorFromHeaders) 挂 /api/arch/*；鉴权钩子先调 archTokenFree，本机发来的架构台请求免令牌。
+
+  - id: rel.server.arch-actor
+    from: server.routes.arch
+    to: server.app
+    type: queries
+    via: channel:callback@server.routes.arch
+    purpose: 从请求头认出调用方
+    description: 每个架构台请求调 app 注入的 actorOf(headers)（app 侧是 auth.ts 的 actorFromHeaders）；解析不出时记作 agent:arch-desk。路由文件不反向导入 auth.ts。
+
+  - id: rel.server.arch-invoke
+    from: server.routes.arch
+    to: base.tools
+    type: commands
+    mode: async
+    interface: if.base.tools.invokeTool
+    purpose: 执行架构台端点对应的工具
+    description: 判完本机、Origin 与 schemaVersion 后，按端点找到同名工具调 invokeTool；成功回 env.data，失败按 statusOf 回 arch.error。
+
+  - id: rel.server.arch-exec-args
+    from: server.adapters.arch
+    to: base.ports.arch
+    type: queries
+    interface: if.base.ports.parsePlannedUndescribed
+    purpose: 按约定拼架构台命令参数
+    description: apply 对每个 after 调 afterArgs、按 ARCH_CLI 拼 npm --prefix "$ARCH_DESK" run -s arch -- … 的参数。
+
+interfaces:
+  - id: if.server.adapters.withRepoLock
+    name: withRepoLock
+    owner: server.adapters.wiring
+    signature: |
+      withRepoLock<T>(repo: string, fn: () => Promise<T>): Promise<T>
+    semantics: 同一仓库路径上的 fn 在本进程内按调用顺序串行；前一个失败不挡后一个。跨进程靠 git 自己的锁与 update-ref 比较交换。
+
+  - id: if.server.routes.registerArchRoutes
+    name: registerArchRoutes
+    owner: server.routes.arch
+    signature: |
+      registerArchRoutes(app: FastifyInstance, deps: ServiceDeps, tools: readonly AnyToolDef[], actorOf: ArchActorOf): void
+      archTokenFree(req: FastifyRequest): boolean
+    semantics: 只收 loopback；带非本机 Origin 的拒（403）；schemaVersion 先判（400 带 supported）。

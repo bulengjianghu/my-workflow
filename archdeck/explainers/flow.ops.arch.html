@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta name="arch-origin" content="v1 task=fusion-w4 at=2026-11-24 via=%E8%9E%8D%E5%90%88%E6%94%B6%E5%B0%BE">
+    <meta name="arch-basis" content="v1 982ac08cc1b6b125 flow.ops.arch#abstraction=4684f620 flow.ops.arch#children=a5e41b23 flow.ops.arch#excludes=abb637cc flow.ops.arch#invariants=054bfe33 flow.ops.arch#responsibility=c416164b flow.ops.arch#summary=a6283c82 flow.ops.arch.common#summary=5fd54e13 flow.ops.arch.decision#summary=40240122 flow.ops.arch.history#summary=f5f7fc25 flow.ops.arch.lead#summary=91e09728 flow.ops.arch.post-merge#summary=8e29e40b flow.ops.arch.tools#summary=304fde43 rel:rel.ops.arch-decision-common=8df163ac rel:rel.ops.arch-history-common=d29c4ad6 rel:rel.ops.arch-lead-common=655fb32a rel:rel.ops.arch-tools-common=10bed2ac rel:rel.ops.arch-tools-decision=a5d199c5 rel:rel.ops.arch-tools-history=db350d01 rel:rel.ops.arch-tools-lead=31fe947c">
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>架构台对接 · 人决定，执行机落盘，合入后自己追上</title>
+    <style>
+      :root {
+        --bg: #ffffff;
+        --text: #1f2328;
+        --text-2: #57606a;
+        --line: #d0d7de;
+        --soft: #f6f8fa;
+        --flow: #2e9e7a;
+        --flow-soft: #e6f5ef;
+        --human: #b7791f;
+        --human-soft: #fdf3dc;
+        --no: #cf222e;
+        --gray: #8c959f;
+        color-scheme: light dark;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0d1117;
+          --text: #e6edf3;
+          --text-2: #9da7b3;
+          --line: #30363d;
+          --soft: #161b22;
+          --flow: #4fc79f;
+          --flow-soft: #12302a;
+          --human: #e3b341;
+          --human-soft: #3b2e0a;
+          --no: #ff7b72;
+          --gray: #6e7681;
+        }
+      }
+      body {
+        margin: 0;
+        padding: 16px 16px 28px;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.7 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif;
+      }
+      h1 { font-size: 16px; margin: 0 0 4px; }
+      h2 { font-size: 14px; margin: 20px 0 6px; }
+      .lede { color: var(--text-2); margin: 0 0 10px; }
+      figure { margin: 8px 0 4px; }
+      figcaption { font-size: 12px; color: var(--text-2); margin-top: 4px; }
+      svg { width: 100%; height: auto; display: block; }
+      svg text { font-family: inherit; fill: var(--text); font-size: 12px; }
+      svg .muted { fill: var(--text-2); font-size: 11px; }
+      svg .t { font-weight: 600; font-size: 12.5px; }
+    </style>
+  </head>
+  <body>
+    <h1>架构台对接：人决定，执行机落盘，合入后自己追上</h1>
+    <p class="lede">
+      架构台经<span data-arch="flow.ops.arch.tools">架构台工具</span>进来，请人决定的走<span data-arch="flow.ops.arch.decision">说明书决定卡</span>，问历史的走<span data-arch="flow.ops.arch.history">履历</span>，记事的走<span data-arch="flow.ops.arch.lead">架构台线索</span>；合入之后由<span data-arch="flow.ops.arch.post-merge">合入后检查</span>反过来问架构台，<span data-arch="flow.ops.arch.common">对接共用件</span>管版本与去重。灰色在本模块之外。
+    </p>
+
+    <h2>四条路：三条进来，一条出去</h2>
+    <figure>
+      <svg viewBox="0 0 480 190" role="img" aria-label="架构台的三类请求经工具进入决定卡、履历与线索；合入后检查经执行机反过来调架构台">
+        <defs>
+          <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)" />
+          </marker>
+        </defs>
+        <rect x="6" y="40" width="88" height="96" rx="8" fill="none" stroke="var(--gray)" stroke-dasharray="4 3" />
+        <text x="50" y="84" text-anchor="middle" class="t">架构台</text>
+        <text x="50" y="102" text-anchor="middle" class="muted">本机</text>
+        <rect x="136" y="40" width="96" height="96" rx="8" fill="var(--flow-soft)" stroke="var(--flow)" stroke-width="1.5" />
+        <text x="184" y="80" text-anchor="middle" class="t">架构台工具</text>
+        <text x="184" y="98" text-anchor="middle" class="muted">先判版本</text>
+        <line x1="96" y1="88" x2="134" y2="88" stroke="var(--text-2)" marker-end="url(#a)" />
+        <rect x="280" y="8" width="120" height="34" rx="6" fill="var(--flow-soft)" stroke="var(--flow)" />
+        <text x="340" y="30" text-anchor="middle">说明书决定卡</text>
+        <rect x="280" y="54" width="120" height="34" rx="6" fill="var(--flow-soft)" stroke="var(--flow)" />
+        <text x="340" y="76" text-anchor="middle">履历（只读）</text>
+        <rect x="280" y="100" width="120" height="34" rx="6" fill="var(--flow-soft)" stroke="var(--flow)" />
+        <text x="340" y="122" text-anchor="middle">架构台线索</text>
+        <line x1="234" y1="70" x2="278" y2="26" stroke="var(--text-2)" marker-end="url(#a)" />
+        <line x1="234" y1="80" x2="278" y2="71" stroke="var(--text-2)" marker-end="url(#a)" />
+        <line x1="234" y1="104" x2="278" y2="116" stroke="var(--text-2)" marker-end="url(#a)" />
+        <rect x="136" y="150" width="96" height="34" rx="6" fill="none" stroke="var(--gray)" stroke-dasharray="4 3" />
+        <text x="184" y="172" text-anchor="middle" class="muted">合入 / 对账</text>
+        <rect x="280" y="150" width="120" height="34" rx="6" fill="var(--flow-soft)" stroke="var(--flow)" />
+        <text x="340" y="172" text-anchor="middle">合入后检查</text>
+        <line x1="234" y1="167" x2="278" y2="167" stroke="var(--text-2)" marker-end="url(#a)" />
+        <path d="M402 167 C 460 167, 460 190, 300 188 L 60 188 L 60 140" fill="none" stroke="var(--human)" stroke-dasharray="4 3" marker-end="url(#a)" />
+        <text x="440" y="160" text-anchor="middle" class="muted">经执行机</text>
+      </svg>
+      <figcaption>三条进来的路都是同名工具，HTTP 与 MCP 共用一份实现，所以架构台和智能体看到的规则一样。唯一出去的那条不是工具：合入事件一到，内核自己起检查，不等谁来调。</figcaption>
+    </figure>
+
+    <h2>人决定，执行机落盘</h2>
+    <figure>
+      <svg viewBox="0 0 480 96" role="img" aria-label="决定请求变成说明书卡，人在等你里选同意，写事务提交后执行机在架构台仓库跑命令并带卡号提交">
+        <defs>
+          <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)" />
+          </marker>
+        </defs>
+        <rect x="4" y="22" width="92" height="44" rx="8" fill="none" stroke="var(--gray)" stroke-dasharray="4 3" />
+        <text x="50" y="42" text-anchor="middle">决定请求</text>
+        <text x="50" y="58" text-anchor="middle" class="muted">同号只出一张</text>
+        <rect x="124" y="22" width="100" height="44" rx="8" fill="var(--human-soft)" stroke="var(--human)" stroke-width="1.5" />
+        <text x="174" y="42" text-anchor="middle" class="t">说明书卡</text>
+        <text x="174" y="58" text-anchor="middle" class="muted">人选一个选项</text>
+        <rect x="252" y="22" width="100" height="44" rx="8" fill="var(--flow-soft)" stroke="var(--flow)" />
+        <text x="302" y="42" text-anchor="middle">事务提交后</text>
+        <text x="302" y="58" text-anchor="middle" class="muted">只发起，不等</text>
+        <rect x="380" y="22" width="96" height="44" rx="8" fill="none" stroke="var(--gray)" stroke-dasharray="4 3" />
+        <text x="428" y="42" text-anchor="middle">执行机</text>
+        <text x="428" y="58" text-anchor="middle" class="muted">提交带卡号</text>
+        <line x1="98" y1="44" x2="122" y2="44" stroke="var(--text-2)" marker-end="url(#b)" />
+        <line x1="226" y1="44" x2="250" y2="44" stroke="var(--text-2)" marker-end="url(#b)" />
+        <line x1="354" y1="44" x2="378" y2="44" stroke="var(--text-2)" marker-end="url(#b)" />
+        <text x="240" y="88" text-anchor="middle" class="muted">「不同意」也是一个选项：记下原话，不跑命令</text>
+      </svg>
+      <figcaption>登记归属、推进基线是人的决定，智能体不能自己跑；卡把人的原话留下，执行机只做卡上写明的命令，提交里带卡号，事后能对上是谁拍的板。跑命令慢且会失败，所以放在拍板的写事务之外，失败只记下，不让拍板白做。</figcaption>
+    </figure>
+
+    <h2>合入之后，描述自己追上来</h2>
+    <figure>
+      <svg viewBox="0 0 480 100" role="img" aria-label="合入后执行机判说明书过期，过期就录线索并直接建任务，没过期就什么都不做">
+        <defs>
+          <marker id="c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)" />
+          </marker>
+        </defs>
+        <rect x="4" y="30" width="84" height="40" rx="8" fill="none" stroke="var(--gray)" stroke-dasharray="4 3" />
+        <text x="46" y="55" text-anchor="middle">一次合入</text>
+        <rect x="116" y="30" width="110" height="40" rx="8" fill="var(--flow-soft)" stroke="var(--flow)" stroke-width="1.5" />
+        <text x="171" y="48" text-anchor="middle">说明书过期吗</text>
+        <text x="171" y="63" text-anchor="middle" class="muted">每个合入只问一次</text>
+        <rect x="270" y="6" width="206" height="40" rx="8" fill="var(--flow-soft)" stroke="var(--flow)" />
+        <text x="373" y="24" text-anchor="middle">录线索 + 直接建任务</text>
+        <text x="373" y="39" text-anchor="middle" class="muted">来路标「合入后自建」</text>
+        <rect x="270" y="58" width="206" height="36" rx="8" fill="none" stroke="var(--line)" />
+        <text x="373" y="81" text-anchor="middle" class="muted">没过期：什么也不做</text>
+        <line x1="90" y1="50" x2="114" y2="50" stroke="var(--text-2)" marker-end="url(#c)" />
+        <line x1="228" y1="44" x2="268" y2="28" stroke="var(--text-2)" marker-end="url(#c)" />
+        <line x1="228" y1="58" x2="268" y2="74" stroke="var(--text-2)" marker-end="url(#c)" />
+      </svg>
+      <figcaption>放行门对「约定内、描述还没跟上」的新连线只提示，不要求合入前把描述补齐，否则每个改结构的任务都要多跑一圈。代价由合入后这一步付：过期了就自动出一个更新任务，不出卡、不打扰人，同一个合入重复通知也只建一次。</figcaption>
+    </figure>
+  </body>
+</html>

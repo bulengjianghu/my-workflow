@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta name="arch-origin" content="v1 task=gix%2310027 url=http%3A%2F%2F127.0.0.1%3A7331%2Fui%2F%23%2Ftasks%2Fgix-10027 at=2026-11-25">
+    <meta name="arch-basis" content="v1 8596484fe878bde7 flow.work#abstraction=69c9ce9d flow.work#children=3cdf714a flow.work#excludes=2fe6edad flow.work#invariants=6124c56b flow.work#responsibility=aeb6621f flow.work#summary=ccbbe3e4 flow.work.round#summary=0cad9873 flow.work.task#invariants=5b7ce102 flow.work.task#summary=c9c1435a flow.work.trail#summary=4d0d92bb flow.work.updates#summary=ec713b4a rel:rel.work.package-view=c7bd37af rel:rel.work.round-create=53cd22c9 rel:rel.work.round-task=5b1bb494 rel:rel.work.round-trail=7b1e858a rel:rel.work.service-lock=3f4f315e rel:rel.work.slices-legacy=47534652 rel:rel.work.trail-task=9fe1c52d rel:rel.work.view-trail=bb0017a5">
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>任务与执行段 · 事实一份、做的人一个</title>
+    <style>
+      :root {
+        --bg: #ffffff;
+        --text: #1f2328;
+        --text-2: #57606a;
+        --line: #d0d7de;
+        --soft: #f6f8fa;
+        --biz: #2e9e7a;
+        --biz-soft: #e3f4ee;
+        --base: #8a8f98;
+        --base-soft: #eef0f2;
+        --cli: #7a5bd6;
+        --cli-soft: #eee8fb;
+        --ui: #d6825b;
+        --ui-soft: #fbeee6;
+        --warn: #b4232c;
+        color-scheme: light dark;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0d1117;
+          --text: #e6edf3;
+          --text-2: #9da7b3;
+          --line: #30363d;
+          --soft: #161b22;
+          --biz: #4fc79f;
+          --biz-soft: #10302a;
+          --base: #b0b5bd;
+          --base-soft: #22262c;
+          --cli: #a58af0;
+          --cli-soft: #2a2145;
+          --ui: #f0a07a;
+          --ui-soft: #3a2519;
+          --warn: #f47067;
+        }
+      }
+      body { margin: 0; padding: 16px 18px 28px; background: var(--bg); color: var(--text); font: 13.5px/1.7 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif; }
+      h1 { font-size: 16px; margin: 0 0 4px; }
+      h2 { font-size: 14px; margin: 20px 0 6px; }
+      .lede { color: var(--text-2); margin: 0 0 12px; }
+      figure { margin: 8px 0 4px; }
+      figcaption { font-size: 12px; color: var(--text-2); margin-top: 4px; }
+      svg { width: 100%; height: auto; display: block; }
+      svg text { font-family: inherit; fill: var(--text); font-size: 12px; }
+      svg .muted { fill: var(--text-2); }
+      svg .small { font-size: 10.5px; }
+      svg .b { font-weight: 600; }
+    </style>
+  </head>
+  <body>
+    <h1>任务与执行段：事实只有一份，做的人只有一个</h1>
+    <p class="lede">
+      这里把「任务是什么样」和「谁正在做」拆开：<span data-arch="flow.work.task">任务</span>只管事实与视图，<span data-arch="flow.work.round">执行段</span>只管租约与汇报；
+      <span data-arch="flow.work.trail">执行留痕</span>在旁边记账，<span data-arch="flow.work.updates">新动静</span>把别人做的事告诉智能体。
+    </p>
+
+    <h2>四块怎么配合</h2>
+    <figure>
+      <svg viewBox="0 0 480 270" role="img" aria-label="智能体经执行段领取与汇报，执行段锁任务并取任务包，留痕记账，所有写都进写入口并留事件，新动静按游标读事件">
+        <defs>
+          <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)" /></marker>
+        </defs>
+        <!-- 智能体 -->
+        <rect x="10" y="20" width="96" height="190" rx="8" fill="var(--cli-soft)" stroke="var(--cli)" />
+        <text x="58" y="44" text-anchor="middle" class="b">智能体</text>
+        <text x="58" y="62" text-anchor="middle" class="muted small">一个会话</text>
+        <text x="58" y="76" text-anchor="middle" class="muted small">做一段</text>
+        <!-- 执行段 -->
+        <g data-arch="flow.work.round">
+          <rect x="150" y="20" width="140" height="52" rx="8" fill="var(--biz-soft)" stroke="var(--biz)" stroke-width="2" />
+          <text x="220" y="42" text-anchor="middle" class="b">执行段</text>
+          <text x="220" y="60" text-anchor="middle" class="muted small">领 · 续 · 放 · 报</text>
+        </g>
+        <line x1="106" y1="40" x2="148" y2="40" stroke="var(--text-2)" marker-end="url(#a)" />
+        <line x1="148" y1="56" x2="108" y2="56" stroke="var(--text-2)" stroke-dasharray="3 3" marker-end="url(#a)" />
+        <text x="127" y="70" text-anchor="middle" class="muted small">任务包</text>
+        <!-- 任务 -->
+        <g data-arch="flow.work.task">
+          <rect x="150" y="110" width="140" height="56" rx="8" fill="var(--biz-soft)" stroke="var(--biz)" stroke-width="2" />
+          <text x="220" y="132" text-anchor="middle" class="b">任务</text>
+          <text x="220" y="150" text-anchor="middle" class="muted small">事实 → 视图（只算）</text>
+        </g>
+        <line x1="205" y1="72" x2="205" y2="108" stroke="var(--text-2)" marker-end="url(#a)" />
+        <text x="199" y="94" text-anchor="end" class="muted small">锁行</text>
+        <line x1="235" y1="108" x2="235" y2="74" stroke="var(--text-2)" stroke-dasharray="3 3" marker-end="url(#a)" />
+        <text x="241" y="94" class="muted small">查事实</text>
+        <!-- 留痕 -->
+        <g data-arch="flow.work.trail">
+          <rect x="150" y="196" width="140" height="44" rx="8" fill="var(--biz-soft)" stroke="var(--biz)" />
+          <text x="220" y="216" text-anchor="middle" class="b">执行留痕</text>
+          <text x="220" y="232" text-anchor="middle" class="muted small">用量 · 等人 · 只记</text>
+        </g>
+        <line x1="106" y1="214" x2="148" y2="214" stroke="var(--text-2)" marker-end="url(#a)" />
+        <text x="127" y="207" text-anchor="middle" class="muted small">hook</text>
+        <!-- 写入口（背景） -->
+        <rect x="330" y="96" width="140" height="84" rx="8" fill="var(--base-soft)" stroke="var(--base)" stroke-dasharray="4 3" />
+        <text x="400" y="120" text-anchor="middle" class="muted">写入口（地基）</text>
+        <text x="400" y="140" text-anchor="middle" class="muted small">业务表 + 事件</text>
+        <text x="400" y="156" text-anchor="middle" class="muted small">同一事务</text>
+        <path d="M290 46 C 320 46, 330 80, 360 96" fill="none" stroke="var(--text-2)" marker-end="url(#a)" />
+        <line x1="290" y1="138" x2="328" y2="138" stroke="var(--text-2)" marker-end="url(#a)" />
+        <path d="M290 218 C 320 218, 340 200, 370 182" fill="none" stroke="var(--text-2)" marker-end="url(#a)" />
+        <!-- 新动静 -->
+        <g data-arch="flow.work.updates">
+          <rect x="330" y="20" width="140" height="52" rx="8" fill="var(--biz-soft)" stroke="var(--biz)" />
+          <text x="400" y="42" text-anchor="middle" class="b">新动静</text>
+          <text x="400" y="60" text-anchor="middle" class="muted small">按游标读别人的事件</text>
+        </g>
+        <line x1="440" y1="96" x2="440" y2="74" stroke="var(--text-2)" stroke-dasharray="3 3" marker-end="url(#a)" />
+        <path d="M330 30 C 250 4, 140 4, 100 18" fill="none" stroke="var(--text-2)" stroke-dasharray="3 3" marker-end="url(#a)" />
+        <text x="215" y="12" text-anchor="middle" class="muted small">回答、打回、门结果……</text>
+        <text x="240" y="262" text-anchor="middle" class="muted small">实线：写　虚线：读　灰色虚框：本模块之外的背景</text>
+      </svg>
+      <figcaption>写都落到同一个写入口，并留下事件；新动静不另开通道，就是按游标翻这条事件流。所以智能体看到的动静与审阅页上的事实永远对得上。</figcaption>
+    </figure>
+
+    <h2>执行段为什么用租约，而不是锁</h2>
+    <figure>
+      <svg viewBox="0 0 480 170" role="img" aria-label="领取得到两小时租约，续期向后推，汇报或释放结束；没人续期则到期，下一个领取者把它记为过期后接手">
+        <defs>
+          <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)" /></marker>
+        </defs>
+        <line x1="20" y1="40" x2="460" y2="40" stroke="var(--line)" />
+        <text x="20" y="22" class="muted small">第 1 段（会话 A）</text>
+        <rect x="30" y="30" width="150" height="20" rx="4" fill="var(--biz-soft)" stroke="var(--biz)" />
+        <text x="105" y="44" text-anchor="middle" class="small">领取 · 租约 2 小时</text>
+        <rect x="180" y="30" width="110" height="20" rx="4" fill="var(--biz-soft)" stroke="var(--biz)" stroke-dasharray="4 2" />
+        <text x="235" y="44" text-anchor="middle" class="small">续期 → 再推后</text>
+        <line x1="290" y1="26" x2="290" y2="54" stroke="var(--biz)" stroke-width="2" />
+        <text x="296" y="44" class="small">汇报 / 释放</text>
+        <line x1="20" y1="110" x2="460" y2="110" stroke="var(--line)" />
+        <text x="20" y="92" class="muted small">第 2 段（会话 B 挂了）</text>
+        <rect x="30" y="100" width="150" height="20" rx="4" fill="var(--biz-soft)" stroke="var(--biz)" />
+        <text x="105" y="114" text-anchor="middle" class="small">领取 · 没再续</text>
+        <line x1="180" y1="96" x2="180" y2="124" stroke="var(--warn)" stroke-dasharray="3 2" />
+        <text x="186" y="94" class="small" fill="var(--warn)">到期</text>
+        <rect x="240" y="100" width="150" height="20" rx="4" fill="var(--cli-soft)" stroke="var(--cli)" />
+        <text x="315" y="114" text-anchor="middle" class="small">会话 C 领取：前一段记作过期</text>
+        <text x="110" y="148" text-anchor="middle" class="small" fill="var(--warn)">期间别人来领 → 拒绝</text>
+        <line x1="110" y1="138" x2="110" y2="124" stroke="var(--warn)" marker-end="url(#b)" />
+      </svg>
+      <figcaption>智能体会话随时会断，锁一旦拿住就没人来放。租约自己会到期：活着的会话续期，死掉的会话不用人收尾，下一个人领取时顺手把它收为过期。</figcaption>
+    </figure>
+
+    <h2>为什么事实与执行分开</h2>
+    <figure>
+      <svg viewBox="0 0 480 140" role="img" aria-label="一次取数得到事实，纯函数算出放行状态与看板记录，审阅页、任务列表、等你、角标都读这一份">
+        <defs>
+          <marker id="c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)" /></marker>
+        </defs>
+        <rect x="10" y="44" width="90" height="48" rx="8" fill="var(--base-soft)" stroke="var(--base)" stroke-dasharray="4 3" />
+        <text x="55" y="66" text-anchor="middle" class="muted">库里的事实</text>
+        <text x="55" y="82" text-anchor="middle" class="muted small">一次取齐</text>
+        <rect x="140" y="34" width="140" height="68" rx="8" fill="var(--biz-soft)" stroke="var(--biz)" stroke-width="2" />
+        <text x="210" y="58" text-anchor="middle" class="b">纯计算</text>
+        <text x="210" y="76" text-anchor="middle" class="muted small">放行状态 · 看板记录</text>
+        <text x="210" y="92" text-anchor="middle" class="muted small">不读库、不写库</text>
+        <line x1="100" y1="68" x2="138" y2="68" stroke="var(--text-2)" marker-end="url(#c)" />
+        <g>
+          <rect x="330" y="8" width="140" height="24" rx="5" fill="var(--ui-soft)" stroke="var(--ui)" />
+          <text x="400" y="25" text-anchor="middle" class="small">审阅页</text>
+          <rect x="330" y="40" width="140" height="24" rx="5" fill="var(--ui-soft)" stroke="var(--ui)" />
+          <text x="400" y="57" text-anchor="middle" class="small">任务列表</text>
+          <rect x="330" y="72" width="140" height="24" rx="5" fill="var(--ui-soft)" stroke="var(--ui)" />
+          <text x="400" y="89" text-anchor="middle" class="small">等你 · 角标</text>
+          <rect x="330" y="104" width="140" height="24" rx="5" fill="var(--cli-soft)" stroke="var(--cli)" />
+          <text x="400" y="121" text-anchor="middle" class="small">任务包（给智能体）</text>
+        </g>
+        <line x1="280" y1="60" x2="328" y2="20" stroke="var(--text-2)" marker-end="url(#c)" />
+        <line x1="280" y1="64" x2="328" y2="52" stroke="var(--text-2)" marker-end="url(#c)" />
+        <line x1="280" y1="72" x2="328" y2="84" stroke="var(--text-2)" marker-end="url(#c)" />
+        <line x1="280" y1="80" x2="328" y2="116" stroke="var(--text-2)" marker-end="url(#c)" />
+      </svg>
+      <figcaption>任务状态不靠谁去「设置」，而是每次从事实里重新推出来，所以几处界面和任务包不会各说各话。执行段只碰租约行，从不改这些结论。</figcaption>
+    </figure>
+
+    <h2>留痕为什么只记不判</h2>
+    <p>
+      用量与「停在对话里等人」只是过程，不该左右门的结论。留痕只把它们记成时间段，审阅页再把一个任务的时间切成干活、等人、等门几段来看成本；任何门都不读它。
+    </p>
+  </body>
+</html>

@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta name="arch-basis" content="v1 11cbc3ad8a15659b flow.proof.verdict#abstraction=315ba377 flow.proof.verdict#children=443c83a7 flow.proof.verdict#excludes=842bf5d5 flow.proof.verdict#invariants=69944111 flow.proof.verdict#responsibility=2782b146 flow.proof.verdict#summary=87a1a422 flow.proof.verdict.judge#summary=865d234f flow.proof.verdict.subject#summary=73a13340 flow.proof.verdict.tool#summary=4db347b1">
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>判定 · 六态从证据里推出来</title>
+    <style>
+      :root {
+        --bg: #ffffff; --text: #1f2328; --text-2: #57606a; --line: #d0d7de; --soft: #f6f8fa;
+        --biz: #2e9e7a; --biz-soft: #e3f4ee;
+        --base: #8a8f98; --base-soft: #eef0f2;
+        --ok: #1a7f37; --bad: #cf222e; --warn: #9a6700; --warn-soft: #fff8c5;
+        color-scheme: light dark;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0d1117; --text: #e6edf3; --text-2: #9da7b3; --line: #30363d; --soft: #161b22;
+          --biz: #4cc49e; --biz-soft: #10342a;
+          --base: #a9aeb6; --base-soft: #23272e;
+          --ok: #3fb950; --bad: #f85149; --warn: #d29922; --warn-soft: #3b2e0a;
+        }
+      }
+      body { margin: 0; padding: 16px 18px 28px; background: var(--bg); color: var(--text);
+        font: 13px/1.65 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif; }
+      h1 { font-size: 14px; margin: 0 0 4px; }
+      h2 { font-size: 12.5px; margin: 18px 0 4px; }
+      .lede { color: var(--text-2); margin: 0 0 8px; }
+      figure { margin: 6px 0 2px; }
+      figcaption { font-size: 11px; color: var(--text-2); margin-top: 4px; }
+      svg { width: 100%; height: auto; display: block; }
+      svg text { font-family: inherit; fill: var(--text); font-size: 11px; }
+      svg .m { fill: var(--text-2); }
+      svg .t { font-size: 12px; font-weight: 600; }
+    </style>
+  </head>
+  <body>
+    <h1>判定：六态从证据里推出来，不靠谁说</h1>
+    <p class="lede">
+      <span data-arch="flow.proof">检查与证据</span>里的<span data-arch="flow.proof.verdict">判定</span>不取证、不写证据，只回答「这一项在这一版上算什么」。<span data-arch="flow.proof.verdict.subject">判定对象</span>先定「这一版」是谁，<span data-arch="flow.proof.verdict.judge">六态判定</span>挑证据、出状态，<span data-arch="flow.proof.verdict.tool">看检查状态</span>把同一结果摆给人和智能体。
+    </p>
+
+    <h2>一条筛子，四道门</h2>
+    <figure>
+      <svg viewBox="0 0 480 196" role="img" aria-label="定对象，挑同对象同判据的证据，过滤不算数的级别与对不上流水线的 CI，没有就找同类可复用的，仍没有即缺证据；有就按来源强弱挑一条映射成状态，再做补充核对">
+        <defs>
+          <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)"/></marker>
+        </defs>
+        <g data-arch="flow.proof.verdict.subject"><rect x="8" y="10" width="100" height="40" rx="7" fill="var(--biz-soft)" stroke="var(--biz)"/><text x="58" y="28" text-anchor="middle" class="t">① 定对象</text><text x="58" y="43" text-anchor="middle" class="m">提交 或 包</text></g>
+        <line x1="108" y1="30" x2="126" y2="30" stroke="var(--text-2)" marker-end="url(#a)"/>
+        <g data-arch="flow.proof.verdict.judge">
+          <rect x="128" y="10" width="110" height="40" rx="7" fill="var(--biz-soft)" stroke="var(--biz)"/><text x="183" y="28" text-anchor="middle" class="t">② 同对象同判据</text><text x="183" y="43" text-anchor="middle" class="m">判据改过 → 旧的作废</text>
+          <rect x="258" y="10" width="102" height="40" rx="7" fill="var(--biz-soft)" stroke="var(--biz)"/><text x="309" y="28" text-anchor="middle" class="t">③ 算数的级别</text><text x="309" y="43" text-anchor="middle" class="m">自述不算</text>
+          <rect x="380" y="10" width="92" height="40" rx="7" fill="var(--biz-soft)" stroke="var(--biz)"/><text x="426" y="28" text-anchor="middle" class="t">④ 挑一条</text><text x="426" y="43" text-anchor="middle" class="m">强来源优先</text>
+        </g>
+        <line x1="238" y1="30" x2="256" y2="30" stroke="var(--text-2)" marker-end="url(#a)"/>
+        <line x1="360" y1="30" x2="378" y2="30" stroke="var(--text-2)" marker-end="url(#a)"/>
+        <!-- 空集分支 -->
+        <line x1="309" y1="50" x2="309" y2="78" stroke="var(--text-2)" marker-end="url(#a)"/>
+        <text x="315" y="68" class="m" font-size="10.5">一条都没有</text>
+        <rect x="244" y="80" width="130" height="30" rx="6" fill="var(--soft)" stroke="var(--line)"/>
+        <text x="309" y="99" text-anchor="middle">借同类项的结论</text>
+        <line x1="309" y1="110" x2="309" y2="134" stroke="var(--text-2)" marker-end="url(#a)"/>
+        <text x="315" y="126" class="m" font-size="10.5">还是没有</text>
+        <rect x="264" y="136" width="90" height="26" rx="13" fill="var(--soft)" stroke="var(--base)"/>
+        <text x="309" y="153" text-anchor="middle">缺证据</text>
+        <line x1="374" y1="95" x2="420" y2="52" stroke="var(--text-2)" stroke-dasharray="3 3" marker-end="url(#a)"/>
+        <!-- 映射 -->
+        <line x1="426" y1="50" x2="426" y2="134" stroke="var(--text-2)" marker-end="url(#a)"/>
+        <rect x="380" y="136" width="92" height="50" rx="7" fill="var(--warn-soft)" stroke="var(--warn)"/>
+        <text x="426" y="154" text-anchor="middle">补充核对</text>
+        <text x="426" y="170" text-anchor="middle" class="m" font-size="10.5">包是这版构建的？</text>
+        <text x="426" y="183" text-anchor="middle" class="m" font-size="10.5">改前红留了吗？</text>
+        <text x="8" y="90" class="m">CI 证据还要对上</text>
+        <text x="8" y="106" class="m">门这次选中的流水线</text>
+        <text x="8" y="122" class="m">（重跑 = 换了流水线）</text>
+      </svg>
+      <figcaption>每一道都只做排除，不做加分：留下来的才有资格说话。补充核对只会把「通过」降成「不完整」，从不把坏结果抬高。</figcaption>
+    </figure>
+
+    <h2>六态分两组</h2>
+    <figure>
+      <svg viewBox="0 0 480 126" role="img" aria-label="有结论：通过、未通过、冲突；没结论：缺证据、证据不完整、环境异常，各自指向下一步">
+        <rect x="8" y="8" width="226" height="110" rx="8" fill="var(--soft)" stroke="var(--line)"/>
+        <text x="121" y="26" text-anchor="middle" class="t">证据给了结论</text>
+        <rect x="20" y="36" width="62" height="22" rx="11" fill="var(--biz-soft)" stroke="var(--ok)"/><text x="51" y="51" text-anchor="middle">通过</text>
+        <rect x="90" y="36" width="62" height="22" rx="11" fill="var(--soft)" stroke="var(--bad)"/><text x="121" y="51" text-anchor="middle">未通过</text>
+        <rect x="160" y="36" width="62" height="22" rx="11" fill="var(--warn-soft)" stroke="var(--warn)"/><text x="191" y="51" text-anchor="middle">冲突</text>
+        <text x="20" y="80" class="m">未通过 → 改代码再取证</text>
+        <text x="20" y="98" class="m">冲突 → 判据被动过，按登记的重跑</text>
+        <rect x="246" y="8" width="226" height="110" rx="8" fill="var(--soft)" stroke="var(--line)"/>
+        <text x="359" y="26" text-anchor="middle" class="t">还说明不了什么</text>
+        <rect x="258" y="36" width="62" height="22" rx="11" fill="var(--soft)" stroke="var(--base)"/><text x="289" y="51" text-anchor="middle">缺证据</text>
+        <rect x="328" y="36" width="62" height="22" rx="11" fill="var(--soft)" stroke="var(--base)"/><text x="359" y="51" text-anchor="middle">不完整</text>
+        <rect x="398" y="36" width="62" height="22" rx="11" fill="var(--soft)" stroke="var(--base)"/><text x="429" y="51" text-anchor="middle">环境异常</text>
+        <text x="258" y="80" class="m">缺证据 → 指引去哪取</text>
+        <text x="258" y="98" class="m">环境异常 → 不算代码的错，等环境</text>
+      </svg>
+      <figcaption>只有「通过 / 不通过」会让人误把环境问题算到代码头上。把「说明不了」拆细，每一态都对应一个明确的下一步，缺项也就知道该交给谁。</figcaption>
+    </figure>
+
+    <h2>为什么绑提交、绑包，执行机排最后</h2>
+    <figure>
+      <svg viewBox="0 0 480 140" role="img" aria-label="单测证据绑在提交 A 上，推送 B 后 A 上的证据对 B 不算；真机证据绑在包指纹上，包还要声明从哪个提交构建；执行机证据只在其他来源没结论时才用">
+        <defs>
+          <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)"/></marker>
+        </defs>
+        <circle cx="30" cy="26" r="7" fill="var(--biz)"/><text x="30" y="50" text-anchor="middle">A</text>
+        <circle cx="110" cy="26" r="7" fill="var(--biz)"/><text x="110" y="50" text-anchor="middle">B（头）</text>
+        <line x1="37" y1="26" x2="101" y2="26" stroke="var(--text-2)" marker-end="url(#b)"/>
+        <text x="146" y="22">单测在 A 上绿过</text>
+        <text x="146" y="38" class="m">对 B 不算：源码不同就是另一版</text>
+        <text x="146" y="54" class="m">架构检查、人工看同理：看的都是源码，绑提交</text>
+        <rect x="20" y="62" width="70" height="24" rx="5" fill="var(--soft)" stroke="var(--line)"/><text x="55" y="78" text-anchor="middle">包 #9f3</text>
+        <line x1="90" y1="74" x2="104" y2="74" stroke="var(--text-2)" marker-end="url(#b)"/>
+        <text x="110" y="78">构建自 B？</text>
+        <text x="190" y="78" class="m">真机测的是包；包要说清来自哪个提交，且等于头</text>
+        <rect x="20" y="98" width="452" height="34" rx="6" fill="var(--warn-soft)" stroke="var(--warn)"/>
+        <text x="30" y="113">执行机证据：同样绑头提交，但只在 CI 等强来源最新一条没结论时才采用</text>
+        <text x="30" y="127" class="m">本机环境与 CI 不同；能用它补位，不能用它压过 CI 的红</text>
+      </svg>
+      <figcaption>单测、架构检查看的是源码，绑提交；真机、冒烟这类测的是安装包而不是源码，所以按包指纹找证据，再用构建提交把包和这一版接上。证据绑死对象，「上次绿过」就不会被带到新提交上。</figcaption>
+    </figure>
+  </body>
+</html>

@@ -1,0 +1,40 @@
+{
+  "createdAt": "2026-11-25T06:29:06.337Z",
+  "commit": "a420dd503d96dddf2b4cc346b5a58b4f058f5d16",
+  "violations": [
+    "layer:base:base.testing.env->flow.assembly.wiring",
+    "layer:base:base.testing.explain->flow.start.plan.explain",
+    "layer:base:base.tools.context->flow.work.trail.pricing",
+    "layer:base:base.tools.invoke->flow.proof.review.findings"
+  ],
+  "cyclicity": {
+    "modules": 99,
+    "files": 4
+  },
+  "clarity": {
+    "facts": {
+      "overlap": 159,
+      "arrows": 13,
+      "crossNode": 53,
+      "labels": 98,
+      "hug": 40,
+      "onFrame": 0
+    },
+    "bare": {
+      "overlap": 170,
+      "arrows": 13,
+      "crossNode": 52,
+      "labels": 101,
+      "hug": 41,
+      "onFrame": 0
+    },
+    "structure": {
+      "overlap": 22,
+      "arrows": 0,
+      "crossNode": 1,
+      "labels": 18,
+      "hug": 5,
+      "onFrame": 0
+    }
+  }
+}

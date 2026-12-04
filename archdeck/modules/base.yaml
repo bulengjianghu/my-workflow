@@ -1,0 +1,836 @@
+# 区域：地基（gix3 packages/core/src 的 domain、db、migrations、write、repo、tools、context.ts、ports、forge、testing）。
+# 2026-11-24 由 AI 生成（fx-model 区域子代理）。第二级模块由骨架定义，此处只写补充条目并往下挂子模块。
+# 地基里三处向上依赖是代码事实，只记录不修：tools/invoke.ts 查 flow.proof.review 的 reviewerToolDenied；
+# context.ts 只引 modules/trail/pricing.ts 的类型（不写关系）；testing/index.ts 调 wiring.ts 的 installHooks、testing/explain.ts 调 plan 的 saveExplain。
+# 2026-11-24 按 gix3 fusion/main @ 580d491 补齐（融合 W1 收尾 / W2：草图核对结果、架构台深链、目标分支引用）。
+# 2026-11-25 按 gix3 fusion/main @ b2d88b6 补齐（融合 W3 / W4，fx-model2）。
+
+modules:
+  # ───────── 根层与第二级的补充条目（骨架已写的字段不重写） ─────────
+  - id: base
+    name: 地基
+    summary: 给全部业务一套类型、存储、写入口、工具框架与端口
+    invariants:
+      - 事件表 event 只由 runWrite 写入，与业务表同一事务提交或回滚
+      - 外部系统只经 Ports 的六个端口进来，地基只定义接口与内存假实现
+
+  - id: base.domain
+    name: 领域类型
+    summary: 定义全部枚举、表行类型与调用方身份
+    abstraction: 一张表一个 zod 行类型、一个枚举一份 zod 定义，类型与解析器同源；不含任何行为
+    invariants:
+      - 只依赖 zod，不导入地基与业务的其他代码
+      - 枚举取值与迁移里的 check 约束一一对应（ENUM_COLUMNS 登记列名供测试核对）
+
+  - id: base.db
+    name: 存储与迁移
+    summary: 给出连接池与事务、按序迁移库结构、分配对人编号
+    abstraction: 连接、迁移、编号三件互不依赖的机制各一个文件；迁移脚本按四位编号顺序只追加
+
+  - id: base.write
+    name: 写入口与共享事实
+    summary: 让每次写操作在一个事务里落业务表并留不可改的事件
+    abstraction: 按「事务机制 / 共享事实」切分：runWrite 只管事务与事件，项目与任务的跨模块读写各一个文件，经 WriteScope 写
+    invariants:
+      - runWrite 里业务表与事件同一事务：回调抛错两者都不落，回调没 emit 也补记一条 op.action，只有声明 quiet 的心跳式写操作不补（对账空跑、门判没补检查项，gix#10028）
+      - 任务存的事实 status 只经 setTaskStatus 改，相同不记、每次改记 task.status 事件
+      - 任务合入或关闭时，没答的回开始门卡在同一事务里作废并留原因
+    excludes: [任务事实态推导与看板 → flow.work.task, 项目登记工具 → flow.ops.system, 编号分配 → base.db]
+
+  - id: base.tools
+    name: 工具框架
+    summary: 让一个工具定义同时成为 HTTP 与 MCP，并统一包成信封
+    abstraction: 按「定义 / 调用 / 信封 / 上下文」切分：定义只是数据，invokeTool 是 HTTP 与 MCP 共用的唯一执行入口
+    invariants:
+      - 工具一律经 invokeTool 执行：先查调用方，再校验入参，再跑 handler，任何异常都转成失败信封
+      - 失败信封都带 code、hint 与 class（input / unsupported / transient），GixError 不给分类时按错误码推
+      - 审核会话号前缀 review- 的调用方先过审核者权限检查，连接上绑定的审核身份不能被入参 sessionId 改掉
+    excludes: [把工具挂成 HTTP 路由与 MCP 服务 → server.routes, 登记全部模块的工具清单 → flow.assembly, 审核者能调哪些工具 → flow.proof.review]
+
+  - id: base.ports
+    name: 外部端口
+    summary: 定义七个外部依赖接口，并给测试内存假实现
+    abstraction: 按外部系统一类一个接口文件：托管端与本机 git 一组、取证与执行一组、架构台执行一组；假实现另成一组，生产实现在服务端
+
+  - id: base.forge
+    name: 托管端选择
+    summary: 按项目配置给出 GitLab 或本地托管端
+    abstraction: 选择、本地托管实现、流水线与可合并性换算三块；本地托管端结构上就是一个 GitLabPort
+    invariants:
+      - 只按 project.forge 选：local 给 LocalForge，否则给注入的 GitLab 端口，不因 GitLab 不通回退到本地
+
+  - id: base.testing
+    name: 测试夹具
+    summary: 给测试一个独立 schema 的库、假端口与可控时钟
+    abstraction: 测试库、测试环境、图解夹具各一个文件；环境组装时与服务启动一样调一次跨模块接线
+
+  # ───────── base.domain ─────────
+  - id: base.domain.enums
+    parent: base.domain
+    name: 枚举
+    kind: component
+    summary: 定义全部状态与类别的取值
+    responsibility: >-
+      全部 zod 枚举（任务事实、任务来路 created_via、卡类型与对象（含说明书卡 arch / arch_decision）、线索来源（含架构台 arch、合入后检查 post_merge）、检查项类别、证据来源与级别、判定六态、门结果等）及其类型；ENUM_COLUMNS 登记每个枚举对应的表列。不负责取值的业务含义。
+    codeRefs: [packages/core/src/domain/enums.ts]
+    dataStructures: [ds.TaskStatus, ds.TaskState, ds.CardType, ds.CardStatus, ds.CheckCategory, ds.EvidenceSource, ds.EvidenceLevel, ds.VerdictState]
+
+  - id: base.domain.entities
+    parent: base.domain
+    name: 表行类型
+    kind: component
+    summary: 定义每张表的行类型，并能从库行解析校验
+    responsibility: 每张业务表的 zod 行类型（项目、线索、任务、合入请求、方案档案、规则、检查项与判据、卡、执行段、证据、判定、审核意见、门判定、发版、提醒、溯源、事件）。不负责读写这些表。方案档案行的 arch_legend（第三轮 S2）。审核意见行的标签 severity / category / in_scope / regression / file（gix#10023，旧行为 null）。
+    codeRefs: [packages/core/src/domain/entities.ts]
+    dataStructures: [ds.Project, ds.Lead, ds.Task, ds.TaskMr, ds.PlanDoc, ds.Rule, ds.MustHave, ds.RunSpec, ds.CheckCase, ds.Criteria, ds.Check, ds.CardQuestion, ds.Card, ds.Round, ds.RoundReport, ds.Evidence, ds.Verdict, ds.ReviewFinding, ds.GateDecision, ds.Release, ds.Event]
+
+  - id: base.domain.actor
+    parent: base.domain
+    name: 调用方身份
+    kind: component
+    summary: 解析并书写人、智能体、系统三类调用方身份
+    responsibility: Actor 类型（human / agent / system）与 kind:id 文本的解析、书写。不负责鉴权。
+    codeRefs: [packages/core/src/domain/actor.ts]
+    provides: [if.base.domain.parseActor, if.base.domain.actorText]
+    dataStructures: [ds.Actor]
+
+  # ───────── base.db ─────────
+  - id: base.db.pool
+    parent: base.db
+    name: 连接池与事务
+    kind: component
+    summary: 建连接池，在一个事务里跑一段读写
+    responsibility: 按连接串与 schema 建 pg 连接池（时间以 ISO 字符串、bigint 以字符串进出），withTx 在一个连接上 begin / commit，抛错回滚。不负责写事件。
+    codeRefs: [packages/core/src/db/pool.ts]
+    provides: [if.base.db.createPool, if.base.db.withTx]
+
+  - id: base.db.migrate
+    parent: base.db
+    name: 迁移
+    kind: component
+    summary: 按编号顺序把没跑过的迁移各在一个事务里跑完
+    responsibility: >-
+      迁移框架（advisory lock 防并发、schema_migrations 记版本、文件名与编号查重）与全部迁移脚本（含融合 W4 的说明书卡、架构台请求 arch_request、合入后检查 post_merge_check、履历缓存 arch_mr_files、设计归档 arch_design_archive）；测试用的删 schema。不负责连接池。
+      1090_r3_arch_legend：plan_doc 加 arch_legend 列（第三轮 S2）。1101_review_converge：审核意见加 5 列标签、审核记录加 kind / base_sha / converge（gix#10023）。
+    codeRefs: [packages/core/src/db/migrate.ts, packages/core/migrations/**]
+    provides: [if.base.db.migrate]
+
+  - id: base.db.numbering
+    parent: base.db
+    name: 编号分配
+    kind: component
+    summary: 在写事务里分配 L-n、K-n 与任务内 C1.. 编号
+    responsibility: 按项目（检查项按任务）计数器 upsert 拿行锁分配对人编号，回滚则不消耗。不负责任务号（任务号 = issue 号）。
+    codeRefs: [packages/core/src/db/numbering.ts]
+    provides: [if.base.db.allocNo]
+
+  # ───────── base.write ─────────
+  - id: base.write.run-write
+    parent: base.write
+    name: 写入口
+    kind: component
+    summary: 在一个事务里跑写操作，并记下它发出的全部事件
+    responsibility: runWrite(db, actor, op, fn)：开事务、把 WriteScope（tx、actor、emit）交给 fn，fn 完成后把收集的事件逐条写入 event 表（带请求号）；一条都没收到时补记 op.action，op.quiet 时不补。不负责业务表写什么。
+    codeRefs: [packages/core/src/write/**]
+    provides: [if.base.write.runWrite, if.base.write.WriteScope]
+
+  - id: base.write.project-repo
+    parent: base.write
+    name: 项目事实
+    kind: component
+    summary: 按 key 查项目，登记或更新项目并核对托管端设置
+    responsibility: findProject / getProject 按 key 查项目；upsertProject 在写事务里登记或更新并记 project.upsert；checkForge 拒绝把禁止本地托管的项目改成 local、local 必须有本机仓库。不负责项目登记工具与能力目录。
+    codeRefs: [packages/core/src/repo/project.ts]
+    provides: [if.base.write.getProject, if.base.write.upsertProject]
+
+  - id: base.write.task-repo
+    parent: base.write
+    name: 任务事实
+    kind: component
+    summary: 按编号查任务，改任务存的事实并记事件
+    responsibility: findTaskByCode / getTaskByCode 按项目与任务号查任务；setTaskStatus 改 open / merged / done / dropped / shelved 并记 task.status，合入或关闭时把没答的回开始门卡作废。不负责事实态推导（在任务模块）。
+    codeRefs: [packages/core/src/repo/task.ts]
+    provides: [if.base.write.setTaskStatus, if.base.write.getTaskByCode]
+
+  # ───────── base.tools ─────────
+  - id: base.tools.define
+    parent: base.tools
+    name: 工具定义
+    kind: component
+    summary: 让业务模块用一份定义声明工具与模块
+    responsibility: >-
+      ToolDef（名字、说明、zod 入参、可选 HTTP 别名、只读、断线不入队、允许的调用方、暴露面、handler，以及只对 MCP 通道生效的 mcpSchema / mcpResult）与 defineTool / defineModule；
+      slimSchema 按 mcpSchema 给 MCP 公布的入参定义做减法（删说明、删字段、放宽子结构、补 MCP 层读的入参；路径对不上即抛错），mcp-view 是各工具 mcpResult 共用的小函数（截短、挑键、约定摘要）。不负责挂路由。
+    codeRefs: [packages/core/src/tools/define.ts, packages/core/src/tools/publish.ts, packages/core/src/tools/mcp-view.ts]
+    provides: [if.base.tools.defineTool, if.base.tools.defineModule, if.base.tools.ToolDef]
+
+  - id: base.tools.invoke
+    parent: base.tools
+    name: 工具调用
+    kind: component
+    summary: 按调用方、入参、执行的顺序跑工具，结果一律包成信封
+    responsibility: invokeTool：查允许的调用方、入参 sessionId 改记账身份、审核会话的权限检查、zod 校验入参、执行 handler、给下一步命令带实例环境；toErrEnvelope 把 GixError、PortError、pg 约束冲突与其他异常转成失败信封（GixErrorWithDetails 的 details 放进失败信封）。不负责协议（HTTP / MCP）。
+    codeRefs: [packages/core/src/tools/invoke.ts]
+    provides: [if.base.tools.invokeTool]
+
+  - id: base.tools.result
+    parent: base.tools
+    name: 信封与错误
+    kind: component
+    summary: 定义成功与失败信封、错误码与 HTTP 状态
+    responsibility: >-
+      Envelope、Next（下一步：一句话、等谁、可复制命令）、错误码到 HTTP 状态与错误分类的映射（含架构台请求版本不支持 unsupported_version → 400）、GixError 与 notFound；GixErrorWithDetails（少数业务错误带结构化现状，如 lead_not_pending 带占着线索的那张卡，放进失败信封的 details）。不负责异常转换。
+    codeRefs: [packages/core/src/tools/result.ts]
+    provides: [if.base.tools.GixError, if.base.tools.notFound, if.base.tools.statusOf]
+    dataStructures: [ds.Envelope, ds.Next]
+
+  - id: base.tools.context
+    parent: base.tools
+    name: 服务依赖与调用上下文
+    kind: component
+    summary: 定义进程级依赖与一次工具调用的上下文
+    responsibility: CoreConfig 与默认值、ServiceDeps（库、端口、配置、时钟）、ToolCtx（依赖、调用方、请求号、MCP 客户端名）。不负责装配依赖（在服务端与测试夹具）。
+    codeRefs: [packages/core/src/context.ts]
+    provides: [if.base.tools.ServiceDeps, if.base.tools.ToolCtx, if.base.tools.defaultCoreConfig]
+
+  # ───────── base.ports ─────────
+  - id: base.ports.forge
+    parent: base.ports
+    name: 托管端与本机 git 端口
+    kind: component
+    summary: 定义 GitLab 与本机 git 仓库两个端口
+    responsibility: GitLabPort（issue、合入请求与备注、提交状态、流水线与作业、测试报告、文件元信息、溯源）与 GitLocalPort（本机分支、提交、改动文件、blame、合入）及其数据形状。不负责实现。
+    codeRefs: [packages/core/src/ports/gitlab.ts, packages/core/src/ports/git-local.ts]
+    provides: [if.base.ports.GitLabPort, if.base.ports.GitLocalPort]
+
+  - id: base.ports.proof
+    parent: base.ports
+    name: 取证与执行端口
+    kind: component
+    summary: 定义 Remote、本机冒烟、执行机、审核者四个端口
+    responsibility: RemotePort（按 runId 取封存报告）、LocalSmokePort（读冒烟报告文件）、RunnerPort（临时 worktree 里跑命令并原样记录）、ReviewerPort（拉起另一种模型审核并原样记录）。端口只执行和记录，不判定。
+    codeRefs: [packages/core/src/ports/remote.ts, packages/core/src/ports/local-smoke.ts, packages/core/src/ports/runner.ts, packages/core/src/ports/reviewer.ts]
+    provides: [if.base.ports.RemotePort, if.base.ports.LocalSmokePort, if.base.ports.RunnerPort, if.base.ports.ReviewerPort]
+
+  - id: base.ports.arch
+    parent: base.ports
+    name: 架构台执行端口
+    kind: component
+    summary: 定义让执行机在架构台仓库跑命令的端口与命令约定
+    responsibility: >-
+      ArchPort（apply：说明书卡同意后跑 arch own / baseline / review 并提交到描述分支；diff：算人拥有文件的改动；stale：合入后判说明书过期；archive：归档设计）及其请求与记录形状；
+      与架构台约定的命令与参数（desk-contract.ts：ARCH_AFTER、ARCH_CLI、afterArgs）、arch gate 输出里「约定内、描述待跟上」的字段名与解析、「约定新建、代码已落」的 plannedNewModules 解析与合并口径（plannedNewBrief：gate 与草图核对两处来源合并，放行门与合入后检查共用）、设计名取法。端口只执行和记录，不判定；
+      desk-contract.ts 只放常量与纯函数、不引用任何业务模块，是端口的命令词汇。
+      summary（第三轮 S2：模块的名字、一句话、层、父模块、深链，失败写 error）与 desk-contract 的 ARCH_CLI.summary、parseArchSummary。
+    codeRefs: [packages/core/src/ports/arch.ts, packages/core/src/ports/desk-contract.ts]
+    provides: [if.base.ports.ArchPort, if.base.ports.parsePlannedUndescribed]
+
+  - id: base.ports.fakes
+    parent: base.ports
+    name: 内存假实现
+    kind: component
+    summary: 给测试七个可预置结果的内存假端口
+    responsibility: >-
+      FakeGitLab、FakeGitLocal、FakeRemote、FakeLocalSmoke、FakeRunner、FakeReviewer、FakeArch 与 createFakePorts。不用于生产。
+      假架构台的 summary 默认返回「没接」，测试往 summaryResult 放假数据（第三轮 S2）。
+    codeRefs: [packages/core/src/ports/fakes/**]
+
+  # ───────── base.forge ─────────
+  - id: base.forge.select
+    parent: base.forge
+    name: 按项目选托管端
+    kind: component
+    summary: 按项目配置返回该用的托管端与合入提示
+    responsibility: forgeOf / forgeById 按 project.forge 选 LocalForge 或注入的 GitLab 端口；目标分支的本机引用 targetRefFor（本地托管 = 分支名，GitLab = origin/<分支>）；托管端名字、在哪合入的提示、本地托管项目的分支（<项目 key>/<号>，已建合入请求的沿用登记的分支）与 worktree 做法约定。不负责合入本身。
+    codeRefs: [packages/core/src/forge/index.ts]
+    provides: [if.base.forge.forgeOf, if.base.forge.forgeById, if.base.forge.targetRefFor, if.base.forge.localWorkGuide]
+
+  - id: base.forge.local
+    parent: base.forge
+    name: 本地托管端
+    kind: component
+    summary: 用本机库与本机仓库代替 GitLab 提供 issue 与合入请求
+    responsibility: LocalForge：issue、合入请求、备注、提交状态存本机库（local_* 表），合入请求的头提交、改动、行数与冲突取本机仓库；没有流水线（一律为空）；本地编号从 10001 起。不负责合入（在 flow.merge.forge）。
+    codeRefs: [packages/core/src/forge/local.ts, packages/core/src/forge/line-count.ts]
+    provides: [if.base.forge.LocalForge]
+
+  - id: base.forge.pipeline
+    parent: base.forge
+    name: 流水线与可合并性
+    kind: component
+    summary: 认出合入请求的流水线，把 GitLab 冲突字段换成可合并性
+    responsibility: resolveMrPipeline 与合并结果流水线核对（refs/merge-requests/<iid>/merge 是否就是该源提交的合并结果）；mergeabilityFromGitlab 把 has_conflicts / merge_status 换成 clean / conflict / checking / unknown。不负责判门。
+    codeRefs: [packages/core/src/forge/mr-pipeline.ts, packages/core/src/forge/mergeability.ts]
+    provides: [if.base.forge.resolveMrPipeline, if.base.forge.mergeabilityFromGitlab]
+
+  # ───────── base.testing ─────────
+  - id: base.testing.db
+    parent: base.testing
+    name: 测试库
+    kind: component
+    summary: 给每个测试文件建一个跑完迁移的独立 schema
+    responsibility: createTestDb：建 schema、跑全部迁移、建指向它的连接池，cleanup 关池删 schema。不负责假端口。
+    codeRefs: [packages/core/src/testing/db.ts]
+
+  - id: base.testing.env
+    parent: base.testing
+    name: 测试环境
+    kind: component
+    summary: 给测试一套假端口、临时数据目录与可控时钟的依赖
+    responsibility: createTestEnv：测试库 + createFakePorts + 临时数据目录 + 可改的时钟，并调一次跨模块接线；再导出假端口。不负责业务数据夹具。
+    codeRefs: [packages/core/src/testing/index.ts]
+
+  - id: base.testing.explain
+    parent: base.testing
+    name: 图解夹具
+    kind: component
+    summary: 给测试一份能过核对的最小图解与方案档案
+    responsibility: >-
+      minimalExplainHtml 生成照模板结构的一屏图解（按正文 .wrap 的 scrollHeight 回报高度）；seedPlanWithExplain 存图解文件并直插一版方案档案。不负责图解核对规则。
+    codeRefs: [packages/core/src/testing/explain.ts]
+
+relations:
+  - id: rel.base.write-tx
+    from: base.write.run-write
+    to: base.db.pool
+    type: commands
+    mode: async
+    interface: if.base.db.withTx
+    purpose: 让业务表与事件同进同退
+    description: runWrite 把整个写操作包进 withTx；回调完成后在同一事务里插入事件行，抛错则整体回滚。
+
+  - id: rel.base.invoke-reviewer
+    from: base.tools.invoke
+    to: flow.proof.review
+    type: queries
+    mode: async
+    interface: if.flow.proof.review.reviewerToolDenied
+    purpose: 拦下审核者调不该调的工具
+    description: 调用方或入参会话号带 review- 前缀时，invokeTool 在执行 handler 前查这些会话号属不属于某次审核、该工具是否允许；返回 GixError 即包成失败信封。地基向上依赖业务模块（代码事实）。
+
+  - id: rel.base.invoke-handler
+    from: base.tools.invoke
+    to: flow
+    type: commands
+    mode: async
+    via: channel:callback@base.tools
+    purpose: 执行校验过入参的工具
+    description: invokeTool 校验完调用方与入参后调 def.handler(ctx, input)；handler 由各业务模块用 defineTool 定义，返回 { data, next } 或抛 GixError。
+
+  - id: rel.base.forge-git
+    from: base.forge.local
+    to: base.ports.forge
+    type: queries
+    mode: async
+    interface: if.base.ports.GitLocalPort
+    via: port:if.base.ports.GitLocalPort
+    purpose: 取本地合入请求的头提交、改动与冲突
+    description: LocalForge 经 deps.ports.gitLocal 取源分支头提交、改动文件、提交列表、两版文件内容与 merge-tree 冲突；生产由服务端的 git 命令实现，测试由假实现。
+
+  - id: rel.base.forge-local-tx
+    from: base.forge.local
+    to: base.db.pool
+    type: commands
+    mode: async
+    interface: if.base.db.withTx
+    purpose: 本地编号分配与建 issue 原子完成
+    description: 建本地 issue / 合入请求时在 withTx 里先拿 advisory 锁分配编号再插行（不经 runWrite、不记事件）。
+
+  - id: rel.base.pipeline-gitlab
+    from: base.forge.pipeline
+    to: base.ports.forge
+    type: queries
+    mode: async
+    interface: if.base.ports.GitLabPort
+    via: port:if.base.ports.GitLabPort
+    purpose: 确认流水线属于这个合入请求
+    description: resolveMrPipeline / mergeResultMismatch 经调用方给的托管端取合入请求的流水线与合并提交的父提交，核对合并结果流水线是否对应源提交。
+
+  - id: rel.base.testdb-migrate
+    from: base.testing.db
+    to: base.db.migrate
+    type: commands
+    mode: async
+    interface: if.base.db.migrate
+    purpose: 给测试建好结构一致的库
+    description: createTestDb 对新 schema 跑全部迁移，cleanup 时删掉该 schema。
+
+  - id: rel.base.testenv-wiring
+    from: base.testing.env
+    to: flow.assembly
+    type: commands
+    interface: if.flow.assembly.installHooks
+    purpose: 让测试与服务用同一套跨模块接线
+    description: createTestEnv 组装好依赖后调 installHooks 一次（与 server 的 createApp 相同）。地基向上依赖装配（代码事实）。
+
+  - id: rel.base.testexplain-save
+    from: base.testing.explain
+    to: flow.start.plan
+    type: commands
+    mode: async
+    interface: if.flow.start.plan.saveExplain
+    purpose: 把夹具图解存成正式文件
+    description: seedPlanWithExplain 调方案模块的 saveExplain 把图解写进数据目录，再直插 plan_doc 行。地基向上依赖业务模块（代码事实）。
+
+interfaces:
+  - id: if.base.write.runWrite
+    name: runWrite
+    owner: base.write.run-write
+    signature: |
+      runWrite<T>(db: Db, actor: Actor, op: { action: string; projectId?: string | null; requestId?: string | null; quiet?: boolean },
+                  fn: (w: WriteScope) => Promise<T>): Promise<T>
+    semantics: |
+      - 所有写操作的入口：fn 在同一事务里写业务表，并用 w.emit 追加事件；fn 返回后逐条插入 event 表
+      - fn 抛错整体回滚（业务表与事件都不落）；fn 没 emit 时补记一条 op.action，op.quiet 时不补（只给「没事发生就不该留痕」的心跳式写操作用）
+  - id: if.base.write.WriteScope
+    name: WriteScope
+    owner: base.write.run-write
+    signature: |
+      interface WriteScope {
+        tx: Tx;
+        actor: Actor;
+        emit(e: { action: string; projectId?: string | null; subjectType?: string | null; subjectId?: string | null; payload?: Record<string, unknown> }): void;
+      }
+    semantics: 写操作回调拿到的作用域；跨模块共享的写函数（setTaskStatus、upsertProject 等）都收它，保证在调用方的事务里写。
+  - id: if.base.write.setTaskStatus
+    name: setTaskStatus
+    owner: base.write.task-repo
+    signature: |
+      setTaskStatus(w: WriteScope, task: Pick<Task, 'id' | 'project_id' | 'status'>, to: TaskStatus, reason: string): Promise<void>
+    semantics: |
+      - 相同不记；改了记 task.status（from / to / reason）
+      - to 为 merged / done / dropped 时，同事务把该任务 pending 的回开始门卡置 void，记 card.void 与 back.void
+  - id: if.base.write.getTaskByCode
+    name: getTaskByCode
+    owner: base.write.task-repo
+    signature: |
+      getTaskByCode(q: Queryable, projectId: string, code: string): Promise<Task>
+    semantics: 找不到抛 not_found（GixError）。
+  - id: if.base.write.getProject
+    name: getProject
+    owner: base.write.project-repo
+    signature: |
+      getProject(q: Queryable, key: string): Promise<Project>
+    semantics: 按 key 查项目；找不到抛 not_found。
+  - id: if.base.write.upsertProject
+    name: upsertProject
+    owner: base.write.project-repo
+    signature: |
+      upsertProject(w: WriteScope, input: { key: string; gitlab_path: string; name?: string; default_branch?: string;
+                    local_repo_path?: string | null; forge?: 'gitlab' | 'local'; local_forbidden?: boolean }): Promise<Project>
+    semantics: |
+      - 按 key 登记或更新，没给的 forge / local_forbidden 保持原值；记 project.upsert
+      - 禁止本地托管的项目设成 local 抛 forbidden；local 没有本机仓库抛 bad_input
+  - id: if.base.db.allocNo
+    name: allocNo
+    owner: base.db.numbering
+    signature: |
+      allocNo(tx: Tx, projectId: string, seq: 'L' | 'K' | 'C' | 'R' | 'B', scope?: string): Promise<{ no: number; code: string }>
+    semantics: 必须在写事务里调；计数器行锁让并发事务排队，回滚不消耗编号；C 序列必须给任务 id 作 scope。
+  - id: if.base.db.withTx
+    name: withTx
+    owner: base.db.pool
+    signature: |
+      withTx<T>(db: Db, fn: (tx: Tx) => Promise<T>): Promise<T>
+    semantics: begin → fn → commit；fn 抛错 rollback 后重抛；连接总会归还。
+  - id: if.base.db.createPool
+    name: createPool
+    owner: base.db.pool
+    signature: |
+      createPool(opts: { connectionString: string; schema?: string; max?: number }): Db
+  - id: if.base.db.migrate
+    name: migrate
+    owner: base.db.migrate
+    signature: |
+      migrate(connectionString: string, schema?: string, dir?: string): Promise<{ applied: string[]; skipped: string[] }>
+    semantics: advisory lock 防多进程同时迁移；每个文件一个事务，失败回滚并抛错；可重复执行。
+  - id: if.base.domain.parseActor
+    name: parseActor
+    owner: base.domain.actor
+    signature: |
+      parseActor(s: string | undefined | null): Actor | null
+    semantics: 解析 human:<名> / agent:<会话 id> / system:<名>；不合法返回 null。不防伪造。
+  - id: if.base.domain.actorText
+    name: actorText
+    owner: base.domain.actor
+    signature: |
+      actorText(a: Actor): string
+  - id: if.base.tools.defineTool
+    name: defineTool
+    owner: base.tools.define
+    signature: |
+      defineTool<I extends ZodType, O>(def: ToolDef<I, O>): ToolDef<I, O>
+    semantics: 只是带类型的恒等函数；同一个定义被服务端挂成 POST /api/tools/<name>、可选 HTTP 别名与 MCP 工具。
+  - id: if.base.tools.defineModule
+    name: defineModule
+    owner: base.tools.define
+    signature: |
+      defineModule(m: { name: string; owner: 'W0' | 'W1' | 'W2' | 'W3' | 'W5'; tools: AnyToolDef[] }): GixModule
+  - id: if.base.tools.ToolDef
+    name: ToolDef
+    owner: base.tools.define
+    signature: |
+      interface ToolDef<I extends ZodType, O> {
+        name: string;                 // snake_case，全局唯一
+        description: string;
+        input: I;
+        http?: { method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; path: string };
+        readOnly?: boolean;
+        noOfflineQueue?: boolean;     // 断线时 CLI 不入离线队列
+        actors?: ReadonlyArray<'human' | 'agent' | 'system'>;
+        expose?: { mcp?: boolean; http?: boolean };
+        handler(ctx: ToolCtx, input: output<I>): Promise<{ data: O; next?: Next }>;
+      }
+    semantics: 写操作在 handler 里用 runWrite；handler 抛 GixError 得失败信封。
+  - id: if.base.tools.invokeTool
+    name: invokeTool
+    owner: base.tools.invoke
+    signature: |
+      invokeTool(def: AnyToolDef, ctx: ToolCtx, raw: unknown): Promise<Envelope>
+    semantics: |
+      - 顺序：调用方不在 def.actors → forbidden；agent 入参带 sessionId 改记账身份（连接已绑定审核身份时不改）；审核会话先查权限；zod 校验失败 → bad_input；执行 handler
+      - 不抛异常：GixError / PortError（port_error）/ pg 约束冲突（conflict、bad_input）/ 其他（internal）都转成失败信封
+      - 非默认实例时给 next.command 里的 gix3 命令前加实例环境
+  - id: if.base.tools.GixError
+    name: GixError
+    owner: base.tools.result
+    signature: |
+      class GixError extends Error {
+        constructor(code: string, message: string, hint: string, details?: unknown, cls?: 'input' | 'unsupported' | 'transient');
+        readonly code: string; readonly hint: string; readonly cls: ErrorClass;
+      }
+    semantics: 业务错误；invokeTool 包成 { ok:false, code, message, hint, class }，HTTP 状态按 statusOf（未知码 409）。
+  - id: if.base.tools.notFound
+    name: notFound
+    owner: base.tools.result
+    signature: |
+      notFound(what: string, hint?: string): GixError
+  - id: if.base.tools.statusOf
+    name: statusOf
+    owner: base.tools.result
+    signature: |
+      statusOf(code: string): number
+    semantics: bad_input 400、unauthorized 401、forbidden 403、not_found 404、conflict 409、port_error 502、internal 500，其余 409。
+  - id: if.base.tools.ServiceDeps
+    name: ServiceDeps
+    owner: base.tools.context
+    signature: |
+      interface ServiceDeps { db: Db; ports: Ports; config: CoreConfig; now(): Date }
+    semantics: 进程级依赖，一个服务实例一份；生产由 server 装配，测试由 createTestEnv 装假端口与可控时钟。
+  - id: if.base.tools.ToolCtx
+    name: ToolCtx
+    owner: base.tools.context
+    signature: |
+      interface ToolCtx { deps: ServiceDeps; actor: Actor; requestId: string | null; client?: string | null }
+  - id: if.base.tools.defaultCoreConfig
+    name: defaultCoreConfig
+    owner: base.tools.context
+    signature: |
+      defaultCoreConfig(o: Partial<CoreConfig> & { dataDir: string }): CoreConfig
+    semantics: 缺省 publicUrl http://127.0.0.1:7331、领取 120 分钟、续期 30 分钟。
+  - id: if.base.ports.GitLabPort
+    name: GitLabPort
+    owner: base.ports.forge
+    signature: |
+      interface GitLabPort {
+        createIssue(path, input): Promise<GlIssue>; getIssue(path, iid): Promise<GlIssue | null>;
+        addIssueNote(path, iid, body): Promise<GlNote>; updateIssueNote(path, iid, noteId, body): Promise<GlNote | null>;
+        getMr(path, iid): Promise<GlMr | null>; addMrNote(...); listMrNotes(...); updateMrNote(...);
+        getMrDiffStat(path, iid); getMrChanges(path, iid): Promise<string[] | null>;
+        getMrFileStats?(path, iid); getMrMergeability?(path, iid): Promise<MrMergeability | null>; getBranchHead?(path, branch);
+        setCommitStatus(path, sha, status): Promise<void>;
+        listMergedMrs(path, opts); listPipelines(path, opts); listMrPipelines(path, iid);
+        listPipelineJobs(path, id); listPipelineBridges(path, id); getJob(path, id);
+        getPipelineTestReport(path, id); getJobArtifactFile(path, jobId, artifact); getFileMeta(path, file, ref);
+        getCommit(path, sha); blame(path, file, ref, range?); listMrsForCommit(path, sha);
+      }
+    semantics: 外部出错抛 PortError（invokeTool 转成 port_error）；访问 issue / 合入请求 / 流水线一律经 forgeOf 取端口。
+    implementedBy: [server.adapters, base.forge.local, base.ports.fakes]
+  - id: if.base.ports.GitLocalPort
+    name: GitLocalPort
+    owner: base.ports.forge
+    signature: |
+      interface GitLocalPort extends GitLocalForgePort {
+        listBranches(repo); commitsBetween(repo, base, ref); changedFiles(repo, base, ref);
+        revParse(repo, ref): Promise<string | null>; blameLine(repo, file, line, ref?);
+        logSince(repo, ref, since); entryMode(repo, ref, file); listFiles(repo, ref);
+      }
+      interface GitLocalForgePort {
+        fileAt(repo, ref, file); diffStat(repo, base, ref); mergeTree(repo, target, source): Promise<{ clean: boolean; files: string[] }>;
+        isAncestor(repo, ancestor, ref); mergeInto(repo, o: { sourceSha; targetBranch; message }): Promise<LocalMergeResult>;
+      }
+    semantics: mergeInto 调用方负责项目级加锁；目标分支检出在别的 worktree 时只在那里快进。
+    implementedBy: [server.adapters, base.ports.fakes]
+  - id: if.base.ports.RemotePort
+    name: RemotePort
+    owner: base.ports.proof
+    signature: |
+      interface RemotePort {
+        getSealedReport(runId: string, opts?: { debugId?: string; exportDir?: string }): Promise<SealedReport | null>;
+      }
+    semantics: 只取封存报告原文与哈希、包指纹；判定在 GIX 里按原始记录做。
+    implementedBy: [server.adapters, base.ports.fakes]
+  - id: if.base.ports.LocalSmokePort
+    name: LocalSmokePort
+    owner: base.ports.proof
+    signature: |
+      interface LocalSmokePort { readReport(path: string): Promise<SmokeReportFile | null> }
+    implementedBy: [server.adapters, base.ports.fakes]
+  - id: if.base.ports.RunnerPort
+    name: RunnerPort
+    owner: base.ports.proof
+    signature: |
+      interface RunnerPort { run(req: RunnerRequest): Promise<RunnerRecord> }
+      // RunnerRequest: runId, repoPath, commit, mrIid, spec: RunSpec, testFiles, workRoot, targetRef?, sketch?
+      // RunnerRecord: fetch, worktree(clean_before, dirty_after, removed), env, steps[], test_files, junit, tap, sketch_check?, target?, env_refs?, env_error
+    semantics: 在提交的临时干净 worktree 里按 RunSpec 跑命令并原样记录；只执行和记录，不判通过与否。
+    implementedBy: [server.adapters, base.ports.fakes]
+  - id: if.base.ports.ReviewerPort
+    name: ReviewerPort
+    owner: base.ports.proof
+    signature: |
+      interface ReviewerPort {
+        review(req: ReviewerRequest): Promise<ReviewerRecord>;   // runId, reviewer: codex|claude|glm, sessionId, repoPath, commit, prompt, model?, effort?
+        options?(): ReviewerOptions;
+      }
+    semantics: 建只读副本、无界面拉起审核者、等它结束并原样记下输出；env_error 有值即没跑成；不判定。
+    implementedBy: [server.adapters, base.ports.fakes]
+  - id: if.base.forge.forgeOf
+    name: forgeOf
+    owner: base.forge.select
+    signature: |
+      forgeOf(deps: ServiceDeps, project: Project): GitLabPort
+    semantics: project.forge = local 给 new LocalForge(deps, project)，否则给 deps.ports.gitlab；不按连通性回退。
+  - id: if.base.forge.forgeById
+    name: forgeById
+    owner: base.forge.select
+    signature: |
+      forgeById(deps: ServiceDeps, projectId: string): Promise<GitLabPort>
+  - id: if.base.forge.targetRefFor
+    name: targetRefFor
+    owner: base.forge.select
+    signature: |
+      targetRefFor(project: Pick<Project, 'forge'>, branch: string | null | undefined): string | null
+    semantics: 纯函数；本地托管给分支名，GitLab 给 origin/<分支>，没有分支给 null。执行机注入的 $GIX_TARGET_REF 与门回退本机算改动都用它，口径一致。
+  - id: if.base.forge.localWorkGuide
+    name: localWorkGuide
+    owner: base.forge.select
+    signature: |
+      localWorkGuide(project: Project, task: { issue_iid: number | null; no: number }, existingBranch?: string | null): { kind: 'local'; repo; target_branch; branch; worktree; setup; rules: string[] } | null
+    semantics: 本地托管项目领任务时给的分支与 worktree 约定；gitlab 项目返回 null。
+  - id: if.base.forge.LocalForge
+    name: LocalForge
+    owner: base.forge.local
+    signature: |
+      class LocalForge implements GitLabPort {
+        constructor(deps: ServiceDeps, project: Project);
+        getMrRow(iid: number): Promise<LocalMrRow | null>;
+        liveHead(m: LocalMrRow): Promise<string>;
+        static allocIid(q: Queryable, projectId: string, kind: 'issue' | 'mr'): Promise<number>;
+        // 其余同 GitLabPort；流水线类方法一律返回空
+      }
+  - id: if.base.forge.resolveMrPipeline
+    name: resolveMrPipeline
+    owner: base.forge.pipeline
+    signature: |
+      resolveMrPipeline(gl: GitLabPort, path: string, mr: GlMr, sourceSha: string): Promise<MrPipelinePick>
+    semantics: 认出属于该合入请求的流水线；合并结果流水线须核对是该源提交的合并结果。
+  - id: if.base.forge.mergeabilityFromGitlab
+    name: mergeabilityFromGitlab
+    owner: base.forge.pipeline
+    signature: |
+      mergeabilityFromGitlab(f: GlMergeFields, o: { target_sha: string | null; files?: string[] }): MrMergeability
+    semantics: 纯函数；GitLab 还在重算（unchecked / checking 等）时给 checking，不拿上一次的 has_conflicts 当结论。
+
+  - id: if.base.ports.ArchPort
+    name: ArchPort
+    owner: base.ports.arch
+    signature: |
+      interface ArchPort {
+        apply(req: ArchApplyRequest): Promise<ArchApplyRecord>      // own / baseline / review，提交到描述分支（带 GIX-Card）
+        diff(req: ArchDiffRequest): Promise<ArchDiffRecord>         // 人拥有文件在描述仓库里的 git diff
+        stale(req: ArchStaleRequest): Promise<ArchStaleRecord>      // arch stale --json，只读
+        archive(req: ArchArchiveRequest): Promise<ArchApplyRecord>  // arch sketch archive <设计>
+      }
+    semantics: 都在跑 GIX 的这台机器上做，架构台检出目录取执行机环境 ARCH_DESK；只执行和记录（命令、退出码、输出、分支、提交），判要不要执行、建不建任务在业务模块。
+    implementedBy: [server.adapters.arch, base.ports.fakes]
+  - id: if.base.ports.parsePlannedUndescribed
+    name: parsePlannedUndescribed
+    owner: base.ports.arch
+    signature: |
+      parsePlannedUndescribed(raw: string | null | undefined): PlannedUndescribed[] | null
+      plannedUndescribedText(n: number): string
+      afterArgs(a: ArchAfter, req): string[]
+    semantics: 纯函数：从 arch gate 的 JSON 输出里取「约定内的新连线，描述待跟上」那一列（不是 gate JSON 返回 null）；按决定种类拼执行机命令参数。
+
+dataStructures:
+  - id: ds.Actor
+    name: Actor
+    definition: |
+      type Actor = { kind: 'human' | 'agent' | 'system'; id: string }
+  - id: ds.TaskStatus
+    name: TaskStatus
+    definition: |
+      type TaskStatus = 'open' | 'merged' | 'done' | 'dropped' | 'shelved'   // 存的事实
+  - id: ds.TaskState
+    name: TaskState
+    definition: |
+      type TaskState = 'open' | 'waiting_human' | 'in_review' | 'merged' | 'done' | 'dropped' | 'shelved'   // 对外的事实态
+  - id: ds.CardType
+    name: CardType
+    definition: |
+      type CardType = 'intake' | 'ask' | 'approval' | 'bypass' | 'start' | 'back'
+  - id: ds.CardStatus
+    name: CardStatus
+    definition: |
+      type CardStatus = 'pending' | 'confirmed' | 'revise' | 'parked' | 'rejected' | 'void'
+  - id: ds.CheckCategory
+    name: CheckCategory
+    definition: |
+      type CheckCategory = 'unit' | 'local_smoke' | 'iphone' | 'android' | 'manual' | 'regression'
+  - id: ds.EvidenceSource
+    name: EvidenceSource
+    definition: |
+      type EvidenceSource = 'ci' | 'remote' | 'local_smoke' | 'manual' | 'review' | 'self_report' | 'runner'
+  - id: ds.EvidenceLevel
+    name: EvidenceLevel
+    definition: |
+      type EvidenceLevel = 'independent' | 'sealed' | 'runner' | 'self_report'
+  - id: ds.VerdictState
+    name: VerdictState
+    definition: |
+      type VerdictState = 'pass' | 'fail' | 'missing' | 'incomplete' | 'env_error' | 'conflict'   // 检查状态六态
+  - id: ds.Project
+    name: Project
+    definition: |
+      interface Project { id; key: string; name; gitlab_path: string; default_branch: string;
+        local_repo_path: string | null; forge: 'gitlab' | 'local'; local_forbidden: boolean }
+  - id: ds.Lead
+    name: Lead
+    definition: |
+      interface Lead { id; project_id; code: string /* L-n */; kind: 'requirement' | 'defect'; text: string /* 原话 */;
+        conclusion: string | null; source_type: LeadSourceType; source_ref: string | null;
+        status: 'pending' | 'merged' | 'parked' | 'withdrawn' | 'rejected'; merged_into: string | null; duplicate_of: string | null }
+  - id: ds.Task
+    name: Task
+    definition: |
+      interface Task { id; project_id; code: string /* #<issue iid> */; kind: 'requirement' | 'defect'; title: string;
+        status: TaskStatus; issue_iid: number | null; issue_url: string | null; issue_note_id: string | null;
+        parent_task_id: string | null; impact_paths: string[]; severity: Severity | null }
+  - id: ds.TaskMr
+    name: TaskMr
+    definition: |
+      interface TaskMr { project_id; mr_iid: number; task_id; source_branch: string | null; head_sha: string | null;
+        state: 'opened' | 'merged' | 'closed'; merged_at: string | null }
+  - id: ds.PlanDoc
+    name: PlanDoc
+    definition: |
+      interface PlanDoc {   // 方案档案：只追加，最新一版就是现在的方案
+        id; task_id; version: number; body: string; summary: string | null;
+        explain_path: string | null; explain_sha256: string | null; impact_paths: string[];
+        rejected: { option: string; why: string }[]; ask_codes: string[];
+        explain_lint?: Record<string, unknown> | null; created_by: string;
+      }
+  - id: ds.MustHave
+    name: MustHave
+    definition: |
+      interface MustHave { category: CheckCategory; scenario?: string }
+  - id: ds.Rule
+    name: Rule
+    definition: |
+      interface Rule { id; project_id; paths: string[]; must_have: MustHave[]; run_when: 'pre_merge' | 'post_merge';
+        reason: string; source_kind: 'human' | 'attribution'; status: 'active' | 'retired' }
+  - id: ds.RunSpec
+    name: RunSpec
+    definition: |
+      interface RunSpec {   // 检查项的执行命令（存在 criteria.run，进判据哈希）
+        commands: string[]; setup?: string[]; shell_init?: string;
+        timeout_sec?: number; setup_timeout_sec?: number;
+        requires?: { bins?: string[]; env?: string[]; files?: string[] };
+        link?: string[]; env?: Record<string, string>; side_effects?: string[];
+        junit?: string; tap?: string; test_files?: string[];
+      }
+  - id: ds.CheckCase
+    name: CheckCase
+    definition: |
+      interface CheckCase { situation: string; expect?: string; test?: string /* <测试文件> › <用例名> */ }
+  - id: ds.Criteria
+    name: Criteria
+    definition: |
+      interface Criteria { text?: string; expect?: unknown; tests?: string[]; cases?: CheckCase[]; run?: RunSpec }
+      // 判据哈希包含全部字段：改判据 = 旧证据不再算
+  - id: ds.Check
+    name: Check
+    definition: |
+      interface Check { id; task_id: string | null; release_id: string | null; code: string /* C1.. */; name: string;
+        category: CheckCategory; run_when: 'pre_merge' | 'post_merge'; required_level: 'independent' | 'sealed';
+        criteria: Criteria; from_rule_id: string | null; source: 'rule' | 'agent';
+        test_fingerprint: string | null; status: 'active' | 'void' }
+  - id: ds.CardQuestion
+    name: CardQuestion
+    definition: |
+      interface CardQuestion { id: string; text: string; situation?: string;
+        options: { id: string; label: string; effect?: string; pros?: string; cons?: string; verify?: string; line?: string; verify_category?: CheckCategory }[];
+        suggestion?: { option: string; reason: string }; wrong_cost?: string; compare_html?: string }
+  - id: ds.Card
+    name: Card
+    definition: |
+      interface Card { id; project_id; task_id: string | null; release_id: string | null; code: string /* K-n */;
+        type: CardType; subject_type: CardSubjectType; subject_id: string | null; title: string;
+        questions: CardQuestion[]; missing_by_rule: unknown[]; status: CardStatus;
+        answers: Record<string, unknown> | null; decided_by: string | null; decided_at: string | null;
+        via: 'ui' | 'chat' | 'cli' | null; quote: string | null /* 人的原话 */ }
+  - id: ds.RoundReport
+    name: RoundReport
+    definition: |
+      interface RoundReport { mr_url?: string; done?: string; decisions?: string[]; remaining?: string; evidence_refs?: string[]; log?: string }
+  - id: ds.Round
+    name: Round
+    definition: |
+      interface Round { id; task_id: string | null; release_id: string | null; n: number; actor: string;
+        claimed_at: string; expires_at: string; renewed_at: string | null; ended_at: string | null;
+        end_kind: 'report' | 'release' | 'expired' | null; report: RoundReport | null }
+  - id: ds.Evidence
+    name: Evidence
+    definition: |
+      interface Evidence { id; check_id; registration_id: string | null; source: EvidenceSource; level: EvidenceLevel;
+        subject_fingerprint: string | null; commit_sha: string | null; scenario_hash: string | null; criteria_hash: string | null;
+        env: Record<string, unknown>; outcome: 'pass' | 'fail' | 'incomplete' | 'env_error';
+        raw_ref: string | null; raw_sha256: string | null; facts: Record<string, unknown>; job_ref: string | null }
+  - id: ds.Verdict
+    name: Verdict
+    definition: |
+      interface Verdict { id; check_id; subject_kind: 'commit' | 'package'; subject_ref: string;
+        state: VerdictState; evidence_ids: string[]; reason: string | null; decided_at: string }
+  - id: ds.ReviewFinding
+    name: ReviewFinding
+    definition: |
+      interface ReviewFinding { id; task_id; batch: string; text: string; by_kind: 'model' | 'human'; by: string;
+        conclusion: 'open' | 'fixed' | 'wont_fix' | 'out_of_scope' | 'withdrawn'; conclusion_detail: string | null;
+        fix_commit: string | null; lead_id: string | null }
+  - id: ds.GateDecision
+    name: GateDecision
+    definition: |
+      interface GateDecision { id; project_id; task_id: string | null; mr_iid: number; head_sha: string;
+        package_fingerprint: string | null; result: 'pass' | 'fail'; missing: unknown[]; mr_note_id: string | null; created_by: string }
+  - id: ds.Release
+    name: Release
+    definition: |
+      interface Release { id; project_id; version: string; candidate_fingerprint: string | null;
+        status: 'preparing' | 'ready' | 'released'; marked_by: string | null; marked_at: string | null }
+  - id: ds.Event
+    name: Event
+    definition: |
+      interface Event { id: string; at: string; actor: string /* kind:id */; action: string; project_id: string | null;
+        subject_type: string | null; subject_id: string | null; payload: Record<string, unknown>; request_id: string | null }
+      // 只由 runWrite 写入，不可改
+  - id: ds.Next
+    name: Next
+    definition: |
+      interface Next { text: string; waiting_on: 'human' | 'agent' | 'evidence' | 'none'; command?: string }
+  - id: ds.Envelope
+    name: Envelope
+    definition: |
+      type Envelope<T> =
+        | { ok: true; data: T; next?: Next }
+        | { ok: false; code: string; message: string; hint: string; class: 'input' | 'unsupported' | 'transient' }

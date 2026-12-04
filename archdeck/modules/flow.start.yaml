@@ -1,0 +1,545 @@
+# 区域：开始门与方案（gix3 packages/core/src/modules/plan、card、explain）
+# 2026-11-24 由 AI 生成（fx-model 区域子代理，读 gix3 fusion/main @ 9ad323f）。第二级 flow.start 在骨架里，这里只写补充条目与之下的内容。
+# 2026-11-24 按 gix3 fusion/main @ 580d491 补齐（融合 W1 收尾 / W2：草图核对结果、架构台深链、目标分支引用）。
+# 2026-11-25 按 gix3 fusion/main @ b2d88b6 补齐（融合 W3 / W4，fx-model2）。
+
+modules:
+  - id: flow.start
+    name: 开始门与方案
+    summary: 让人在开始门定下约定，并留存方案、偏离与图解
+    abstraction: 按「档案 / 约定 / 卡」切分：档案与约定只追加、当前约定只由一处推出，卡只负责出题与收人的回答，落实回到拥有事实的模块
+    invariants:
+      - 开工约定只追加：确认、修订、撤销与回开始门授权都是往 start_confirm 追加一行，从不改写已有记录
+      - 卡只由人拍板：系统不能拍板，智能体只能经对话（via=chat）并附人的原话
+      - 方案档案与开始档案按版本只追加，唯一的更新是同一事务里回填图解核对结果
+    excludes: [检查项结果算不算数 → flow.proof.verdict, 放行门判定 → flow.merge.gate, 任务事实与审阅页视图 → flow.work.task]
+
+  # ───────────────────────── flow.start.plan ─────────────────────────
+  - id: flow.start.plan
+    parent: flow.start
+    name: 方案档案与开工约定
+    kind: component
+    summary: 记下开始档案与方案档案，维护唯一一份开工约定
+    responsibility: >-
+      plan_submit（phase=start 开始档案 / phase=plan 方案档案）与 checks_upsert 两个工具；开始档案的任务模型与检查项基线、方案的结果一句话 / 偏离 / 动了哪里、
+      图解按版本存档；开工约定的确认、按修订确认、撤销与回开始门授权；规则要求检查项的自动补齐与可取证预检。不负责卡的拍板入口（在卡模块）、
+      不判检查结果与放行门。
+      图例取数（legend）与分档判定（tier）也在这里（第三轮 S2、S3）。
+    codeRefs: [packages/core/src/modules/plan/**]
+    abstraction: 按「档案 / 约定 / 检查项」切分：档案与约定都是只追加的记录，当前约定只由 startContractOf 推出，出卡交给卡模块
+    invariants:
+      - plan_doc 只插入新版本，唯一的 update 是同一事务里回填 explain_lint
+      - start_confirm 只由约定（confirm / revoke）与回开始门（amend）插入，不更新不删除；当前约定只由 startContractOf 从它与开始档案推出
+      - 规则要求的检查项（from_rule_id 非空）由 ensureRuleChecks 自动补，checks_upsert 删不掉，只能改判据
+    excludes: [开始门卡的拍板入口 → flow.start.card, 检查项状态判定 → flow.proof.verdict, 图解内容核对 → flow.start.explain]
+
+  - id: flow.start.plan.start
+    parent: flow.start.plan
+    name: 开始档案
+    kind: component
+    summary: 存开始档案与检查项基线，核对任务模型
+    responsibility: >-
+      开始档案（phase=start 的 plan_doc）：任务模型 intent（条文、出处、齐备判断、三句人话）的结构与写入、检查项基线快照、版本号分配、上层引用核对（lintUpper）、意图视图与差异；代价里智能体按架构台判定声明的难撤回（hard_arch）；结构约定 intent.structure 的入参 schema（定义在结构约定模块）与约定里的草图读取 agreedSketchOf；任务模型质量核对（intent-lint：出处能定位到行、术语有人话、智能体定的要写理由；架构设计出处 design 写 <设计>#<部分>，指约定草图时核草图里有没有这个 ID）。autoBaseline：约定还没有检查项基线时第一次 checks_upsert 由 GIX 照抄最新一版开始档案追加一版（记录人 system:baseline），把当前检查项拍进基线，条文与确认状态不动（取代「原样重交」）；新拍进的非规则检查项里人没在确认的那张卡上看到过的（立项卡「怎么验收」、开始门方向验收之外）在基线里标「开工前你没看到」（unseen），重拍时照旧带着；检查项差异 checksDiffOf 给出 unseen。不负责出开始门卡。
+      代价可写预计改动的文件数 files（total / trivial，第三轮 S3）。
+    codeRefs: [packages/core/src/modules/plan/start.ts, packages/core/src/modules/plan/intent-lint.ts]
+
+  - id: flow.start.plan.structure
+    parent: flow.start.plan
+    name: 结构约定
+    kind: component
+    summary: 把开始档案里的结构约定换成可逐条确认的结构条文与架构落点
+    responsibility: >-
+      IntentStructure（落点 modules、约定的连线 links、草图原文 sketch、人的改写 revisions）的 schema；结构条文 a1..（出处 design、ref = sketch#<实体>）的派生 structureItems、
+      人确认或授权时把改写回写进结构 structureAfter（不改草图原文，改写后草图没跟上标 sketch_stale）、给开始门与约定页的架构落点 landingOf。纯函数，不读库。
+    codeRefs: [packages/core/src/modules/plan/structure.ts]
+    provides: [if.flow.start.plan.landingOf, if.flow.start.plan.structureEntries]
+
+  - id: flow.start.plan.brief
+    parent: flow.start.plan
+    name: 方案与偏离
+    kind: component
+    summary: 定义方案的结果一句话、偏离与动了哪里，并给提示
+    responsibility: 方案档案给放行门看的结构化内容：outcome、偏离 DeviationDecl（约定 / 实际 / 为什么 / 影响 + 核实 + 图解锚点）、动了哪里 AreaDecl；brief_lint 只提示不拦。不负责 GIX 自己算的偏离归类（在任务的放行汇总）。
+    codeRefs: [packages/core/src/modules/plan/brief.ts]
+
+  - id: flow.start.plan.arch-link
+    parent: flow.start.plan
+    name: 架构台深链
+    kind: component
+    summary: 拼出去架构台看这次改动的深链
+    responsibility: >-
+      archLinkOf：按配置的架构台根地址与项目对应，拼 <根>/#/p/<项目>/t/<任务号>?head&base&m&sel&sketch&from=gix&back 的深链（hash 路由，m / sel 里的 : , 原样保留）；X7 接通前过渡带上编码后的约定草图原文 sketchYaml，整条超过 8000 字符就不带。没配架构台、项目没对应、没有头提交时不出。纯函数，地址由服务端拼、智能体不拼；不负责挑涉及的模块与锚点（在审阅页视图）。
+    codeRefs: [packages/core/src/modules/plan/arch-link.ts]
+
+  - id: flow.start.plan.explain
+    parent: flow.start.plan
+    name: 图解存档
+    kind: component
+    summary: 按任务与版本存图解并给出访问地址
+    responsibility: 图解 HTML 的读取（explain_html 或本机路径，≤2MB）、按 <数据目录>/explain/<项目>/<任务>/plan-v<n>.html 存档、地址与首句。不负责图解内容核对（在图解核对模块）。
+    codeRefs: [packages/core/src/modules/plan/explain.ts]
+
+  - id: flow.start.plan.contract
+    parent: flow.start.plan
+    name: 开工约定
+    kind: component
+    summary: 出开始门卡，按人的确认、修订或撤销追加约定
+    responsibility: >-
+      开工约定（第 17 版 S5–S8）：出开始门卡（任务模型条文 s1.. 之后跟结构条文 a1.. + 架构落点 + 方向题 + 代价（含架构台判的难撤回）+ 审法预填）、按人的修订与方向确认（追加一版开始档案 + start_confirm confirm，结构条文不进 statements、回写到结构，方向验收进检查项）、撤销确认（追加 revoke 并出新卡）、当前约定推导 startContractOf（带约定那版的架构落点；智能体只换草图重交的按最新草图）与条文来历（you / agent / ai）。立项卡确认也复用这里的确认。判「确认后改过」只比人在卡上看到过的条文：老立项卡没列结构条文的，之后档案里的结构条文不算新加（structShown，L-88）；立项卡确认那版没存结构约定时落点取之后补上的那版。不负责回开始门提案。
+      第三轮：出开始门卡时按 tierOf 判档存 payload.tier（S3）、带上图例 payload.legend（handler 传入，或用 lastLegend 沿用上一张卡的，S2）；重写差异先按原文、再同一栏一对一配对，带旧号 was_id 与人看过没有（S1-d）。
+    codeRefs: [packages/core/src/modules/plan/contract.ts]
+
+  - id: flow.start.plan.back
+    parent: flow.start.plan
+    name: 回开始门
+    kind: component
+    summary: 发回开始门提案，人授权后追加一版约定
+    responsibility: >-
+      回开始门（M2–M5）：开工后要改约定里人看得见的条文时发待授权提案（五种情况、改前改后、选项带条文 edits / 检查项增改 / 审法）， 授权 = 追加一版开始档案 + start_confirm amend（结构条文回写到结构，不进 statements），选项的验收增改进检查项、可把线索并入；提案视图 backsOf。只改本任务的约定。
+    codeRefs: [packages/core/src/modules/plan/back.ts]
+
+  - id: flow.start.plan.checks
+    parent: flow.start.plan
+    name: 检查项落库
+    kind: component
+    summary: 增改检查项，补齐规则要求项并预检能否取证
+    responsibility: checks_upsert 的服务：增改作废智能体加的检查项、按项目规则补「规则要求」项（ensureRuleChecks）、可取证预检（证据从哪来、能不能取到、情形对不对得上用例）；立项草稿检查项草案的核对 checkDraftChecks 与卡上「怎么验收」一行 acceptRow；checks_upsert 后约定没有检查项基线时调 autoBaseline 自动拍基线。不判检查项结果。
+    codeRefs: [packages/core/src/modules/plan/checks.ts, packages/core/src/modules/plan/probe.ts]
+
+  - id: flow.start.plan.submit
+    parent: flow.start.plan
+    name: 方案提交
+    kind: component
+    summary: 收下每一版档案，组织核对提示与下一步
+    responsibility: plan_submit / checks_upsert 两个工具与 submitPlan：校验入参、追加档案版本、存图解并回填核对、补规则项、needs_alignment 时出开始门卡、门判过的任务触发重判；方案档案的读取（latestPlanDoc / planHistory / planDocView）；checks_upsert 的回执说明自动拍了基线、哪几项开工前你没看到；patch=true 只交改动：以最新一版方案档案为底换入给了的字段、deviations 按 what 逐条替换或追加，合成完整一版存（mergePatch），沿用的图解按上一版文件核锚点。第三轮：plan_submit 在写事务外调 legendFor（开始档案按自己的结构约定，方案档案按开工约定的）取图例，开始档案交给开始门卡、方案档案存 arch_legend（S2）；出卡时返回方向题的超长提醒（S1-a）。
+    codeRefs: [packages/core/src/modules/plan/service.ts, packages/core/src/modules/plan/index.ts]
+
+  - id: flow.start.plan.legend
+    parent: flow.start.plan
+    name: 落点图例
+    kind: component
+    summary: 向架构台查动到的模块，拼成卡上落点图的图例
+    responsibility: >-
+      第三轮 S2：buildLegend 对结构约定里的模块调架构台 arch summary（经架构台执行端口，约定新建的带草图原文），每个模块给名字、一句话、层、父模块、
+      深链（按配置的架构台根地址拼 deepLinkOf）与新建的「放在「X」下面：理由」，另给架构总览地址；架构台没配、没接上或没查到时只给名字、不给链接，
+      约定新建的模块从草图里简单读一句话与父模块兜底（sketchModuleInfo）。在写事务外调，结果由调用方存进卡与方案档案，看卡时不再现算。接上架构台时模块名以架构台给的为准（智能体写的名字只在没接上时用）。
+    codeRefs: [packages/core/src/modules/plan/legend.ts]
+    provides: [if.flow.start.plan.buildLegend]
+
+  - id: flow.start.plan.tier
+    parent: flow.start.plan
+    name: 分档判定
+    kind: component
+    summary: 按结构、文件数与难撤回把任务判成小档或标准档
+    responsibility: >-
+      第三轮 S3：tierOf——结构约定条文为空且没写架构台判的难撤回、预计改动 ≤ 5 个文件（只改 import 路径或注释的不计；没写 files 按路径数，有通配符算说不清）、
+      没有难撤回动作，三条都满足是小档，否则标准档并写明哪条没满足；tierForcedBy：上一张卡被人「改成标准档」时之后一律标准档。纯函数，智能体不能自己定档。
+    codeRefs: [packages/core/src/modules/plan/tier.ts]
+    provides: [if.flow.start.plan.tierOf]
+
+  # ───────────────────────── flow.start.card ─────────────────────────
+  - id: flow.start.card
+    parent: flow.start
+    name: 卡
+    kind: component
+    summary: 出卡进「等你」，收下人的拍板并交给拥有事实的模块落实
+    responsibility: >-
+      卡的通用部分：出卡（编号 K-n、问题校验、card.create 事件）、作废待确认卡、发问卡；拍板（入口校验、锁卡、记答案与原话）并按卡类型分派落实——
+      立项卡交立项、开始门卡交开工约定、回开始门交回开始门、审批卡按规则变更落实，其余经登记的回调交给别的模块；工具 card_list / card_get / card_decide / ask_human / start_revoke / start_back。
+      不负责各类卡的出题内容与落实逻辑本身（在拥有事实的模块）。
+    codeRefs: [packages/core/src/modules/card/**]
+    abstraction: 按「出卡 / 发问 / 拍板 / 工具」切分：卡只管题与答，落实按卡类型交回拥有事实的模块，外部模块经 registerCardHandler 挂回调
+    invariants:
+      - 只有待确认（pending）的卡能拍板，拍板前先 select … for update 锁住卡
+      - 系统不能拍板，智能体只能 via=chat 并附人的原话（checkDecideCaller）
+      - 登记的落实回调在拍板的同一写事务里、记完答案之后按卡对象执行
+    excludes: [开始门卡的条文与确认落实 → flow.start.plan, 立项卡的草稿与确认落实 → flow.inflow.intake, 豁免与归因的落实 → flow.ops.release]
+
+  - id: flow.start.card.create
+    parent: flow.start.card
+    name: 出卡
+    kind: component
+    summary: 建一张卡并分配 K 编号，作废任务上的待确认卡
+    responsibility: createCard（问题 id 唯一、建议项在选项里、分配 K-n、记 card.create）与 voidPendingCards。必须在写事务里调；不决定出什么题。
+    codeRefs: [packages/core/src/modules/card/create.ts]
+
+  - id: flow.start.card.ask
+    parent: flow.start.card
+    name: 发问卡
+    kind: component
+    summary: 出发问卡，可替换还没答的旧卡
+    responsibility: 旧的发问卡（ask_human，第 17 版起只为旧会话保留）：选项 id 唯一、阻塞标记、业务说明、能否回退、附一屏图解、替换未答旧卡；模板缺项提示。
+    codeRefs: [packages/core/src/modules/card/ask.ts]
+
+  - id: flow.start.card.decide
+    parent: flow.start.card
+    name: 拍板
+    kind: component
+    summary: 校验拍板人与原话，记答案并按卡类型落实
+    responsibility: >-
+      decideCard：入口校验、锁卡、按卡类型核对可选决定与答案（说明书卡只能选一个选项）、分派落实（立项 / 开始门 / 回开始门 / 规则变更审批）、记答案与 card.decide 事件，再调登记的回调；registerCardHandler 供别的模块按卡对象挂落实，registerCardAfterCommit / runCardAfterCommit 供别的模块挂写事务提交之后的动作（只发起不等，抛错只记日志）。
+      card_decide 可带 tier: "standard"（退回重写时人点「改成标准档」，记进答案，第三轮 S3）。
+    codeRefs: [packages/core/src/modules/card/decide.ts]
+
+  - id: flow.start.card.tools
+    parent: flow.start.card
+    name: 卡工具
+    kind: component
+    summary: 提供看卡、拍板、发问、撤销约定与回开始门的工具
+    responsibility: >-
+      card_list / card_get（卡视图，开始门卡带架构落点、说明书卡带架构台的请求与执行机落盘结果；MCP 上默认给摘要，detail=full 给全卡）/ card_decide / ask_human / start_revoke / start_back 六个工具：解析任务与卡、开写事务、调服务、组织下一步；card_decide 在写事务提交后调登记的事务后动作；回开始门授权后触发门重判。card_get 摘要只给状态、人的回答、条数与改写过的条文号（全文 detail: full）；立项卡另给「怎么验收」。
+      card_seen（第三轮 S1-d）：人在界面打开立项卡 / 开始门卡时只记第一次（payload.seen_at / seen_by，不记事件、不上 MCP），重写差异据此判人看过没有。
+    codeRefs: [packages/core/src/modules/card/index.ts]
+
+  # ───────────────────────── flow.start.explain ─────────────────────────
+  - id: flow.start.explain
+    parent: flow.start
+    name: 图解核对
+    kind: component
+    summary: 核对图解的引用与页面完整性，维护项目词表
+    responsibility: 图解核对 explain_lint v2（引用的代码行与检查项、模板、用词建议，只提示）、任务上下文（在用检查项、合入请求规模）、存档图解读回；项目名词表 glossary_get / glossary_set。不负责图解存档（在方案档案）。
+    codeRefs: [packages/core/src/modules/explain/**]
+    abstraction: 核对是纯函数（lint），任务上下文与词表各自取数，工具只组装
+
+  - id: flow.start.explain.lint
+    parent: flow.start.explain
+    name: 图解核对规则
+    kind: component
+    summary: 按引用、模板与用词核对一份图解 HTML
+    responsibility: lintExplain 纯函数：引用格式与存在性、模板结构、篇幅档位、用词建议；blocking / lintSummary 给门与提示用。
+    codeRefs: [packages/core/src/modules/explain/lint.ts]
+
+  - id: flow.start.explain.glossary
+    parent: flow.start.explain
+    name: 名词表
+    kind: component
+    summary: 给出项目名词表与默认表
+    responsibility: 默认表与预置表、按项目读名词表、编译成正则；被任务模型核对与图解核对共用。
+    codeRefs: [packages/core/src/modules/explain/glossary.ts]
+
+  - id: flow.start.explain.context
+    parent: flow.start.explain
+    name: 核对上下文
+    kind: component
+    summary: 按任务取核对上下文并读回存档图解
+    responsibility: 在用检查项编号、合入请求改动规模、lintForTask（带任务上下文核对）、读回存档图解文件。
+    codeRefs: [packages/core/src/modules/explain/service.ts]
+
+  - id: flow.start.explain.tools
+    parent: flow.start.explain
+    name: 图解工具
+    kind: component
+    summary: 提供图解核对与名词表读写工具
+    responsibility: explain_lint、glossary_get、glossary_set 三个工具。
+    codeRefs: [packages/core/src/modules/explain/index.ts]
+
+relations:
+  - { id: rel.start.tier-structure, from: flow.start.plan.tier, to: flow.start.plan.structure, type: queries, interface: if.flow.start.plan.structureEntries, purpose: 看结构约定有没有条文, description: tierOf 调 structureEntries 数结构约定里会出条文的模块与连线（change 不是 touch 的），有就不是小档。 }
+  - { id: rel.start.card-seen-actor, from: flow.start.card.tools, to: base.domain.actor, type: queries, interface: if.base.domain.actorText, purpose: 记下是谁打开了卡, description: card_seen 调 actorText 把调用方身份写进 payload.seen_by。 }
+  - { id: rel.start.submit-legend, from: flow.start.plan.submit, to: flow.start.plan.legend, type: queries, interface: if.flow.start.plan.buildLegend, purpose: 交档案前取落点图例, description: plan_submit 在写事务外经 legendFor 调 buildLegend（开始档案按自己的结构约定，方案档案按开工约定的），结果交给开始门卡或存进方案档案的 arch_legend。 }
+  - { id: rel.start.legend-arch, from: flow.start.plan.legend, to: server.adapters.arch, type: queries, mode: async, via: 'port:if.base.ports.ArchPort', interface: if.base.ports.ArchPort, purpose: 向架构台查模块的一句话与深链, description: buildLegend 调 ports.arch.summary（架构台项目、模块 ID、约定草图原文），失败或超时只得到 error、不抛。 }
+  - { id: rel.start.contract-tier, from: flow.start.plan.contract, to: flow.start.plan.tier, type: queries, interface: if.flow.start.plan.tierOf, purpose: 出开始门卡时判档, description: openStartCard 调 tierOf 判小档 / 标准档、tierForcedBy 看上一张卡是否被改成标准档，结果存 payload.tier。 }
+  # ── plan 内部 ──
+  - { id: rel.start.submit-start, from: flow.start.plan.submit, to: flow.start.plan.start, type: commands, interface: if.flow.start.plan.insertStartDoc, purpose: 追加一版开始档案与检查项基线, description: submitPlan 在 phase=start 时先补规则项，再调 insertStartDoc 追加开始档案并快照检查项基线。 }
+  - { id: rel.start.submit-intent, from: flow.start.plan.submit, to: flow.start.plan.start, type: queries, interface: if.flow.start.plan.checkIntent, purpose: 核对任务模型的出处与术语, description: plan_submit 在写入前调 checkIntent，智能体定的缺理由硬拒，出处与术语只提示。 }
+  - { id: rel.start.submit-card, from: flow.start.plan.submit, to: flow.start.plan.contract, type: commands, interface: if.flow.start.plan.openStartCard, purpose: 需要对齐时请人确认任务理解, description: readiness=needs_alignment 时 submitPlan 调 openStartCard 出开始门卡（条文 + 方向题）。 }
+  - { id: rel.start.submit-checks, from: flow.start.plan.submit, to: flow.start.plan.checks, type: commands, interface: if.flow.start.plan.ensureRuleChecks, purpose: 补齐项目规则要求的检查项, description: 每交一版档案、每次 checks_upsert 后调 ensureRuleChecks / upsertChecks 写检查项。 }
+  - { id: rel.start.submit-probe, from: flow.start.plan.submit, to: flow.start.plan.checks, type: queries, interface: if.flow.start.plan.probeChecks, purpose: 当场告诉智能体证据取不取得到, description: checks_upsert 写完后调 probeChecks 逐条预检证据来源与用例对得上否。 }
+  - { id: rel.start.submit-explain, from: flow.start.plan.submit, to: flow.start.plan.explain, type: commands, interface: if.flow.start.plan.saveExplain, purpose: 按版本存下图解, description: submitPlan 读取图解 HTML（resolveExplain）后按任务与版本号存档。 }
+  - { id: rel.start.submit-brief, from: flow.start.plan.submit, to: flow.start.plan.brief, type: queries, interface: if.flow.start.plan.lintBrief, purpose: 提示结果一句话与偏离写得全不全, description: phase=plan 时 plan_submit 调 lintBrief，结果只进返回的提示。 }
+  - { id: rel.start.contract-card, from: flow.start.plan.contract, to: flow.start.card.create, type: commands, interface: if.flow.start.card.createCard, purpose: 出开始门卡等人确认, description: openStartCard / revokeContract 调 createCard 建 type=start 的卡，并作废被替换的旧开始门卡。 }
+  - { id: rel.start.back-card, from: flow.start.plan.back, to: flow.start.card.create, type: commands, interface: if.flow.start.card.createCard, purpose: 把待授权提案放进人的等你, description: openBack 调 createCard 建 type=back 的卡，选项、改前改后存在 payload。 }
+  - { id: rel.start.back-contract, from: flow.start.plan.back, to: flow.start.plan.contract, type: queries, interface: if.flow.start.plan.startContractOf, purpose: 按现在的约定核对提案, description: openBack / authorizeBack 读 startContractOf，约定未确认或已撤销时拒绝，改的条文不在约定里时判过期。 }
+  - { id: rel.start.back-lead, from: flow.start.plan.back, to: flow.inflow.lead, type: commands, interface: if.flow.inflow.lead.mergeLeadsIntoTask, purpose: 授权并入时把线索并进任务, description: 回开始门选项带 merge_lead 且人授权后，authorizeBack 调 mergeLeadsIntoTask。 }
+  - { id: rel.start.back-review, from: flow.start.plan.back, to: flow.proof.review, type: queries, purpose: 校验选项里的审法跑得了, description: openBack / authorizeBack 调审法的 checkPlan / unrunnable / executorFamily 校验并规整选项审法。 }
+  - { id: rel.start.contract-review, from: flow.start.plan.contract, to: flow.proof.review, type: queries, purpose: 预填并校验开始门的怎么审, description: openStartCard / confirmedReview 调审法的 suggestReview / checkPlan / unrunnable 预填与校验人配的审法。 }
+  - { id: rel.start.contract-hard, from: flow.start.plan.contract, to: flow.work.task, type: queries, interface: if.flow.work.task.hardOf, purpose: 给开始门列出难撤回的代价, description: costBlock / hardAuto 按影响路径调 hardOf（经 task/release.ts 转出）。 }
+  - { id: rel.start.checks-rule, from: flow.start.plan.checks, to: flow.proof.rule, type: queries, purpose: 找出规则要求的必须有, description: ensureRuleChecks / upsertChecks 调 ruleHitsFor、taskPaths、compareMustHave 比对规则命中与在用检查项。 }
+  - { id: rel.start.probe-verdict, from: flow.start.plan.checks, to: flow.proof.verdict, type: queries, purpose: 判断检查项能不能本机替跑, description: probeChecks 调 hasRunSpec 看判据里有没有可执行命令。 }
+  - { id: rel.start.probe-capability, from: flow.start.plan.checks, to: flow.ops.capability, type: queries, purpose: 看项目有没有对应取证能力, description: probeChecks 调 listRows 取项目能力目录。 }
+  - { id: rel.start.probe-evidence, from: flow.start.plan.checks, to: flow.proof.evidence, type: queries, purpose: 解析用例引用, description: probeChecks 调 parseTestRef 把情形里的用例名解析成文件与名字。 }
+  - { id: rel.start.probe-git, from: flow.start.plan.checks, to: base.ports, type: queries, via: 'port:if.base.ports.GitLocalPort', interface: if.base.ports.GitLocalPort, purpose: 在本机仓库里找用例, description: probeChecks 经注入的 gitLocal.fileAt 读本机仓库文件核对用例存在。 }
+  - { id: rel.start.intent-git, from: flow.start.plan.start, to: base.ports, type: queries, via: 'port:if.base.ports.GitLocalPort', interface: if.base.ports.GitLocalPort, purpose: 核对出处能定位到代码行, description: intent-lint 的 loadRepoView 经 deps.ports.gitLocal 读仓库文件核对 path:line。 }
+  - { id: rel.start.intent-glossary, from: flow.start.plan.start, to: flow.start.explain.glossary, type: queries, interface: if.flow.start.explain.glossaryOf, purpose: 用项目词表查术语有没有人话, description: checkIntent 调 glossaryOf / compileGlossary 取词表。 }
+  - { id: rel.start.submit-lint, from: flow.start.plan.submit, to: flow.start.explain.context, type: queries, interface: if.flow.start.explain.lintForTask, purpose: 带任务上下文核对图解, description: backfillLint 调 lintForTask，结果回填进这一版 plan_doc。 }
+  - { id: rel.start.submit-qlint, from: flow.start.plan.submit, to: flow.inflow.intake, type: queries, interface: if.flow.inflow.intake.assertQuestions, purpose: 拒收只有工具名没有人话的方向题, description: submitPlan 对 direction 调 assertQuestions。 }
+  - { id: rel.start.submit-regate, from: flow.start.plan.submit, to: flow.merge.gate, type: commands, mode: async, purpose: 图解变了让判过的门重判, description: plan_submit 写完后调 rejudgeIfJudged，门判过的任务重判并回写提交状态。 }
+  - { id: rel.start.submit-task, from: flow.start.plan.submit, to: flow.work.task, type: queries, interface: if.flow.work.task.resolveTask, purpose: 解析并锁住要交档案的任务, description: 工具与服务调 resolveTask / lockTask / taskById / projectById 取任务与项目。 }
+  - { id: rel.start.submit-next, from: flow.start.plan.submit, to: flow.work.task, type: queries, interface: if.flow.work.task.computeNext, purpose: 告诉智能体下一步, description: plan_submit / checks_upsert 返回前调 computeNext。 }
+  - { id: rel.start.submit-write, from: flow.start.plan.submit, to: base.write, type: commands, interface: if.base.write.runWrite, purpose: 在一个事务里写档案并留事件, description: plan_submit 与 checks_upsert 都经 runWrite 开写事务（plan.submit / checks.upsert）。 }
+  # ── card ──
+  - { id: rel.start.cardtools-decide, from: flow.start.card.tools, to: flow.start.card.decide, type: commands, interface: if.flow.start.card.decideCard, purpose: 落下人的拍板, description: card_decide 先 checkDecideCaller，再在 runWrite 里调 decideCard。 }
+  - { id: rel.start.cardtools-ask, from: flow.start.card.tools, to: flow.start.card.ask, type: commands, interface: if.flow.start.card.createAsk, purpose: 出一张发问卡, description: ask_human 在 runWrite 里调 createAsk。 }
+  - { id: rel.start.cardtools-back, from: flow.start.card.tools, to: flow.start.plan.back, type: commands, interface: if.flow.start.plan.openBack, purpose: 发回开始门提案, description: start_back 在 runWrite（back.open）里调 openBack。 }
+  - { id: rel.start.cardtools-revoke, from: flow.start.card.tools, to: flow.start.plan.contract, type: commands, interface: if.flow.start.plan.revokeContract, purpose: 撤销约定确认并重出开始门卡, description: start_revoke 校验调用方后在 runWrite（start.revoke）里调 revokeContract。 }
+  - { id: rel.start.cardtools-view, from: flow.start.card.tools, to: flow.start.plan.contract, type: queries, interface: if.flow.start.plan.startContractOf, purpose: 在卡视图与返回里带上当前约定, description: card_get / start_revoke 读 startContractOf，card_get 还读 backsOf 显示提案。 }
+  - { id: rel.start.cardtools-regate, from: flow.start.card.tools, to: flow.merge.gate, type: commands, mode: async, purpose: 授权改了验收后立刻重判门, description: 回开始门卡授权后 card_decide 调 rejudgeIfJudged。 }
+  - { id: rel.start.cardtools-round, from: flow.start.card.tools, to: flow.work.round, type: queries, interface: if.flow.work.round.roundActor, purpose: 按会话 id 认出发问的智能体, description: ask_human / start_back 调 roundActor 把入参会话 id 换成调用方身份。 }
+  - { id: rel.start.cardtools-task, from: flow.start.card.tools, to: flow.work.task, type: queries, interface: if.flow.work.task.computeNext, purpose: 拍板后告诉各方下一步, description: 卡工具调 resolveCard / resolveTask / taskStateOf / computeNext 取卡、任务与下一步。 }
+  - { id: rel.start.cardtools-write, from: flow.start.card.tools, to: base.write, type: commands, interface: if.base.write.runWrite, purpose: 在一个事务里落拍板并留事件, description: card_decide / ask_human / start_back / start_revoke 都经 runWrite。 }
+  - { id: rel.start.decide-intake, from: flow.start.card.decide, to: flow.inflow.intake, type: commands, interface: if.flow.inflow.intake.confirmIntake, purpose: 立项卡确认后建 issue 与任务, description: 立项卡 confirm 调 confirmIntake，shelve / reject 调 closeIntake。 }
+  - { id: rel.start.decide-start, from: flow.start.card.decide, to: flow.start.plan.contract, type: commands, interface: if.flow.start.plan.confirmStartCard, purpose: 开始门卡确认成为开工约定, description: 开始门卡 confirm 调 confirmStartCard，按修订与方向追加约定。 }
+  - { id: rel.start.decide-back, from: flow.start.card.decide, to: flow.start.plan.back, type: commands, interface: if.flow.start.plan.authorizeBack, purpose: 回开始门授权后追加一版约定, description: 回开始门卡 confirm 调 authorizeBack，按所选选项改条文与检查项。 }
+  - { id: rel.start.decide-rule, from: flow.start.card.decide, to: flow.proof.rule, type: commands, purpose: 审批通过的规则变更立即生效, description: 规则变更审批卡（非归因）确认时调 applyScenarioChange 或 applyRuleChange。 }
+  - { id: rel.start.decide-release, from: flow.start.card.decide, to: flow.ops.release, type: commands, via: 'port:if.flow.start.card.CardHandler', interface: if.flow.start.card.CardHandler, purpose: 让豁免审批卡的落实由发版模块完成, description: 拍板记完答案后，decideCard 按卡对象 waiver 调发版模块经 registerCardHandler 登记的回调。 }
+  - { id: rel.start.decide-trace, from: flow.start.card.decide, to: flow.ops.trace, type: commands, via: 'port:if.flow.start.card.CardHandler', interface: if.flow.start.card.CardHandler, purpose: 让归因审批卡的落实由溯源模块完成, description: 拍板记完答案后，decideCard 按卡对象 rule_change 调溯源模块登记的回调（只处理带 attribution 的卡）。 }
+  - { id: rel.start.ask-explain, from: flow.start.card.ask, to: flow.start.plan.explain, type: commands, interface: if.flow.start.plan.saveExplain, purpose: 存下发问卡附的一屏图解, description: createAsk 有图解时调 saveExplain 存档并把地址写回卡。 }
+  # ── explain ──
+  - { id: rel.start.extools-lint, from: flow.start.explain.tools, to: flow.start.explain.lint, type: queries, interface: if.flow.start.explain.lintExplain, purpose: 核对智能体交来的图解, description: explain_lint 取任务的在用检查项与词表后调 lintExplain。 }
+  - { id: rel.start.extools-read, from: flow.start.explain.tools, to: flow.start.plan.explain, type: queries, interface: if.flow.start.plan.resolveExplain, purpose: 读入图解内容, description: explain_lint 调 resolveExplain 读 explain_html 或本机文件。 }
+  - { id: rel.start.excontext-forge, from: flow.start.explain.context, to: base.forge, type: queries, mode: async, interface: if.base.forge.forgeOf, purpose: 取合入请求的改动规模, description: openMrChanges 经 forgeOf 选托管端取合入请求改动文件与行数。 }
+  - { id: rel.start.excontext-lint, from: flow.start.explain.context, to: flow.start.explain.lint, type: queries, interface: if.flow.start.explain.lintExplain, purpose: 带任务上下文核对图解, description: lintForTask 取检查项编号、词表、改动规模后调 lintExplain。 }
+
+  # ── 结构约定与说明书卡（融合 W3 / W4，2026-11-25 补） ──
+  - { id: rel.start.contract-structure, from: flow.start.plan.contract, to: flow.start.plan.structure, type: queries, interface: if.flow.start.plan.landingOf, purpose: 给开始门列出结构条文与架构落点, description: openStartCard 与卡上条文调 structureItems、landingOf；确认时调 structureAfter 把人的改写回写进结构；startContractOf 调 landingOf 给约定页。 }
+  - { id: rel.start.back-structure, from: flow.start.plan.back, to: flow.start.plan.structure, type: queries, purpose: 授权时把结构条文回写进结构, description: authorizeBack 用 isStructId 分出结构条文，调 structureAfter 得到新结构写进追加的那版档案。 }
+  - { id: rel.start.cardtools-after, from: flow.start.card.tools, to: flow.start.card.decide, type: commands, purpose: 拍板落库后起登记的后续动作, description: card_decide 写事务提交后调 runCardAfterCommit 交出卡行。 }
+  - { id: rel.start.decide-arch, from: flow.start.card.decide, to: flow.ops.arch.decision, type: commands, via: 'port:if.flow.start.card.CardHandler', interface: if.flow.start.card.CardHandler, purpose: 让说明书卡的决定由架构台对接记下, description: 拍板记完答案后，decideCard 按卡对象 arch_decision 调架构台对接登记的回调，记下人的选择与原话。 }
+  - { id: rel.start.after-arch, from: flow.start.card.decide, to: flow.ops.arch.decision, type: commands, mode: async, via: 'port:if.flow.start.card.CardAfterCommit', interface: if.flow.start.card.CardAfterCommit, purpose: 事务提交后让执行机去落盘, description: runCardAfterCommit 按卡对象 arch_decision 调架构台对接登记的动作；同意且带 after 时它在后台让执行机在架构台仓库落盘。 }
+
+interfaces:
+  - { id: if.flow.start.plan.structureEntries, name: structureEntries, owner: flow.start.plan.structure, signature: 'structureEntries(st: IntentStructure | null | undefined): Entry[]', semantics: 纯函数；结构约定里会出条文的模块与连线（change 为 touch 的不算），按条文顺序。 }
+  - id: if.flow.start.plan.buildLegend
+    name: buildLegend
+    owner: flow.start.plan.legend
+    signature: |
+      buildLegend(deps: ServiceDeps, projectKey: string, st: IntentStructure | null | undefined): Promise<Legend | null>
+    semantics: 没有落点模块返回 null；架构台没接上时 connected=false、只给名字；不抛错。
+  - id: if.flow.start.plan.tierOf
+    name: tierOf
+    owner: flow.start.plan.tier
+    signature: |
+      tierOf(i: TierInput): Tier
+    semantics: 纯函数；返回 level（small | standard）、理由与文件数；SMALL_FILES_MAX = 5。
+  # ── 工具（两道门主路径） ──
+  - id: if.flow.start.plan.planSubmit
+    name: planSubmit
+    owner: flow.start.plan.submit
+    signature: |
+      planSubmit: ToolDef<{ project?: string; task: string; phase: "start" | "plan";
+        intent?: Intent; direction?: CardQuestion; body?: string; impact_paths?: string[];
+        outcome?: string; deviations?: DeviationDecl[]; areas?: AreaDecl[]; rejected?: Rejected[];
+        asks?: string[]; explain_html?: string; explain_path?: string; no_explain?: string }>
+    semantics: |
+      - 工具 plan_submit：每次追加一版档案，不出卡、不拦执行；phase=start 必带 intent，phase=plan 必带 body 与 impact_paths
+      - phase=start 且 readiness=needs_alignment 时出开始门卡（start_card）；先补规则要求项再快照检查项基线
+      - 事件 plan.submit / plan.start、check.rule_added、explain.lint、card.create；门判过的任务触发重判
+      - 错误 bad_input（字段与 phase 不配、方向题只有工具名）、task_closed（任务已关）
+  - id: if.flow.start.plan.checksUpsert
+    name: checksUpsert
+    owner: flow.start.plan.submit
+    signature: |
+      checksUpsert: ToolDef<{ project?: string; task: string; checks: CheckInput[]; remove: string[] }>
+    semantics: |
+      - 工具 checks_upsert：带 code 改、不带新增（分配 C1..）、remove 作废智能体加的；不出卡
+      - 返回全部检查项与可取证预检 probes；事件 checks.upsert、check.rule_added
+      - 错误 rule_required（删规则要求项）、bad_input（编号不存在、回归项缺 scenario_ref）
+  - id: if.flow.start.card.cardDecideTool
+    name: cardDecideTool
+    owner: flow.start.card.tools
+    signature: |
+      cardDecideTool: ToolDef<{ project?: string; card: string; decision: "confirm" | "revise" | "shelve" | "reject";
+        answers?: Record<string, string>; text?: string; reason?: string; revisions?: Revision[];
+        review?: ReviewPlan; via: DecideVia; humanQuote?: string }>   // POST /api/cards/:card/decide
+    semantics: |
+      - 工具 card_decide：只拍板 pending 卡；系统拒绝，智能体只能 via=chat 附原话（forbidden / need_human_quote）
+      - 立项卡 confirm 建 issue 与任务；开始门卡 confirm 追加约定；回开始门卡 confirm 授权并重判门
+      - 事件 card.decide 以及落实方的事件；错误 card_not_pending、need_answer、need_reason、bad_input
+  - id: if.flow.start.card.startBack
+    name: startBack
+    owner: flow.start.card.tools
+    signature: |
+      startBack: ToolDef<BackInput & { project?: string; task: string; sessionId?: string }>
+    semantics: |
+      - 工具 start_back：已开工（约定确认过或开工时智能体的理解）的任务发待授权提案，出 back 卡
+      - 事件 back.open、card.create；错误 task_closed、no_contract、start_pending、bad_input
+  - id: if.flow.start.card.startRevoke
+    name: startRevoke
+    owner: flow.start.card.tools
+    signature: |
+      startRevoke: ToolDef<{ project?: string; task: string; reason?: string; via: DecideVia; humanQuote?: string }>
+    semantics: |
+      - 工具 start_revoke：只撤销已确认的约定，追加 revoke 记录并按撤销前条文出新开始门卡
+      - 事件 start.revoke、card.create；错误 not_confirmed、forbidden、need_human_quote
+  # ── plan 服务 ──
+  - id: if.flow.start.plan.insertStartDoc
+    name: insertStartDoc
+    owner: flow.start.plan.start
+    signature: |
+      insertStartDoc(w: WriteScope, deps: ServiceDeps, task: TaskRow, o: { intent: Intent; body?: string; impact_paths?: string[];
+        summary: string | null; asks: string[]; explain_path: string | null; explain_sha256: string | null; version: number; created_by: string }): Promise<PlanDocRow>
+    semantics: 追加一版 phase=start 档案并快照当时的检查项基线；立项确认与回开始门授权也调它。
+  - id: if.flow.start.plan.checkIntent
+    name: checkIntent
+    owner: flow.start.plan.start
+    signature: |
+      checkIntent(deps: ServiceDeps, projectId: string, intent: Intent): Promise<{ intent: Intent; lint: IntentLint }>
+    semantics: 智能体定的条文缺理由抛 bad_input；出处定位与术语只出提示。
+  - { id: if.flow.start.plan.startDocs, name: startDocs, owner: flow.start.plan.start, signature: 'startDocs(q: Queryable, taskId: string): Promise<PlanDocRow[]>' }
+  - { id: if.flow.start.plan.latestStartDoc, name: latestStartDoc, owner: flow.start.plan.start, signature: 'latestStartDoc(q: Queryable, taskId: string): Promise<PlanDocRow | null>' }
+  - { id: if.flow.start.plan.intentView, name: intentView, owner: flow.start.plan.start, signature: 'intentView(d: PlanDocRow): IntentView | null' }
+  - id: if.flow.start.plan.agreedSketchOf
+    name: agreedSketchOf
+    owner: flow.start.plan.start
+    signature: |
+      agreedSketchOf(q: Queryable, taskId: string): Promise<{ version: number; sketch: string } | null>
+    semantics: 取最新一版开始档案（= 基线）里的 intent.structure.sketch；没有为 null。version 用于深链的草图引用 <任务号>/plan/<版本>。
+  - id: if.flow.start.plan.archLinkOf
+    name: archLinkOf
+    owner: flow.start.plan.arch-link
+    signature: |
+      archLinkOf(cfg: ArchDeskConfig | null | undefined, o: { projectKey; taskRef; head: string | null; base?; modules?: string[]; sel?; sketchRef?; back? }): string | null
+    semantics: 纯函数；没配架构台、项目不在对应表里或没有头提交返回 null；模块去重后最多 12 个，back 只收 http(s) 地址。
+  - { id: if.flow.start.plan.normalizeIntent, name: normalizeIntent, owner: flow.start.plan.start, signature: 'normalizeIntent<T extends { statements: IntentStatement[] }>(i: T): T', semantics: 旧数据 inferred 且出处以「智能体定」开头的按 agent 读。 }
+  - { id: if.flow.start.plan.lintBrief, name: lintBrief, owner: flow.start.plan.brief, signature: 'lintBrief(o: { outcome?: string | null; deviations?: DeviationDecl[]; areas?: AreaDecl[]; explainHtml?: string | null }): { ok: boolean; problems: BriefProblem[] }', semantics: 只提示，不拒收不挡门。 }
+  - { id: if.flow.start.plan.fallbackOutcome, name: fallbackOutcome, owner: flow.start.plan.brief, signature: 'fallbackOutcome(summary: string | null | undefined): { text: string; source: "summary"; trimmed: boolean } | null' }
+  - id: if.flow.start.plan.saveExplain
+    name: saveExplain
+    owner: flow.start.plan.explain
+    signature: |
+      saveExplain(cfg: Pick<CoreConfig, "dataDir">, projectKey: string, slug: string, version: number, html: string): Promise<string>
+    semantics: 写 <数据目录>/explain/<项目>/<任务>/plan-v<n>.html，返回文件路径。
+  - { id: if.flow.start.plan.resolveExplain, name: resolveExplain, owner: flow.start.plan.explain, signature: 'resolveExplain(i: { explain_html?: string; explain_path?: string }): Promise<{ html: string; sha256: string } | null>', semantics: 二选一；超过 2MB 或不是 .html 抛 bad_input。 }
+  - { id: if.flow.start.plan.explainUrl, name: explainUrl, owner: flow.start.plan.explain, signature: 'explainUrl(cfg: Pick<CoreConfig, "publicUrl">, projectKey: string, slug: string, version: number): string' }
+  - id: if.flow.start.plan.startContractOf
+    name: startContractOf
+    owner: flow.start.plan.contract
+    signature: |
+      startContractOf(q: Queryable, taskId: string): Promise<StartContract | null>
+    semantics: |
+      - 当前有效的唯一一份开工约定：最近记录是确认 → confirmed；是撤销 → revoked；否则按最新开始档案 pending / unreviewed
+      - 任务视图、放行门、审核、线索并入都只读它
+  - { id: if.flow.start.plan.openStartCard, name: openStartCard, owner: flow.start.plan.contract, signature: 'openStartCard(w: WriteScope, deps: ServiceDeps, task: TaskRow, doc: PlanDocRow, o: { direction?: CardQuestion | null; questions?: CardQuestion[]; prefill?: Record<string, unknown> | null; explainUrl?: string | null }): Promise<CardRow>', semantics: 出开始门卡；同任务待确认 / 待重写的旧开始门卡作废（payload 记 replaced_by）。 }
+  - id: if.flow.start.plan.confirmStartCard
+    name: confirmStartCard
+    owner: flow.start.plan.contract
+    signature: |
+      confirmStartCard(w: WriteScope, deps: ServiceDeps, card: CardRow, i: { answers: Record<string, string>; revisions: Revision[];
+        via: DecideVia; quote: string | null; review?: ReviewPlan | null }): Promise<{ doc_version: number; seq: number; checks: string[] }>
+    semantics: 按修订得最终条文，同一事务追加一版开始档案 + start_confirm(kind=confirm)；方向验收进检查项。条文全删且无方向题抛 bad_input。
+  - { id: if.flow.start.plan.confirmContract, name: confirmContract, owner: flow.start.plan.contract, signature: 'confirmContract(w: WriteScope, deps: ServiceDeps, task: TaskRow, o: { card: CardRow; final: ContractItem[]; revisions: Revision[]; answers: Record<string, string>; line: string; via: DecideVia; quote: string | null }): Promise<{ doc_version: number; seq: number; checks: string[] }>', semantics: 开始门卡与立项卡确认共用的落实。 }
+  - { id: if.flow.start.plan.applyRevisions, name: applyRevisions, owner: flow.start.plan.contract, signature: 'applyRevisions(items: CardItem[], revisions: Revision[], cardCode: string): { final: ContractItem[]; revised: number }' }
+  - id: if.flow.start.plan.revokeContract
+    name: revokeContract
+    owner: flow.start.plan.contract
+    signature: |
+      revokeContract(w: WriteScope, deps: ServiceDeps, task: TaskRow, i: { reason: string | null; via: DecideVia; quote: string | null }): Promise<{ seq: number; card: string }>
+    semantics: 只撤销 confirmed 的约定（否则 not_confirmed）；追加 revoke 记录并出新开始门卡，预填原来的方向。
+  - id: if.flow.start.plan.openBack
+    name: openBack
+    owner: flow.start.plan.back
+    signature: |
+      openBack(w: WriteScope, deps: ServiceDeps, task: TaskRow, i: BackInput, o: { askedBy: string; lead?: LeadMergeAsk | null }): Promise<CardRow>
+    semantics: 任务须 open 且约定已确认或未经人看；只认本任务的条文与检查项；出 back 卡、记 back.open。
+  - id: if.flow.start.plan.authorizeBack
+    name: authorizeBack
+    owner: flow.start.plan.back
+    signature: |
+      authorizeBack(w: WriteScope, deps: ServiceDeps, card: CardRow, i: { option: string; via: DecideVia; quote: string | null }): Promise<Record<string, unknown>>
+    semantics: 追加一版开始档案 + start_confirm(kind=amend)，选项的验收增改进检查项、可并入线索；约定已变抛 stale_proposal。
+  - { id: if.flow.start.plan.backsOf, name: backsOf, owner: flow.start.plan.back, signature: 'backsOf(q: Queryable, taskId: string, now: Date): Promise<BackView[]>' }
+  - id: if.flow.start.plan.ensureRuleChecks
+    name: ensureRuleChecks
+    owner: flow.start.plan.checks
+    signature: |
+      ensureRuleChecks(w: WriteScope, task: Pick<TaskRow, "id" | "project_id" | "code">, changedPaths?: readonly string[]): Promise<string[]>
+    semantics: 按任务路径的规则命中补缺的「规则要求」检查项（source=rule、from_rule_id），返回新增编号；事件 check.rule_added。
+  - { id: if.flow.start.plan.probeChecks, name: probeChecks, owner: flow.start.plan.checks, signature: 'probeChecks(q: Queryable, ports: { gitLocal: GitLocalPort }, project: Project, taskId: string): Promise<ProbeResult>', semantics: 只读，取不到的告警不拦着记。 }
+  - { id: if.flow.start.plan.latestPlanDoc, name: latestPlanDoc, owner: flow.start.plan.submit, signature: 'latestPlanDoc(q: Queryable, taskId: string): Promise<PlanDocRow | null>', semantics: 只取 phase=plan 的最新一版。 }
+  - { id: if.flow.start.plan.planDocView, name: planDocView, owner: flow.start.plan.submit, signature: 'planDocView(cfg: ServiceDeps["config"], projectKey: string, t: Pick<TaskRow, "issue_iid" | "code">, d: PlanDoc, full?: boolean): Record<string, unknown>' }
+  # ── card ──
+  - id: if.flow.start.card.createCard
+    name: createCard
+    owner: flow.start.card.create
+    signature: |
+      createCard(w: WriteScope, input: CreateCardInput): Promise<CardRow>
+    semantics: 必须在写事务里调；问题 id 唯一、建议项须在选项里；分配 K-n，事件 card.create。
+  - { id: if.flow.start.card.voidPendingCards, name: voidPendingCards, owner: flow.start.card.create, signature: 'voidPendingCards(w: WriteScope, task: Pick<TaskRow, "id" | "project_id">, types: CardType[], why: string): Promise<string[]>' }
+  - { id: if.flow.start.card.createAsk, name: createAsk, owner: flow.start.card.ask, signature: 'createAsk(w: WriteScope, deps: ServiceDeps, taskId: string, i: AskInput, sessionActor: string): Promise<CardRow>', semantics: 关了的任务拒绝；proceeding 必须给建议；replaces 同事务作废旧卡。执行机也经它出发问卡。 }
+  - id: if.flow.start.card.decideCard
+    name: decideCard
+    owner: flow.start.card.decide
+    signature: |
+      decideCard(w: WriteScope, deps: ServiceDeps, card: CardRow, i: DecideInput): Promise<{ card: CardRow; effects: Record<string, unknown> }>
+  - { id: if.flow.start.card.checkDecideCaller, name: checkDecideCaller, owner: flow.start.card.decide, signature: 'checkDecideCaller(actor: Actor, i: DecideInput): void', semantics: 系统 forbidden；智能体非 chat forbidden；chat 缺原话 need_human_quote。不碰库。 }
+  - id: if.flow.start.card.registerCardHandler
+    name: registerCardHandler
+    owner: flow.start.card.decide
+    signature: |
+      registerCardHandler(subject: CardSubjectType, fn: CardHandler): void
+    semantics: 模块加载时按卡对象登记落实回调（发版登记 waiver、溯源登记 rule_change、架构台对接登记 arch_decision）。
+  - id: if.flow.start.card.CardHandler
+    name: CardHandler
+    owner: flow.start.card.decide
+    signature: |
+      type CardHandler = (w: WriteScope, deps: ServiceDeps, card: CardRow, input: DecideInput) => Promise<void>
+    semantics: 拍板记完答案后在同一写事务里按卡对象依次调用；抛错则整笔拍板回滚。
+    implementedBy: [flow.ops.release, flow.ops.trace, flow.ops.arch.decision]
+  # ── explain ──
+  - { id: if.flow.start.explain.lintExplain, name: lintExplain, owner: flow.start.explain.lint, signature: 'lintExplain(html: string, ctx: LintContext): LintResult', semantics: 纯函数，只提示。 }
+  - { id: if.flow.start.explain.lintSummary, name: lintSummary, owner: flow.start.explain.lint, signature: 'lintSummary(r: Pick<LintResult, "ok" | "size_label" | "words" | "problems">): string' }
+  - { id: if.flow.start.explain.blocking, name: blocking, owner: flow.start.explain.lint, signature: 'blocking(p: { kind: string; advice?: boolean }): boolean' }
+  - { id: if.flow.start.explain.glossaryOf, name: glossaryOf, owner: flow.start.explain.glossary, signature: 'glossaryOf(q: Queryable, projectId: string): Promise<{ entries: GlossaryEntry[]; is_default: boolean }>' }
+  - { id: if.flow.start.explain.lintForTask, name: lintForTask, owner: flow.start.explain.context, signature: 'lintForTask(q: Queryable, task: { id: string; project_id: string }, html: string, changes: { files: number; lines: number | null } | null): Promise<LintResult>' }
+  - { id: if.flow.start.explain.readExplainFile, name: readExplainFile, owner: flow.start.explain.context, signature: 'readExplainFile(file: string): Promise<string | null>' }
+
+  - id: if.flow.start.card.CardAfterCommit
+    name: CardAfterCommit
+    owner: flow.start.card.decide
+    signature: |
+      type CardAfterCommit = (deps: ServiceDeps, card: CardRow) => void
+      registerCardAfterCommit(subject: CardSubjectType, fn: CardAfterCommit): void
+    semantics: card_decide 写事务提交之后按卡对象依次调用；只发起、不等；抛错只记日志，不影响拍板结果（跑命令不能占着写事务）。
+    implementedBy: [flow.ops.arch.decision]
+  - id: if.flow.start.plan.landingOf
+    name: landingOf
+    owner: flow.start.plan.structure
+    signature: |
+      landingOf(st: IntentStructure | null | undefined): { modules; links; sketch: boolean; sketch_stale: boolean } | null
+      structureItems(st): Array<{ id: string; part: Part; text: string; source }>   // 结构条文 a1..
+      structureAfter(base, items, o: { card: string; ids: string[] }): IntentStructure | undefined
+    semantics: 纯函数；不改结构的任务（没有 structure）给 null。
+
+dataStructures:
+  - id: ds.StartContract
+    name: StartContract
+    definition: |
+      type StartContract = { status: "confirmed" | "unreviewed" | "revoked" | "pending"; status_label: string;
+        items: ContractItem[]; direction: Array<{ q: string; option: string; label: string; verify: string | null }>;
+        doc_version: number | null; card: string | null; review: ConfiguredReview | null; explain_version?: number | null; /* … */ }
+  - id: ds.ContractItem
+    name: ContractItem
+    definition: |
+      type ContractItem = { id: string; part: "now" | "goal" | "out" | "done" | "how"; text: string;
+        origin: "you" | "agent" | "ai"; source?: Source; was?: string | null; check?: string | null; auth?: string | null; changed?: boolean }
+  - { id: ds.Revision, name: Revision, definition: 'type Revision = { id: string; mode: "del" | "rep"; text?: string; part?: Part }' }
+  - id: ds.Intent
+    name: Intent
+    definition: |
+      type Intent = { statements: IntentStatement[]; readiness: "ready" | "needs_alignment"; reason?: string;
+        line?: string; plain?: Plain; worth?: string; cost?: StartCost; no_explain?: string }
+  - { id: ds.IntentStatement, name: IntentStatement, definition: 'type IntentStatement = { part: "now" | "goal" | "out" | "done" | "how"; text: string; source: { kind: "issue" | "lead" | "code" | "rule" | "human" | "inferred" | "agent"; ref?: string; why?: string }; gist?: string }' }
+  - { id: ds.PlanDocRow, name: PlanDocRow, definition: 'type PlanDocRow = PlanDoc & { phase: "start" | "plan"; intent: StoredIntent | null; checks_baseline: BaselineCheck[] | null; outcome: string | null; deviations: DeviationDecl[]; areas: AreaDecl[] }' }
+  - id: ds.DeviationDecl
+    name: DeviationDecl
+    definition: |
+      type DeviationDecl = { what: string; agreed: string; actual: string; why: string; impact: string;
+        covers?: string[]; anchor?: string; verify?: DeviationVerify; back_cost?: string }   // 约定 / 实际 / 为什么 / 影响
+  - { id: ds.AreaDecl, name: AreaDecl, definition: 'type AreaDecl = { text: string; paths: string[]; anchor?: string }' }
+  - id: ds.BackInput
+    name: BackInput
+    definition: |
+      type BackInput = { case: "loosen" | "direction" | "scope" | "premise" | "hard"; title: string; situation: string;
+        targets: string[]; options: BackOption[]; wrong_cost: string; suggestion?: { option: string; reason: string } }
+  - { id: ds.CheckInput, name: CheckInput, definition: 'type CheckInput = { code?: string; name: string; category: CheckCategory; scenario_ref?: string; when?: string; required_level?: string; criteria?: Criteria; run?: RunSpec; needs_red_first?: boolean }' }
+  - id: ds.CreateCardInput
+    name: CreateCardInput
+    definition: |
+      interface CreateCardInput { projectId: string; taskId?: string | null; releaseId?: string | null; type: CardType;
+        subjectType: CardSubjectType; subjectId?: string | null; reason?: CardReason; title: string;
+        explainUrl?: string | null; questions?: CardQuestion[]; payload?: Record<string, unknown>; /* … */ }
+  - id: ds.DecideInput
+    name: DecideInput
+    definition: |
+      interface DecideInput { decision: "confirm" | "revise" | "shelve" | "reject"; answers?: Record<string, string>;
+        reason?: string | null; via: DecideVia; humanQuote?: string | null; text?: string | null; revisions?: Revision[]; review?: ReviewPlan | null }

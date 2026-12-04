@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta name="arch-basis" content="v1 28d9b1d238c530f3 flow.proof#abstraction=a1272970 flow.proof#children=f3c0ac8f flow.proof#excludes=6d8627ae flow.proof#invariants=48d48c98 flow.proof#responsibility=7bfb210c flow.proof#summary=9c2fc30a flow.proof.evidence#summary=bdb20a0f flow.proof.review#summary=308e5cb2 flow.proof.rule#summary=285bfc1e flow.proof.runner#invariants=86c528db flow.proof.runner#summary=4a5f3d98 flow.proof.verdict#invariants=69944111 flow.proof.verdict#summary=87a1a422 rel:rel.proof.fetch-judge=3e70a7ab rel:rel.proof.fetch-persist=e136a19e rel:rel.proof.fetch-subject=e846f7ba rel:rel.proof.grant-store=78ee5f06 rel:rel.proof.hooks-rule=3ea975e8 rel:rel.proof.review-mr=1f8cc7a2 rel:rel.proof.runner-arch-gate=dc2bff3e rel:rel.proof.runner-archive=ea5abfb6 rel:rel.proof.runner-evidence=2a606ec0 rel:rel.proof.runner-parse=9fd8463d rel:rel.proof.runner-sketch=7217566c rel:rel.proof.runner-verdict=5c1256d9 rel:rel.proof.verdict-store=4040b830">
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>检查与证据 · 写证据的和判结论的分开</title>
+    <style>
+      :root {
+        --bg: #ffffff; --text: #1f2328; --text-2: #57606a; --line: #d0d7de; --soft: #f6f8fa;
+        --biz: #2e9e7a; --biz-soft: #e3f4ee;
+        --srv: #5b6fd6; --srv-soft: #e9ecfb;
+        --base: #8a8f98; --base-soft: #eef0f2;
+        --ok: #1a7f37; --bad: #cf222e; --warn: #9a6700; --warn-soft: #fff8c5;
+        color-scheme: light dark;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0d1117; --text: #e6edf3; --text-2: #9da7b3; --line: #30363d; --soft: #161b22;
+          --biz: #4cc49e; --biz-soft: #10342a;
+          --srv: #8a9af2; --srv-soft: #1c2352;
+          --base: #a9aeb6; --base-soft: #23272e;
+          --ok: #3fb950; --bad: #f85149; --warn: #d29922; --warn-soft: #3b2e0a;
+        }
+      }
+      body { margin: 0; padding: 16px 18px 28px; background: var(--bg); color: var(--text);
+        font: 13px/1.65 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif; }
+      h1 { font-size: 14px; margin: 0 0 4px; }
+      h2 { font-size: 12.5px; margin: 18px 0 4px; }
+      .lede { color: var(--text-2); margin: 0 0 8px; }
+      figure { margin: 6px 0 2px; }
+      figcaption { font-size: 11px; color: var(--text-2); margin-top: 4px; }
+      svg { width: 100%; height: auto; display: block; }
+      svg text { font-family: inherit; fill: var(--text); font-size: 11px; }
+      svg .m { fill: var(--text-2); }
+      svg .t { font-size: 12px; font-weight: 600; }
+    </style>
+  </head>
+  <body>
+    <h1>检查与证据：写证据的和判结论的分开</h1>
+    <p class="lede">
+      <span data-arch="flow.proof">检查与证据</span>里有两类写证据的（<span data-arch="flow.proof.evidence">取证</span>、<span data-arch="flow.proof.runner">本机执行机</span>），只有一处判结论（<span data-arch="flow.proof.verdict">判定</span>）。<span data-arch="flow.proof.rule">规则与守下限</span>决定至少要查什么，<span data-arch="flow.proof.review">换模型审核</span>另走一条意见线。
+    </p>
+
+    <h2>一个检查项从登记到判定</h2>
+    <figure>
+      <svg viewBox="0 0 480 232" role="img" aria-label="规则给出下限补成检查项；取证从 CI、Remote、本机冒烟、人工读原始记录，执行机跑命令，都写成证据；判定把证据映射成六态交给合入门；审核意见另线交给合入门">
+        <defs>
+          <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)"/></marker>
+        </defs>
+        <!-- 规则 -->
+        <g data-arch="flow.proof.rule"><rect x="8" y="8" width="116" height="40" rx="7" fill="var(--biz-soft)" stroke="var(--biz)"/><text x="66" y="25" text-anchor="middle" class="t">规则</text><text x="66" y="40" text-anchor="middle" class="m">改到这里，至少查…</text></g>
+        <rect x="160" y="8" width="150" height="40" rx="7" fill="none" stroke="var(--base)" stroke-dasharray="4 3"/>
+        <text x="235" y="32" text-anchor="middle" class="m">检查项（方案里登记）</text>
+        <line x1="124" y1="28" x2="158" y2="28" stroke="var(--text-2)" marker-end="url(#a)"/>
+        <text x="141" y="20" text-anchor="middle" class="m" font-size="10.5">补</text>
+        <!-- 来源 -->
+        <text x="8" y="80" class="m">原始记录</text>
+        <rect x="8" y="88" width="64" height="22" rx="4" fill="var(--soft)" stroke="var(--line)"/><text x="40" y="103" text-anchor="middle">CI junit</text>
+        <rect x="8" y="114" width="64" height="22" rx="4" fill="var(--soft)" stroke="var(--line)"/><text x="40" y="129" text-anchor="middle">Remote</text>
+        <rect x="8" y="140" width="64" height="22" rx="4" fill="var(--soft)" stroke="var(--line)"/><text x="40" y="155" text-anchor="middle">L3 冒烟</text>
+        <rect x="8" y="166" width="64" height="22" rx="4" fill="var(--soft)" stroke="var(--line)"/><text x="40" y="181" text-anchor="middle">人工勾选</text>
+        <g data-arch="flow.proof.evidence"><rect x="90" y="96" width="92" height="66" rx="7" fill="var(--biz-soft)" stroke="var(--biz)"/><text x="136" y="124" text-anchor="middle" class="t">取证</text><text x="136" y="142" text-anchor="middle" class="m">读、归档、写</text></g>
+        <line x1="72" y1="99" x2="88" y2="112" stroke="var(--text-2)"/><line x1="72" y1="125" x2="88" y2="125" stroke="var(--text-2)"/>
+        <line x1="72" y1="151" x2="88" y2="140" stroke="var(--text-2)"/><line x1="72" y1="177" x2="88" y2="155" stroke="var(--text-2)"/>
+        <g data-arch="flow.proof.runner"><rect x="90" y="176" width="92" height="44" rx="7" fill="var(--biz-soft)" stroke="var(--biz)"/><text x="136" y="195" text-anchor="middle" class="t">执行机</text><text x="136" y="211" text-anchor="middle" class="m">跑登记的命令</text></g>
+        <!-- 证据库 -->
+        <rect x="206" y="118" width="80" height="70" rx="7" fill="var(--soft)" stroke="var(--line)"/>
+        <text x="246" y="148" text-anchor="middle">证据</text>
+        <text x="246" y="166" text-anchor="middle" class="m">只追加</text>
+        <line x1="182" y1="129" x2="204" y2="140" stroke="var(--text-2)" marker-end="url(#a)"/>
+        <line x1="182" y1="198" x2="204" y2="172" stroke="var(--text-2)" marker-end="url(#a)"/>
+        <line x1="112" y1="176" x2="112" y2="164" stroke="var(--text-2)" stroke-dasharray="2 2" marker-end="url(#a)"/>
+        <line x1="235" y1="48" x2="235" y2="116" stroke="var(--base)" stroke-dasharray="2 3"/>
+        <!-- 判定 -->
+        <g data-arch="flow.proof.verdict"><rect x="310" y="118" width="80" height="70" rx="7" fill="var(--biz)" stroke="var(--biz)"/><text x="350" y="148" text-anchor="middle" class="t" fill="var(--bg)">判定</text><text x="350" y="166" text-anchor="middle" fill="var(--bg)">六态之一</text></g>
+        <line x1="286" y1="153" x2="308" y2="153" stroke="var(--text-2)" marker-end="url(#a)"/>
+        <!-- 合入门 -->
+        <rect x="410" y="96" width="62" height="114" rx="7" fill="none" stroke="var(--base)" stroke-dasharray="4 3"/>
+        <text x="441" y="150" text-anchor="middle" class="m">合入门</text>
+        <text x="441" y="166" text-anchor="middle" class="m">审阅页</text>
+        <line x1="390" y1="153" x2="408" y2="153" stroke="var(--text-2)" marker-end="url(#a)"/>
+        <!-- 审核 -->
+        <g data-arch="flow.proof.review"><rect x="310" y="40" width="96" height="44" rx="7" fill="var(--biz-soft)" stroke="var(--biz)"/><text x="358" y="59" text-anchor="middle" class="t">审核</text><text x="358" y="75" text-anchor="middle" class="m">意见 + 结论</text></g>
+        <path d="M406 62 C 440 62, 441 80, 441 94" fill="none" stroke="var(--text-2)" marker-end="url(#a)"/>
+      </svg>
+      <figcaption>左边只负责把原始记录变成证据，中间一个函数把证据变成状态；看结果的人（智能体、审阅页、合入门）都问它，所以三处看到的永远一致。</figcaption>
+    </figure>
+
+    <h2>为什么智能体只给位置，不给结果</h2>
+    <figure>
+      <svg viewBox="0 0 480 116" role="img" aria-label="智能体说测试都过了是自述，不算；智能体给出流水线号或报告路径，GIX 自己去读原始记录才算">
+        <rect x="8" y="10" width="226" height="96" rx="8" fill="var(--soft)" stroke="var(--bad)"/>
+        <text x="20" y="32" class="t" fill="var(--bad)">✗ 转述结果</text>
+        <text x="20" y="54">「单测全过了，真机也看过了」</text>
+        <text x="20" y="76" class="m">只作参考，永远不算数</text>
+        <text x="20" y="94" class="m">说错、说早、说的是别的版本都查不出</text>
+        <rect x="246" y="10" width="226" height="96" rx="8" fill="var(--biz-soft)" stroke="var(--biz)"/>
+        <text x="258" y="32" class="t" fill="var(--ok)">✓ 交出位置</text>
+        <text x="258" y="54">「流水线 #881」「作业号 R-42」</text>
+        <text x="258" y="76" class="m">GIX 自己去读、按内容哈希归档</text>
+        <text x="258" y="94" class="m">事后能拿原件复核</text>
+      </svg>
+      <figcaption>证据的价值在于不依赖执行者的诚实与记性。执行机也守同一条：它跑出的退出码由 GIX 读，不经智能体的嘴；架构检查里架构台给的草图核对输出与「约定内、描述待跟上」的新连线，也由执行机原样交取证解析成证据，GIX 自己不算结构。</figcaption>
+    </figure>
+
+    <h2>规则是下限，审核不是检查项</h2>
+    <figure>
+      <svg viewBox="0 0 480 110" role="img" aria-label="方案里的检查项可以多于规则下限，缺的由规则补上；审核意见按条下结论，不判通过或不通过">
+        <rect x="8" y="14" width="200" height="80" rx="8" fill="none" stroke="var(--line)"/>
+        <rect x="8" y="54" width="200" height="40" rx="0" fill="var(--biz-soft)" stroke="none"/>
+        <line x1="8" y1="54" x2="208" y2="54" stroke="var(--biz)" stroke-width="2"/>
+        <text x="108" y="36" text-anchor="middle" class="m">智能体在方案里多加的</text>
+        <text x="108" y="78" text-anchor="middle">规则要求的下限</text>
+        <text x="214" y="58" class="m" font-size="10.5">← 只能高不能低</text>
+        <rect x="300" y="14" width="172" height="80" rx="8" fill="var(--soft)" stroke="var(--line)"/>
+        <text x="386" y="36" text-anchor="middle" class="t">审核意见</text>
+        <text x="386" y="58" text-anchor="middle">一条条：已改 / 不改 / 范围外</text>
+        <text x="386" y="80" text-anchor="middle" class="m">没下结论就挡门</text>
+      </svg>
+      <figcaption>规则只说「改了这些路径至少要测什么」，不替方案定全部检查，方案可以更严。审核产出的是意见而不是对某个版本的通过与否，所以另记一条线，按条下结论。</figcaption>
+    </figure>
+  </body>
+</html>

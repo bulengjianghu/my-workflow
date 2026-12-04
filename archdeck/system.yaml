@@ -1,0 +1,10 @@
+system:
+  id: gix3
+  name: GIX3
+  description: |
+    GIX 新版：人和智能体协同推进开发任务的中枢，人只在开始门（任务讲清、约定确认）与放行门（方案与证据对照约定、决定能否合入）两处拍板，其余交给智能体并全程留痕。
+    一个工具定义同时生成 HTTP 与 MCP，所有写操作只经 runWrite 进事务并留不可改的事件，外部系统一律经端口接入，按服务端 / 命令行、界面、业务模块、地基分层（见 docs/代码结构.md、docs/落地实现-两道门-v17.md）。
+  source:
+    repo: gix3
+    commit: 5e4ea74f5d4defcfa1b16525a9c02403aef071fa
+    generatedAt: '2026-11-26'

@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta name="arch-basis" content="v1 60e31b2b02ad752c base.tools#abstraction=ae5ff880 base.tools#children=c71de857 base.tools#excludes=82bd6c83 base.tools#invariants=065d02a6 base.tools#responsibility=d4cc66a4 base.tools#summary=f4984a2b base.tools.context#summary=7957b59b base.tools.define#summary=7a220b67 base.tools.invoke#summary=dd62dad6 base.tools.result#summary=34effd8d">
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>工具框架 · 一份定义、一个入口、一种回答</title>
+    <style>
+      :root {
+        --bg: #ffffff;
+        --text: #1f2328;
+        --text-2: #57606a;
+        --line: #d0d7de;
+        --soft: #f6f8fa;
+        --base: #8a8f98;
+        --base-soft: #eef0f2;
+        --server: #5b6fd6;
+        --server-soft: #e7eafb;
+        --cli: #7a5bd6;
+        --cli-soft: #eee8fb;
+        --ui: #d6825b;
+        --ui-soft: #fbeee6;
+        --biz: #2e9e7a;
+        --biz-soft: #e3f4ee;
+        --warn: #b4232c;
+        --amber: #9a6700;
+        color-scheme: light dark;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0d1117;
+          --text: #e6edf3;
+          --text-2: #9da7b3;
+          --line: #30363d;
+          --soft: #161b22;
+          --base: #b0b5bd;
+          --base-soft: #22262c;
+          --server: #8a9af0;
+          --server-soft: #1d2447;
+          --cli: #a58af0;
+          --cli-soft: #2a2145;
+          --ui: #f0a07a;
+          --ui-soft: #3a2519;
+          --biz: #4fc79f;
+          --biz-soft: #10302a;
+          --warn: #f47067;
+          --amber: #d29922;
+        }
+      }
+      body { margin: 0; padding: 16px 18px 28px; background: var(--bg); color: var(--text); font: 13.5px/1.7 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif; }
+      h1 { font-size: 16px; margin: 0 0 4px; }
+      h2 { font-size: 14px; margin: 20px 0 6px; }
+      .lede { color: var(--text-2); margin: 0 0 12px; }
+      figure { margin: 8px 0 4px; }
+      figcaption { font-size: 12px; color: var(--text-2); margin-top: 4px; }
+      svg { width: 100%; height: auto; display: block; }
+      svg text { font-family: inherit; fill: var(--text); font-size: 12px; }
+      svg .muted { fill: var(--text-2); }
+      svg .small { font-size: 10.5px; }
+      svg .b { font-weight: 600; }
+    </style>
+  </head>
+  <body>
+    <h1>工具框架：一份定义、一个入口、一种回答</h1>
+    <p class="lede">
+      <span data-arch="base">地基</span>里，业务模块用<span data-arch="base.tools.define">工具定义</span>声明一个工具，<span data-arch="base.tools.invoke">工具调用</span>是它唯一的执行路径，
+      <span data-arch="base.tools.result">信封与错误</span>定下回答的形状，<span data-arch="base.tools.context">服务依赖与调用上下文</span>给每次调用带上依赖与身份。
+    </p>
+
+    <h2>一份定义，两种门面</h2>
+    <figure>
+      <svg viewBox="0 0 480 200" role="img" aria-label="一份工具定义同时挂成 MCP 工具与 HTTP 路由，两边都只调同一个调用入口，再进业务处理">
+        <defs>
+          <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)" /></marker>
+        </defs>
+        <g data-arch="base.tools.define">
+          <rect x="10" y="70" width="110" height="64" rx="8" fill="var(--base-soft)" stroke="var(--base)" stroke-width="2" />
+          <text x="65" y="92" text-anchor="middle" class="b">一份定义</text>
+          <text x="65" y="109" text-anchor="middle" class="muted small">名字 · 说明 · 入参</text>
+          <text x="65" y="123" text-anchor="middle" class="muted small">调用方 · 处理函数</text>
+        </g>
+        <!-- 两种门面（背景：服务端） -->
+        <rect x="160" y="20" width="130" height="50" rx="8" fill="var(--server-soft)" stroke="var(--server)" stroke-dasharray="4 3" />
+        <text x="225" y="41" text-anchor="middle" class="small">MCP 工具</text>
+        <text x="225" y="57" text-anchor="middle" class="muted small">入参说明由定义生成</text>
+        <rect x="160" y="134" width="130" height="50" rx="8" fill="var(--server-soft)" stroke="var(--server)" stroke-dasharray="4 3" />
+        <text x="225" y="155" text-anchor="middle" class="small">HTTP 路由</text>
+        <text x="225" y="171" text-anchor="middle" class="muted small">/api/tools/名字 · 别名</text>
+        <line x1="120" y1="92" x2="158" y2="52" stroke="var(--text-2)" stroke-dasharray="2 3" marker-end="url(#a)" />
+        <line x1="120" y1="112" x2="158" y2="152" stroke="var(--text-2)" stroke-dasharray="2 3" marker-end="url(#a)" />
+        <text x="96" y="58" text-anchor="middle" class="muted small">启动时挂上</text>
+        <text x="20" y="18" class="small" fill="var(--cli)">智能体 →</text>
+        <line x1="70" y1="22" x2="158" y2="34" stroke="var(--cli)" marker-end="url(#a)" />
+        <text x="20" y="196" class="small" fill="var(--ui)">命令行 · 界面 →</text>
+        <line x1="108" y1="190" x2="158" y2="170" stroke="var(--ui)" marker-end="url(#a)" />
+        <!-- 调用入口 -->
+        <g data-arch="base.tools.invoke">
+          <rect x="320" y="76" width="70" height="52" rx="8" fill="var(--base-soft)" stroke="var(--base)" stroke-width="2" />
+          <text x="355" y="98" text-anchor="middle" class="b">调用</text>
+          <text x="355" y="116" text-anchor="middle" class="muted small">唯一入口</text>
+        </g>
+        <line x1="290" y1="45" x2="330" y2="76" stroke="var(--text-2)" marker-end="url(#a)" />
+        <line x1="290" y1="159" x2="330" y2="128" stroke="var(--text-2)" marker-end="url(#a)" />
+        <rect x="410" y="76" width="64" height="52" rx="8" fill="var(--biz-soft)" stroke="var(--biz)" stroke-dasharray="4 3" />
+        <text x="442" y="98" text-anchor="middle" class="muted small">业务</text>
+        <text x="442" y="114" text-anchor="middle" class="muted small">处理</text>
+        <line x1="390" y1="102" x2="408" y2="102" stroke="var(--text-2)" marker-end="url(#a)" />
+      </svg>
+      <figcaption>智能体走 MCP，命令行和界面走 HTTP，但两条路在框架里汇成一个入口。权限、校验、报错只写一次，两边不会出现「这里能调、那里不能」的分叉；挂路由的事归服务端（虚框）。</figcaption>
+    </figure>
+
+    <h2>调用入口的校验链</h2>
+    <figure>
+      <svg viewBox="0 0 480 170" role="img" aria-label="依次检查调用方、改记账身份、审核者权限、入参校验，再执行处理函数；任何一步不过或抛错都变成失败信封，成功则包成成功信封并带下一步">
+        <defs>
+          <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)" /></marker>
+        </defs>
+        <g data-arch="base.tools.invoke">
+          <rect x="6" y="20" width="80" height="44" rx="6" fill="var(--soft)" stroke="var(--line)" />
+          <text x="46" y="39" text-anchor="middle" class="small">谁在调</text>
+          <text x="46" y="54" text-anchor="middle" class="small">允许吗</text>
+          <rect x="100" y="20" width="80" height="44" rx="6" fill="var(--soft)" stroke="var(--line)" />
+          <text x="140" y="39" text-anchor="middle" class="small">按会话号</text>
+          <text x="140" y="54" text-anchor="middle" class="small">记账</text>
+          <rect x="194" y="20" width="80" height="44" rx="6" fill="var(--soft)" stroke="var(--line)" />
+          <text x="234" y="39" text-anchor="middle" class="small">审核者</text>
+          <text x="234" y="54" text-anchor="middle" class="small">只许少数</text>
+          <rect x="288" y="20" width="80" height="44" rx="6" fill="var(--soft)" stroke="var(--line)" />
+          <text x="328" y="39" text-anchor="middle" class="small">入参</text>
+          <text x="328" y="54" text-anchor="middle" class="small">合契约吗</text>
+          <rect x="382" y="20" width="92" height="44" rx="6" fill="var(--biz-soft)" stroke="var(--biz)" />
+          <text x="428" y="39" text-anchor="middle" class="small">执行</text>
+          <text x="428" y="54" text-anchor="middle" class="small">处理函数</text>
+        </g>
+        <line x1="86" y1="42" x2="98" y2="42" stroke="var(--text-2)" marker-end="url(#b)" />
+        <line x1="180" y1="42" x2="192" y2="42" stroke="var(--text-2)" marker-end="url(#b)" />
+        <line x1="274" y1="42" x2="286" y2="42" stroke="var(--text-2)" marker-end="url(#b)" />
+        <line x1="368" y1="42" x2="380" y2="42" stroke="var(--text-2)" marker-end="url(#b)" />
+        <!-- 失败汇集 -->
+        <line x1="46" y1="64" x2="46" y2="104" stroke="var(--warn)" />
+        <line x1="234" y1="64" x2="234" y2="104" stroke="var(--warn)" />
+        <line x1="328" y1="64" x2="328" y2="104" stroke="var(--warn)" />
+        <line x1="410" y1="64" x2="410" y2="104" stroke="var(--warn)" />
+        <line x1="46" y1="104" x2="410" y2="104" stroke="var(--warn)" />
+        <line x1="200" y1="104" x2="200" y2="122" stroke="var(--warn)" marker-end="url(#b)" />
+        <text x="420" y="88" class="small" fill="var(--warn)">抛错</text>
+        <rect x="110" y="124" width="180" height="34" rx="6" fill="none" stroke="var(--warn)" />
+        <text x="200" y="145" text-anchor="middle" class="small">失败信封（从不把异常抛出去）</text>
+        <line x1="446" y1="64" x2="446" y2="122" stroke="var(--biz)" marker-end="url(#b)" />
+        <rect x="370" y="124" width="104" height="34" rx="6" fill="none" stroke="var(--biz)" />
+        <text x="422" y="139" text-anchor="middle" class="small">成功信封</text>
+        <text x="422" y="152" text-anchor="middle" class="muted small">+ 下一步</text>
+        <text x="140" y="80" text-anchor="middle" class="muted small">审核者连接上</text>
+        <text x="140" y="92" text-anchor="middle" class="muted small">已绑的身份不改</text>
+      </svg>
+      <figcaption>先认人、再认参数、最后才动业务：越便宜的检查越靠前。会话号要在权限检查之前定下，否则审核者换个会话号就能绕过限制，所以连接上已绑定的审核身份优先。</figcaption>
+    </figure>
+
+    <h2>信封：让调用方知道下一步做什么</h2>
+    <figure>
+      <svg viewBox="0 0 480 160" role="img" aria-label="各种异常被归成错误码，错误码映射到 HTTP 状态与三类：输入不对改了再试、能力不支持要人定、服务故障稍后重试">
+        <defs>
+          <marker id="c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)" /></marker>
+        </defs>
+        <text x="10" y="16" class="muted small">各种异常</text>
+        <g class="small">
+          <rect x="10" y="24" width="120" height="22" rx="4" fill="var(--soft)" stroke="var(--line)" />
+          <text x="70" y="39" text-anchor="middle" class="small">业务错（自带码）</text>
+          <rect x="10" y="52" width="120" height="22" rx="4" fill="var(--soft)" stroke="var(--line)" />
+          <text x="70" y="67" text-anchor="middle" class="small">外部端口出错</text>
+          <rect x="10" y="80" width="120" height="22" rx="4" fill="var(--soft)" stroke="var(--line)" />
+          <text x="70" y="95" text-anchor="middle" class="small">库约束冲突</text>
+          <rect x="10" y="108" width="120" height="22" rx="4" fill="var(--soft)" stroke="var(--line)" />
+          <text x="70" y="123" text-anchor="middle" class="small">其他意外</text>
+        </g>
+        <g data-arch="base.tools.result">
+          <rect x="170" y="40" width="120" height="74" rx="8" fill="var(--base-soft)" stroke="var(--base)" stroke-width="2" />
+          <text x="230" y="62" text-anchor="middle" class="b">错误码</text>
+          <text x="230" y="80" text-anchor="middle" class="muted small">+ 一句怎么办</text>
+          <text x="230" y="98" text-anchor="middle" class="muted small">→ HTTP 状态</text>
+        </g>
+        <line x1="130" y1="35" x2="168" y2="60" stroke="var(--text-2)" marker-end="url(#c)" />
+        <line x1="130" y1="63" x2="168" y2="72" stroke="var(--text-2)" marker-end="url(#c)" />
+        <line x1="130" y1="91" x2="168" y2="84" stroke="var(--text-2)" marker-end="url(#c)" />
+        <line x1="130" y1="119" x2="168" y2="96" stroke="var(--text-2)" marker-end="url(#c)" />
+        <rect x="330" y="20" width="144" height="34" rx="6" fill="var(--soft)" stroke="var(--line)" />
+        <text x="402" y="35" text-anchor="middle" class="small b">输入不对</text>
+        <text x="402" y="48" text-anchor="middle" class="muted small">改了入参或补前提再调</text>
+        <rect x="330" y="62" width="144" height="34" rx="6" fill="var(--soft)" stroke="var(--amber)" />
+        <text x="402" y="77" text-anchor="middle" class="small b">不支持</text>
+        <text x="402" y="90" text-anchor="middle" class="muted small">重试没用，要人来定</text>
+        <rect x="330" y="104" width="144" height="34" rx="6" fill="var(--soft)" stroke="var(--warn)" />
+        <text x="402" y="119" text-anchor="middle" class="small b">暂时故障</text>
+        <text x="402" y="132" text-anchor="middle" class="muted small">原样稍后重试</text>
+        <line x1="290" y1="62" x2="328" y2="37" stroke="var(--text-2)" marker-end="url(#c)" />
+        <line x1="290" y1="77" x2="328" y2="79" stroke="var(--text-2)" marker-end="url(#c)" />
+        <line x1="290" y1="92" x2="328" y2="121" stroke="var(--text-2)" marker-end="url(#c)" />
+        <text x="240" y="154" text-anchor="middle" class="muted small">没登记状态的业务码一律按「冲突」回 HTTP</text>
+      </svg>
+      <figcaption>调用方大多是智能体，它不读服务日志。所以每次失败都要带上「该怎么办」和一个分类，让它分得清是自己改、去问人，还是等一会儿；成功时也可以附一句下一步与可复制的命令。</figcaption>
+    </figure>
+
+    <h2>上下文为什么每次调用一份</h2>
+    <p>
+      库、端口、配置与时钟是进程级的，整个服务共用；调用方身份与请求号只属于这一次调用。把两者装进同一个上下文交给处理函数，业务代码就不碰全局变量，测试换一套假依赖即可。
+    </p>
+  </body>
+</html>

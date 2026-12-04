@@ -1,0 +1,386 @@
+# 区域：任务与执行段（gix3 packages/core/src/modules/task、round、trail、updates）
+# 2026-11-24 由 AI 生成（fx-model 区域子代理，读 gix3 fusion/main @ 9ad323f）。第二级 flow.work 在骨架里，这里只写补充条目与之下的内容。
+# 2026-11-24 按 gix3 fusion/main @ 580d491 补齐（融合 W1 收尾 / W2：草图核对结果、架构台深链、目标分支引用）。
+# 2026-11-25 按 gix3 fusion/main @ b2d88b6 补齐（融合 W3 / W4，fx-model2）。
+# 2026-11-25 按 gix3 main @ 143838a 补「挡门项推导」（gix#10026 合入后，说明书任务 gix#10027）。
+
+modules:
+  - id: flow.work
+    name: 任务与执行段
+    summary: 让每个任务有一份可信的事实与视图，并让执行段不撞车
+    abstraction: 按「任务事实 / 执行段 / 留痕 / 动静」切分：任务模块取数后用纯函数算视图与放行状态，执行段只管租约与汇报，留痕只记不判
+    invariants:
+      - 同一任务同时只有一个在途执行段：领取先锁任务行，别人未到期的租约拒领（round_busy）
+      - 已完成 / 不做 / 先放着的任务不能领取
+      - 放行状态与看板记录由纯函数从同一次取数算出，列表、等你与角标读的是同一份
+    excludes: [开工约定与方案档案 → flow.start.plan, 检查项结果判定 → flow.proof.verdict, 放行门判定与回写 → flow.merge.gate]
+
+  # ───────────────────────── flow.work.task ─────────────────────────
+  - id: flow.work.task
+    parent: flow.work
+    name: 任务
+    kind: component
+    summary: 按 issue 建任务，给出审阅页视图、看板、等你与放行状态
+    responsibility: >-
+      任务这个事实：按 GitLab issue 建任务并同步 issue 评论、事实态与下一步、审阅页聚合视图（task_get）、任务列表与看板记录、「等你」分组、
+      放行门的事实汇总（偏离归类、能信吗、动了哪里、难撤回、放行状态）、检查运行记录与运行范围；工具 task_list / task_get / task_open /
+      task_set_status / task_self_made_ack / waiting_list。不负责门判本身与检查结果判定。
+    codeRefs: [packages/core/src/modules/task/**]
+    abstraction: 按「取数 / 纯计算 / 工具」切分：view 一次取齐事实，blockers、release、release-state、board 是不读库的纯函数，界面只渲染它们的结果
+    invariants:
+      - 一个 issue 至多一个任务：按（项目, issue）插入，冲突时返回已有任务
+      - 放行状态、偏离归类与看板记录（release / release-state / board）是纯函数，不读库；哪些项挡门、各归谁只在挡门项推导（blockers）算一次，它们都读这份结果
+      - 任务开关状态只经地基 setTaskStatus 改，任务模块不直接写 task.status
+    excludes: [放行门判定与缺项 → flow.merge.gate, 开工约定的推导 → flow.start.plan, 执行段租约 → flow.work.round]
+
+  - id: flow.work.task.repo
+    parent: flow.work.task
+    name: 任务取数
+    kind: component
+    summary: 按编号解析并锁住任务、项目、线索与卡
+    responsibility: >-
+      任务 / 卡行类型（任务来路 created_via 含合入后检查自建的 post_merge）、按项目#号或 issue 链接解析任务、lockTask（select for update）、按编号取线索与卡、依赖与关联 issue；被几乎所有业务模块共用。不含业务规则。
+    codeRefs: [packages/core/src/modules/task/repo.ts]
+
+  - id: flow.work.task.create
+    parent: flow.work.task
+    name: 建任务
+    kind: component
+    summary: 按 issue 建任务并在 issue 上维护一条状态评论
+    responsibility: >-
+      createTaskFromIssue（建任务、关联主 issue、依赖与并入线索）、ensureTaskForIssue（取 issue 再建）、syncIssueNote（GIX 任务页链接 + 一行状态）、任务页地址、智能体自建标记与任务来路的人话（含「合入后发现说明书过期自建」）。
+    codeRefs: [packages/core/src/modules/task/create.ts]
+
+  - id: flow.work.task.state
+    parent: flow.work.task
+    name: 事实态与下一步
+    kind: component
+    summary: 从事实推出任务状态与下一步一句话
+    responsibility: >-
+      事实态推导（stateOf / taskStateOf）、下一步（一句话 + 等谁 + 可复制指令；待办种类的人话含「说明书」；有门判缺项时「等谁」读挡门项清单，检查项按头提交上最近一次判定与在跑的执行机运行、审核按最近一次实时状态）、旧规则门判的识别与缺项规整（gate-legacy）。
+    codeRefs: [packages/core/src/modules/task/state.ts, packages/core/src/modules/task/next.ts, packages/core/src/modules/task/gate-legacy.ts]
+
+  - id: flow.work.task.runs
+    parent: flow.work.task
+    name: 运行记录
+    kind: component
+    summary: 把检查结果绑到实际运行，记下每次运行的范围
+    responsibility: 按「提交 + 流水线 / 运行 + 检查项」读证据记录、当前头提交的结果与回归、运行标签；运行范围 recordRunScope（门、取证、执行机写入）与缺项原因。
+    codeRefs: [packages/core/src/modules/task/runs.ts, packages/core/src/modules/task/run-scope.ts]
+
+  - id: flow.work.task.view
+    parent: flow.work.task
+    name: 审阅页视图
+    kind: component
+    summary: 一次取齐任务的全部事实，组装审阅页视图
+    responsibility: >-
+      taskView / taskRow / taskSummary：issue、检查项分组（最近一次交叉审核的实时状态交给放行状态推挡门项）、发问、节点、审核轮次、开始门与约定、偏离、头提交上的草图核对结果、约定内待描述的新连线与约定新建待补的模块（plannedNewBrief）、去架构台的深链（X7 接通前带约定草图原文）、时间线（timeline）、过程成本、门与放行汇总；放行门读的约定兜底（contract.ts）。
+      第三轮 S3：放行汇总的小档超出提示 tierOverrun——最近确认的立项卡 / 开始门卡是小档，而实际改动文件数（测试不算）减立项时申报的只改 import / 注释的超过 5 个、或有结构变化时，给一句「按小档立项，实际超出」，只提示。
+    codeRefs: [packages/core/src/modules/task/view.ts, packages/core/src/modules/task/timeline.ts, packages/core/src/modules/task/contract.ts]
+
+  - id: flow.work.task.release
+    parent: flow.work.task
+    name: 放行汇总
+    kind: component
+    summary: 把事实换成放行门的四个答案与放行状态
+    responsibility: >-
+      放行门四层（结果、和约定一样吗、能信吗、动了哪里）与放行状态：偏离归类（实质 / 措辞）、偏离卡、动了哪里与规模、可信度、 结构偏离（草图核对的每条偏离出成差异，只提示不拦；代码里多了约定没写的连线单独叫「约定外的连线」）、结构总述与「约定内的新连线，描述待跟上 N 条」（调用方算好传入），releaseState 按固定顺序由事实定结论，挡门那件、要不要你处理、进不进「等你」、首屏一句话、「能信吗」的谁来处理都读挡门项清单（对外多给 blockers 字段）；检查项差异里 GIX 自动拍进基线、人开工前没在卡上看到的（unseen）和「开工后加的」同一桶（措辞类），标「开工前你没看到」；约定新建、代码已落在父模块下的模块不算偏离、不进任何一桶，另列「约定新建的模块 N 个，合入后说明书补」（只提示）；deviationNudge / attentionFor 给门判用。纯函数，不读库，不依赖证据模块。
+    codeRefs: [packages/core/src/modules/task/release.ts, packages/core/src/modules/task/release-state.ts]
+
+  - id: flow.work.task.blockers
+    parent: flow.work.task
+    name: 挡门项推导
+    kind: component
+    summary: 从门判和实时状态一次算出挡门项清单
+    responsibility: >-
+      deriveBlockers：输入门判（缺项与 who）、检查项实时状态、最近一次审核状态，输出挡门项清单（种类、编号、归谁 human / agent / gix、状态、头提交、要做的动作）；
+      门判比实时状态旧时按实时状态说（已过 / 作废的不挡，已判没过的人工项归智能体，这一版在跑的归 GIX），门判里「没审成」那条在之后审完或已免时改成「待重判」归智能体（收尾复核 recheck、重复问题 repeat 是审完之后的有效缺项，照原归属和动作，gix#10023）；waitingOnOf 给下一步算等谁。纯函数，不读库，不反向引用放行汇总。
+    codeRefs: [packages/core/src/modules/task/blockers.ts]
+    invariants:
+      - 每个挡门项只归一方，同一种类 + 编号只出现一次
+      - 不改门怎么判：缺项本身和缺项上的归属照抄门判
+
+  - id: flow.work.task.hard
+    parent: flow.work.task
+    name: 难撤回判定
+    kind: component
+    summary: 按路径判出数据库表、对外接口、技能这类难撤回改动
+    responsibility: HARD_RULES 与 hardOf；放行门动了哪里、开始门代价、审法建议共用。单独成文件以免循环引用。
+    codeRefs: [packages/core/src/modules/task/hard.ts]
+
+  - id: flow.work.task.board
+    parent: flow.work.task
+    name: 看板记录
+    kind: component
+    summary: 算出任务列表一行、当前待办与并存标记
+    responsibility: >-
+      boardOf：阶段、门结论（取放行状态）、按两道门与说明书分组的待办（放行门 / 开始门 / 说明书 / 智能体自建 / 停在对话里）、列表一行与标记；回开始门那件的标题以卡号开头（K-n 任务号 标题），和立项卡那几件一样，人对得上智能体说的卡号。纯函数。
+    codeRefs: [packages/core/src/modules/task/board.ts]
+
+  - id: flow.work.task.waiting
+    parent: flow.work.task
+    name: 等你
+    kind: component
+    summary: 按两道门把要人做的事分组列出
+    responsibility: >-
+      waitingOf：取每个任务看板记录的待办，补上不挂任务的卡（立项、绕过、审批、架构台发来的说明书卡，后者带架构台项目供按项目过滤与画布角标），按放行门 / 开始门 / 说明书 / 智能体自建 / 停在对话里分组计数。
+    codeRefs: [packages/core/src/modules/task/waiting.ts]
+
+  - id: flow.work.task.tools
+    parent: flow.work.task
+    name: 任务工具
+    kind: component
+    summary: 提供列任务、看任务、建任务、改状态与等你的工具
+    responsibility: task_list / task_get / task_open / task_set_status / task_self_made_ack / waiting_list 六个工具。
+    codeRefs: [packages/core/src/modules/task/index.ts]
+
+  # ───────────────────────── flow.work.round ─────────────────────────
+  - id: flow.work.round
+    parent: flow.work
+    name: 执行段
+    kind: component
+    summary: 领任务给任务包与租约，收节点与收尾汇报
+    responsibility: task_claim（任务包 + 2 小时租约）/ task_renew / task_release / milestone / round_report / mr_reassign；任务包按 16KB 裁剪；汇报后触发取证、审核意见登记、合入后验收推进。不判检查结果。
+    codeRefs: [packages/core/src/modules/round/**]
+    abstraction: 工具只编排，租约与汇报的写在 service，任务包是只读的拼装
+
+  - id: flow.work.round.service
+    parent: flow.work.round
+    name: 租约与汇报
+    kind: component
+    summary: 管领取、续期、释放与汇报，保证一个任务一个人做
+    responsibility: claimRound / renewRound / releaseRound / addMilestone / reportRound / reassignMr；执行段身份 roundActor。
+    codeRefs: [packages/core/src/modules/round/service.ts]
+
+  - id: flow.work.round.package
+    parent: flow.work.round
+    name: 任务包
+    kind: component
+    summary: 拼出领取时交给智能体的任务包，控制在 16KB 内
+    responsibility: buildTaskPackage：任务、约定、方案、检查项分组、发问、审核轮次、规则命中、能力摘要；超出预算按顺序裁剪并说明怎么取全文。
+    codeRefs: [packages/core/src/modules/round/package.ts]
+
+  - id: flow.work.round.tools
+    parent: flow.work.round
+    name: 执行段工具
+    kind: component
+    summary: 提供领取、续期、释放、节点、汇报与改派合入请求的工具
+    responsibility: task_claim / task_renew / task_release / milestone / round_report / mr_reassign 六个工具。
+    codeRefs: [packages/core/src/modules/round/index.ts]
+
+  # ───────────────────────── flow.work.trail ─────────────────────────
+  - id: flow.work.trail
+    parent: flow.work
+    name: 执行留痕
+    kind: component
+    summary: 记下执行端的用量与耗时，以及停在对话里等人
+    responsibility: trail_report（hook 自动报 / 手动兜底）、chat_wait（停在对话里等人）；会话登记、成本与价格表、时间切片（干活 / 等人 / 等门）。只记不判。
+    codeRefs: [packages/core/src/modules/trail/**]
+    abstraction: 记录（service、chat）与计算（slices、pricing）分开，计算是纯函数加一次取数
+
+  - id: flow.work.trail.record
+    parent: flow.work.trail
+    name: 用量记录
+    kind: component
+    summary: 登记会话所属任务，记下每段用量与成本
+    responsibility: registerSession / sessionTask / reportTrail / trailsOf / trailCost / processHeadline。
+    codeRefs: [packages/core/src/modules/trail/service.ts]
+
+  - id: flow.work.trail.chat
+    parent: flow.work.trail
+    name: 对话里等人
+    kind: component
+    summary: 记下停在对话里等人与恢复，给出等了多久
+    responsibility: recordChatWait（waiting / resumed / question / answer）、chatWaitOf、chatWaitSpans。
+    codeRefs: [packages/core/src/modules/trail/chat.ts]
+
+  - id: flow.work.trail.slices
+    parent: flow.work.trail
+    name: 时间切片
+    kind: component
+    summary: 把任务时间切成干活、等人、等门几段并分摊成本
+    responsibility: taskWindow / taskSlices / splitCost / taskCostSplit；统计与审阅页共用。
+    codeRefs: [packages/core/src/modules/trail/slices.ts]
+
+  - id: flow.work.trail.pricing
+    parent: flow.work.trail
+    name: 价格表
+    kind: component
+    summary: 按模型价格把 token 用量折成人民币
+    responsibility: DEFAULT_PRICING、priceOf / costOf / costByModel。
+    codeRefs: [packages/core/src/modules/trail/pricing.ts]
+
+  - id: flow.work.trail.tools
+    parent: flow.work.trail
+    name: 留痕工具
+    kind: component
+    summary: 提供用量上报、对话等人与回合结束钩子取数工具
+    responsibility: >-
+      trail_report、chat_wait 两个工具；arch_turn_context（只开 HTTP、不进 MCP，给回合结束钩子用）：按会话 id 找领取时登记的任务，给出对应的架构台项目 ID 与约定里的草图原文，只读。
+    codeRefs: [packages/core/src/modules/trail/index.ts]
+
+  # ───────────────────────── flow.work.updates ─────────────────────────
+  - id: flow.work.updates
+    parent: flow.work
+    name: 新动静
+    kind: component
+    summary: 告诉智能体它关心的任务上有什么新动静
+    responsibility: updates 工具：人的回答、打回与追问、范围追加（线索并入）等，按调用方领过的任务汇总。只读。
+    codeRefs: [packages/core/src/modules/updates/**]
+
+relations:
+  # ── task 内部 ──
+  - { id: rel.work.tools-view, from: flow.work.task.tools, to: flow.work.task.view, type: queries, interface: if.flow.work.task.taskView, purpose: 给人和智能体看任务的全部事实, description: task_get 调 taskView / taskSummary，task_list 调 taskRow。 }
+  - { id: rel.work.tools-waiting, from: flow.work.task.tools, to: flow.work.task.waiting, type: queries, interface: if.flow.work.task.waitingOf, purpose: 列出现在要人做的事, description: waiting_list 调 waitingOf。 }
+  - { id: rel.work.tools-create, from: flow.work.task.tools, to: flow.work.task.create, type: commands, interface: if.flow.work.task.ensureTaskForIssue, purpose: 把已有 issue 建成任务, description: task_open 在 runWrite 里调 ensureTaskForIssue；改状态后调 syncIssueNote 更新 issue 评论。 }
+  - { id: rel.work.tools-status, from: flow.work.task.tools, to: base.write, type: commands, interface: if.base.write.setTaskStatus, purpose: 按人的决定关掉或恢复任务, description: task_set_status / task_self_made_ack 在 runWrite 里调 setTaskStatus。 }
+  - { id: rel.work.tools-write, from: flow.work.task.tools, to: base.write, type: commands, interface: if.base.write.runWrite, purpose: 在一个事务里建任务或改状态并留事件, description: task_open / task_set_status / task_self_made_ack 经 runWrite。 }
+  - { id: rel.work.waiting-view, from: flow.work.task.waiting, to: flow.work.task.view, type: queries, interface: if.flow.work.task.taskView, purpose: 取每个任务的看板待办, description: waitingOf 对各项目进行中的任务调 taskView 取 board.todo。 }
+  - { id: rel.work.view-release, from: flow.work.task.view, to: flow.work.task.release, type: queries, interface: if.flow.work.task.releaseBrief, purpose: 把事实换成放行门的答案, description: taskView 取数后调 releaseBrief / trustOf / releaseStateOf / devVerifyOf。 }
+  - { id: rel.work.view-board, from: flow.work.task.view, to: flow.work.task.board, type: queries, interface: if.flow.work.task.boardOf, purpose: 算任务列表一行与待办, description: taskView / boardFor 用放行状态调 boardOf。 }
+  - { id: rel.work.view-state, from: flow.work.task.view, to: flow.work.task.state, type: queries, interface: if.flow.work.task.computeNext, purpose: 给出状态与下一步, description: taskView 调 taskStateOf、computeNext、normalizeGateMissing。 }
+  - { id: rel.work.view-runs, from: flow.work.task.view, to: flow.work.task.runs, type: queries, interface: if.flow.work.task.runsOf, purpose: 把检查结果绑到当前头提交, description: checkGroups 调 runsOf / runningOf / headRunOf / regressionOf / runScopesOf。 }
+  - { id: rel.task-release-blockers, from: flow.work.task.release, to: flow.work.task.blockers, type: queries, interface: if.flow.work.task.deriveBlockers, purpose: 按同一份挡门项清单说挡门那件和要你做什么, description: releaseStateOf 调 deriveBlockers 算一次清单，blockerOf / trustStateOf / 等你与首屏都读它。 }
+  - { id: rel.task-state-blockers, from: flow.work.task.state, to: flow.work.task.blockers, type: queries, interface: if.flow.work.task.deriveBlockers, purpose: 按挡门项清单算下一步等谁, description: computeNext 取门判缺项、头提交上的检查判定与最近一次审核状态，调 deriveBlockers / waitingOnOf。 }
+  - { id: rel.work.release-hard, from: flow.work.task.release, to: flow.work.task.hard, type: queries, interface: if.flow.work.task.hardOf, purpose: 标出难撤回的改动, description: areasOf / hardItems 按文件路径调 hardOf。 }
+  - { id: rel.work.create-forge, from: flow.work.task.create, to: base.forge, type: commands, mode: async, interface: if.base.forge.forgeOf, purpose: 在 issue 上留任务页链接与状态, description: syncIssueNote 经 forgeOf 增改 issue 评论；ensureTaskForIssue 经它取 issue。 }
+  # ── task → 别的模块 ──
+  - { id: rel.work.view-contract, from: flow.work.task.view, to: flow.start.plan, type: queries, interface: if.flow.start.plan.startContractOf, purpose: 摆出当初约定了什么, description: taskView / startOf 读 startContractOf、confirmedDocVersion、startDocs、intentView 与检查项基线差异；taskView 还调 agreedSketchOf 取约定里的草图版本，拼深链的草图引用。 }
+  - { id: rel.work.view-plan, from: flow.work.task.view, to: flow.start.plan, type: queries, interface: if.flow.start.plan.latestPlanDoc, purpose: 摆出最新方案与历次版本, description: taskView 调 latestPlanDoc / planHistory / planDocView。 }
+  - { id: rel.work.view-backs, from: flow.work.task.view, to: flow.start.plan, type: queries, interface: if.flow.start.plan.backsOf, purpose: 摆出回开始门提案, description: taskView 调 backsOf。 }
+  - { id: rel.work.view-sketch, from: flow.work.task.view, to: flow.proof.evidence.sketch, type: queries, mode: async, interface: if.flow.proof.evidence.sketchCheckOf, purpose: 摆出头提交上的结构偏离, description: taskView 调 sketchCheckOf 取门判头提交上架构检查证据里的草图核对结果，交给 releaseBrief 出结构偏离卡与总述，并据此挑深链的模块与锚点。 }
+  - { id: rel.work.view-archlink, from: flow.work.task.view, to: flow.start.plan.arch-link, type: queries, interface: if.flow.start.plan.archLinkOf, purpose: 给放行门页头去架构台的链接, description: archLinkFor 用配置里的架构台地址、头提交、目标分支提交（合并检查的 target_sha，或执行机证据记的 target_sha）、草图核对涉及的模块与第一处没认可的偏离调 archLinkOf，back 是本任务放行门页面地址。 }
+  - { id: rel.work.view-trail, from: flow.work.task.view, to: flow.work.trail, type: queries, purpose: 摆出过程成本与等人, description: taskView 调 trailsOf / trailCost / processHeadline、taskSlices / taskCostSplit / taskWindow、chatWaitOf。 }
+  - { id: rel.work.view-rule, from: flow.work.task.view, to: flow.proof.rule, type: queries, purpose: 摆出改动命中的规则, description: taskView 调 ruleHitsFor / taskPaths / pathHits。 }
+  - { id: rel.work.view-acceptance, from: flow.work.task.view, to: flow.ops.release, type: queries, purpose: 摆出发版验收关口的结论, description: taskView 调 taskGateVerdicts / summarize。 }
+  - { id: rel.work.view-head, from: flow.work.task.view, to: flow.merge.gate, type: queries, purpose: 说明门判的是哪个头提交, description: taskView 调 headNote。 }
+  - { id: rel.work.view-feedback, from: flow.work.task.view, to: flow.merge.feedback, type: queries, purpose: 摆出人的追问与打回, description: taskView 调 feedbackOf。 }
+  - { id: rel.work.view-forge, from: flow.work.task.view, to: base.forge, type: queries, mode: async, interface: if.base.forge.forgeOf, purpose: 取 issue 与合入请求的实时信息, description: issueOf / taskView 经 forgeOf 取 issue、合入请求、改动文件与合入提交。 }
+  - { id: rel.work.release-similar, from: flow.work.task.release, to: flow.inflow.lead, type: queries, interface: if.flow.inflow.lead.similarity, purpose: 判断补写的条文只是措辞调整, description: classifyIntent 用 grams / similarity 比较约定与现在的条文。 }
+  - { id: rel.work.release-brief, from: flow.work.task.release, to: flow.start.plan, type: queries, interface: if.flow.start.plan.fallbackOutcome, purpose: 没写结果一句话时用摘要兜底, description: releaseBrief 调 fallbackOutcome。 }
+  - { id: rel.work.release-rule, from: flow.work.task.release, to: flow.proof.rule, type: queries, purpose: 判断改动是否超出约定范围, description: classifyScope / areasOf 调 pathHits 按 glob 匹配路径。 }
+  # ── round ──
+  - { id: rel.work.round-service, from: flow.work.round.tools, to: flow.work.round.service, type: commands, interface: if.flow.work.round.claimRound, purpose: 领取、续期、释放并汇报执行段, description: 各工具在 runWrite 里调 claimRound / renewRound / releaseRound / addMilestone / reportRound / reassignMr。 }
+  - { id: rel.work.round-package, from: flow.work.round.tools, to: flow.work.round.package, type: queries, interface: if.flow.work.round.buildTaskPackage, purpose: 交给智能体做事要的全部上下文, description: task_claim 领到后调 buildTaskPackage。 }
+  - { id: rel.work.round-create, from: flow.work.round.tools, to: flow.work.task, type: commands, interface: if.flow.work.task.ensureTaskForIssue, purpose: 领 issue 时顺手建任务, description: task_claim 的入参是还没建任务的 issue 时调 ensureTaskForIssue。 }
+  - { id: rel.work.round-task, from: flow.work.round.tools, to: flow.work.task, type: queries, interface: if.flow.work.task.resolveTask, purpose: 解析要领的任务并给下一步, description: 工具调 resolveTask / taskById / computeNext / claimCommand。 }
+  - { id: rel.work.round-evidence, from: flow.work.round.tools, to: flow.proof.evidence, type: commands, mode: async, purpose: 汇报后把证据取回来, description: round_report 后调 fetchAfterReport 取 CI / Remote 等证据。 }
+  - { id: rel.work.round-review, from: flow.work.round.tools, to: flow.proof.review, type: commands, purpose: 登记汇报里的审核意见, description: round_report 调 recordReportFindings，并用 checkConclusion 核对结论。 }
+  - { id: rel.work.round-acceptance, from: flow.work.round.tools, to: flow.ops.release, type: commands, purpose: 合入后推进发版验收, description: round_report 报已合入时调 advanceAfterMerge，并调 releaseRefOf 取所属发版。 }
+  - { id: rel.work.round-trail, from: flow.work.round.tools, to: flow.work.trail, type: commands, interface: if.flow.work.trail.registerSession, purpose: 记下这个会话在做这个任务, description: task_claim 带会话 id 时调 registerSession。 }
+  - { id: rel.work.round-write, from: flow.work.round.tools, to: base.write, type: commands, interface: if.base.write.runWrite, purpose: 在一个事务里改执行段并留事件, description: 执行段工具都经 runWrite。 }
+  - { id: rel.work.service-lock, from: flow.work.round.service, to: flow.work.task, type: queries, interface: if.flow.work.task.lockTask, purpose: 锁住任务行防撞车, description: claimRound / renewRound / reportRound 先 lockTask。 }
+  - { id: rel.work.package-view, from: flow.work.round.package, to: flow.work.task, type: queries, interface: if.flow.work.task.taskView, purpose: 复用审阅页的事实拼任务包, description: buildTaskPackage 调 asksOf / checkGroups / issueOf / milestonesOf / reviewRounds / startOf / taskStateOf / dependencies。 }
+  - { id: rel.work.package-plan, from: flow.work.round.package, to: flow.start.plan, type: queries, interface: if.flow.start.plan.latestPlanDoc, purpose: 把最新方案放进任务包, description: buildTaskPackage 调 latestPlanDoc / planHistory / planDocView。 }
+  - { id: rel.work.package-rule, from: flow.work.round.package, to: flow.proof.rule, type: queries, purpose: 告诉智能体改动命中哪些规则, description: buildTaskPackage 调 ruleHitsFor / taskPaths。 }
+  - { id: rel.work.package-capability, from: flow.work.round.package, to: flow.ops.capability, type: queries, purpose: 告诉智能体项目有哪些取证能力, description: buildTaskPackage 调 capabilitySummaries。 }
+  # ── trail / updates ──
+  - { id: rel.work.trail-record, from: flow.work.trail.tools, to: flow.work.trail.record, type: commands, interface: if.flow.work.trail.reportTrail, purpose: 记下一段用量, description: trail_report 按会话找任务后在 runWrite 里调 reportTrail。 }
+  - { id: rel.work.trail-chat, from: flow.work.trail.tools, to: flow.work.trail.chat, type: commands, interface: if.flow.work.trail.recordChatWait, purpose: 记下停在对话里等人, description: chat_wait 在 runWrite 里调 recordChatWait。 }
+  - { id: rel.work.trail-task, from: flow.work.trail.tools, to: flow.work.task, type: queries, interface: if.flow.work.task.resolveTask, purpose: 解析上报的任务, description: 工具调 resolveTask / taskById / projectById。 }
+  - { id: rel.work.trail-write, from: flow.work.trail.tools, to: base.write, type: commands, interface: if.base.write.runWrite, purpose: 在一个事务里记留痕, description: trail_report / chat_wait 经 runWrite。 }
+  - { id: rel.work.slices-legacy, from: flow.work.trail.slices, to: flow.work.task, type: queries, interface: if.flow.work.task.isLegacyGate, purpose: 等门时段跳过旧规则门判, description: mergeWaitSpans 前用 isLegacyGate 判断门判版本。 }
+  - { id: rel.work.updates-feedback, from: flow.work.updates, to: flow.merge.feedback, type: queries, purpose: 列出还没回应的打回与追问, description: updates 调 unansweredFor 并用 REASON_LABEL 写原因。 }
+
+  # 融合 W3 / W4（2026-11-25 补）
+  - { id: rel.work.view-arch-gate, from: flow.work.task.view, to: flow.proof.evidence.arch-gate, type: queries, mode: async, interface: if.flow.proof.evidence.archGateOf, purpose: 摆出约定内待描述的新连线, description: taskView 调 archGateOf（任务、门判的头提交）再调 plannedUndescribedBrief，结果交给放行汇总。 }
+  - { id: rel.work.trail-sketch, from: flow.work.trail.tools, to: flow.start.plan.start, type: queries, mode: async, interface: if.flow.start.plan.agreedSketchOf, purpose: 给回合钩子约定里的草图, description: arch_turn_context 按会话找到任务后调 agreedSketchOf 取约定草图原文。 }
+
+interfaces:
+  # ── 工具 ──
+  - id: if.flow.work.task.taskOpen
+    name: taskOpen
+    owner: flow.work.task.tools
+    signature: |
+      taskOpen: ToolDef<{ project?: string; task: string; kind?: TaskKind; depends_on?: string[] }>
+    semantics: 工具 task_open：已有 issue 直接建任务（不出立项卡）；已建过返回已有任务；事件 task.create；错误 not_found（issue 不存在）。
+  - id: if.flow.work.task.taskGet
+    name: taskGet
+    owner: flow.work.task.tools
+    signature: |
+      taskGet: ToolDef<{ project?: string; task: string }>   // readOnly
+    semantics: 工具 task_get：审阅页聚合视图（约定、方案、检查项、门与放行状态、过程），只读。
+  - id: if.flow.work.task.waitingList
+    name: waitingList
+    owner: flow.work.task.tools
+    signature: |
+      waitingList: ToolDef<{ project?: string }>   // readOnly
+    semantics: 工具 waiting_list：按放行门 / 开始门 / 智能体自建 / 停在对话里分组的「等你」，只读。
+  - id: if.flow.work.round.taskClaim
+    name: taskClaim
+    owner: flow.work.round.tools
+    signature: |
+      taskClaim: ToolDef<{ project?: string; task: string; sessionId?: string; client?: string }>
+    semantics: 工具 task_claim：领任务包 + 租约；同一会话再领为续领；别人未到期拒绝 round_busy，关了的任务 not_claimable；事件 round.claim / round.expire。
+  - id: if.flow.work.round.roundReport
+    name: roundReport
+    owner: flow.work.round.tools
+    signature: |
+      roundReport: ToolDef<ReportInput & { project?: string; task: string; sessionId?: string }>
+    semantics: 工具 round_report：结束本段、登记合入请求与审核意见、触发取证；只能汇报自己领的段（not_your_round / no_active_round）；事件 round.report。
+  # ── task 服务 ──
+  - { id: if.flow.work.task.resolveTask, name: resolveTask, owner: flow.work.task.repo, signature: 'resolveTask(q: Queryable, ref: string, projectKey?: string | null): Promise<TaskRow>', semantics: 认 项目#号、#号 + project、issue 链接；找不到抛 not_found。 }
+  - { id: if.flow.work.task.lockTask, name: lockTask, owner: flow.work.task.repo, signature: 'lockTask(q: Queryable, id: string): Promise<TaskRow>', semantics: select … for update，须在写事务里调。 }
+  - { id: if.flow.work.task.taskById, name: taskById, owner: flow.work.task.repo, signature: 'taskById(q: Queryable, id: string): Promise<TaskRow>' }
+  - { id: if.flow.work.task.projectById, name: projectById, owner: flow.work.task.repo, signature: 'projectById(q: Queryable, id: string): Promise<Project>' }
+  - { id: if.flow.work.task.resolveProject, name: resolveProject, owner: flow.work.task.repo, signature: 'resolveProject(q: Queryable, key?: string | null): Promise<Project>', semantics: 只登记一个项目时可省 key。 }
+  - { id: if.flow.work.task.taskRef, name: taskRef, owner: flow.work.task.repo, signature: 'taskRef(projectKey: string, t: Pick<Task, "code">): string' }
+  - { id: if.flow.work.task.resolveLead, name: resolveLead, owner: flow.work.task.repo, signature: 'resolveLead(q: Queryable, code: string, projectKey?: string | null): Promise<Lead>' }
+  - { id: if.flow.work.task.resolveCard, name: resolveCard, owner: flow.work.task.repo, signature: 'resolveCard(q: Queryable, code: string, projectKey?: string | null): Promise<CardRow>' }
+  - { id: if.flow.work.task.parseIssueRef, name: parseIssueRef, owner: flow.work.task.repo, signature: 'parseIssueRef(ref: string): IssueRefParsed | null' }
+  - { id: if.flow.work.task.dependencies, name: dependencies, owner: flow.work.task.repo, signature: 'dependencies(q: Queryable, taskId: string): Promise<Array<{ code: string; status: TaskStatus }>>' }
+  - id: if.flow.work.task.createTaskFromIssue
+    name: createTaskFromIssue
+    owner: flow.work.task.create
+    signature: |
+      createTaskFromIssue(w: WriteScope, deps: ServiceDeps, project: Project, issue: GlIssue, o: CreateFromIssueOpts): Promise<{ task: TaskRow; created: boolean }>
+    semantics: 按（项目, issue）插入，冲突返回已有（created=false）；并入的线索须仍是待立项（lead_not_pending）；事件 task.create、lead.merge。
+  - { id: if.flow.work.task.ensureTaskForIssue, name: ensureTaskForIssue, owner: flow.work.task.create, signature: 'ensureTaskForIssue(w: WriteScope, deps: ServiceDeps, ref: string, projectKey: string | null | undefined, o: CreateFromIssueOpts): Promise<{ task: TaskRow; project: Project; created: boolean } | null>', semantics: ref 不是 issue 引用返回 null；经托管端取 issue 后建任务。 }
+  - { id: if.flow.work.task.syncIssueNote, name: syncIssueNote, owner: flow.work.task.create, signature: 'syncIssueNote(w: WriteScope, deps: ServiceDeps, project: Project, task: Pick<TaskRow, "id" | "project_id" | "code" | "issue_iid" | "issue_note_id">, line: string): Promise<void>', semantics: issue 上只维护一条 GIX 评论，有则改、无则加；托管端失败不抛。 }
+  - { id: if.flow.work.task.taskPageUrl, name: taskPageUrl, owner: flow.work.task.create, signature: 'taskPageUrl(cfg: Pick<CoreConfig, "publicUrl">, projectKey: string, t: Pick<TaskRow, "code" | "issue_iid">): string' }
+  - { id: if.flow.work.task.selfMadeOf, name: selfMadeOf, owner: flow.work.task.create, signature: 'selfMadeOf(t: Pick<TaskRow, "created_by" | "created_at" | "created_via" | "self_made_ack_at" | "self_made_ack_by">): SelfMade | null' }
+  - { id: if.flow.work.task.computeNext, name: computeNext, owner: flow.work.task.state, signature: 'computeNext(q: Queryable, t: TaskRow): Promise<Next>', semantics: 只看事实（未答的卡、在途执行段、合入请求与门），一句话 + 等谁 + 可复制指令。 }
+  - { id: if.flow.work.task.taskStateOf, name: taskStateOf, owner: flow.work.task.state, signature: 'taskStateOf(q: Queryable, t: { id: string; status: TaskStatus }): Promise<{ state: TaskState; state_label: string }>' }
+  - { id: if.flow.work.task.isLegacyGate, name: isLegacyGate, owner: flow.work.task.state, signature: 'isLegacyGate(d: { rules_version?: unknown; missing?: unknown }): boolean', semantics: rules_version 为空或低于 GATE_RULES_VERSION，或缺项里有旧格式时为真。 }
+  - { id: if.flow.work.task.recordRunScope, name: recordRunScope, owner: flow.work.task.runs, signature: 'recordRunScope(q: Queryable, taskId: string, commit: string | null | undefined, run: string, via: "gate" | "evidence" | "runner", at: string): Promise<void>', semantics: 记一次运行在这个提交上覆盖了哪些检查项。 }
+  - { id: if.flow.work.task.runLabel, name: runLabel, owner: flow.work.task.runs, signature: 'runLabel(e: { source: string; job_ref: string | null; facts: Record<string, unknown> | null }): string' }
+  - { id: if.flow.work.task.runsOf, name: runsOf, owner: flow.work.task.runs, signature: 'runsOf(q: Queryable, checkIds: string[]): Promise<Map<string, RunRec[]>>' }
+  - { id: if.flow.work.task.taskView, name: taskView, owner: flow.work.task.view, signature: 'taskView(q: Queryable, deps: ServiceDeps, t: TaskRow): Promise<TaskView>', semantics: 一次取齐事实后调放行与看板的纯函数；会经托管端取 issue 与合入请求。 }
+  - { id: if.flow.work.task.startOf, name: startOf, owner: flow.work.task.view, signature: 'startOf(q: Queryable, taskId: string): Promise<StartView>', semantics: 开始门一节：开始档案、约定、基线差异；门判也动态导入它。 }
+  - { id: if.flow.work.task.checkGroups, name: checkGroups, owner: flow.work.task.view, signature: 'checkGroups(q: Queryable, deps: ServiceDeps, t: TaskRow): Promise<CheckGroups>' }
+  - { id: if.flow.work.task.releaseBrief, name: releaseBrief, owner: flow.work.task.release, signature: 'releaseBrief(o: { plan: PlanDocRow | null; contract: StartContract | null; files: FileStat[] | null; /* … */ }): ReleaseBrief', semantics: 纯函数，不读库。 }
+  - { id: if.flow.work.task.releaseStateOf, name: releaseStateOf, owner: flow.work.task.release, signature: 'releaseStateOf(o: { mr: MrLite | null; gate: GateLite | null; checks: CheckLite[]; rejects: RejectLite[]; /* … */ }): ReleaseState', semantics: 纯函数，结论按固定顺序只由事实决定；偏离只提示、不进门。 }
+  - { id: if.flow.work.task.attentionFor, name: attentionFor, owner: flow.work.task.release, signature: 'attentionFor(o: { contract: StartContract | null; intent: IntentView | null; checksDiff: ChecksDiff | null; plan: PlanDocRow | null; /* … */ }): AttnCard[]', semantics: 门判用它算偏离卡，放进 attention，不进缺项。 }
+  - { id: if.flow.work.task.deviationNudge, name: deviationNudge, owner: flow.work.task.release, signature: 'deviationNudge(plan: { outcome: string | null; deviations: DeviationDecl[] } | null, cards: AttnCard[]): string | null' }
+  - { id: if.flow.work.task.hardOf, name: hardOf, owner: flow.work.task.hard, signature: 'hardOf(p: string): string[]', semantics: 按 HARD_RULES 判路径属于数据库表 / 对外接口 / 技能中的哪些；task/release.ts 转出同名导出。 }
+  - { id: if.flow.work.task.deriveBlockers, name: deriveBlockers, owner: flow.work.task.blockers, signature: 'deriveBlockers(f: { gate: BlockerGate; checks: BlockerCheck[] | null; review?: { last: string | null } | null }): Blocker[]', semantics: 纯函数；每项 kind / ref / who / state / headSha / action，按挡在前面的顺序排。 }
+  - { id: if.flow.work.task.boardOf, name: boardOf, owner: flow.work.task.board, signature: 'boardOf(o: BoardInput, now: Date): TaskBoard', semantics: 纯函数；门结论直接取放行状态，不另算。 }
+  - { id: if.flow.work.task.waitingOf, name: waitingOf, owner: flow.work.task.waiting, signature: 'waitingOf(q: Queryable, deps: ServiceDeps, projectIds: Array<{ id: string; key: string }>): Promise<Waiting>' }
+  # ── round / trail ──
+  - { id: if.flow.work.round.roundActor, name: roundActor, owner: flow.work.round.service, signature: 'roundActor(ctx: Actor, sessionId?: string | null): Actor', semantics: 智能体按入参会话 id 认身份（MCP 拿不到会话头），人按自己。 }
+  - { id: if.flow.work.round.claimRound, name: claimRound, owner: flow.work.round.service, signature: 'claimRound(w: WriteScope, deps: ServiceDeps, taskId: string, client?: string | null): Promise<{ round: RoundRow; resumed: boolean; expired_previous: number | null }>' }
+  - { id: if.flow.work.round.buildTaskPackage, name: buildTaskPackage, owner: flow.work.round.package, signature: 'buildTaskPackage(q: Queryable, deps: ServiceDeps, task: TaskRow, round: RoundRow): Promise<Json>', semantics: 只读；超过 PACKAGE_BUDGET（16KB）按顺序裁剪并写明怎么取全文。 }
+  - { id: if.flow.work.trail.registerSession, name: registerSession, owner: flow.work.trail.record, signature: 'registerSession(w: WriteScope, sessionId: string, taskId: string, roundId: string | null, at: string): Promise<void>' }
+  - { id: if.flow.work.trail.reportTrail, name: reportTrail, owner: flow.work.trail.record, signature: 'reportTrail(w: WriteScope, deps: ServiceDeps, i: TrailInput, taskId: string, roundId: string | null): Promise<TrailRow>' }
+  - { id: if.flow.work.trail.recordChatWait, name: recordChatWait, owner: flow.work.trail.chat, signature: 'recordChatWait(w: WriteScope, deps: ServiceDeps, taskId: string, i: ChatWaitInput): Promise<ChatWaitView>' }
+  - { id: if.flow.work.trail.chatWaitOf, name: chatWaitOf, owner: flow.work.trail.chat, signature: 'chatWaitOf(q: Queryable, taskId: string, now: Date): Promise<ChatWaitView>' }
+  - { id: if.flow.work.trail.taskSlices, name: taskSlices, owner: flow.work.trail.slices, signature: 'taskSlices(q: Queryable, taskId: string, start: string | null, end: string | null): Promise<Slices & { note: string; has_trail: boolean }>', semantics: 统计模块与审阅页共用。 }
+  - { id: if.flow.work.trail.splitCost, name: splitCost, owner: flow.work.trail.slices, signature: 'splitCost(rows: TrailCostRow[], pricing?: PricingConfig): CostSplit' }
+  - { id: if.flow.work.trail.DEFAULT_PRICING, name: DEFAULT_PRICING, owner: flow.work.trail.pricing, signature: 'const DEFAULT_PRICING: PricingConfig', semantics: 包入口转出，服务端配置读它作缺省价格表。 }
+
+dataStructures:
+  - { id: ds.TaskRow, name: TaskRow, definition: 'type TaskRow = Task & { issue_note_id: string | null; created_via: string | null; self_made_ack_at: string | null; /* … 0001 + 0101 + 0401 的列 */ }' }
+  - { id: ds.CardRow, name: CardRow, definition: 'type CardRow = Card & { payload: Record<string, unknown> }' }
+  - id: ds.ReleaseState
+    name: ReleaseState
+    definition: |
+      interface ReleaseState { k: "none" | "merged" | "rejected" | "back" | "blocked" | "ok"; main: string; sub: string | null;
+        dev: DevCount; trust: TrustState; review: ReviewSummary | null; /* … */ }
+  - id: ds.TaskBoard
+    name: TaskBoard
+    definition: |
+      interface TaskBoard { stage: "start" | "rewrite" | "doing" | "review" | "merged" | "closed";
+        gate: { k: ReleaseKind; main: string; sub: string | null }; todo: Todo[]; row: { g: RowG; word: string; why: string }; flags: string[] }
+  - { id: ds.Todo, name: Todo, definition: 'interface Todo { group: "release" | "start" | "self" | "chat"; card?: string; task?: string; text: string; action: string; /* … */ }' }
+  - { id: ds.Waiting, name: Waiting, definition: 'interface Waiting { total: number; groups: WaitingGroup[] }' }
+  - { id: ds.RoundRow, name: RoundRow, definition: 'interface RoundRow { id: string; task_id: string; n: number; actor: string; session_id: string | null; claimed_at: string; expires_at: string; ended_at: string | null; end_kind: string | null }' }

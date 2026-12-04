@@ -1,0 +1,21 @@
+# 不属于任何模块的文件（G8）：文档与原型截图、测试与夹具、演示与运维脚本、部署与技能文本、包与编译配置。glob 相对源码根目录（work4/gix3）。
+# 人拥有：本次由 AI 起草（2026-11-24，fx-model），待负责人审核后 npm run arch -- own 登记。
+sourceIgnore:
+  - archdeck/**                    # 架构台描述随仓库存放（2026-12-04 迁入，ADR-0106 同期的迁移），不属于被描述系统的源码
+  - docs/**
+  - skills/**
+  - deploy/**
+  - '*.md'
+  - .gitignore
+  - package.json
+  - pnpm-lock.yaml
+  - pnpm-workspace.yaml
+  - tsconfig*.json
+  - packages/*/package.json
+  - packages/*/tsconfig*.json
+  - packages/*/vitest.config.*
+  - packages/*/test/**
+  - packages/*/scripts/**
+  - packages/*/*.md
+  - packages/ui/.gitignore
+  - packages/core/_k5s.ts          # 开发时打印工具入参的临时脚本（K5 WIP 提交带进来的），不属于任何模块

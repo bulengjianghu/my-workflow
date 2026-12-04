@@ -1,0 +1,35 @@
+scenario:
+  id: sc.start-gate
+  name: 开始门确认
+  description: 智能体交开始档案判断任务需要找人对齐，GIX 出开始门卡；人在开始门上逐条标对错、改写、选方向后确认，确认后开工约定只有一份，后面所有地方从它读。
+  cause: 智能体领任务后用人话写完任务模型，判断「需要找人对齐」
+  evidence: [packages/core/test/start/contract.test.ts, packages/core/test/start/start-gate.test.ts, packages/core/test/start/integration.test.ts]
+  steps:
+    - call: { id: submit, from: actor.agent, to: server.routes.mcp, label: 'plan_submit(phase=start, intent, direction)' }
+    - async: { from: server.routes.mcp, to: base.tools, label: 'invokeTool(planSubmit)' }
+    - async: { from: base.tools.invoke, to: flow.start.plan.submit, label: 'handler(ctx, input)' }
+    - call: { from: flow.start.plan.submit, to: flow.start.plan.start, relation: rel.start.submit-intent, label: 'checkIntent(intent)' }
+    - call: { from: flow.start.plan.submit, to: base.write, label: 'runWrite(plan.submit)' }
+    - call: { from: flow.start.plan.submit, to: flow.start.plan.start, relation: rel.start.submit-start, label: 'insertStartDoc(task, intent)' }
+    - call: { from: flow.start.plan.submit, to: flow.start.plan.checks, relation: rel.start.submit-checks, label: 'ensureRuleChecks(task, paths)' }
+    - alt:
+        - when: readiness = needs_alignment
+          steps:
+            - call: { id: open-card, from: flow.start.plan.submit, to: flow.start.plan.contract, label: 'openStartCard(task, doc, direction)' }
+            - call: { from: flow.start.plan.contract, to: flow.start.card.create, label: 'createCard(type=start, items, direction, cost)' }
+        - when: readiness = ready（直接开工，约定标「智能体的理解，没人看过」）
+          steps: []
+    - call: { id: human-open, from: actor.human, to: ui.start, label: '打开开始门卡，逐条 ✓ ✕ / 改写，选方向' }
+    - async: { from: ui.start.gate.mount, to: ui.live.data, label: 'api(card_decide, decision, revisions, answers)' }
+    - async: { from: ui.live.data, to: server.routes.tools, relation: rel.ui.live-write, label: 'POST /api/tools/card_decide' }
+    - async: { from: server.routes.tools, to: base.tools, label: 'invokeTool(cardDecideTool)' }
+    - async: { from: base.tools.invoke, to: flow.start.card.tools, label: 'handler(ctx, input)' }
+    - call: { from: flow.start.card.tools, to: base.write, label: 'runWrite(card.decide)' }
+    - call: { from: flow.start.card.tools, to: flow.start.card.decide, label: 'decideCard(card, decision, revisions)' }
+    - alt:
+        - when: 确认（可带逐条修订）
+          steps:
+            - call: { id: confirm, from: flow.start.card.decide, to: flow.start.plan.contract, label: 'confirmStartCard → applyRevisions、confirmContract（记 start.confirm）' }
+        - when: 整张退回重写
+          steps: []
+    - call: { id: agent-read, from: actor.agent, to: server.routes.mcp, label: 'task_get / 任务包里的 start_contract' }

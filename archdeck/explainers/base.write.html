@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta name="arch-origin" content="v1 task=gix%2310029 url=http%3A%2F%2F127.0.0.1%3A7331%2Fui%2F%23%2Ftasks%2Fgix-10029 at=2026-11-26">
+    <meta name="arch-basis" content="v1 904dffd4168dc4ef base.write#abstraction=4010ac1c base.write#children=edd1bdcb base.write#excludes=b71e4594 base.write#invariants=cc90770d base.write#responsibility=b2936f68 base.write#summary=603e3822 base.write.project-repo#summary=6204653e base.write.run-write#summary=641bc03b base.write.task-repo#summary=45617fa0">
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>写入口 · 改了什么，必有一条记账</title>
+    <style>
+      :root {
+        --bg: #ffffff;
+        --text: #1f2328;
+        --text-2: #57606a;
+        --line: #d0d7de;
+        --soft: #f6f8fa;
+        --base: #8a8f98;
+        --base-soft: #eef0f2;
+        --biz: #2e9e7a;
+        --biz-soft: #e3f4ee;
+        --cli: #7a5bd6;
+        --ui: #d6825b;
+        --ui-soft: #fbeee6;
+        --warn: #b4232c;
+        color-scheme: light dark;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0d1117;
+          --text: #e6edf3;
+          --text-2: #9da7b3;
+          --line: #30363d;
+          --soft: #161b22;
+          --base: #b0b5bd;
+          --base-soft: #22262c;
+          --biz: #4fc79f;
+          --biz-soft: #10302a;
+          --cli: #a58af0;
+          --ui: #f0a07a;
+          --ui-soft: #3a2519;
+          --warn: #f47067;
+        }
+      }
+      body { margin: 0; padding: 16px 18px 28px; background: var(--bg); color: var(--text); font: 13.5px/1.7 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif; }
+      h1 { font-size: 16px; margin: 0 0 4px; }
+      h2 { font-size: 14px; margin: 20px 0 6px; }
+      .lede { color: var(--text-2); margin: 0 0 12px; }
+      figure { margin: 8px 0 4px; }
+      figcaption { font-size: 12px; color: var(--text-2); margin-top: 4px; }
+      svg { width: 100%; height: auto; display: block; }
+      svg text { font-family: inherit; fill: var(--text); font-size: 12px; }
+      svg .muted { fill: var(--text-2); }
+      svg .small { font-size: 10.5px; }
+      svg .b { font-weight: 600; }
+    </style>
+  </head>
+  <body>
+    <h1>写入口：改了什么，就必有一条记账</h1>
+    <p class="lede">
+      <span data-arch="base">地基</span>给所有业务只留一扇写门：<span data-arch="base.write.run-write">写入口</span>把一次写操作包进事务并收齐它的事件；
+      <span data-arch="base.write.task-repo">任务事实</span>与<span data-arch="base.write.project-repo">项目事实</span>是几个模块都要改的事实，各给一个共用函数。
+    </p>
+
+    <h2>一个事务，两样东西</h2>
+    <figure>
+      <svg viewBox="0 0 480 220" role="img" aria-label="业务回调在事务里写业务表并把事件放进待记清单；回调结束后逐条写入事件表；回调出错则业务表与事件都回滚">
+        <defs>
+          <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)" /></marker>
+        </defs>
+        <rect x="10" y="80" width="80" height="44" rx="8" fill="var(--biz-soft)" stroke="var(--biz)" stroke-dasharray="4 3" />
+        <text x="50" y="99" text-anchor="middle" class="muted small">业务模块</text>
+        <text x="50" y="114" text-anchor="middle" class="muted small">的写操作</text>
+        <line x1="90" y1="102" x2="118" y2="102" stroke="var(--text-2)" marker-end="url(#a)" />
+        <!-- 事务 -->
+        <g data-arch="base.write.run-write">
+          <rect x="120" y="14" width="350" height="176" rx="10" fill="var(--base-soft)" stroke="var(--base)" stroke-width="2" />
+          <text x="132" y="34" class="b">事务</text>
+        </g>
+        <rect x="136" y="46" width="150" height="128" rx="8" fill="var(--bg)" stroke="var(--line)" />
+        <text x="211" y="64" text-anchor="middle" class="small b">① 跑业务回调</text>
+        <rect x="148" y="74" width="126" height="26" rx="4" fill="var(--biz-soft)" stroke="var(--biz)" />
+        <text x="211" y="91" text-anchor="middle" class="small">改业务表</text>
+        <rect x="148" y="108" width="126" height="26" rx="4" fill="var(--soft)" stroke="var(--line)" />
+        <text x="211" y="125" text-anchor="middle" class="small">emit：放进待记清单</text>
+        <text x="211" y="156" text-anchor="middle" class="muted small">一次可以 emit 多条</text>
+        <rect x="310" y="46" width="146" height="128" rx="8" fill="var(--bg)" stroke="var(--line)" />
+        <text x="383" y="64" text-anchor="middle" class="small b">② 记账</text>
+        <rect x="322" y="74" width="122" height="26" rx="4" fill="var(--soft)" stroke="var(--line)" />
+        <text x="383" y="91" text-anchor="middle" class="small">逐条写进事件表</text>
+        <text x="383" y="118" text-anchor="middle" class="muted small">清单是空的？</text>
+        <text x="383" y="133" text-anchor="middle" class="muted small">补一条操作名</text>
+        <text x="383" y="148" text-anchor="middle" class="muted small">（心跳式可声明不补）</text>
+        <text x="383" y="166" text-anchor="middle" class="muted small">都带同一个请求号</text>
+        <line x1="286" y1="110" x2="308" y2="110" stroke="var(--text-2)" marker-end="url(#a)" />
+        <text x="295" y="210" text-anchor="middle" class="small" fill="var(--warn)">回调任何一处抛错 → 整个事务回滚：业务表没改，账也没记</text>
+      </svg>
+      <figcaption>事件不是业务回调自己去写的：回调只「报」，写入口在同一事务的末尾统一落。这样不会出现改了表却漏记、或记了账表却没改的情况。</figcaption>
+    </figure>
+
+    <h2>为什么所有写都要走这里</h2>
+    <figure>
+      <svg viewBox="0 0 480 160" role="img" aria-label="各业务模块的写都进写入口，事件表只追加；新动静、任务时间线、统计都只读事件表">
+        <defs>
+          <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)" /></marker>
+        </defs>
+        <g class="small">
+          <rect x="10" y="10" width="100" height="24" rx="5" fill="var(--biz-soft)" stroke="var(--biz)" stroke-dasharray="4 3" />
+          <text x="60" y="26" text-anchor="middle" class="muted small">线索 · 立项</text>
+          <rect x="10" y="42" width="100" height="24" rx="5" fill="var(--biz-soft)" stroke="var(--biz)" stroke-dasharray="4 3" />
+          <text x="60" y="58" text-anchor="middle" class="muted small">任务 · 执行段</text>
+          <rect x="10" y="74" width="100" height="24" rx="5" fill="var(--biz-soft)" stroke="var(--biz)" stroke-dasharray="4 3" />
+          <text x="60" y="90" text-anchor="middle" class="muted small">开始门 · 放行门</text>
+          <rect x="10" y="106" width="100" height="24" rx="5" fill="var(--biz-soft)" stroke="var(--biz)" stroke-dasharray="4 3" />
+          <text x="60" y="122" text-anchor="middle" class="muted small">取证 · 审核 · ……</text>
+        </g>
+        <line x1="110" y1="22" x2="158" y2="64" stroke="var(--text-2)" marker-end="url(#b)" />
+        <line x1="110" y1="54" x2="158" y2="70" stroke="var(--text-2)" marker-end="url(#b)" />
+        <line x1="110" y1="86" x2="158" y2="76" stroke="var(--text-2)" marker-end="url(#b)" />
+        <line x1="110" y1="118" x2="158" y2="82" stroke="var(--text-2)" marker-end="url(#b)" />
+        <g data-arch="base.write.run-write">
+          <rect x="160" y="52" width="80" height="40" rx="8" fill="var(--base-soft)" stroke="var(--base)" stroke-width="2" />
+          <text x="200" y="76" text-anchor="middle" class="b">写入口</text>
+        </g>
+        <line x1="240" y1="72" x2="268" y2="72" stroke="var(--text-2)" marker-end="url(#b)" />
+        <rect x="270" y="40" width="90" height="64" rx="8" fill="var(--soft)" stroke="var(--base)" />
+        <text x="315" y="64" text-anchor="middle" class="b">事件表</text>
+        <text x="315" y="82" text-anchor="middle" class="muted small">只追加</text>
+        <text x="315" y="96" text-anchor="middle" class="muted small">改 / 删被库拒绝</text>
+        <g>
+          <rect x="390" y="16" width="84" height="24" rx="5" fill="var(--soft)" stroke="var(--cli)" />
+          <text x="432" y="32" text-anchor="middle" class="small">新动静（游标）</text>
+          <rect x="390" y="60" width="84" height="24" rx="5" fill="var(--ui-soft)" stroke="var(--ui)" />
+          <text x="432" y="76" text-anchor="middle" class="small">任务时间线</text>
+          <rect x="390" y="104" width="84" height="24" rx="5" fill="var(--ui-soft)" stroke="var(--ui)" />
+          <text x="432" y="120" text-anchor="middle" class="small">统计 · 审计</text>
+        </g>
+        <line x1="388" y1="28" x2="362" y2="56" stroke="var(--text-2)" stroke-dasharray="3 3" marker-end="url(#b)" />
+        <line x1="388" y1="72" x2="362" y2="72" stroke="var(--text-2)" stroke-dasharray="3 3" marker-end="url(#b)" />
+        <line x1="388" y1="116" x2="362" y2="90" stroke="var(--text-2)" stroke-dasharray="3 3" marker-end="url(#b)" />
+        <text x="240" y="150" text-anchor="middle" class="muted small">灰色虚框是写入口之外的使用者</text>
+      </svg>
+      <figcaption>事件表是全系统唯一的「发生过什么」：智能体的新动静、审阅页时间线、成本统计都从它读。只要有一次写绕开了写入口，这几处就会少一件事，而且没人发现。</figcaption>
+    </figure>
+
+    <h2>共享事实：为什么放在地基</h2>
+    <figure>
+      <svg viewBox="0 0 480 130" role="img" aria-label="多个模块都会改任务的开关状态，统一经任务事实：相同不记，变了记事件，合入或关闭时同一事务作废没答的回开始门卡">
+        <defs>
+          <marker id="c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)" /></marker>
+        </defs>
+        <g>
+          <rect x="10" y="12" width="96" height="22" rx="4" fill="var(--biz-soft)" stroke="var(--biz)" stroke-dasharray="4 3" />
+          <text x="58" y="27" text-anchor="middle" class="muted small">人改状态</text>
+          <rect x="10" y="40" width="96" height="22" rx="4" fill="var(--biz-soft)" stroke="var(--biz)" stroke-dasharray="4 3" />
+          <text x="58" y="55" text-anchor="middle" class="muted small">自建不认</text>
+          <rect x="10" y="68" width="96" height="22" rx="4" fill="var(--biz-soft)" stroke="var(--biz)" stroke-dasharray="4 3" />
+          <text x="58" y="83" text-anchor="middle" class="muted small">合入后推进</text>
+        </g>
+        <line x1="106" y1="23" x2="138" y2="48" stroke="var(--text-2)" marker-end="url(#c)" />
+        <line x1="106" y1="51" x2="138" y2="54" stroke="var(--text-2)" marker-end="url(#c)" />
+        <line x1="106" y1="79" x2="138" y2="60" stroke="var(--text-2)" marker-end="url(#c)" />
+        <g data-arch="base.write.task-repo">
+          <rect x="140" y="30" width="110" height="46" rx="8" fill="var(--base-soft)" stroke="var(--base)" stroke-width="2" />
+          <text x="195" y="50" text-anchor="middle" class="b">任务事实</text>
+          <text x="195" y="67" text-anchor="middle" class="muted small">改开关的唯一处</text>
+        </g>
+        <line x1="250" y1="44" x2="290" y2="24" stroke="var(--text-2)" marker-end="url(#c)" />
+        <line x1="250" y1="53" x2="290" y2="56" stroke="var(--text-2)" marker-end="url(#c)" />
+        <line x1="250" y1="64" x2="290" y2="90" stroke="var(--text-2)" marker-end="url(#c)" />
+        <text x="296" y="28" class="small">没变 → 什么也不记</text>
+        <text x="296" y="60" class="small">变了 → 记一条状态事件</text>
+        <text x="296" y="94" class="small">合入 / 关闭 → 作废没答的</text>
+        <text x="296" y="108" class="small">回开始门卡，并写明原因</text>
+        <text x="240" y="126" text-anchor="middle" class="muted small">项目事实同理：登记时顺带核对托管端设置</text>
+      </svg>
+      <figcaption>改状态带着副作用：记账、收拾悬着的卡。如果每个模块自己改，总有一处会漏掉副作用；放在地基、只开这一个口，副作用就和状态一起走。</figcaption>
+    </figure>
+  </body>
+</html>

@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta name="arch-basis" content="v1 37069ddc27c293df flow.start#abstraction=12433b04 flow.start#children=1535b02a flow.start#excludes=5eb9863b flow.start#invariants=2fe6f40a flow.start#responsibility=29a8cf4f flow.start#summary=83716d88 flow.start.card#invariants=95f218fd flow.start.card#summary=eb4c4b8f flow.start.explain#summary=30c01e78 flow.start.plan#invariants=cc605c13 flow.start.plan#summary=ab5f856a rel:rel.start.ask-explain=678d398e rel:rel.start.back-card=c7287b94 rel:rel.start.cardtools-back=e622fd2b rel:rel.start.cardtools-revoke=01fa62e3 rel:rel.start.cardtools-view=254c05ee rel:rel.start.contract-card=1036e958 rel:rel.start.decide-back=017f4e68 rel:rel.start.decide-start=b0a341af rel:rel.start.extools-read=a1d2658c rel:rel.start.intent-glossary=e3e3f203 rel:rel.start.submit-lint=92a0f72d">
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>开始门与方案 · 档案、约定、卡</title>
+    <style>
+      :root {
+        --bg: #ffffff;
+        --text: #1f2328;
+        --text-2: #57606a;
+        --line: #d0d7de;
+        --soft: #f6f8fa;
+        --flow: #2e9e7a;
+        --flow-soft: #e6f5ef;
+        --human: #b7791f;
+        --human-soft: #fdf3dc;
+        --gray: #8c959f;
+        color-scheme: light dark;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0d1117;
+          --text: #e6edf3;
+          --text-2: #9da7b3;
+          --line: #30363d;
+          --soft: #161b22;
+          --flow: #4fc79f;
+          --flow-soft: #12302a;
+          --human: #e3b341;
+          --human-soft: #3b2e0a;
+          --gray: #6e7681;
+        }
+      }
+      body {
+        margin: 0;
+        padding: 16px 16px 28px;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.7 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif;
+      }
+      h1 { font-size: 16px; margin: 0 0 4px; }
+      h2 { font-size: 14px; margin: 20px 0 6px; }
+      .lede { color: var(--text-2); margin: 0 0 10px; }
+      figure { margin: 8px 0 4px; }
+      figcaption { font-size: 12px; color: var(--text-2); margin-top: 4px; }
+      svg { width: 100%; height: auto; display: block; }
+      svg text { font-family: inherit; fill: var(--text); font-size: 12px; }
+      svg .muted { fill: var(--text-2); font-size: 11px; }
+      svg .t { font-weight: 600; font-size: 12.5px; }
+    </style>
+  </head>
+  <body>
+    <h1>开始门与方案：档案记过程，约定只有一份，卡只管问答</h1>
+    <p class="lede">
+      <span data-arch="flow.start.plan">方案档案与开工约定</span>拥有事实，<span data-arch="flow.start.card">卡</span>把问题摆到人面前、收回答案，<span data-arch="flow.start.explain">图解核对</span>在旁给提示。下面讲三者怎么接力。
+    </p>
+
+    <h2>一次开始门的接力</h2>
+    <figure>
+      <svg viewBox="0 0 480 230" role="img" aria-label="智能体交开始档案，档案模块判断要对齐就请卡模块出卡；人在卡上拍板，卡把答案交回档案模块追加一条确认">
+        <defs>
+          <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)" />
+          </marker>
+        </defs>
+        <!-- 泳道 -->
+        <text x="8" y="40" class="muted">智能体</text>
+        <text x="8" y="112" class="muted">档案与约定</text>
+        <text x="8" y="186" class="muted">卡</text>
+        <line x1="70" y1="72" x2="476" y2="72" stroke="var(--line)" />
+        <line x1="70" y1="148" x2="476" y2="148" stroke="var(--line)" />
+        <!-- 步骤 -->
+        <rect x="76" y="20" width="96" height="34" rx="6" fill="var(--soft)" stroke="var(--line)" />
+        <text x="124" y="41" text-anchor="middle">交一版开始档案</text>
+        <g data-arch="flow.start.plan">
+          <rect x="76" y="92" width="96" height="36" rx="6" fill="var(--flow-soft)" stroke="var(--flow)" />
+          <text x="124" y="108" text-anchor="middle">追加一个版本</text>
+          <text x="124" y="122" text-anchor="middle" class="muted">要对齐吗？</text>
+        </g>
+        <line x1="124" y1="54" x2="124" y2="90" stroke="var(--text-2)" marker-end="url(#a)" />
+        <g data-arch="flow.start.card">
+          <rect x="190" y="166" width="96" height="36" rx="6" fill="var(--flow-soft)" stroke="var(--flow)" />
+          <text x="238" y="182" text-anchor="middle">出一张卡</text>
+          <text x="238" y="196" text-anchor="middle" class="muted">进「等你」</text>
+        </g>
+        <path d="M172 116 C 210 116, 238 130, 238 164" fill="none" stroke="var(--text-2)" marker-end="url(#a)" />
+        <text x="192" y="140" class="muted">委托</text>
+        <rect x="300" y="166" width="84" height="36" rx="6" fill="var(--human-soft)" stroke="var(--human)" stroke-width="2" />
+        <text x="342" y="182" text-anchor="middle" class="t">人拍板</text>
+        <text x="342" y="196" text-anchor="middle" class="muted">确认 / 修订</text>
+        <line x1="286" y1="184" x2="298" y2="184" stroke="var(--text-2)" marker-end="url(#a)" />
+        <rect x="370" y="92" width="104" height="36" rx="6" fill="var(--flow-soft)" stroke="var(--flow)" stroke-width="1.5" />
+        <text x="422" y="108" text-anchor="middle">追加一条确认</text>
+        <text x="422" y="122" text-anchor="middle" class="muted">约定从此生效</text>
+        <path d="M384 176 C 420 170, 422 150, 422 130" fill="none" stroke="var(--text-2)" marker-end="url(#a)" />
+        <text x="430" y="160" class="muted">交回落实</text>
+        <rect x="370" y="20" width="104" height="34" rx="6" fill="var(--soft)" stroke="var(--line)" />
+        <text x="422" y="41" text-anchor="middle">照约定开工</text>
+        <line x1="422" y1="92" x2="422" y2="56" stroke="var(--text-2)" marker-end="url(#a)" />
+        <line x1="172" y1="100" x2="366" y2="100" stroke="var(--gray)" stroke-dasharray="3 4" />
+        <text x="268" y="94" text-anchor="middle" class="muted">信息齐了就不出卡，直接按智能体的理解开工</text>
+      </svg>
+      <figcaption>卡是一个通用的「问人」机制，它不知道约定长什么样；人答完，落实交回拥有约定的一方。这样别的模块要问人也用同一种卡，开始门不必另造一套。</figcaption>
+    </figure>
+
+    <h2>为什么档案与约定都只往后追加</h2>
+    <figure>
+      <svg viewBox="0 0 480 150" role="img" aria-label="一条只追加的记录：开始档案的多个版本与确认、撤销、授权行交错排开，当前约定由一个函数从最新的几行推出">
+        <defs>
+          <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)" />
+          </marker>
+        </defs>
+        <line x1="10" y1="50" x2="470" y2="50" stroke="var(--line)" stroke-width="2" marker-end="url(#b)" />
+        <g font-size="11">
+          <rect x="14" y="34" width="54" height="32" rx="5" fill="var(--flow-soft)" stroke="var(--flow)" />
+          <text x="41" y="54" text-anchor="middle">档案 v1</text>
+          <rect x="80" y="34" width="54" height="32" rx="5" fill="var(--flow-soft)" stroke="var(--flow)" />
+          <text x="107" y="54" text-anchor="middle">档案 v2</text>
+          <rect x="146" y="34" width="50" height="32" rx="5" fill="var(--human-soft)" stroke="var(--human)" />
+          <text x="171" y="54" text-anchor="middle">确认</text>
+          <rect x="208" y="34" width="50" height="32" rx="5" fill="var(--human-soft)" stroke="var(--human)" />
+          <text x="233" y="54" text-anchor="middle">撤销</text>
+          <rect x="270" y="34" width="54" height="32" rx="5" fill="var(--flow-soft)" stroke="var(--flow)" />
+          <text x="297" y="54" text-anchor="middle">档案 v3</text>
+          <rect x="336" y="34" width="50" height="32" rx="5" fill="var(--human-soft)" stroke="var(--human)" />
+          <text x="361" y="54" text-anchor="middle">确认</text>
+          <rect x="398" y="34" width="54" height="32" rx="5" fill="var(--human-soft)" stroke="var(--human)" />
+          <text x="425" y="54" text-anchor="middle">授权改</text>
+        </g>
+        <text x="10" y="22" class="muted">时间 →（没有一行被改写或删除）</text>
+        <path d="M425 66 L425 92 L300 92" fill="none" stroke="var(--text-2)" />
+        <path d="M297 66 L297 92" fill="none" stroke="var(--text-2)" />
+        <rect x="170" y="100" width="250" height="38" rx="8" fill="var(--soft)" stroke="var(--text-2)" stroke-width="1.5" />
+        <text x="295" y="118" text-anchor="middle" class="t">现在的约定</text>
+        <text x="295" y="132" text-anchor="middle" class="muted">只由一个函数从最新的行推出</text>
+        <line x1="297" y1="92" x2="297" y2="98" stroke="var(--text-2)" marker-end="url(#b)" />
+      </svg>
+      <figcaption>放行门要拿「当初约定的」对照「实际做的」，约定若能原地改写，对照就失去了依据。所以撤销与改约定也只是再加一行；任务视图、放行门、审核都只问那一个函数，不各自拼。</figcaption>
+    </figure>
+
+    <h2>图解核对为什么只提示</h2>
+    <figure>
+      <svg viewBox="0 0 480 96" role="img" aria-label="交档案时附的图解被存档，核对给出提示并回填到同一版档案，不拦提交">
+        <defs>
+          <marker id="c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)" />
+          </marker>
+        </defs>
+        <rect x="10" y="26" width="120" height="40" rx="6" fill="var(--flow-soft)" stroke="var(--flow)" />
+        <text x="70" y="44" text-anchor="middle">这一版档案</text>
+        <text x="70" y="59" text-anchor="middle" class="muted">附图解</text>
+        <g data-arch="flow.start.explain">
+          <rect x="190" y="26" width="120" height="40" rx="6" fill="var(--flow-soft)" stroke="var(--flow)" />
+          <text x="250" y="44" text-anchor="middle">图解核对</text>
+          <text x="250" y="59" text-anchor="middle" class="muted">引用对不对、用词</text>
+        </g>
+        <line x1="130" y1="40" x2="188" y2="40" stroke="var(--text-2)" marker-end="url(#c)" />
+        <line x1="188" y1="54" x2="132" y2="54" stroke="var(--text-2)" stroke-dasharray="3 3" marker-end="url(#c)" />
+        <text x="160" y="18" text-anchor="middle" class="muted">查询</text>
+        <text x="160" y="80" text-anchor="middle" class="muted">回填提示</text>
+        <rect x="350" y="26" width="120" height="40" rx="6" fill="var(--human-soft)" stroke="var(--human)" />
+        <text x="410" y="50" text-anchor="middle">人在放行门看</text>
+        <line x1="310" y1="46" x2="348" y2="46" stroke="var(--text-2)" stroke-dasharray="2 3" marker-end="url(#c)" />
+      </svg>
+      <figcaption>图解是给人看的，好坏由人判；核对只指出引用断了、用词不清这类机器能看出的毛病，不替人挡住提交。</figcaption>
+    </figure>
+  </body>
+</html>

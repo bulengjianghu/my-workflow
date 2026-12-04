@@ -1,0 +1,859 @@
+# 区域：检查与证据（flow.proof）——evidence、verdict、runner、review、rule。2026-11-24 由 AI 按 gix3 fusion/main @ 9ad323f 生成（fx-model 区域子代理）。
+# flow.proof 在骨架里（人拥有）：这里只补 summary、abstraction、invariants、excludes，并挂第三级与第四级模块。
+# 2026-11-24 按 gix3 fusion/main @ 580d491 补齐（融合 W1 收尾 / W2：草图核对结果、架构台深链、目标分支引用）。
+# 2026-11-25 按 gix3 fusion/main @ b2d88b6 补齐（融合 W3 / W4，fx-model2）。
+
+modules:
+  - id: flow.proof
+    name: 检查与证据
+    summary: 判定每个检查项在这一版上算不算过，并说清依据
+    abstraction: 按「取证 / 判定 / 执行 / 审核 / 规则」切分：取证与执行机只写证据，判定是证据到六态的唯一函数，规则只给下限，审核意见另成一条线
+    invariants:
+      - 证据由 GIX 自己读原始记录写入（CI junit、Remote 封存报告、L3 报告、执行机退出码），智能体只给去哪取；人工勾选由人做或带人的原话代登记
+      - 检查项状态只由 judgeCheck 算：按判定对象（提交或包指纹）与当前判据哈希挑证据，判据一改旧证据即不算
+      - 原始记录取到即按内容寻址归档到数据目录，证据行只存引用与 sha256
+    excludes: [判合入门与回写 GitLab → flow.merge.gate, 登记与修改检查项 → flow.start.plan, 建 worktree 跑命令与拉起审核进程 → server.adapters]
+
+  # ───────────────────────── 第三级 ─────────────────────────
+  - id: flow.proof.evidence
+    parent: flow.proof
+    name: 取证
+    kind: subsystem
+    summary: 按给的位置读原始记录，落证据并即时判定
+    abstraction: 按「工具 / 取证流程 / 纯判读 / 存储」切分：判读器是不碰库的纯函数，取证流程先取齐外部数据再进一个写事务
+    responsibility: >-
+      evidence_fetch 与 verify_register：CI（GitLab 流水线 + junit.xml）、Remote（mediactl 封存报告，核对登记的断言一条不少）、本机冒烟（只认 L3 报告 l3-report/v1）、 人工勾选、按各轮汇报里的证据位置批量取；写证据并调判定落一条 verdict；单测第一次红在断言上锁定测试指纹，之后指纹变了只记 evidence.test_changed 事件。 还提供 W2 注入点（规则缺项）、取证适配器自检、架构台草图核对结果与架构检查里「约定内、描述待跟上」的新连线的解析与读取。不负责六态判定规则本身（在 verdict），不负责执行机（在 runner）。
+    codeRefs: [packages/core/src/modules/evidence/**]
+
+  - id: flow.proof.verdict
+    parent: flow.proof
+    name: 判定
+    kind: subsystem
+    summary: 把检查项与这一版对象判成六态之一，带依据与补证指引
+    abstraction: 判定是只读的纯规则：挑对象、挑证据、映射状态都在一个函数里，落库与取对象分开
+    invariants:
+      - judgeCheck 只读库不写，判定落库只经 persistVerdict
+      - 自述证据永不算数；执行机证据只对登记了执行命令的检查项算数，且只在其他来源最新一条没结论时才用（pickEvidence）
+      - 只认判据哈希等于当前判据的证据；合入门给了受测 SHA 与流水线 id 时，CI 证据必须同时对上
+    excludes: [去哪取证据 → flow.proof.evidence, 合入门的缺项归谁补 → flow.merge.gate]
+    responsibility: >-
+      check_status（只读）与判定服务：检查项 × 判定对象 → 通过 / 未通过 / 缺证据 / 证据不完整 / 环境异常 / 冲突。单测、人工看、架构检查、登记了执行命令的项绑提交，
+      真机、冒烟、回归场景绑包指纹（subjectKindOf）；真机 / 冒烟 / 回归场景类工具封存即算数（SEALED_OK）；缺证据按类别给补证指引（MISSING_HINT，登记了 run 的改指向 check_run）；
+      同对象同判据同类别的通过 / 确定不通过可复用；包类证据要声明构建提交且合入前项等于 MR 头提交；要求改前红的单测没锁指纹即不完整。不取新证据。
+    codeRefs: [packages/core/src/modules/verdict/**]
+
+  - id: flow.proof.runner
+    parent: flow.proof
+    name: 本机执行机
+    kind: subsystem
+    summary: 在 MR 头提交的干净副本里跑登记的命令，按退出码出证据
+    abstraction: 按「受理 / 同意 / 执行 / 判定」切分：受理与同意在一个写事务里锁任务再锁检查项，执行在后台、经执行机端口，判定只看退出码与前提
+    invariants:
+      - check_run 入参只有项目、任务、检查项、MR 与等待秒数（strict），不接受命令、结果与退出码
+      - 结果只由 judgeRunner 按退出码与前提判（前提不满足 / 准备失败 / 126、127 = 环境异常，超时或非 0 = 未通过），junit 与 TAP 只作展示
+      - 同一检查项同时最多一次在跑，受理与出同意卡都在锁内复核
+    excludes: [建 worktree 与执行 bash → server.adapters, 六态判定 → flow.proof.verdict]
+    responsibility: >-
+      check_run / check_run_status：取 MR 头提交（GitLab 不通时按 GIX 记录回退），按检查项登记的 run（setup、commands、超时、side_effects）交本机执行机跑；
+      命令标了副作用时，人登记的常驻授权（runner_allow / runner_grant_list / runner_revoke，RG-…）覆盖全部副作用就直接跑，否则出发问卡等人同意，同意后再调一次才跑；
+      跑前把合入请求的目标分支写成本机引用（注入 $GIX_TARGET_REF）、架构检查把约定里的草图交给执行机（注入 $GIX_SKETCH）；
+      后台跑完写 runner 级证据（命令原文、退出码、输出、环境、测试文件、逐用例结果、目标分支提交、草图核对结果）并让开着的已判过的 MR 重判。
+    codeRefs: [packages/core/src/modules/runner/**]
+
+  - id: flow.proof.review
+    parent: flow.proof
+    name: 换模型审核
+    kind: subsystem
+    summary: 让另一种模型审合入请求，记下意见与结论
+    abstraction: 按「审法 / 拉起 / 意见」切分：审法是纯计算，拉起经审核者端口在后台跑，意见只记事实与结论
+    responsibility: >-
+      交叉审核：开始门配的审法（免审 / 标准 / 加强，每轮审核者、模型、强度与提示）；review_run 判执行者是哪种模型、选另一种审核者，经审核者端口在头提交的只读副本里拉起，
+      审核者带 GIX 发的会话号写意见（review_finding_add、review_done），GIX 归档原始输出；review_finding_conclude 下结论（已改 / 不改 / 范围外自动录线索）；
+      gix#10023 收敛：意见带严重度（严重 / 高 / 中 / 低）、类别、文件、是否本任务、是否回归；每次审完 GIX 判停（converge.ts：没有高 / 严重和回归就收敛、明说不必再审，没结论的轻意见自动录成线索），第 2 轮起只审上一次审过的提交 → 头提交，收敛后的修复补一次不算轮数的收尾复核，同一处同一类连续两次交人；审核者没跑成时读 codex 失败事件给真实原因并列出能换的审核者。 人可放行多审、免审（review_allow / review_waive / review_skip）、配项目默认（review_config / review_policy）。未下结论的意见与在审 / 没审成由合入门读取。
+    codeRefs: [packages/core/src/modules/review/**]
+
+  - id: flow.proof.rule
+    parent: flow.proof
+    name: 规则与守下限
+    kind: subsystem
+    summary: 按改动路径算出项目规则要求的检查项下限
+    abstraction: 命中与对照是纯函数，存取与审批卡在服务里，工具只给人
+    responsibility: >-
+      项目规则（路径 glob → 必须有的检查类别或回归场景，合入前 / 合入后）与回归场景（↺编号）的存取与历史；人直接改即生效，智能体提的改动出审批卡、人确认后由卡模块落实；
+      命中计算（改动路径 ∪ 影响范围，命中取并集）与守下限（missingByRule：对照任务有效检查项列出缺的）；类别中文名 CATEGORY_LABEL。
+      工具 rule_list / rule_upsert / rule_retire / rule_match / scenario_upsert / scenario_retire 只给人。不负责把缺项补成检查项（在 flow.start.plan）。
+    codeRefs: [packages/core/src/modules/rule/**]
+
+  # ───────────────────────── flow.proof.evidence ─────────────────────────
+  - id: flow.proof.evidence.tools
+    parent: flow.proof.evidence
+    name: 取证工具
+    kind: component
+    summary: 受理取证与跑前登记，取到后推进验收并重判门
+    responsibility: >-
+      evidence_fetch（source = ci / remote / local_smoke / manual / report，不入离线队列）与 verify_register（包指纹、构建提交、断言只增不删、次数下限；版本级登记只给人）的定义；
+      取到证据后调合入后验收推进，有新证据时让门判过的开着的 MR 自动重判。
+    codeRefs: [packages/core/src/modules/evidence/index.ts]
+    provides: [if.flow.proof.evidence.evidenceFetch, if.flow.proof.evidence.verifyRegister]
+
+  - id: flow.proof.evidence.fetch
+    parent: flow.proof.evidence
+    name: 取证流程
+    kind: component
+    summary: 从 CI、Remote、冒烟报告与人工勾选取证并落证据
+    responsibility: >-
+      fetchCi（与合入门共用流水线选择：源头 SHA 落账、受测 SHA 另存，已取过的终态作业跳过）、fetchRemote（同一 runId 只挂一个登记、登记要覆盖当前判据）、fetchSmoke、recordManual、
+      registerVerify、fetchFromRoundReports / fetchAfterReport（解析 ci:/remote:/smoke: 位置）；writeEvidence 写证据、记运行范围并即时判定；测试指纹的计算、锁定与变化事件。
+    codeRefs: [packages/core/src/modules/evidence/service.ts]
+    provides: [if.flow.proof.evidence.writeEvidence, if.flow.proof.evidence.fetchCi, if.flow.proof.evidence.fetchFromRoundReports, if.flow.proof.evidence.fetchAfterReport, if.flow.proof.evidence.testFingerprintAt, if.flow.proof.evidence.noteTestChanged]
+    dataStructures: [ds.FetchResult, ds.FetchedItem]
+
+  - id: flow.proof.evidence.judges
+    parent: flow.proof.evidence
+    name: 原始记录判读
+    kind: component
+    summary: 把 junit、TAP、Remote 报告与 L3 报告读成结论
+    responsibility: >-
+      纯函数：GitLab 流水线与作业 → 是否可判（环境类失败原因）、junit.xml 与 TAP 逐用例解析与失败分类（断言 / 加载 / 运行）、检查项情形 ↔ 用例对照、
+      Remote 封存运行记录与报告的断言核对与包指纹证明、L3 冒烟报告核对。不碰库、不连外部服务。
+    codeRefs: ['packages/core/src/modules/evidence/{judge-ci,judge-l3,judge-remote,junit,tap,cases}.ts']
+    provides: [if.flow.proof.evidence.parseJunit, if.flow.proof.evidence.judgeRemote, if.flow.proof.evidence.judgeL3]
+
+  - id: flow.proof.evidence.store
+    parent: flow.proof.evidence
+    name: 证据存储与指纹
+    kind: component
+    summary: 读写检查项、登记与证据行，归档原始记录
+    responsibility: >-
+      检查项行（CheckRow）、验证登记（V-…）、证据行的读写与存在判断；原始记录按 sha256 内容寻址归档（evidence/<前两位>/<sha256>）；
+      键排序 JSON 与稳定哈希（判据哈希、场景哈希）、H5 包指纹 buildHashOf、短指纹。
+    codeRefs: ['packages/core/src/modules/evidence/{repo,archive,hash}.ts']
+    provides: [if.flow.proof.evidence.loadTask, if.flow.proof.evidence.listChecks, if.flow.proof.evidence.getCheck, if.flow.proof.evidence.insertEvidence, if.flow.proof.evidence.archiveRaw, if.flow.proof.evidence.stableHash, if.flow.proof.evidence.stableJson, if.flow.proof.evidence.buildHashOf]
+    dataStructures: [ds.CheckRow, ds.EvidenceInsert]
+
+  - id: flow.proof.evidence.hooks
+    parent: flow.proof.evidence
+    name: W2 注入点与对外转出
+    kind: component
+    summary: 给合入门一个可替换的规则缺项入口
+    responsibility: >-
+      进程级注入点 W2Hooks.missingByRule（setW2Hooks / w2Hooks / resetW2Hooks），默认即 preMergeMissingByRule（W1 守下限只取合入前规则）；
+      api.ts 是包入口以 w2 命名空间转出的取证、判读与合入门函数（服务端冒烟适配器用 buildHashOf / sha256Hex）。
+    codeRefs: ['packages/core/src/modules/evidence/{hooks,api}.ts']
+    provides: [if.flow.proof.evidence.setW2Hooks, if.flow.proof.evidence.w2Hooks, if.flow.proof.evidence.preMergeMissingByRule]
+    dataStructures: [ds.MissingRuleItem, ds.W2Hooks]
+
+  - id: flow.proof.evidence.selftest
+    parent: flow.proof.evidence
+    name: 适配器自检
+    kind: component
+    summary: 用内置样例空跑全部判读器，坏了当场报
+    responsibility: adapters_selftest：装机体检用内置样例产物把每个读报告、判证据的程序空跑一遍，比对期望；纯函数，不碰库、不连外部服务。
+    codeRefs: [packages/core/src/modules/evidence/selftest.ts]
+
+  - id: flow.proof.evidence.sketch
+    parent: flow.proof.evidence
+    name: 草图核对结果
+    kind: component
+    summary: 把架构台的草图核对输出压成证据事实，按提交取回
+    responsibility: >-
+      parseSketchCheck：把 arch sketch-check --json 的原文（只认 schemaVersion 1）压成存进证据 facts.sketch_check 的 SketchFacts，读不懂、版本不对、架构台没核成时返回带 error 的结果不抛；
+      sketchCheckOf：取任务在某提交上架构检查（category = architecture）最近一份带草图核对的证据；偏离上架构台给的 plannedNew（约定新建、代码已落，降为 info）与顶层 plannedNewModules 一并读入。GIX 不自己算结构，只读架构台的结论；不负责跑核对（在执行机）、不负责把偏离出成卡（在放行汇总）。
+    codeRefs: [packages/core/src/modules/evidence/sketch.ts]
+    provides: [if.flow.proof.evidence.parseSketchCheck, if.flow.proof.evidence.sketchCheckOf]
+    dataStructures: [ds.SketchFacts, ds.SketchDeviation]
+
+  - id: flow.proof.evidence.arch-gate
+    parent: flow.proof.evidence
+    name: 约定内待描述的连线
+    kind: component
+    summary: 从架构检查输出里取出约定内、描述还没跟上的新连线
+    responsibility: >-
+      archGateFactsOf：从执行机各步的 stdout 里找最后一份 arch gate JSON，取出约定草图覆盖到、描述里还没有的新依赖，存进证据 facts.arch_gate；archGateOf：取任务在某提交上架构检查最近一份带它的证据；
+      plannedUndescribedBrief：给放行门的那一条提示「约定内的新连线，描述待跟上 N 条」；gate JSON 顶层的 plannedNewModules 读入，plannedNewBrief 给「约定新建的模块 N 个，合入后说明书补」（合并口径在架构台执行端口）。只提示，不判红；描述怎么跟上由合入后检查自建任务。
+    codeRefs: [packages/core/src/modules/evidence/arch-gate.ts]
+    provides: [if.flow.proof.evidence.archGateOf]
+
+  # ───────────────────────── flow.proof.verdict ─────────────────────────
+  - id: flow.proof.verdict.tool
+    parent: flow.proof.verdict
+    name: 看检查状态
+    kind: component
+    summary: 给智能体与人看各检查项的六态、依据与指引
+    responsibility: check_status（只读，不取新证据）：确定判定对象后逐项判，区分缺证据与未通过，冲突时等人。
+    codeRefs: [packages/core/src/modules/verdict/index.ts]
+    provides: [if.flow.proof.verdict.checkStatus]
+
+  - id: flow.proof.verdict.judge
+    parent: flow.proof.verdict
+    name: 六态判定
+    kind: component
+    summary: 按对象与判据挑出算数的证据，映射成六态
+    responsibility: >-
+      judgeCheck：按判据哈希与对象取本项证据，过滤对不上本次流水线的 CI 证据，没有算数的就找同类可复用的；countsFor 定证据级别是否算数（self_report 不算、runner 只对有 run 的项、
+      其余按 required_level，SEALED_OK 类封存即算）；pickEvidence 定强弱来源的取舍；包类与改前红的补充核对；hint 按状态与 MISSING_HINT 给指引；persistVerdict 落 verdict。
+      （概念子模块，与判定对象同在 service.ts）
+    provides: [if.flow.proof.verdict.judgeCheck, if.flow.proof.verdict.persistVerdict, if.flow.proof.verdict.pickEvidence, if.flow.proof.verdict.criteriaHashOf]
+    dataStructures: [ds.CheckVerdict]
+
+  - id: flow.proof.verdict.subject
+    parent: flow.proof.verdict
+    name: 判定对象
+    kind: component
+    summary: 定出这次判的是哪个提交、哪个包
+    responsibility: >-
+      subjectKindOf（单测、人工、登记了 run 的绑提交，其余绑包指纹）、hasRunSpec；resolveSubject 定头提交（给的 > MR 实时 > task_mr 记的，GitLab 不通不卡死）与包指纹（给的 > 最近登记 > 最近包证据）；
+      latestTaskMr、latestPackageFp。（概念子模块，同在 service.ts）
+    provides: [if.flow.proof.verdict.subjectKindOf, if.flow.proof.verdict.hasRunSpec, if.flow.proof.verdict.latestTaskMr, if.flow.proof.verdict.latestPackageFp]
+    dataStructures: [ds.Subject]
+
+  # ───────────────────────── flow.proof.runner ─────────────────────────
+  - id: flow.proof.runner.tools
+    parent: flow.proof.runner
+    name: 执行机工具
+    kind: component
+    summary: 受理开跑、等结果与人的常驻授权登记
+    responsibility: check_run（不入离线队列，可等 ≤900 秒）、check_run_status（只读）、runner_allow / runner_grant_list / runner_revoke（只给人，不挂 MCP）；MCP 上不回显命令；没过时返回里带失败那一步输出的最后 40 行（读证据里归档的 stdout / stderr），MCP 和 HTTP / 命令行一样带（gix#10032）。
+    codeRefs: [packages/core/src/modules/runner/index.ts]
+    provides: [if.flow.proof.runner.checkRun, if.flow.proof.runner.checkRunStatus]
+
+  - id: flow.proof.runner.service
+    parent: flow.proof.runner
+    name: 受理与后台执行
+    kind: component
+    summary: 绑定头提交受理执行，后台跑完写证据并重判门
+    responsibility: >-
+      startRun：取头提交、拒在跑的重复执行；副作用先看常驻授权，没有就出同意卡（同意卡作废、过期改 declined）；startTx 落 runner_run 后在后台调执行机端口； execute 判定、归档输出、解析 junit / TAP 对照情形，架构检查另取草图核对结果与约定内待描述的新连线（facts.sketch_check、facts.arch_gate），写证据并调重判；进程重启后的僵死执行记中断；listRuns / awaitRun。
+    codeRefs: [packages/core/src/modules/runner/service.ts]
+
+  - id: flow.proof.runner.grant
+    parent: flow.proof.runner
+    name: 副作用常驻授权
+    kind: component
+    summary: 记下人允许的副作用，开跑时判是否全被覆盖
+    responsibility: runner_grant 的登记、列出与撤销；standingConsent 在开跑事务里锁住候选授权，所有副作用都被覆盖（相等或包含关键词）才返回授权，撤销与开跑按数据库顺序生效。
+    codeRefs: [packages/core/src/modules/runner/grant.ts]
+
+  - id: flow.proof.runner.judge
+    parent: flow.proof.runner
+    name: 退出码判定
+    kind: component
+    summary: 只按退出码与前提把一次执行判成结果
+    responsibility: judgeRunner：前提不满足、准备步骤失败、命令没起来或 126 / 127 → 环境异常；命令超时或非 0 → 未通过；全 0 → 通过；调度等级不正常只在原因里注明。纯函数。
+    codeRefs: [packages/core/src/modules/runner/judge.ts]
+
+  # ───────────────────────── flow.proof.review ─────────────────────────
+  - id: flow.proof.review.tools
+    parent: flow.proof.review
+    name: 审核工具
+    kind: component
+    summary: 受理拉起审核、记意见、下结论与人的审核配置
+    responsibility: review_finding_add / review_finding_conclude / review_run / review_run_status / review_done / review_skip（给智能体），review_batch_*、review_config、review_policy、review_allow、review_waive（只给人）。review_finding_add 收标签入参 severity / category / file / in_scope / regression（gix#10023）；review_run / review_run_status 返回带 kind、base、converged、converge_text，next 按判停结论说下一步。review_finding_conclude 的 fix_commit 由这里核（L-90）：是合入请求的头提交就直接认，否则经托管端查提交在不在、属不属于这个任务的合入请求，存完整提交号；MCP 只回编号和结论。
+    codeRefs: [packages/core/src/modules/review/index.ts]
+    provides: [if.flow.proof.review.reviewRun, if.flow.proof.review.reviewFindingAdd, if.flow.proof.review.reviewFindingConclude]
+
+  - id: flow.proof.review.findings
+    parent: flow.proof.review
+    name: 审核意见
+    kind: component
+    summary: 记下审核意见与结论，给合入门列出没结论的
+    responsibility: >-
+      意见批次与意见的写入（带严重度等标签；GIX 拉起的审核者必须带 severity / category / file，人工和手动兜底的可不带、判停按「高」算，gix#10023）、收尾补原始输出、下结论（范围外没给线索号时自动录一条线索）、汇报里带的意见；openFindings 给合入门；结论下错了合入前可改一次（撤回的、合入后、改过一次的不能再改），「已改」存核过的完整提交号（核法由工具层给）；
+      审核会话号只能写它那次审核的任务、只在审核在跑时写、只能调只读工具与两个写工具（reviewerToolDenied 由工具框架在每次调用前问）。
+    codeRefs: ['packages/core/src/modules/review/{service,session}.ts']
+    provides: [if.flow.proof.review.openFindings, if.flow.proof.review.recordReportFindings, if.flow.proof.review.checkConclusion, if.flow.proof.review.reviewerToolDenied]
+
+  - id: flow.proof.review.run
+    parent: flow.proof.review
+    name: 拉起审核
+    kind: component
+    summary: 判出执行者模型，换另一种模型在后台审头提交
+    responsibility: >-
+      executorFamily / resolvedDefault（执行记录、领取时的客户端名 → 模型种类，项目默认表定审核者）；startReview 绑定 MR 头提交、按审法第 n 轮选审核者、生成提示词（含难撤回动作——智能体写的与按架构台判定声明的 hard_arch——与取舍）， 经审核者端口后台拉起，收尾归档、回执；轮数上限只提示；人放行与免审。gix#10023：收尾时判停（converge 存进 review_run，收敛时把这一次没结论的轻意见按 out_of_scope 录线索）；第 2 轮起和收尾复核的提示词只给 base_sha..HEAD（上一次审成的提交 → 头提交）；上一次已收敛且头提交变了 → kind=recheck（n 记 null，不算轮数）；上一次判出重复问题、之后没人放行 → 拒绝起新一轮；没跑成时 failureText 先读 codex 的 turn.failed / error 事件，额度 / 身份 / 配置归环境问题并列出能换的审核者。
+    codeRefs: ['packages/core/src/modules/review/{run,executor}.ts']
+    provides: [if.flow.proof.review.executorFamily, if.flow.proof.review.resolvedDefault]
+
+  - id: flow.proof.review.plan
+    parent: flow.proof.review
+    name: 审法
+    kind: component
+    summary: 按改动风险算出建议审法，校验人配的审法能否跑
+    responsibility: 审法 ReviewPlan 与约定里的 ConfiguredReview；suggestReview（只改文档免审、去掉测试超 800 行或难撤回加强）、projectPolicy / defaultReview、checkPlan / fitPlan / unrunnable（审核者不能是执行者同种）、文案。纯计算加一次项目策略查询。
+    codeRefs: [packages/core/src/modules/review/plan.ts]
+    provides: [if.flow.proof.review.suggestReview, if.flow.proof.review.defaultReview, if.flow.proof.review.fitPlan, if.flow.proof.review.checkPlan, if.flow.proof.review.unrunnable, if.flow.proof.review.projectPolicy, if.flow.proof.review.reviewerOptions]
+    dataStructures: [ds.ReviewPlan, ds.ConfiguredReview]
+
+  # ───────────────────────── flow.proof.rule ─────────────────────────
+  - id: flow.proof.rule.tools
+    parent: flow.proof.rule
+    name: 规则工具
+    kind: component
+    summary: 给人增改规则与回归场景、试算命中
+    responsibility: rule_list / rule_upsert / rule_retire / rule_match / scenario_upsert / scenario_retire；人调直接生效，智能体经 HTTP 调则出审批卡。全部不挂 MCP。
+    codeRefs: [packages/core/src/modules/rule/index.ts]
+
+  - id: flow.proof.rule.match
+    parent: flow.proof.rule
+    name: 命中与对照
+    kind: component
+    summary: 算改动命中哪些规则、还缺哪些必须有
+    responsibility: pathHits（路径或影响范围 glob 与规则 glob 相交）、hitRules、compareMustHave（多条规则要同一项只报一次）、fromRuleOf、normScenario、CATEGORY_LABEL。纯函数。
+    codeRefs: [packages/core/src/modules/rule/match.ts]
+    provides: [if.flow.proof.rule.pathHits, if.flow.proof.rule.compareMustHave, if.flow.proof.rule.fromRuleOf, if.flow.proof.rule.normScenario, if.flow.proof.rule.CATEGORY_LABEL]
+    dataStructures: [ds.RuleHit, ds.MissingItem]
+
+  - id: flow.proof.rule.store
+    parent: flow.proof.rule
+    name: 规则存取与守下限
+    kind: component
+    summary: 存取规则与回归场景，按任务列出规则缺项
+    responsibility: activeRules / ruleHitsFor / taskPaths（任务影响范围 ∪ 最新方案影响范围 ∪ 改动）/ missingByRule；applyRuleChange、applyScenarioChange、upsertScenario、retireScenario（追加历史）；proposeRuleChange、proposeScenarioChange 出审批卡。
+    codeRefs: [packages/core/src/modules/rule/service.ts]
+    provides: [if.flow.proof.rule.missingByRule, if.flow.proof.rule.ruleHitsFor, if.flow.proof.rule.taskPaths, if.flow.proof.rule.applyRuleChange, if.flow.proof.rule.applyScenarioChange, if.flow.proof.rule.upsertScenario]
+    dataStructures: [ds.RuleChange]
+
+relations:
+  # 取证
+  - { id: rel.proof.tools-fetch, from: flow.proof.evidence.tools, to: flow.proof.evidence.fetch, type: commands, mode: async, interface: if.flow.proof.evidence.fetchCi, purpose: 按来源去取证据, description: evidence_fetch 按 source 分派到 fetchCi / fetchRemote / fetchSmoke / recordManual / fetchFromRoundReports；verify_register 调 registerVerify。 }
+  - { id: rel.proof.tools-rejudge, from: flow.proof.evidence.tools, to: flow.merge.gate, type: commands, mode: async, interface: if.flow.merge.gate.rejudgeIfJudged, purpose: 证据变了让判过的门重判, description: 取到新证据后调 rejudgeIfJudged，任务有开着且判过的 MR 就按现在的头提交重判并回写提交状态。 }
+  - { id: rel.proof.tools-advance, from: flow.proof.evidence.tools, to: flow.ops.release, type: commands, mode: async, interface: if.flow.ops.release.advanceAfterMerge, purpose: 合入后验收齐了推进任务, description: 每次取证后调 advanceAfterMerge，MR 已合入则任务记 merged，合入后验收全过再记 done。 }
+  - { id: rel.proof.fetch-judge, from: flow.proof.evidence.fetch, to: flow.proof.verdict, type: queries, mode: async, interface: if.flow.proof.verdict.judgeCheck, purpose: 落证据后即时算出状态, description: writeEvidence 在同一写事务里调 judgeCheck，判定对象取证据的提交或包指纹。 }
+  - { id: rel.proof.fetch-persist, from: flow.proof.evidence.fetch, to: flow.proof.verdict, type: commands, mode: async, interface: if.flow.proof.verdict.persistVerdict, purpose: 留下这次判定, description: writeEvidence 判完调 persistVerdict 写一条 verdict。 }
+  - { id: rel.proof.fetch-subject, from: flow.proof.evidence.fetch, to: flow.proof.verdict, type: queries, mode: async, interface: if.flow.proof.verdict.latestTaskMr, purpose: 不知道头提交时取登记的 MR, description: 取 CI、人工勾选、写证据时没给 MR 就调 latestTaskMr 取任务最近登记的 MR 与头提交。 }
+  - { id: rel.proof.fetch-forge, from: flow.proof.evidence.fetch, to: base.forge, type: queries, mode: async, purpose: 读流水线、作业产物与文件元数据, description: 经 forgeOf 选出的托管端读 MR、流水线与作业、junit 产物、测试文件 content_sha256；与合入门共用 resolveMrPipeline 选流水线。 }
+  - { id: rel.proof.fetch-remote, from: flow.proof.evidence.fetch, to: server.adapters, type: queries, mode: async, via: 'port:if.base.ports.RemotePort', purpose: 读 Remote 封存的运行记录, description: fetchRemote 对每个 runId 调 ports.remote.getSealedReport（mediactl 导出或读已导出目录）。 }
+  - { id: rel.proof.fetch-smoke, from: flow.proof.evidence.fetch, to: server.adapters, type: queries, mode: async, via: 'port:if.base.ports.LocalSmokePort', purpose: 读本机冒烟报告, description: fetchSmoke 调 ports.localSmoke.readReport 读 L3 报告原文、哈希与包指纹。 }
+  - { id: rel.proof.fetch-runscope, from: flow.proof.evidence.fetch, to: flow.work.task, type: commands, mode: async, purpose: 记下这次运行开始时的验收集合, description: writeEvidence 调 recordRunScope（同一运行只记第一次），标签由 runLabel 算。 }
+  - { id: rel.proof.fetch-write, from: flow.proof.evidence.fetch, to: base.write, type: commands, mode: async, purpose: 在一个事务里落证据并记事件, description: 各取证流程先取齐外部数据，再经 runWrite 开写事务写证据、锁测试指纹、发 evidence.fetch / test_locked / test_changed 事件。 }
+  - { id: rel.proof.fetch-parse, from: flow.proof.evidence.fetch, to: flow.proof.evidence.judges, type: queries, purpose: 把原始记录读成结论, description: 取证流程调 judgePipeline / judgeJunitForCheck / judgeRemote / judgeL3 等纯函数。 }
+  - { id: rel.proof.fetch-store, from: flow.proof.evidence.fetch, to: flow.proof.evidence.store, type: commands, interface: if.flow.proof.evidence.insertEvidence, purpose: 写证据行并归档原文, description: writeEvidence 调 insertEvidence；取到的 junit、报告先经 archiveRaw 按内容寻址写进数据目录。 }
+  - { id: rel.proof.hooks-rule, from: flow.proof.evidence.hooks, to: flow.proof.rule, type: queries, mode: async, interface: if.flow.proof.rule.missingByRule, purpose: 取合入前规则缺项, description: preMergeMissingByRule 调 W1 的 missingByRule，只留 run_when = pre_merge 的项。 }
+  - { id: rel.proof.store-task, from: flow.proof.evidence.store, to: flow.work.task, type: queries, mode: async, purpose: 按项目与编号找到任务, description: loadTask 调任务仓储的 resolveTask，再读项目行。 }
+  # 判定
+  - { id: rel.proof.verdict-store, from: flow.proof.verdict.tool, to: flow.proof.evidence.store, type: queries, mode: async, interface: if.flow.proof.evidence.listChecks, purpose: 取任务与要判的检查项, description: check_status 调 loadTask、listChecks / getCheck。 }
+  - { id: rel.proof.verdict-forge, from: flow.proof.verdict.subject, to: base.forge, type: queries, mode: async, purpose: 实时取 MR 头提交, description: resolveSubject 经 forgeOf 读 MR；GitLab 不通（PortError）时退回 task_mr 记下的头提交。 }
+  # 执行机
+  - { id: rel.proof.runner-tools, from: flow.proof.runner.tools, to: flow.proof.runner.service, type: commands, mode: async, purpose: 受理开跑与查看执行, description: check_run 调 startRun、可选 awaitRun；check_run_status 调 listRuns。 }
+  - { id: rel.proof.runner-port, from: flow.proof.runner.service, to: server.adapters, type: commands, mode: async, via: 'port:if.base.ports.RunnerPort', purpose: 在干净副本里跑登记的命令, description: execute 在后台调 ports.runner.run（本机 git worktree + bash，带超时；带目标分支引用与约定草图），拿回步骤、退出码、输出、环境、测试文件、目标分支提交与草图核对输出的记录。 }
+  - { id: rel.proof.runner-head, from: flow.proof.runner.service, to: flow.merge.gate, type: queries, mode: async, interface: if.flow.merge.gate.resolveMrHead, purpose: 定这次要验的头提交, description: startRun 调 resolveMrHead，GitLab 不通时按 GIX 记录回退并把来源记进执行。 }
+  - { id: rel.proof.runner-rejudge, from: flow.proof.runner.service, to: flow.merge.gate, type: commands, mode: async, interface: if.flow.merge.gate.rejudgeIfJudged, purpose: 跑完让判过的门重判, description: execute 写完证据后调 rejudgeIfJudged。 }
+  - { id: rel.proof.runner-evidence, from: flow.proof.runner.service, to: flow.proof.evidence.fetch, type: commands, mode: async, interface: if.flow.proof.evidence.writeEvidence, purpose: 把执行结果记成证据, description: execute 在 runWrite 事务里调 writeEvidence（source = runner，level = runner），测试指纹变了调 noteTestChanged。 }
+  - { id: rel.proof.runner-sketch, from: flow.proof.runner.service, to: flow.proof.evidence.sketch, type: queries, interface: if.flow.proof.evidence.parseSketchCheck, purpose: 把草图核对结果压进证据, description: execute 拿到执行记录后，有 sketch_check 输出就调 parseSketchCheck 解析，结果写进证据 facts.sketch_check（原文另经 archiveRaw 归档）。 }
+  - { id: rel.proof.runner-agreed, from: flow.proof.runner.service, to: flow.start.plan.start, type: queries, mode: async, interface: if.flow.start.plan.agreedSketchOf, purpose: 取约定里的草图交给架构检查, description: execute 对 category = architecture 的检查项调 agreedSketchOf 取最新一版开始档案里的 intent.structure.sketch，作为 RunnerRequest.sketch 交给执行机。 }
+  - { id: rel.proof.review-fix-forge, from: flow.proof.review.tools, to: base.forge.select, type: queries, mode: async, interface: if.base.forge.forgeOf, purpose: 核 fix_commit 在不在任务的合入请求上, description: review_finding_conclude 下「已改」时经 forgeOf 调 getCommit 与 listMrsForCommit，确认提交存在、属于这个任务的合入请求（L-90）。 }
+  - { id: rel.proof.runner-target, from: flow.proof.runner.service, to: base.forge.select, type: queries, mode: async, interface: if.base.forge.targetRefFor, purpose: 定注入的目标分支引用, description: targetRefOf 经 forgeOf 取合入请求的目标分支（取不到用项目默认分支），再调 targetRefFor 写成本地托管的分支名或 origin/<分支>，作为 RunnerRequest.targetRef。 }
+  - { id: rel.proof.runner-parse, from: flow.proof.runner.service, to: flow.proof.evidence.judges, type: queries, interface: if.flow.proof.evidence.parseJunit, purpose: 展示逐用例结果, description: execute 用 parseJunit / parseTap 解析输出、mapCaseResults 对照情形，只作展示。 }
+  - { id: rel.proof.runner-archive, from: flow.proof.runner.service, to: flow.proof.evidence.store, type: commands, interface: if.flow.proof.evidence.archiveRaw, purpose: 归档完整执行记录, description: execute 把执行记录原文经 archiveRaw 写进数据目录；也用 getCheck / loadTask 取检查项与任务。 }
+  - { id: rel.proof.runner-verdict, from: flow.proof.runner.service, to: flow.proof.verdict, type: queries, mode: async, interface: if.flow.proof.verdict.judgeCheck, purpose: 回报检查项在头提交上的状态, description: viewOf 调 judgeCheck 给执行附上当前判定；criteriaHashOf 记开跑时的判据。 }
+  - { id: rel.proof.runner-ask, from: flow.proof.runner.service, to: flow.start.card, type: commands, mode: async, purpose: 副作用没授权时请人同意, description: consentTx 调 createAsk 出发问卡（同意 / 不同意），记 runner_run 为 awaiting_consent。 }
+  - { id: rel.proof.runner-judge, from: flow.proof.runner.service, to: flow.proof.runner.judge, type: queries, purpose: 按退出码定结果, description: execute 拿到执行记录后调 judgeRunner。 }
+  - { id: rel.proof.runner-grant, from: flow.proof.runner.service, to: flow.proof.runner.grant, type: queries, mode: async, purpose: 看副作用有没有常驻授权, description: startRun 先无锁查、startTx 在事务里带锁再查 standingConsent。 }
+  - { id: rel.proof.runner-write, from: flow.proof.runner.service, to: base.write, type: commands, mode: async, purpose: 在事务里受理、出卡、落结果, description: consentTx、startTx、execute 各经 runWrite 写 runner_run 并发 runner.* 事件。 }
+  - { id: rel.proof.grant-store, from: flow.proof.runner.grant, to: flow.proof.evidence.store, type: queries, mode: async, interface: if.flow.proof.evidence.loadTask, purpose: 定授权范围到任务, description: allowEffect 给了 task 时调 loadTask。 }
+  # 审核
+  - { id: rel.proof.review-tools-run, from: flow.proof.review.tools, to: flow.proof.review.run, type: commands, mode: async, purpose: 受理拉起与人的审核配置, description: review_run / review_run_status / review_done / review_allow / review_waive / review_config 调 startReview、listReviews、recordReceipt、allowReview、waiveReview、setReviewDefaults。 }
+  - { id: rel.proof.review-tools-findings, from: flow.proof.review.tools, to: flow.proof.review.findings, type: commands, mode: async, purpose: 记意见与下结论, description: review_finding_add / review_finding_conclude / review_batch_* 调 addFinding、concludeFinding、finalizeBatch、getBatch。 }
+  - { id: rel.proof.review-tools-round, from: flow.proof.review.tools, to: flow.work.round, type: queries, purpose: 按会话认出调用者, description: 工具处理里调 roundActor 把入参 sessionId 换成调用方身份。 }
+  - { id: rel.proof.review-tools-contract, from: flow.proof.review.tools, to: flow.start.plan, type: queries, mode: async, purpose: 按开工约定判能不能免审, description: review_skip 调 startContractOf 读约定里的审法。 }
+  - { id: rel.proof.review-port, from: flow.proof.review.run, to: server.adapters, type: commands, mode: async, via: 'port:if.base.ports.ReviewerPort', purpose: 让另一种模型在后台审, description: startReview 后台调 ports.reviewer.review（本机审核者在头提交的只读副本里无界面跑），拿回原始输出与退出情况。 }
+  - { id: rel.proof.review-head, from: flow.proof.review.run, to: flow.merge.gate, type: queries, mode: async, interface: if.flow.merge.gate.resolveMrHead, purpose: 绑定要审的头提交, description: startReview 调 resolveMrHead 取 MR 头提交。 }
+  - { id: rel.proof.review-start, from: flow.proof.review.run, to: flow.start.plan, type: queries, mode: async, purpose: 取约定里的审法与开始档案, description: startReview 调 startContractOf、latestStartDoc 取审法、难撤回动作与选定方向写进提示词。 }
+  - { id: rel.proof.review-mr, from: flow.proof.review.run, to: flow.proof.verdict, type: queries, mode: async, interface: if.flow.proof.verdict.latestTaskMr, purpose: 不给 MR 时取登记的 MR, description: startReview 调 latestTaskMr。 }
+  - { id: rel.proof.review-hard, from: flow.proof.review.plan, to: flow.work.task, type: queries, purpose: 按难撤回动作定建议档位, description: suggestReview 的调用方与 review.run 用 hardOf 算难撤回动作。 }
+  - { id: rel.proof.review-options, from: flow.proof.review.plan, to: server.adapters, type: queries, via: 'port:if.base.ports.ReviewerPort', purpose: 取本机可用的审核者与强度, description: reviewerOptions 调 ports.reviewer.options（没有时用默认表）。 }
+  - { id: rel.proof.review-write, from: flow.proof.review.findings, to: base.write, type: commands, mode: async, purpose: 在事务里记意见与结论, description: addFinding、concludeFinding、finalizeBatch 经 runWrite 写 review_batch / review_finding 并发 review.* 事件。 }
+  # 规则
+  - { id: rel.proof.rule-tools-store, from: flow.proof.rule.tools, to: flow.proof.rule.store, type: commands, mode: async, purpose: 增改规则与回归场景, description: 人调时直接 applyRuleChange / upsertScenario / retireScenario，其他调用方走 proposeRuleChange / proposeScenarioChange 出审批卡。 }
+  - { id: rel.proof.rule-tools-task, from: flow.proof.rule.tools, to: flow.work.task, type: queries, mode: async, purpose: 解析项目与任务编号, description: 工具处理里调 resolveProject / resolveTask。 }
+  - { id: rel.proof.rule-store-match, from: flow.proof.rule.store, to: flow.proof.rule.match, type: queries, interface: if.flow.proof.rule.compareMustHave, purpose: 算命中与缺项, description: ruleHitsFor 调 hitRules，missingByRule 调 compareMustHave。 }
+  - { id: rel.proof.rule-card, from: flow.proof.rule.store, to: flow.start.card, type: commands, mode: async, purpose: 智能体提的规则改动交人审批, description: proposeRuleChange / proposeScenarioChange 调 createCard 出审批卡（subject rule_change），人确认后卡模块回调 applyRuleChange / applyScenarioChange。 }
+  - { id: rel.proof.rule-task, from: flow.proof.rule.store, to: flow.work.task, type: queries, mode: async, purpose: 取任务影响范围, description: taskPaths、missingByRule 调 taskById。 }
+
+  # 约定内待描述的连线（融合 W4 补丁 C-1(a)，2026-11-25 补）
+  - { id: rel.proof.runner-arch-gate, from: flow.proof.runner.service, to: flow.proof.evidence.arch-gate, type: queries, purpose: 把约定内待描述的连线压进证据, description: execute 对架构检查调 archGateFactsOf(rec.steps)，有结果就写进证据 facts.arch_gate。 }
+  - { id: rel.proof.arch-gate-parse, from: flow.proof.evidence.arch-gate, to: base.ports.arch, type: queries, interface: if.base.ports.parsePlannedUndescribed, purpose: 按约定字段名读架构检查输出, description: archGateFactsOf 调 parsePlannedUndescribed 解析 stdout；plannedUndescribedBrief 调 plannedUndescribedText 生成提示句。 }
+
+interfaces:
+  # ── evidence ──
+  - id: if.flow.proof.evidence.evidenceFetch
+    name: evidenceFetch
+    owner: flow.proof.evidence.tools
+    signature: |
+      tool evidence_fetch(i: { project; task; source: "ci"|"remote"|"local_smoke"|"manual"|"report"; check?; mr_iid?; pipeline_id?; job_id?;
+        registration?; run_ids?; debug_id?; export_dir?; path?; package_fingerprint?; outcome?: "pass"|"fail"; note?; quote?; commit? }): FetchResult & { advanced?; regate? }
+    semantics: |
+      - 工具名 evidence_fetch，POST /api/evidence/fetch；noOfflineQueue（按调用时刻的头提交与包取）
+      - 只给「去哪取」，GIX 自己读原始记录；manual 由智能体调必须带人的原话 quote，否则 forbidden
+      - 副作用：写证据与 verdict，事件 evidence.fetch / evidence.test_locked / evidence.test_changed；之后推进合入后验收、重判门
+      - 错误：bad_input（缺 source 对应参数）、not_found、no_ci（本地托管项目取 CI）、evidence_not_ready（还没有流水线）
+  - id: if.flow.proof.evidence.verifyRegister
+    name: verifyRegister
+    owner: flow.proof.evidence.tools
+    signature: |
+      tool verify_register(i: { project; task?; release?; check; scenario?; package_fingerprint; commit; assertions?; min_runs? }): { registration: string; ... }
+    semantics: |
+      - 跑真机 / 冒烟前登记被测包指纹（≥12 位十六进制）与构建提交（合入前项必须等于 MR 头提交）
+      - 断言只能在判据之上加，次数下限不能低于判据；返回登记号 V-…
+      - 错误：frozen（智能体给 release）、bad_input
+  - id: if.flow.proof.evidence.writeEvidence
+    name: writeEvidence
+    owner: flow.proof.evidence.fetch
+    signature: |
+      writeEvidence(ctx: ToolCtx, w: WriteScope, project: Project, task: Task, check: CheckRow, e: EvidenceInsert): Promise<FetchedItem>
+    semantics: |
+      - 只在调用方的写事务里用：写证据行、记运行范围、调 judgeCheck 并 persistVerdict
+  - id: if.flow.proof.evidence.fetchCi
+    name: fetchCi
+    owner: flow.proof.evidence.fetch
+    signature: |
+      fetchCi(ctx, project, task, i: { check?; mr_iid?; pipeline_id?; job_id? }, opts?: { skipIfExists?; head?; pick?: MrPipelinePick }): Promise<FetchResult>
+    semantics: |
+      - 给了 pick（合入门选好的流水线）就用它，保证取证与门判是同一条；证据按源头 SHA 落账、受测 SHA 另存
+      - skipIfExists 跳过同一流水线同一作业已完成、同判据的记录；本地托管项目抛 no_ci
+  - id: if.flow.proof.evidence.fetchFromRoundReports
+    name: fetchFromRoundReports
+    owner: flow.proof.evidence.fetch
+    signature: |
+      fetchFromRoundReports(ctx, project, task, opts: { auto: boolean; ci?: { mrIid; head; pick } }): Promise<FetchResult>
+    semantics: |
+      - 读各轮汇报里的证据位置（ci:/remote:/smoke: 字符串或对象），去重后逐个取；单个失败记 errors 不中断，认不出的原样放 unrecognized
+  - id: if.flow.proof.evidence.fetchAfterReport
+    name: fetchAfterReport
+    owner: flow.proof.evidence.fetch
+    signature: |
+      fetchAfterReport(ctx: ToolCtx, projectKey: string, taskCode: string): Promise<FetchResult>
+    semantics: |
+      - round_report 汇报后调：按汇报里的证据位置自动取（auto = true）
+  - id: if.flow.proof.evidence.testFingerprintAt
+    name: testFingerprintAt
+    owner: flow.proof.evidence.fetch
+    signature: |
+      testFingerprintAt(ctx, project, files: string[], sha: string): Promise<{ fingerprint: string; files: Array<{ path; content_sha256 }> } | null>
+    semantics: |
+      - 经托管端读测试文件在该提交上的 content_sha256 算稳定哈希；一个都取不到返回 null
+  - id: if.flow.proof.evidence.noteTestChanged
+    name: noteTestChanged
+    owner: flow.proof.evidence.fetch
+    signature: |
+      noteTestChanged(w: WriteScope, project, task, check: CheckRow, fp, commit: string): Promise<boolean>
+    semantics: |
+      - 测试指纹变了记一次 evidence.test_changed（同一新指纹只记一次）；不出卡、不挡门
+  - id: if.flow.proof.evidence.parseJunit
+    name: parseJunit
+    owner: flow.proof.evidence.judges
+    signature: |
+      parseJunit(xml: string): JunitCase[]
+  - id: if.flow.proof.evidence.judgeRemote
+    name: judgeRemote
+    owner: flow.proof.evidence.judges
+    signature: |
+      judgeRemote(report: J | null, records: J[], reg: { fingerprint: string; assertions: unknown[]; minRuns: number }): RemoteJudge
+    semantics: |
+      - 纯函数：运行记录里登记的断言一条不少、一字不改，断言能证明包指纹，通过次数达下限；断言被改判冲突
+  - id: if.flow.proof.evidence.judgeL3
+    name: judgeL3
+    owner: flow.proof.evidence.judges
+    signature: |
+      judgeL3(json: unknown, opts: { caseIds: string[]; expectedFingerprint: string | null; requireDevice: boolean }): L3Judge
+  - id: if.flow.proof.evidence.loadTask
+    name: loadTask
+    owner: flow.proof.evidence.store
+    signature: |
+      loadTask(q: Queryable, projectKey: string, taskCode: string): Promise<{ project: Project; task: Task }>
+  - id: if.flow.proof.evidence.listChecks
+    name: listChecks
+    owner: flow.proof.evidence.store
+    signature: |
+      listChecks(q: Queryable, taskId: string): Promise<CheckRow[]>
+      getCheck(q: Queryable, taskId: string, code: string): Promise<CheckRow>
+  - id: if.flow.proof.evidence.getCheck
+    name: getCheck
+    owner: flow.proof.evidence.store
+    signature: |
+      getCheck(q: Queryable, taskId: string, code: string): Promise<CheckRow>
+  - id: if.flow.proof.evidence.insertEvidence
+    name: insertEvidence
+    owner: flow.proof.evidence.store
+    signature: |
+      insertEvidence(w: WriteScope, projectId: string, e: EvidenceInsert, now: Date, createdBy: string): Promise<Evidence>
+  - id: if.flow.proof.evidence.archiveRaw
+    name: archiveRaw
+    owner: flow.proof.evidence.store
+    signature: |
+      archiveRaw(dataDir: string, data: string | Uint8Array): { rawRef: string; sha256: string }
+    semantics: |
+      - 按内容寻址写 evidence/<前两位>/<sha256>（0600），同内容只存一份
+  - id: if.flow.proof.evidence.stableHash
+    name: stableHash
+    owner: flow.proof.evidence.store
+    signature: |
+      stableHash(v: unknown): string   // sha256(stableJson(v))，键排序、字段顺序不影响
+  - id: if.flow.proof.evidence.buildHashOf
+    name: buildHashOf
+    owner: flow.proof.evidence.store
+    signature: |
+      buildHashOf(artifacts: ReadonlyArray<{ path: string; sha256: string }>): string
+    semantics: |
+      - H5 包指纹：按 path 排序的 path:sha256 行以换行连接后取 sha256，与 h5player 交付脚本一致；经包入口 w2 命名空间转出
+  - id: if.flow.proof.evidence.stableJson
+    name: stableJson
+    owner: flow.proof.evidence.store
+    signature: |
+      stableJson(v: unknown): string
+  - id: if.flow.proof.evidence.setW2Hooks
+    name: setW2Hooks
+    owner: flow.proof.evidence.hooks
+    signature: |
+      setW2Hooks(h: Partial<W2Hooks>): void
+      resetW2Hooks(): void
+    semantics: |
+      - 进程级注入点，覆盖给出的字段；测试与启动接线用
+  - id: if.flow.proof.evidence.w2Hooks
+    name: w2Hooks
+    owner: flow.proof.evidence.hooks
+    signature: |
+      w2Hooks(): W2Hooks
+  - id: if.flow.proof.evidence.preMergeMissingByRule
+    name: preMergeMissingByRule
+    owner: flow.proof.evidence.hooks
+    signature: |
+      preMergeMissingByRule(q: Queryable, taskId: string, opts?: { changedPaths?: readonly string[] }): Promise<MissingRuleItem[]>
+  - id: if.flow.proof.evidence.parseSketchCheck
+    name: parseSketchCheck
+    owner: flow.proof.evidence.sketch
+    signature: |
+      parseSketchCheck(raw: string | null | undefined): SketchFacts
+    semantics: 纯函数；只认 schemaVersion 1，不认识的字段忽略、不认识的严重度按 warning；读不懂或架构台报 error 时返回带 error 的结果，不抛。
+  - id: if.flow.proof.evidence.sketchCheckOf
+    name: sketchCheckOf
+    owner: flow.proof.evidence.sketch
+    signature: |
+      sketchCheckOf(q: Queryable, taskId: string, head: string | null | undefined): Promise<(SketchFacts & { evidence_id: string; check: string; at: string }) | null>
+    semantics: 取任务在该提交上在用的架构检查最近一份带 facts.sketch_check 的证据；没给提交或没有这样的证据返回 null。
+  # ── verdict ──
+  - id: if.flow.proof.verdict.checkStatus
+    name: checkStatus
+    owner: flow.proof.verdict.tool
+    signature: |
+      tool check_status(i: { project; task; check?; mr_iid?; head_sha?; package_fingerprint? }): { task; head_sha; package_fingerprint; mr_iid; checks: CheckVerdict[] }
+    semantics: |
+      - 工具名 check_status，POST /api/checks/status，只读：不取新证据
+      - 不给对象时用任务登记的 MR（实时取头提交）与最近登记的包；有冲突时 waiting_on = human
+  - id: if.flow.proof.verdict.judgeCheck
+    name: judgeCheck
+    owner: flow.proof.verdict.judge
+    signature: |
+      judgeCheck(q: Queryable, check: CheckRow, subj: Subject, opts?: { currentTestFp?: string | null }): Promise<CheckVerdict>
+    semantics: |
+      - 只读；state ∈ pass / fail / missing / incomplete / env_error / conflict（VerdictState）
+      - 不知道对象 → missing；只有自述 → missing（自述列进 reference_ids）；对不上本次流水线的 CI 证据不算并说明原因
+      - 包类证据没声明构建提交、或合入前项构建提交 ≠ 头提交 → incomplete；要求改前红而没锁指纹 → incomplete
+  - id: if.flow.proof.verdict.persistVerdict
+    name: persistVerdict
+    owner: flow.proof.verdict.judge
+    signature: |
+      persistVerdict(w: WriteScope, v: CheckVerdict, at: Date): Promise<void>
+    semantics: |
+      - 对象为空时不写；否则插一条 verdict（追加，不改旧的）
+  - id: if.flow.proof.verdict.pickEvidence
+    name: pickEvidence
+    owner: flow.proof.verdict.judge
+    signature: |
+      pickEvidence(list: Evidence[]): Evidence   // 按时间倒序
+    semantics: |
+      - 非 runner 最新一条有结论就用它；否则 runner 最新一条有结论的；都没有结论取最新一条
+  - id: if.flow.proof.verdict.criteriaHashOf
+    name: criteriaHashOf
+    owner: flow.proof.verdict.judge
+    signature: |
+      criteriaHashOf(check: Pick<CheckRow, "criteria">): string
+  - id: if.flow.proof.verdict.subjectKindOf
+    name: subjectKindOf
+    owner: flow.proof.verdict.subject
+    signature: |
+      subjectKindOf(c: Pick<CheckRow, "category" | "criteria">): "commit" | "package"
+    semantics: |
+      - unit、manual 或登记了执行命令（hasRunSpec）→ commit；iphone / android / local_smoke / regression → package
+  - id: if.flow.proof.verdict.hasRunSpec
+    name: hasRunSpec
+    owner: flow.proof.verdict.subject
+    signature: |
+      hasRunSpec(c: Pick<CheckRow, "criteria">): boolean   // criteria.run 是对象
+  - id: if.flow.proof.verdict.latestTaskMr
+    name: latestTaskMr
+    owner: flow.proof.verdict.subject
+    signature: |
+      latestTaskMr(q: Queryable, taskId: string): Promise<{ mr_iid: number; head_sha: string | null } | null>
+  - id: if.flow.proof.verdict.latestPackageFp
+    name: latestPackageFp
+    owner: flow.proof.verdict.subject
+    signature: |
+      latestPackageFp(q: Queryable, taskId: string): Promise<string | null>
+  # ── runner ──
+  - id: if.flow.proof.runner.checkRun
+    name: checkRun
+    owner: flow.proof.runner.tools
+    signature: |
+      tool check_run(i: { project; task; check; mr_iid?; wait_seconds?: 0..900 }).strict(): RunView & { started: boolean }
+    semantics: |
+      - 工具名 check_run，POST /api/runner/run；noOfflineQueue；入参 strict，带命令或结果即 bad_input
+      - 前置：检查项用 checks_upsert 登记了 run；任务未关闭
+      - 副作用没授权覆盖 → 出发问卡，返回 awaiting_consent；同意后再调同样参数才跑
+      - 事件 runner.consent_ask / runner.start / runner.run；错误 runner_busy、task_closed、not_found
+  - id: if.flow.proof.runner.checkRunStatus
+    name: checkRunStatus
+    owner: flow.proof.runner.tools
+    signature: |
+      tool check_run_status(i: { project; task; check?; run?; wait_seconds? }).strict(): { runs: RunView[] }
+    semantics: |
+      - 只读；给 run 与 wait_seconds 时等那一次跑完（≤900 秒）
+  # ── review ──
+  - id: if.flow.proof.review.reviewRun
+    name: reviewRun
+    owner: flow.proof.review.tools
+    signature: |
+      tool review_run(i: { project; task; mr_iid?; reviewer?; ... }): ReviewRunView
+    semantics: |
+      - 判执行者模型、选另一种审核者，在 MR 头提交的只读副本里后台拉起；事件 review.run_start / review.run_done
+      - 超过建议轮数只提示 over_limit，不拦
+  - id: if.flow.proof.review.reviewFindingAdd
+    name: reviewFindingAdd
+    owner: flow.proof.review.tools
+    signature: |
+      tool review_finding_add(i: { project; task; batch?; text; sessionId?; ... })
+    semantics: |
+      - 会话号是 GIX 分配给某次审核的：只能写那次审核的任务且审核在跑；否则按自报记
+  - id: if.flow.proof.review.reviewFindingConclude
+    name: reviewFindingConclude
+    owner: flow.proof.review.tools
+    signature: |
+      tool review_finding_conclude(i: { project; task; finding; conclusion: "fixed"|"wont_fix"|"out_of_scope"; detail?; fix_commit?; lead? })
+    semantics: |
+      - 范围外没给线索号时自动录一条线索（直接写 lead 表）；结论后不再挡合入门
+  - id: if.flow.proof.review.openFindings
+    name: openFindings
+    owner: flow.proof.review.findings
+    signature: |
+      openFindings(q: Queryable, taskId: string): Promise<Array<{ id: string; text: string; ... }>>
+  - id: if.flow.proof.review.recordReportFindings
+    name: recordReportFindings
+    owner: flow.proof.review.findings
+    signature: |
+      recordReportFindings(w: WriteScope, task: { id; project_id; code }, roundId: string, list: ReportFinding[], now: Date): Promise<...>
+  - id: if.flow.proof.review.checkConclusion
+    name: checkConclusion
+    owner: flow.proof.review.findings
+    signature: |
+      checkConclusion(f: Pick<ReportFinding, "conclusion" | "fix_commit" | "detail">): void   // 不合规抛 bad_input
+  - id: if.flow.proof.review.reviewerToolDenied
+    name: reviewerToolDenied
+    owner: flow.proof.review.findings
+    signature: |
+      reviewerToolDenied(q: Queryable, sessionIds: string[], tool: { name: string; readOnly?: boolean }): Promise<GixError | null>
+    semantics: |
+      - 调用方会话号属于某次审核时，只许只读工具与 review_finding_add / review_done
+  - id: if.flow.proof.review.executorFamily
+    name: executorFamily
+    owner: flow.proof.review.run
+    signature: |
+      executorFamily(q: Queryable, taskId: string, callerSession: string | null): Promise<ExecutorGuess>
+  - id: if.flow.proof.review.resolvedDefault
+    name: resolvedDefault
+    owner: flow.proof.review.run
+    signature: |
+      resolvedDefault(q: Queryable, projectId: string, taskId: string | null): Promise<ResolvedDefault>
+  - id: if.flow.proof.review.suggestReview
+    name: suggestReview
+    owner: flow.proof.review.plan
+    signature: |
+      suggestReview(o: { paths: string[]; hard?: string[]; lines?: number | null }): ReviewSuggestion
+  - id: if.flow.proof.review.defaultReview
+    name: defaultReview
+    owner: flow.proof.review.plan
+    signature: |
+      defaultReview(policy: ReviewPlan | null, suggestion: ReviewSuggestion): ConfiguredReview
+  - id: if.flow.proof.review.fitPlan
+    name: fitPlan
+    owner: flow.proof.review.plan
+    signature: |
+      fitPlan(p: ReviewPlan, opts: ReviewerOptions, rd: DefaultReviewer): ReviewPlan
+  - id: if.flow.proof.review.checkPlan
+    name: checkPlan
+    owner: flow.proof.review.plan
+    signature: |
+      checkPlan(p: ReviewPlan, opts: ReviewerOptions, o: { executor?; maybe?; where: string }): ReviewPlan   // 不合规抛 bad_input
+  - id: if.flow.proof.review.unrunnable
+    name: unrunnable
+    owner: flow.proof.review.plan
+    signature: |
+      unrunnable(p: ReviewPlan, opts: ReviewerOptions, rd: DefaultReviewer): string | null
+  - id: if.flow.proof.review.projectPolicy
+    name: projectPolicy
+    owner: flow.proof.review.plan
+    signature: |
+      projectPolicy(q: Queryable, projectId: string): Promise<ReviewPlan | null>
+  - id: if.flow.proof.review.reviewerOptions
+    name: reviewerOptions
+    owner: flow.proof.review.plan
+    signature: |
+      reviewerOptions(deps: ServiceDeps): ReviewerOptions
+  # ── rule ──
+  - id: if.flow.proof.rule.pathHits
+    name: pathHits
+    owner: flow.proof.rule.match
+    signature: |
+      pathHits(ruleGlob: string, p: string): boolean
+  - id: if.flow.proof.rule.compareMustHave
+    name: compareMustHave
+    owner: flow.proof.rule.match
+    signature: |
+      compareMustHave(hits: readonly RuleHit[], checks: readonly CheckLike[]): { missing: MissingItem[]; covered: CoveredItem[] }
+  - id: if.flow.proof.rule.fromRuleOf
+    name: fromRuleOf
+    owner: flow.proof.rule.match
+    signature: |
+      fromRuleOf(hits: readonly RuleHit[], c: CheckLike): string | null
+  - id: if.flow.proof.rule.normScenario
+    name: normScenario
+    owner: flow.proof.rule.match
+    signature: |
+      normScenario(s: string): string   // 去掉 ↺、大写
+  - id: if.flow.proof.rule.CATEGORY_LABEL
+    name: CATEGORY_LABEL
+    owner: flow.proof.rule.match
+    signature: |
+      const CATEGORY_LABEL: Record<CheckCategory, string>
+  - id: if.flow.proof.rule.missingByRule
+    name: missingByRule
+    owner: flow.proof.rule.store
+    signature: |
+      missingByRule(q: Queryable, taskId: string, opts?: { changedPaths?: readonly string[] }): Promise<MissingItem[]>
+    semantics: |
+      - 命中路径 = 任务影响范围 ∪ 最新方案影响范围 ∪ changedPaths；对照任务的有效检查项，返回合入前与合入后的缺项
+  - id: if.flow.proof.rule.ruleHitsFor
+    name: ruleHitsFor
+    owner: flow.proof.rule.store
+    signature: |
+      ruleHitsFor(q: Queryable, projectId: string, paths: readonly string[]): Promise<RuleHit[]>
+  - id: if.flow.proof.rule.taskPaths
+    name: taskPaths
+    owner: flow.proof.rule.store
+    signature: |
+      taskPaths(q: Queryable, taskId: string, changedPaths?: readonly string[]): Promise<string[]>
+  - id: if.flow.proof.rule.applyRuleChange
+    name: applyRuleChange
+    owner: flow.proof.rule.store
+    signature: |
+      applyRuleChange(w: WriteScope, projectId: string, ch: RuleChange, opts?: { cardId?; sourceKind?: "human" | "attribution" }): Promise<Rule>
+    semantics: |
+      - 在调用方事务里落实；history 追加一条；事件 rule.create / rule.update / rule.retire
+  - id: if.flow.proof.rule.applyScenarioChange
+    name: applyScenarioChange
+    owner: flow.proof.rule.store
+    signature: |
+      applyScenarioChange(w: WriteScope, projectId: string, ch: ScenarioChange, reason: string | null, opts?: { cardId? }): Promise<RegressionScenario>
+  - id: if.flow.proof.rule.upsertScenario
+    name: upsertScenario
+    owner: flow.proof.rule.store
+    signature: |
+      upsertScenario(w: WriteScope, projectId: string, s: ScenarioInput, opts?: { reason?; cardId? }): Promise<RegressionScenario>
+
+  - id: if.flow.proof.evidence.archGateOf
+    name: archGateOf
+    owner: flow.proof.evidence.arch-gate
+    signature: |
+      archGateFactsOf(steps: Array<{ phase: string; stdout: string }>): ArchGateFacts | null
+      archGateOf(q: Queryable, taskId: string, head: string | null | undefined): Promise<(ArchGateFacts & { evidence_id; check }) | null>
+      plannedUndescribedBrief(ag): PlannedUndescribedBrief | null   // { n, text, items, check, evidence_id }
+    semantics: 只读；没有约定内待描述的连线时 brief 为 null。
+
+
+dataStructures:
+  - id: ds.SketchFacts
+    name: SketchFacts
+    definition: |
+      interface SketchFacts {
+        kind: 'arch.sketch-check'; schema: number; tool: string | null; project: string | null;
+        sketch: { id; sha1; file } | null; against: { ref; commit } | null;
+        counts: { error: number; warning: number; info: number }; consistent: boolean | null;
+        parse_issues: Array<{ message: string; at: string | null }>;
+        deviations: SketchDeviation[];
+        error: string | null;   // 读不懂 / 没跑成：有值时其余字段不可信
+      }
+  - id: ds.SketchDeviation
+    name: SketchDeviation
+    definition: |
+      interface SketchDeviation {
+        key: string;            // 稳定键 <种类>:<实体 ID>，GIX 里写作 sketch:<键>
+        code: string; severity: 'error' | 'warning' | 'info';
+        title: string;          // 人话一句（只用模块 name）
+        message: string | null; anchor: string | null;
+        modules: Array<{ id: string; name: string }>; relation: string | null;
+        accepted: string | null; // 已认可时的理由
+      }
+  - id: ds.FetchResult
+    name: FetchResult
+    definition: |
+      interface FetchResult {
+        fetched: FetchedItem[];
+        locked: Array<{ check: string; fingerprint: string; commit: string }>;      // 本次锁定的测试指纹
+        test_changed: Array<{ check: string; old: string; new: string; commit: string }>;
+        unrecognized?: unknown[]; errors?: Array<{ ref: unknown; code: string; message: string }>; skipped?: unknown[];
+      }
+  - id: ds.FetchedItem
+    name: FetchedItem
+    definition: |
+      interface FetchedItem { evidence_id: string; check: string; source: string; level: EvidenceLevel; outcome: EvidenceOutcome;
+        conflict: string | null; reason: string; job_ref: string | null; verdict: { state: string; subject_ref: string | null; reason: string } }
+  - id: ds.EvidenceInsert
+    name: EvidenceInsert
+    definition: |
+      interface EvidenceInsert { check_id: string; registration_id?: string | null; source: EvidenceSource; level: EvidenceLevel;
+        subject_fingerprint: string | null; commit_sha: string | null; tested_sha?: string | null; criteria_hash: string;
+        env: Record<string, unknown>; outcome: EvidenceOutcome; raw_ref: string | null; raw_sha256: string | null; facts: Record<string, unknown>; job_ref: string | null }
+  - id: ds.CheckRow
+    name: CheckRow
+    definition: |
+      type CheckRow = Omit<Check, "criteria"> & { criteria: { text?: string; tests?: string[]; expect?: Record<string, unknown>; run?: RunSpec } & Record<string, unknown> }
+  - id: ds.MissingRuleItem
+    name: MissingRuleItem
+    definition: |
+      interface MissingRuleItem { category: string; scenario?: string | null; rule_id?: string | null; reason: string }
+  - id: ds.W2Hooks
+    name: W2Hooks
+    definition: |
+      interface W2Hooks { missingByRule: (q: Queryable, taskId: string, opts?: { changedPaths?: readonly string[] }) => Promise<MissingRuleItem[]> }
+  - id: ds.CheckVerdict
+    name: CheckVerdict
+    definition: |
+      interface CheckVerdict { check_id: string; code: string; name: string; category: CheckCategory; run_when: string;
+        state: VerdictState; subject_kind: "commit" | "package"; subject_ref: string | null;
+        evidence_ids: string[];   // 算数的依据（复用来的也在内）
+        reference_ids: string[];  // 只作参考的自述
+        reused: boolean; reason: string; hint: string }
+  - id: ds.Subject
+    name: Subject
+    definition: |
+      interface Subject { headSha: string | null; packageFp: string | null;
+        ciTestedSha?: string | null;  // 合入门选中流水线的受测 SHA；null = 没选出，CI 证据一律不算；不给 = 不核
+        ciPipelineId?: number | null } // 同上，CI 证据还要来自这条流水线
+  - id: ds.ReviewPlan
+    name: ReviewPlan
+    definition: |
+      type ReviewPlan = { mode: "skip" | "review"; rounds: Array<{ reviewer?: "codex"|"claude"|"glm"; model?: string; effort?: ReviewEffort }>; note?: string }
+  - id: ds.ConfiguredReview
+    name: ConfiguredReview
+    definition: |
+      type ConfiguredReview = ReviewPlan & { by: "human" | "project" | "gix"; suggestion: ReviewSuggestion; policy: ReviewPlan | null }
+  - id: ds.RuleHit
+    name: RuleHit
+    definition: |
+      interface RuleHit { rule: Rule; matched: string[] }
+  - id: ds.MissingItem
+    name: MissingItem
+    definition: |
+      interface MissingItem { rule_id: string; rule_paths: string[]; category: CheckCategory; scenario: string | null; run_when: string; text: string; reason: string }
+  - id: ds.RuleChange
+    name: RuleChange
+    definition: |
+      interface RuleChange { op: "create" | "update" | "retire"; rule_id?: string; paths?: string[]; must_have?: MustHave[]; run_when?: RunWhen; reason: string }

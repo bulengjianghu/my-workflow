@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta name="arch-basis" content="v1 395c15bab4dd2312 flow.start.card#abstraction=d000d8f5 flow.start.card#children=3c89d959 flow.start.card#excludes=5bb91c6f flow.start.card#invariants=95f218fd flow.start.card#responsibility=c688b329 flow.start.card#summary=eb4c4b8f flow.start.card.ask#summary=f1fae8e8 flow.start.card.create#summary=36727552 flow.start.card.decide#summary=a4eeddc6 flow.start.card.tools#summary=793a8bf4 rel:rel.start.cardtools-after=5743ae00 rel:rel.start.cardtools-ask=2f783acb rel:rel.start.cardtools-decide=190e32d7">
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>卡 · 只管题与答，落实交回主人</title>
+    <style>
+      :root {
+        --bg: #ffffff;
+        --text: #1f2328;
+        --text-2: #57606a;
+        --line: #d0d7de;
+        --soft: #f6f8fa;
+        --flow: #2e9e7a;
+        --flow-soft: #e6f5ef;
+        --human: #b7791f;
+        --human-soft: #fdf3dc;
+        --no: #cf222e;
+        --gray: #8c959f;
+        color-scheme: light dark;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0d1117;
+          --text: #e6edf3;
+          --text-2: #9da7b3;
+          --line: #30363d;
+          --soft: #161b22;
+          --flow: #4fc79f;
+          --flow-soft: #12302a;
+          --human: #e3b341;
+          --human-soft: #3b2e0a;
+          --no: #ff7b72;
+          --gray: #6e7681;
+        }
+      }
+      body {
+        margin: 0;
+        padding: 16px 16px 28px;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.7 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif;
+      }
+      h1 { font-size: 16px; margin: 0 0 4px; }
+      h2 { font-size: 14px; margin: 20px 0 6px; }
+      .lede { color: var(--text-2); margin: 0 0 10px; }
+      figure { margin: 8px 0 4px; }
+      figcaption { font-size: 12px; color: var(--text-2); margin-top: 4px; }
+      svg { width: 100%; height: auto; display: block; }
+      svg text { font-family: inherit; fill: var(--text); font-size: 12px; }
+      svg .muted { fill: var(--text-2); font-size: 11px; }
+      svg .t { font-weight: 600; font-size: 12.5px; }
+    </style>
+  </head>
+  <body>
+    <h1>卡：只管题与答，落实交回主人</h1>
+    <p class="lede">
+      <span data-arch="flow.start.card.create">出卡</span>与<span data-arch="flow.start.card.ask">发问卡</span>把题摆进「等你」，<span data-arch="flow.start.card.decide">拍板</span>收下答案再分派，<span data-arch="flow.start.card.tools">卡工具</span>是对外的入口。灰色是出题与落实的各个主人。
+    </p>
+
+    <h2>一张卡的一生</h2>
+    <figure>
+      <svg viewBox="0 0 480 160" role="img" aria-label="出卡得到编号进入待确认；人拍板后变为已决定；同一件事出了新卡时旧卡被作废并记下被谁替换">
+        <defs>
+          <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)" />
+          </marker>
+        </defs>
+        <rect x="6" y="40" width="88" height="40" rx="6" fill="none" stroke="var(--gray)" stroke-dasharray="4 3" />
+        <text x="50" y="58" text-anchor="middle" class="muted">出题的主人</text>
+        <text x="50" y="72" text-anchor="middle" class="muted">约定 · 立项 · 规则</text>
+        <g data-arch="flow.start.card.create">
+          <rect x="116" y="40" width="80" height="40" rx="6" fill="var(--flow-soft)" stroke="var(--flow)" />
+          <text x="156" y="58" text-anchor="middle">出卡</text>
+          <text x="156" y="72" text-anchor="middle" class="muted">编号 K-n</text>
+        </g>
+        <line x1="94" y1="60" x2="114" y2="60" stroke="var(--text-2)" marker-end="url(#a)" />
+        <rect x="222" y="40" width="90" height="40" rx="20" fill="var(--human-soft)" stroke="var(--human)" stroke-width="2" />
+        <text x="267" y="58" text-anchor="middle" class="t">待确认</text>
+        <text x="267" y="72" text-anchor="middle" class="muted">在「等你」里</text>
+        <line x1="196" y1="60" x2="220" y2="60" stroke="var(--text-2)" marker-end="url(#a)" />
+        <rect x="370" y="14" width="96" height="36" rx="18" fill="var(--flow-soft)" stroke="var(--flow)" />
+        <text x="418" y="37" text-anchor="middle">已决定</text>
+        <rect x="370" y="80" width="96" height="36" rx="18" fill="var(--soft)" stroke="var(--line)" stroke-dasharray="4 3" />
+        <text x="418" y="103" text-anchor="middle" class="muted">作废</text>
+        <line x1="312" y1="52" x2="368" y2="34" stroke="var(--human)" stroke-width="1.5" marker-end="url(#a)" />
+        <text x="336" y="32" text-anchor="middle" class="muted">人拍板</text>
+        <line x1="312" y1="70" x2="368" y2="96" stroke="var(--text-2)" stroke-dasharray="3 3" marker-end="url(#a)" />
+        <text x="300" y="112" class="muted">新卡替换旧卡</text>
+        <text x="240" y="146" text-anchor="middle" class="muted">只有「待确认」这一格能接受拍板；已决定与作废都不再动</text>
+      </svg>
+      <figcaption>同一件事重新出题时，旧卡不留在「等你」里，作废并记下被哪张替换。人只看到最新的一问，又能顺着记录找到旧题。</figcaption>
+    </figure>
+
+    <h2>拍板：先认人，再锁卡，再分派</h2>
+    <figure>
+      <svg viewBox="0 0 480 220" role="img" aria-label="拍板入口先检查是谁在拍，系统被拒，智能体只能带人的原话；锁住卡后记答案，按卡类型交给主人落实，再按卡对象调登记的回调，全部在同一个事务里">
+        <defs>
+          <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)" />
+          </marker>
+        </defs>
+        <text x="8" y="20" class="muted">谁在拍</text>
+        <text x="8" y="44">人</text>
+        <text x="8" y="66">智能体</text>
+        <text x="8" y="88">系统</text>
+        <text x="60" y="44" fill="var(--flow)">✓</text>
+        <text x="60" y="66" class="muted">仅在对话里、附原话</text>
+        <text x="60" y="88" fill="var(--no)">✗</text>
+        <g data-arch="flow.start.card.decide">
+          <rect x="176" y="20" width="76" height="34" rx="6" fill="var(--flow-soft)" stroke="var(--flow)" />
+          <text x="214" y="42" text-anchor="middle">锁住卡</text>
+          <rect x="176" y="66" width="76" height="34" rx="6" fill="var(--flow-soft)" stroke="var(--flow)" />
+          <text x="214" y="88" text-anchor="middle">记答案</text>
+        </g>
+        <line x1="150" y1="56" x2="174" y2="42" stroke="var(--text-2)" marker-end="url(#b)" />
+        <line x1="214" y1="54" x2="214" y2="64" stroke="var(--text-2)" marker-end="url(#b)" />
+        <!-- 按卡类型 -->
+        <text x="290" y="16" class="muted">按卡类型，交给主人</text>
+        <g fill="none" stroke="var(--gray)" stroke-dasharray="4 3">
+          <rect x="290" y="24" width="84" height="24" rx="5" />
+          <rect x="382" y="24" width="90" height="24" rx="5" />
+          <rect x="290" y="54" width="84" height="24" rx="5" />
+          <rect x="382" y="54" width="90" height="24" rx="5" />
+        </g>
+        <text x="332" y="40" text-anchor="middle" class="muted">立项</text>
+        <text x="427" y="40" text-anchor="middle" class="muted">开工约定</text>
+        <text x="332" y="70" text-anchor="middle" class="muted">回开始门</text>
+        <text x="427" y="70" text-anchor="middle" class="muted">规则变更</text>
+        <line x1="252" y1="83" x2="288" y2="60" stroke="var(--text-2)" marker-end="url(#b)" />
+        <!-- 回调 -->
+        <text x="290" y="112" class="muted">再按卡对象，调登记的回调（端口）</text>
+        <g fill="none" stroke="var(--gray)" stroke-dasharray="4 3">
+          <rect x="290" y="120" width="84" height="24" rx="5" />
+          <rect x="382" y="120" width="90" height="24" rx="5" />
+        </g>
+        <text x="332" y="136" text-anchor="middle" class="muted">发版（豁免）</text>
+        <text x="427" y="136" text-anchor="middle" class="muted">溯源（归因）</text>
+        <line x1="252" y1="92" x2="288" y2="128" stroke="var(--text-2)" stroke-dasharray="3 3" marker-end="url(#b)" />
+        <rect x="170" y="160" width="304" height="46" rx="8" fill="none" stroke="var(--text-2)" />
+        <text x="322" y="180" text-anchor="middle">同一个写事务</text>
+        <text x="322" y="196" text-anchor="middle" class="muted">任何一处落实失败，答案也不留下</text>
+      </svg>
+      <figcaption>两道门的意义在于是人拍的，所以认人放在最前；智能体代人提交时必须带人的原话，事后可查。先锁卡，两个人同时点也只有一个生效。</figcaption>
+    </figure>
+
+    <h2>为什么要登记回调</h2>
+    <figure>
+      <svg viewBox="0 0 480 120" role="img" aria-label="发版、溯源与架构台对接在加载时把落实函数登记到卡上；拍板时卡按对象调用它们，代码依赖因此指向卡而不是反过来">
+        <defs>
+          <marker id="c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)" />
+          </marker>
+        </defs>
+        <rect x="170" y="36" width="140" height="48" rx="8" fill="var(--flow-soft)" stroke="var(--flow)" stroke-width="1.5" />
+        <text x="240" y="56" text-anchor="middle" class="t">拍板</text>
+        <text x="240" y="73" text-anchor="middle" class="muted">按对象查登记表</text>
+        <rect x="370" y="4" width="100" height="30" rx="6" fill="none" stroke="var(--gray)" stroke-dasharray="4 3" />
+        <text x="420" y="24" text-anchor="middle" class="muted">发版</text>
+        <rect x="370" y="45" width="100" height="30" rx="6" fill="none" stroke="var(--gray)" stroke-dasharray="4 3" />
+        <text x="420" y="65" text-anchor="middle" class="muted">溯源</text>
+        <rect x="370" y="86" width="100" height="30" rx="6" fill="none" stroke="var(--gray)" stroke-dasharray="4 3" />
+        <text x="420" y="106" text-anchor="middle" class="muted">架构台对接</text>
+        <line x1="368" y1="19" x2="312" y2="46" stroke="var(--text-2)" marker-end="url(#c)" />
+        <line x1="368" y1="60" x2="312" y2="60" stroke="var(--text-2)" marker-end="url(#c)" />
+        <line x1="368" y1="101" x2="312" y2="74" stroke="var(--text-2)" marker-end="url(#c)" />
+        <text x="340" y="12" text-anchor="middle" class="muted">加载时登记</text>
+        <text x="20" y="56" class="muted">若卡直接调它们：</text>
+        <text x="20" y="72" class="muted">卡要认识这些主人，</text>
+        <text x="20" y="88" class="muted">而它们本来就要出卡 → 成环</text>
+      </svg>
+      <figcaption>立项、约定、规则这几种主人离卡近，卡直接分派；发版、溯源与架构台的说明书卡离得远，让它们自己来登记，卡就不必认识它们。要跑外部命令的（说明书卡让执行机去架构台仓库落盘）另登记一个「事务提交之后」的动作：只发起不等，失败不影响拍板，写事务不会被慢命令占住。</figcaption>
+    </figure>
+  </body>
+</html>

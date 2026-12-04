@@ -1,0 +1,221 @@
+# 区域：命令行（gix3 packages/cli/src）——只认 HTTP 契约，不导入 @gix3/core。
+# 2026-11-24 由 AI 生成（fx-model 区域子代理）。第二级模块由骨架定义，此处只写补充条目并往下挂子模块。
+# 子命令拿到的是入口注入的 ToolClient（CommandEnv.client），经它调服务端；cli.shell → server.routes 是跨进程 HTTP。
+
+modules:
+  # ───────── 根层与第二级的补充条目（骨架已写的字段不重写） ─────────
+  - id: cli
+    name: 命令行
+    summary: 让人和脚本在终端里调任意工具，断线时写操作先排队
+    invariants:
+      - 不导入 @gix3/core：信封类型自己声明，只认 /api/tools 的 HTTP 契约
+
+  - id: cli.shell
+    name: 入口与客户端
+    summary: 分派子命令，并带令牌与身份调服务端工具
+
+  - id: cli.shell.exit
+    parent: cli.shell
+    name: 写完再退出
+    kind: component
+    summary: 等 stdout / stderr 写完再以退出码结束进程
+    responsibility: flushed / exitAfterFlush：stdout 接管道时 Node 异步写，直接 process.exit 会丢掉没写出去的尾巴（L-91，`gix3 call … | python` 约 48KB 截断）；写一个空块等回调再退出。入口在命令结束时调它。
+    codeRefs: [packages/cli/src/exit.ts]
+
+  - id: cli.commands
+    name: 子命令
+    summary: 给每个终端操作一个子命令，结果原样打成信封 JSON
+    abstraction: 一个子命令一个文件、登记在同一张表里；子命令只经注入的 ToolClient 调工具，离线判定与补发集中在 call
+    invariants:
+      - 子命令调工具只经注入的 ToolClient 或 call 里的 fetch 打 /api/tools，不碰数据库与业务代码
+      - 服务不可达时只读工具、断线不入队的工具、ping 与判门 / 取证 / 本机跑检查不入队；请求超时（结果未知）也不入队
+      - 离线补发用入队时记下的身份，不用当前身份
+    excludes: [工具的定义与执行 → flow, 离线文件的原子落盘与认领 → cli.queue, 工具清单的真源 → server.routes]
+
+  - id: cli.queue
+    name: 离线写队列
+    summary: 断线时把写操作原子落盘，恢复后按序认领补发
+    invariants:
+      - 一条一个文件：入队是临时文件改名，补发先改名认领，认领到的进程才发
+      - 只有确定没到达服务端的连接失败才放回重试，拒收与结果未知都当已送达
+      - 工具名不合法或在不补发名单里的条目认领后直接丢弃，不发送
+
+  # ───────── cli.commands ─────────
+  - id: cli.commands.registry
+    parent: cli.commands
+    name: 子命令登记
+    kind: component
+    summary: 登记全部子命令并定义子命令的环境
+    responsibility: COMMANDS 表与 Command / CommandEnv（客户端、输出、配置、时钟）类型。不负责分派。
+    codeRefs: [packages/cli/src/commands/index.ts, packages/cli/src/commands/types.ts]
+    provides: [if.cli.commands.Command]
+
+  - id: cli.commands.call
+    parent: cli.commands
+    name: 任意工具调用与补发
+    kind: component
+    summary: 调任意工具，断线时判定写操作入队，恢复后补发
+    responsibility: gix3 call：入参来自参数或 stdin，先静默补发离线队列，再调工具；不可达时按工具清单缓存（GET /api/tools）与内置不补发名单判定是否入队。gix3 queue：list / flush / drop / clear。不负责队列文件格式。
+    codeRefs: [packages/cli/src/commands/call.ts, packages/cli/src/commands/queue.ts]
+
+  - id: cli.commands.decide
+    parent: cli.commands
+    name: 看卡、拍板与等待
+    kind: component
+    summary: 列卡看卡、拍板、打回、追问，并阻塞等到有动静
+    responsibility: cards / card（card_list、card_get）、decide（card_decide，via=cli）、reject（review_reject）、question（review_question）、wait（轮询工具直到条件满足或超时；只带 --card K-n 时只盯这张卡，立项卡还没有任务也能等，不续期）；show 立项卡时列结构条文与「怎么验收」。不负责卡的生成。
+    codeRefs: [packages/cli/src/commands/cards.ts, packages/cli/src/commands/decide.ts, packages/cli/src/commands/reject.ts, packages/cli/src/commands/question.ts, packages/cli/src/commands/wait.ts]
+
+  - id: cli.commands.execute
+    parent: cli.commands
+    name: 执行机、审核与合入
+    kind: component
+    summary: 让人在终端跑检查、授权执行机、拉审核、合入本地请求
+    responsibility: run（check_run 与等待状态）、runner（runner_allow / runner_revoke / runner_grant_list）、review（review_run、review_allow 与等待状态）、mr（mr_list、mr_merge）。不负责判定。
+    codeRefs: [packages/cli/src/commands/run.ts, packages/cli/src/commands/runner.ts, packages/cli/src/commands/review.ts, packages/cli/src/commands/mr.ts]
+
+  - id: cli.commands.admin
+    parent: cli.commands
+    name: 登记与体检
+    kind: component
+    summary: 登记项目、能力与词表，体检本机环境与连通
+    responsibility: project、capability、glossary、calibrate、ping，以及 doctor（配置、令牌、健康检查、项目与能力、适配器自检、MCP 登记、Claude 与 Codex 两份技能逐文件和仓库比）。不负责服务端配置。
+    codeRefs: [packages/cli/src/commands/project.ts, packages/cli/src/commands/capability.ts, packages/cli/src/commands/glossary.ts, packages/cli/src/commands/calibrate.ts, packages/cli/src/commands/ping.ts, packages/cli/src/commands/doctor.ts]
+
+relations:
+  - id: rel.cli.dispatch
+    from: cli.shell
+    to: cli.commands
+    type: commands
+    mode: async
+    interface: if.cli.commands.Command
+    purpose: 执行用户敲的那个子命令
+    description: run(argv, env) 按名字在 COMMANDS 里找到子命令，调它的 run(rest, env)，返回退出码。
+
+  - id: rel.cli.shell-http
+    from: cli.shell
+    to: server.routes
+    type: commands
+    mode: async
+    interface: if.base.tools.invokeTool
+    via: channel:http
+    purpose: 在服务端执行一个工具
+    description: httpClient.call 向 POST /api/tools/<名> 发 JSON 入参，带 Bearer 令牌与 x-gix3-actor，15 秒超时，返回信封。
+
+  - id: rel.cli.decide-client
+    from: cli.commands.decide
+    to: cli.shell
+    type: commands
+    mode: async
+    interface: if.cli.shell.ToolClient
+    via: port:if.cli.shell.ToolClient
+    purpose: 读卡并提交人的拍板
+    description: 子命令经 env.client.call 调 card_list / card_get / card_decide / review_reject / review_question，wait 反复调查询工具。
+
+  - id: rel.cli.execute-client
+    from: cli.commands.execute
+    to: cli.shell
+    type: commands
+    mode: async
+    interface: if.cli.shell.ToolClient
+    via: port:if.cli.shell.ToolClient
+    purpose: 发起执行与审核并跟进状态
+    description: 子命令经 env.client.call 调 check_run / review_run / runner_allow / mr_merge 等，再按需轮询 *_status。
+
+  - id: rel.cli.admin-client
+    from: cli.commands.admin
+    to: cli.shell
+    type: commands
+    mode: async
+    interface: if.cli.shell.ToolClient
+    via: port:if.cli.shell.ToolClient
+    purpose: 登记项目能力并探测连通
+    description: 子命令经 env.client.call 调 project_register / capability_upsert / glossary_set / ping / adapters_selftest 等。
+
+  - id: rel.cli.call-client
+    from: cli.commands.call
+    to: cli.shell
+    type: commands
+    mode: async
+    interface: if.cli.shell.ToolClient
+    via: port:if.cli.shell.ToolClient
+    purpose: 调用户指定的任意工具
+    description: gix3 call 经 env.client.call 调工具；抛网络错时转入离线判定。
+
+  - id: rel.cli.call-catalog
+    from: cli.commands.call
+    to: server.routes
+    type: queries
+    mode: async
+    via: channel:http
+    purpose: 判断哪些工具断线时可排队
+    description: loadToolKinds 经 GET /api/tools 拉工具清单（只读、断线不入队标记）并缓存到本机，过期才刷新。
+
+  - id: rel.cli.call-replay
+    from: cli.commands.call
+    to: server.routes
+    type: commands
+    mode: async
+    via: channel:http
+    purpose: 把排队的写操作补发出去
+    description: postQueued 直接 POST /api/tools/<名>，身份用入队时记下的 actor；连接失败报 networkFail 放回队列。
+
+  - id: rel.cli.call-enqueue
+    from: cli.commands.call
+    to: cli.queue
+    type: commands
+    interface: if.cli.queue.enqueue
+    purpose: 断线时先把写操作存下
+    description: 判定为写操作后 enqueue 一条 QueuedCall（工具、入参、身份、时间）；队列满返回原因。
+
+  - id: rel.cli.call-flush
+    from: cli.commands.call
+    to: cli.queue
+    type: commands
+    mode: async
+    interface: if.cli.queue.flushQueue
+    purpose: 服务恢复后按序补发
+    description: 每次 gix3 call 与 gix3 queue flush 调 flushQueue(dir, post, out)，post 由 call 给出。
+
+  - id: rel.cli.queue-post
+    from: cli.queue
+    to: cli.commands.call
+    type: commands
+    mode: async
+    via: channel:callback@cli.queue
+    purpose: 把认领到的一条发给服务端
+    description: flushQueue 对每条认领成功的记录调调用方给的 post(item)，按 networkFail / unknown 决定放回还是移除。
+
+interfaces:
+  - id: if.cli.shell.ToolClient
+    name: ToolClient
+    owner: cli.shell
+    signature: |
+      interface ToolClient { call(tool: string, input?: Record<string, unknown>): Promise<Envelope> }
+      httpClient(c: { baseUrl: string; token: string; actor: string }, timeoutMs?: number): ToolClient
+    semantics: 网络失败抛异常（调用方判定离线）；服务端的业务失败以 ok:false 信封返回。
+    implementedBy: [cli.shell]
+  - id: if.cli.commands.Command
+    name: Command
+    owner: cli.commands.registry
+    signature: |
+      interface Command { name: string; summary: string; run(args: string[], env: CommandEnv): Promise<number> }
+      interface CommandEnv { client: ToolClient; out(line: string): void; err?(line: string): void; config?: ClientConfig; clock?: { now(): number; sleep(ms: number): Promise<void> } }
+  - id: if.cli.queue.enqueue
+    name: enqueue
+    owner: cli.queue
+    signature: |
+      enqueue(dir: string, item: { id: string; tool: string; input: Record<string, unknown>; actor: string; queued_at: string }): string | null
+    semantics: 临时文件 + 改名原子入队；返回 null 成功，返回字符串为拒绝原因（上限 100 条）。
+  - id: if.cli.queue.flushQueue
+    name: flushQueue
+    owner: cli.queue
+    signature: |
+      flushQueue(dir: string, post: QueuePost, out: (line: string) => void, max?: number): Promise<FlushOutcome>
+    semantics: 按入队时间顺序、每次至多 20 条；先改名到 .claim/ 认领再发；不合法工具名与不补发名单里的直接丢弃；连接失败即停、剩余下次再发。
+  - id: if.cli.queue.QueuePost
+    name: QueuePost
+    owner: cli.queue
+    signature: |
+      type QueuePost = (item: QueuedCall) => Promise<{ networkFail: boolean; unknown?: boolean; text: string }>
+    semantics: 补发回调的形状；gix3 call / queue 传入匿名函数 item => postQueued(cfg, item)。

@@ -1,0 +1,9 @@
+# 模块角色（M16、U11，人拥有，ADR-0027）：第三级的核心模块。第二级的角色写在骨架里。
+# 2026-11-24 由 AI 起草（fx-model）：融合 W1–W4 的改动对象里，选在开始门 / 放行门主路径上、被依赖最多的。待负责人审核后 npm run arch -- own 登记。
+roles:
+  flow.start.plan: core
+  flow.start.card: core
+  flow.work.task: core
+  flow.proof.verdict: core
+  flow.proof.runner: core
+  flow.merge.gate: core

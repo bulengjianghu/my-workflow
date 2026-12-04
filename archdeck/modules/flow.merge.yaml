@@ -1,0 +1,317 @@
+# 区域：放行门与合入（flow.merge）——gate、feedback、forge。2026-11-24 由 AI 按 gix3 fusion/main @ 9ad323f 生成（fx-model 区域子代理）。
+# flow.merge 在骨架里（人拥有）：这里只补 summary、abstraction、invariants、excludes，并挂第三级与第四级模块。
+# 2026-11-24 按 gix3 fusion/main @ 580d491 补齐（融合 W1 收尾 / W2：草图核对结果、架构台深链、目标分支引用）。
+# 2026-11-25 按 gix3 fusion/main @ b2d88b6 补齐（融合 W3 / W4，fx-model2）。
+
+modules:
+  - id: flow.merge
+    name: 放行门与合入
+    summary: 判一个合入请求能不能合，把结论与人的意见回写到托管端
+    abstraction: 按「判门 / 人的反馈 / 本地合入」切分：判门只问证据并落不可改的门判记录，人的追问与打回只触发重判，合入只认最近一次通过的门判
+    invariants:
+      - 门判记录 gate_decision 只由合入门写入，之后只回填回写结果；其他模块只读它
+      - 智能体不能合入：GitLab 项目由人在 GitLab 点，本地托管项目的 mr_merge 只给人与 system
+      - 本地合入要求最近一次门判是新规则下的通过、判的头提交就是分支现在的头提交、目标分支没前进
+    excludes: [检查项六态判定 → flow.proof.verdict, 审阅页的事实汇总 → flow.work.task, 托管端选择与本地托管的仓储 → base.forge]
+
+  # ───────────────────────── 第三级 ─────────────────────────
+  - id: flow.merge.gate
+    parent: flow.merge
+    name: 合入门
+    kind: subsystem
+    summary: 按头提交判合入门，列出缺项归谁补并回写 GitLab
+    abstraction: 按「定头提交 / 判缺项 / 回写」切分：先在事务外取齐外部事实，再在锁住任务的一个写事务里读审核状态并落门判，回写在事务外串行
+    invariants:
+      - 只判登记到任务（task_mr）的开着的 MR，绑定调用那一刻从 GitLab 取的头提交，调用方不能指定提交；GitLab 不通才退回 GIX 记录且标明
+      - 通过当且仅当缺项为空；图解核对、测试指纹变化、偏离说明只进 attention，不挡门；头提交晚于最近一次审核：那次没收敛只进 attention，已收敛则是缺项（要补收尾复核）
+      - GitLab 回写失败不改判定；同一 MR + 头提交的发布串行，较早的门判不会在较新的之后写回
+    excludes: [取证与六态判定 → flow.proof.verdict, 补规则要求检查项 → flow.start.plan, 合入动作 → flow.merge.forge]
+    responsibility: >-
+      gate_check：定 MR 头提交（head.ts，按提交绑定）、先写提交状态 gix/gate = pending、核能否干净合入（mergeCheckOf，冲突归智能体）、选 MR 头提交的流水线并判（失败 / 在跑 / 手动 / 不认识）、
+      自动取证（汇报里的位置 + 这条流水线的 CI）、改动命中的规则下限补成检查项、逐项 judgeCheck，合成缺项（kind = check / rule / review_finding / review_run / dependency / env / pipeline / merge，
+      每条带 who = agent / human / gix，checkWho 定检查项归谁），图解核对与草图对不上（没交方案档案时也提醒，sketchNudge）只提示；落 gate_decision 并同步 issue 备注；回写提交状态与 MR 上同一条 GIX 备注（gitlab.ts）。
+      证据或图解变了由 rejudgeIfJudged 自动重判。草图核对里约定新建、代码已落的模块不算对不上（sketchNudge）；MCP 上绿灯只回结论和 attention。gix#10023：审核已收敛、之后头提交又变了 → 缺「修复还没复核」（review_run state=recheck，只有人确认 / 授权过的免审才免；没确认的预填免审时归人）；没收敛、同一文件同一类挡门意见连续两次 → 归人的缺项（state=repeat，人放行再审一轮 review_allow 后消失）。另有绕过核对（gate_bypass_scan，出汇总绕过卡）与门已强制时间（gate_enforce），只给人。
+    codeRefs: [packages/core/src/modules/gate/**]
+    docRefs: [docs/落地实现-两道门-v17.md]
+
+  - id: flow.merge.feedback
+    parent: flow.merge
+    name: 追问与打回
+    kind: component
+    summary: 记下人在审阅页的追问与打回，让智能体回答、改动后重判
+    responsibility: >-
+      review_question（人追问，锚在检查项 / 方案版本 / 任务模型 / 偏离项 / 文件，Q-n）、question_reply（智能体回答附证据链接）、review_reject（整单或某一处打回，带理由分类，
+      记成一条人的审核意见并在 MR 上写打回备注）、review_reject_undo、start_calibration（按「方向不对」的打回校准开始门）；feedbackOf 给任务视图、unansweredFor 给我关心的新动静。
+      打回与回答后让判过的门重判。不负责判门。
+    codeRefs: [packages/core/src/modules/feedback/**]
+    provides: [if.flow.merge.feedback.questionReply, if.flow.merge.feedback.feedbackOf, if.flow.merge.feedback.unansweredFor, if.flow.merge.feedback.REASON_LABEL]
+    dataStructures: [ds.Feedback]
+
+  - id: flow.merge.forge
+    parent: flow.merge
+    name: 本地托管合入
+    kind: component
+    summary: 为本地托管项目开合入请求，门绿后在本机合入
+    responsibility: >-
+      mr_open（智能体把 worktree 分支登记成本地合入请求，同时登记 MR ↔ 任务）、mr_list、mr_merge（人或 system；核最近一次门判是新规则下的通过、头提交与目标分支都没变，
+      同一项目串行，经本机 git 把分支合进目标分支，记 local_mr / task_mr 为已合入并推进任务，再起架构台的合入后检查，不等）。只服务 forge = local 的项目；GitLab 项目在 GitLab 合入。
+    codeRefs: [packages/core/src/modules/forge/**]
+    provides: [if.flow.merge.forge.mrOpen, if.flow.merge.forge.mrMerge]
+
+  # ───────────────────────── flow.merge.gate ─────────────────────────
+  - id: flow.merge.gate.tools
+    parent: flow.merge.gate
+    name: 门工具
+    kind: component
+    summary: 受理判门、绕过扫描与门已强制设置
+    responsibility: gate_check（不入离线队列；回执给缺项清单与下一步该谁动；MCP 上绿灯只回结论和 attention，没绿照旧整份）、gate_bypass_scan 与 gate_enforce（只给人与 system，不挂 MCP）。
+    codeRefs: [packages/core/src/modules/gate/index.ts]
+    provides: [if.flow.merge.gate.gateCheckTool]
+
+  - id: flow.merge.gate.head
+    parent: flow.merge.gate
+    name: 头提交绑定
+    kind: component
+    summary: 给出这次判门绑定的 MR 头提交与来源
+    responsibility: >-
+      resolveMrHead：先问托管端；GitLab 不通（PortError）时退回最近一次实时核对过的门判记下的头提交，没有再用 task_mr 记的，且回退的提交必须在本机仓库里存在；
+      MR 不存在（404）不回退；headNote 给回退时的说明。调用方不能指定提交。
+    codeRefs: [packages/core/src/modules/gate/head.ts]
+    provides: [if.flow.merge.gate.resolveMrHead, if.flow.merge.gate.headNote]
+    dataStructures: [ds.HeadSource, ds.MrHead]
+
+  - id: flow.merge.gate.publish
+    parent: flow.merge.gate
+    name: 回写托管端
+    kind: component
+    summary: 把门判写成提交状态 gix/gate 与 MR 上的同一条备注
+    responsibility: >-
+      writePending（判定中）；publishGate：持会话级 advisory 锁串行同一 MR + 头提交的发布，写状态前、写备注前各查一次是否已被更新的门判取代；
+      状态描述末尾带机读标记 [gix mr= pipeline= tested=] 供 CI 作业 gix-gate 认；备注只建一次之后改同一条；回写结果记进 gate_decision.gitlab_sync 并发 gate.gitlab_* 事件。审阅页地址 reviewPageUrl。
+    codeRefs: [packages/core/src/modules/gate/gitlab.ts]
+    provides: [if.flow.merge.gate.publishGate, if.flow.merge.gate.reviewPageUrl]
+    dataStructures: [ds.GitlabSync]
+
+  - id: flow.merge.gate.decide
+    parent: flow.merge.gate
+    name: 门判
+    kind: component
+    summary: 汇齐检查项、规则、审核、依赖与环境缺项，落一条门判
+    responsibility: >-
+      gateCheck 主流程：taskForMr（只认 task_mr 登记）、headBoundPackageFp（包指纹只认绑在头提交上的）、自动取证、规则下限补检查项、逐项判定、checkWho 定归属、
+      依赖只认合入请求真合入、reviewMissingInTx 在事务里锁最新一次审核读状态与开放意见；GATE_RULES_VERSION = 2 写进门判；rejudgeIfJudged 供证据、图解、打回后重判。
+      （概念子模块，在 service.ts）
+    provides: [if.flow.merge.gate.gateCheck, if.flow.merge.gate.rejudgeIfJudged]
+    dataStructures: [ds.GateMissing, ds.GateAttention]
+
+  - id: flow.merge.gate.pipeline
+    parent: flow.merge.gate
+    name: 流水线与可合并性
+    kind: component
+    summary: 判 MR 头提交的流水线与能否干净合进目标分支
+    responsibility: >-
+      pipelineOf：重读 MR 详情，与 CI 取证共用 resolveMrPipeline 选流水线；去掉 gix-gate 自己与 allow_failure 作业、同名重试只看最新、下游流水线单独判，失败 / 下游整条跳过 → agent，
+      必需手动作业 → human，在跑 → agent，不认识的状态 → gix；流水线自身非 success 要能被排除作业解释才放行。unverifiedHeadPipeline（回退头提交不读流水线）。
+      mergeCheckOf：冲突 → agent，还在算 / 取不到 → gix。（概念子模块，在 service.ts）
+    dataStructures: [ds.PipelineView]
+
+  - id: flow.merge.gate.bypass
+    parent: flow.merge.gate
+    name: 绕过核对
+    kind: component
+    summary: 扫出没过门就合入的合入请求并出汇总卡
+    responsibility: >-
+      setGateEnforced；scanBypass：只看门已强制之后合入、登记到任务的 MR，按 MR + 头提交取合入前最近一次门判，不是通过就算绕过，一次扫出的合成一张绕过卡、每个记 gate.bypass；
+      没登记的合入只记 gate.unmanaged_merge；按项目 advisory 锁串行。（概念子模块，在 service.ts）
+    provides: [if.flow.merge.gate.scanBypass]
+
+relations:
+  # 合入门
+  - { id: rel.merge.tools-decide, from: flow.merge.gate.tools, to: flow.merge.gate.decide, type: commands, mode: async, interface: if.flow.merge.gate.gateCheck, purpose: 判门并给出下一步, description: gate_check 调 gateCheck，按结果与缺项的 who 写回执里的 waiting_on。 }
+  - { id: rel.merge.tools-bypass, from: flow.merge.gate.tools, to: flow.merge.gate.bypass, type: commands, mode: async, interface: if.flow.merge.gate.scanBypass, purpose: 人手动扫绕过与设强制时间, description: gate_bypass_scan 调 scanBypass，gate_enforce 调 setGateEnforced。 }
+  - { id: rel.merge.decide-head, from: flow.merge.gate.decide, to: flow.merge.gate.head, type: queries, mode: async, interface: if.flow.merge.gate.resolveMrHead, purpose: 定这次绑定的头提交, description: gateCheck 第一步调 resolveMrHead，回退时后续不读流水线、改动按本机 git 算。 }
+  - { id: rel.merge.decide-pipeline, from: flow.merge.gate.decide, to: flow.merge.gate.pipeline, type: queries, mode: async, purpose: 判流水线与能否干净合入, description: gateCheck 调 mergeCheckOf 与 pipelineOf（或 unverifiedHeadPipeline），拿到缺项与这次选中的流水线 pick。 }
+  - { id: rel.merge.decide-publish, from: flow.merge.gate.decide, to: flow.merge.gate.publish, type: commands, mode: async, interface: if.flow.merge.gate.publishGate, purpose: 把结论回写到托管端, description: 判前调 writePending 写 pending，落门判后调 publishGate 写 success / failed 与 MR 备注。 }
+  - { id: rel.merge.decide-ci, from: flow.merge.gate.decide, to: flow.proof.evidence, type: commands, mode: async, interface: if.flow.proof.evidence.fetchCi, purpose: 判前按选中的流水线取 CI 证据, description: auto_fetch 时调 fetchCi（带 head 与 pick、skipIfExists），本地托管不取。 }
+  - { id: rel.merge.decide-reports, from: flow.merge.gate.decide, to: flow.proof.evidence, type: commands, mode: async, interface: if.flow.proof.evidence.fetchFromRoundReports, purpose: 判前取汇报里的证据位置, description: auto_fetch 时调 fetchFromRoundReports（auto = true，同一 MR 的 ci 位置用这次的流水线）。 }
+  - { id: rel.merge.decide-testfp, from: flow.merge.gate.decide, to: flow.proof.evidence, type: queries, mode: async, interface: if.flow.proof.evidence.testFingerprintAt, purpose: 在头提交上重算测试指纹作提示, description: 锁过指纹的单测项调 testFilesOf、testFingerprintAt；变了在门判事务里调 noteTestChanged 记事件。 }
+  - { id: rel.merge.decide-checks, from: flow.merge.gate.decide, to: flow.proof.evidence, type: queries, mode: async, interface: if.flow.proof.evidence.listChecks, purpose: 取本任务的合入前检查项, description: 补规则检查项后调 listChecks，只留 run_when = pre_merge。 }
+  - { id: rel.merge.decide-rulegap, from: flow.merge.gate.decide, to: flow.proof.evidence, type: queries, mode: async, interface: if.flow.proof.evidence.w2Hooks, purpose: 取项目规则缺项, description: 调 w2Hooks().missingByRule（启动时接到 W1 守下限），按 MR 实际改动 ∪ 影响范围算。 }
+  - { id: rel.merge.decide-sketch, from: flow.merge.gate.decide, to: flow.proof.evidence.sketch, type: queries, mode: async, interface: if.flow.proof.evidence.sketchCheckOf, purpose: 结构偏离也提醒智能体说明, description: deviationNudgeFor 调 sketchCheckOf 取头提交上架构检查证据里的草图核对结果，和别的偏离一起交给 attentionFor，缺说明的只进提示、不进缺项。 }
+  - { id: rel.merge.decide-judge, from: flow.merge.gate.decide, to: flow.proof.verdict, type: queries, mode: async, interface: if.flow.proof.verdict.judgeCheck, purpose: 逐项判检查项状态, description: 对每个合入前检查项调 judgeCheck，Subject 带头提交、绑头提交的包、选中流水线的受测 SHA 与流水线 id；hasRunSpec / subjectKindOf 定提示与版本号。 }
+  - { id: rel.merge.decide-persist, from: flow.merge.gate.decide, to: flow.proof.verdict, type: commands, mode: async, interface: if.flow.proof.verdict.persistVerdict, purpose: 留下门判时的各项判定, description: 落门判的事务里逐项调 persistVerdict。 }
+  - { id: rel.merge.decide-review, from: flow.merge.gate.decide, to: flow.proof.review, type: queries, mode: async, interface: if.flow.proof.review.openFindings, purpose: 列出没下结论的审核意见, description: reviewMissingInTx 锁住最新一次 review_run 后在同一事务里调 openFindings；审核状态直接读 review_run 表。 }
+  - { id: rel.merge.decide-rulechecks, from: flow.merge.gate.decide, to: flow.start.plan, type: commands, mode: async, purpose: 把命中的规则下限补成检查项, description: 取到改动后经 runWrite（quiet）调 ensureRuleChecks：真补了才逐条记 check.rule_added（带检查项编号），没补不记。 }
+  - { id: rel.merge.decide-plan, from: flow.merge.gate.decide, to: flow.start.plan, type: queries, mode: async, purpose: 读约定与最新方案, description: 调 startContractOf 判免审是否经人确认，latestPlanDoc 取图解路径与影响范围。 }
+  - { id: rel.merge.decide-explain, from: flow.merge.gate.decide, to: flow.start.explain, type: queries, mode: async, purpose: 按实际改动再核一次图解, description: 调 readExplainFile、lintForTask，结果只进 attention 与 explain_check。 }
+  - { id: rel.merge.decide-task, from: flow.merge.gate.decide, to: flow.work.task, type: commands, mode: async, purpose: 锁任务、记运行范围并同步 issue 备注, description: 落门判事务里调 lockTask、recordRunScope、syncIssueNote；判前用 parseIssueRef 核对任务、attentionFor / deviationNudge / startOf 算偏离提示。 }
+  - { id: rel.merge.decide-match, from: flow.merge.gate.decide, to: flow.proof.rule, type: queries, interface: if.flow.proof.rule.pathHits, purpose: 找出方案影响范围外的改动, description: deviationNudgeFor 用 pathHits 把改动对照最新方案的 impact_paths。 }
+  - { id: rel.merge.decide-forge, from: flow.merge.gate.decide, to: base.forge, type: queries, mode: async, purpose: 读 MR 改动与改动规模, description: 经 forgeOf 调 getMrChanges、getMrDiffStat；pipelineOf 与 mergeCheckOf 也经它读 MR、流水线、作业与可合并性；回退本机算改动时调 targetRefFor 写目标分支引用。 }
+  - { id: rel.merge.decide-gitlocal, from: flow.merge.gate.decide, to: server.adapters, type: queries, mode: async, via: 'port:if.base.ports.GitLocalPort', purpose: GitLab 不通时按本机 git 算改动, description: 头提交走回退时调 ports.gitLocal.changedFiles(目标分支引用...头提交)，引用与执行机注入的 $GIX_TARGET_REF 同口径（本地托管用分支名，GitLab 用 origin/<分支>）。 }
+  - { id: rel.merge.decide-write, from: flow.merge.gate.decide, to: base.write, type: commands, mode: async, purpose: 在锁住任务的事务里落门判, description: 经 runWrite 插 gate_decision（created_at 严格递增）、发 gate.check 事件。 }
+  - { id: rel.merge.head-forge, from: flow.merge.gate.head, to: base.forge, type: queries, mode: async, purpose: 实时读 MR 头提交, description: resolveMrHead 经 forgeOf 调 getMr，PortError 时改读 gate_decision 与 task_mr。 }
+  - { id: rel.merge.head-gitlocal, from: flow.merge.gate.head, to: server.adapters, type: queries, mode: async, via: 'port:if.base.ports.GitLocalPort', purpose: 确认回退的提交在本机仓库里, description: 回退时调 ports.gitLocal.revParse。 }
+  - { id: rel.merge.publish-forge, from: flow.merge.gate.publish, to: base.forge, type: commands, mode: async, purpose: 写提交状态与 MR 备注, description: 经 forgeOf 调 setCommitStatus（gix/gate）、updateMrNote / addMrNote；GitLab 项目落到 GitLab 适配器，本地托管落到本地提交状态与备注。 }
+  - { id: rel.merge.publish-task, from: flow.merge.gate.publish, to: flow.work.task, type: queries, purpose: 拼出审阅页地址, description: reviewPageUrl 调 taskPageUrl（reviewBaseUrl 优先）。 }
+  - { id: rel.merge.publish-write, from: flow.merge.gate.publish, to: base.write, type: commands, mode: async, purpose: 记下回写结果, description: 经 runWrite 更新 gate_decision.gitlab_sync 并发 gate.gitlab_sync / gitlab_failed / gitlab_superseded。备注号 task_mr.gix_note_id 在锁连接上直接更新。 }
+  - { id: rel.merge.bypass-forge, from: flow.merge.gate.bypass, to: base.forge, type: queries, mode: async, purpose: 列门已强制后合入的 MR, description: scanBypass 经 forgeOf 调 listMergedMrs。 }
+  - { id: rel.merge.bypass-write, from: flow.merge.gate.bypass, to: base.write, type: commands, mode: async, purpose: 出绕过卡并记事件, description: 经 runWrite 在项目 advisory 锁下直接插 card（type = bypass，编号经 allocNo）、发 gate.bypass / gate.unmanaged_merge。 }
+  # 追问与打回
+  - { id: rel.merge.feedback-rejudge, from: flow.merge.feedback, to: flow.merge.gate, type: commands, mode: async, interface: if.flow.merge.gate.rejudgeIfJudged, purpose: 打回与回答后让门重判, description: review_reject / review_reject_undo / question_reply 写完调 rejudgeIfJudged。 }
+  - { id: rel.merge.feedback-url, from: flow.merge.feedback, to: flow.merge.gate, type: queries, interface: if.flow.merge.gate.reviewPageUrl, purpose: 打回备注里放审阅页链接, description: writeRejectNote 调 reviewPageUrl。 }
+  - { id: rel.merge.feedback-finding, from: flow.merge.feedback, to: flow.proof.review, type: commands, mode: async, interface: if.flow.proof.review.recordReportFindings, purpose: 把打回记成人的审核意见, description: createReject 调 recordReportFindings（by_kind = human），未结论前挡门。 }
+  - { id: rel.merge.feedback-note, from: flow.merge.feedback, to: base.forge, type: commands, mode: async, purpose: 在 MR 上写打回备注, description: writeRejectNote 经 forgeOf 调 addMrNote。 }
+  - { id: rel.merge.feedback-round, from: flow.merge.feedback, to: flow.work.round, type: queries, purpose: 按会话认出回答者, description: question_reply 调 roundActor。 }
+  - { id: rel.merge.feedback-task, from: flow.merge.feedback, to: flow.work.task, type: queries, mode: async, purpose: 解析任务并锁任务, description: 工具处理里调 resolveTask / resolveProject / projectById / taskRef；打回在事务里 lockTask。 }
+  - { id: rel.merge.feedback-write, from: flow.merge.feedback, to: base.write, type: commands, mode: async, purpose: 在事务里记追问、回答与打回, description: 经 runWrite 写 feedback_question / feedback_reply / feedback_reject 并发 question.* / reject.* 事件。 }
+  # 本地合入
+  - { id: rel.merge.forge-git, from: flow.merge.forge, to: server.adapters, type: commands, mode: async, via: 'port:if.base.ports.GitLocalPort', purpose: 在本机仓库把分支合进目标分支, description: mr_merge 调 ports.gitLocal.mergeInto（快进或建合入提交，update-ref 比较交换）；mr_open 读分支与提交。 }
+  - { id: rel.merge.forge-local, from: flow.merge.forge, to: base.forge, type: commands, mode: async, purpose: 开与读本地合入请求, description: localProject 取 LocalForge，调 openMr / getMrRow / liveHead / getBranchHead 等。 }
+  - { id: rel.merge.forge-advance, from: flow.merge.forge, to: flow.ops.release, type: commands, mode: async, purpose: 合入后推进任务, description: mr_merge 成功后调 advanceMergedTasks。 }
+  - { id: rel.merge.forge-legacy, from: flow.merge.forge, to: flow.work.task, type: queries, mode: async, purpose: 拒绝旧规则下的绿灯, description: mergeLocalMr 调 isLegacyGate 判最近一次门判是否旧规则；resolveTask / taskRef 解析任务。 }
+  - { id: rel.merge.forge-write, from: flow.merge.forge, to: base.write, type: commands, mode: async, purpose: 记合入与登记, description: 经 runWrite 更新 local_mr、task_mr、写 local_note，发 mr.merged 事件。 }
+
+  - { id: rel.merge.forge-post-merge, from: flow.merge.forge, to: flow.ops.arch.post-merge, type: commands, mode: async, interface: if.flow.ops.arch.schedulePostMerge, purpose: 本地合入后判说明书过期, description: mergeLocalMr 合入成功后调 schedulePostMerge（base = 合入前目标分支头，head = 合入提交），不等结果。 }
+
+interfaces:
+  - id: if.flow.merge.gate.gateCheckTool
+    name: gateCheckTool
+    owner: flow.merge.gate.tools
+    signature: |
+      tool gate_check(i: { project: string; mr_iid: number; task?: string; package_fingerprint?: string; auto_fetch?: boolean }):
+        { result: "pass"|"fail"; task; mr_iid; head_sha; head_source; version; missing: GateMissing[]; attention: GateAttention[];
+          pipeline: PipelineView | null; merge_check; checks: CheckVerdict[]; gitlab: GitlabSync; review_url; forge; merge_where; gate_decision_id; ... }
+    semantics: |
+      - 工具名 gate_check，POST /api/gate/check；noOfflineQueue（判的是调用那一刻的头提交）
+      - 前置：MR 已经 round_report（带 mr_iid）或 mr_open 登记到任务，否则 mr_not_reported；任务未关闭（task_closed）；MR 开着
+      - task / package_fingerprint 只做核对，不一致即 bad_input
+      - 副作用：提交状态 gix/gate pending → success / failed，MR 备注；补规则检查项（真补了才记 check.rule_added）、门判 gate.check、gate.gitlab_*
+      - 智能体只让门变绿，不合入
+  - id: if.flow.merge.gate.gateCheck
+    name: gateCheck
+    owner: flow.merge.gate.decide
+    signature: |
+      gateCheck(ctx: ToolCtx, i: GateInput): Promise<{ decision: GateDecision; missing: GateMissing[]; attention: GateAttention[]; verdicts: CheckVerdict[]; gitlab: GitlabSync; ... }>
+    semantics: |
+      - 也经包入口的 w2 命名空间转出
+  - id: if.flow.merge.gate.rejudgeIfJudged
+    name: rejudgeIfJudged
+    owner: flow.merge.gate.decide
+    signature: |
+      rejudgeIfJudged(ctx: ToolCtx, taskId: string): Promise<{ result?: string; mr_iid: number; missing?: number; error?: string } | null>
+    semantics: |
+      - 任务有开着、且判过门的 MR 才重判（auto_fetch = false，actor = system:gate-rejudge）；没判过返回 null
+      - 出错只返回 error，不抛
+  - id: if.flow.merge.gate.resolveMrHead
+    name: resolveMrHead
+    owner: flow.merge.gate.head
+    signature: |
+      resolveMrHead(deps: ServiceDeps, project: Project, mrIid: number): Promise<MrHead>
+    semantics: |
+      - 托管端 404 → not_found；不通且没有记录 → port_error；回退提交在本机不存在 → env_error
+  - id: if.flow.merge.gate.headNote
+    name: headNote
+    owner: flow.merge.gate.head
+    signature: |
+      headNote(s: HeadSource | null | undefined): string   // 实时核对时为空串
+  - id: if.flow.merge.gate.publishGate
+    name: publishGate
+    owner: flow.merge.gate.publish
+    signature: |
+      publishGate(deps, project, o: { taskId; decisionId; mrIid; head; pass; version; missing; url; pending?; pipelineId?; testedSha? }): Promise<GitlabSync>
+    semantics: |
+      - 不抛；写失败记在返回值与 gate.gitlab_failed 事件里；被更新的门判取代时跳过并标 superseded
+  - id: if.flow.merge.gate.reviewPageUrl
+    name: reviewPageUrl
+    owner: flow.merge.gate.publish
+    signature: |
+      reviewPageUrl(deps: ServiceDeps, projectKey: string, t: { code: string; issue_iid: number | null }): string
+  - id: if.flow.merge.gate.scanBypass
+    name: scanBypass
+    owner: flow.merge.gate.bypass
+    signature: |
+      scanBypass(deps: ServiceDeps, actor: Actor, i: { project: string; since?: string; target_branch?: string }):
+        Promise<{ skipped: "not_enforced" | null; scanned; passed; already_carded; unmanaged; bypassed: Array<{ mr_iid; sha; task; why }>; card: string | null }>
+    semantics: |
+      - 项目没设门已强制时间不扫；同一 MR@头提交只出一次卡；对账定时调、人手动调
+  - id: if.flow.merge.feedback.questionReply
+    name: questionReply
+    owner: flow.merge.feedback
+    signature: |
+      tool question_reply(i: { project?; task; question: "Q-n"; sessionId?; text; refs?: string[] })
+    semantics: |
+      - 智能体回答人的追问，附证据链接；事件 question.reply；之后重判门
+  - id: if.flow.merge.feedback.feedbackOf
+    name: feedbackOf
+    owner: flow.merge.feedback
+    signature: |
+      feedbackOf(q: Queryable, taskId: string): Promise<Feedback>
+  - id: if.flow.merge.feedback.unansweredFor
+    name: unansweredFor
+    owner: flow.merge.feedback
+    signature: |
+      unansweredFor(q: Queryable, me: string, projectKey?: string | null): Promise<Array<{ code; text; anchor; at; by; task; project }>>
+  - id: if.flow.merge.feedback.REASON_LABEL
+    name: REASON_LABEL
+    owner: flow.merge.feedback
+    signature: |
+      const REASON_LABEL: Record<"direction" | "unclear" | "evidence" | "other", string>
+  - id: if.flow.merge.forge.mrOpen
+    name: mrOpen
+    owner: flow.merge.forge
+    signature: |
+      tool mr_open(i: { project; task; source_branch; title?; description?; ... }): { mr: MrView; created: boolean; commits: number }
+    semantics: |
+      - 只用于本地托管项目；同时登记 MR ↔ 任务（等于 round_report 带 mr_iid）
+  - id: if.flow.merge.forge.mrMerge
+    name: mrMerge
+    owner: flow.merge.forge
+    signature: |
+      tool mr_merge(i: { project; mr_iid }): MergeOutcome   // actors: human, system
+    semantics: |
+      - 错误：gate_not_passed（没判 / 旧规则 / 不通过 / 头提交或目标分支变了）、merge_conflict、mr_not_reported、task_closed
+      - 副作用：本机仓库合入、local_mr / task_mr 记已合入、事件 mr.merged、推进任务
+
+dataStructures:
+  - id: ds.GateMissing
+    name: GateMissing
+    definition: |
+      interface GateMissing {
+        kind: "check" | "rule" | "review_finding" | "review_run" | "dependency" | "env" | "pipeline" | "merge";
+        ref: string; state?: string; reason: string; hint: string;
+        who: "agent" | "human" | "gix";   // 智能体能补 / 要人定 / 等环境或 GIX 不支持
+      }
+  - id: ds.GateAttention
+    name: GateAttention
+    definition: |
+      interface GateAttention { kind: string; ref: string; text: string }   // 不挡门的提示：图解、测试指纹、审核之后又改、偏离说明
+  - id: ds.HeadSource
+    name: HeadSource
+    definition: |
+      interface HeadSource { source: "gitlab" | "gix_record"; record?: "gate_decision" | "task_mr"; recorded_at?: string | null;
+        reason?: string; other_record?: { record: "task_mr" | "gate_decision"; sha: string } | null; local_present?: boolean }
+  - id: ds.MrHead
+    name: MrHead
+    definition: |
+      interface MrHead { sha: string; state: "opened" | "merged" | "closed"; source: HeadSource; head_pipeline?: GlPipeline | null }
+  - id: ds.GitlabSync
+    name: GitlabSync
+    definition: |
+      interface GitlabSync { at: string;
+        status: { ok: boolean; state: GlCommitState; sha: string; error?: string; hint?: string; skipped?: boolean };
+        note: { ok: boolean; id: string | null; action?: "created" | "updated"; error?: string; hint?: string; skipped?: boolean };
+        pending?: { ok: boolean; error?: string };
+        superseded?: { by: string; at: "before_status" | "before_note" } }
+  - id: ds.PipelineView
+    name: PipelineView
+    definition: |
+      interface PipelineView { state: "success" | "failed" | "running" | "blocked" | "none" | "unknown";
+        id: number | null; pipeline_id: number | null; via: "head_pipeline" | "sha" | null; pipeline_sha: string | null;
+        web_url: string | null; failed_jobs: string[]; error?: string; head_pipeline_skipped?: string }
+  - id: ds.Feedback
+    name: Feedback
+    definition: |
+      interface Feedback {
+        questions: Array<{ code: string; text: string; anchor: Anchor | null; at: string; by: string; reply: { text; refs; at; by } | null }>;
+        rejects: Array<{ id: string; reason: RejectReason; text: string; scope: "whole" | "part"; anchor; consequence; mr_iid; withdrawn; finding; note }>;
+      }

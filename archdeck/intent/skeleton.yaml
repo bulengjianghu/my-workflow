@@ -1,0 +1,263 @@
+# 骨架（持久草图，X1、X2，ADR-0023）：根的 5 个层模块 + 第二级模块。2026-11-24 由 AI 起草（fx-model，读 gix3 fusion/main @ 9ad323f），
+# 待负责人审核后 npm run arch -- own 登记。人拥有：AI 重新生成时不改动，只往第二级之下挂子模块。
+#
+# 分层依据（ADR-0090「层是模块」，升维判据：依赖从易变的一方指向更稳定、更通用的一方）：
+#   server / cli  —— 进程入口：服务端（fastify HTTP + MCP + 适配器 + 定时任务）与 gix3 命令行（只认 HTTP 契约）并列在上，彼此不依赖；
+#   ui            —— 服务端托管的单页：服务端引它的构建函数拼页面，页面运行时经 HTTP 回调服务端（跨进程，不算依赖），所以排在服务端之下；
+#   flow          —— 业务模块：packages/core/src/modules/* 与装配（registry、wiring、包入口）；与 ui 并列、互不依赖；
+#   base          —— 地基（docs/代码结构.md 的 W0）：领域类型、存储、写入口、工具框架、端口、托管端选择、测试夹具；不认识任何业务模块。
+# 业务模块按「任务从线索走到合入」的环节收成 7 个第二级模块；它们之间是一张互相引用的网（见 plans/arch-desk-gix-fusion/22-gix3-model-report.md §3），
+# 找不出升维的上下关系，所以 flow 不分层、保持平铺（ST-1 拆分信号）。gix 模块（plan、gate、verdict…）是第三级，ID 为 flow.<环节>.<模块目录名>。
+
+sketch:
+  id: skeleton
+  mount: root
+  lifetime: persistent
+  closed: [server, cli, ui, flow, base]
+  modules:
+    # ─────────────── 服务端 ───────────────
+    - id: server
+      name: 服务端
+      kind: subsystem
+      abstraction: 只做协议与接线：把业务模块的工具挂成 HTTP 与 MCP、把外部系统的真实现接到端口、托管界面；不写业务规则
+      responsibility: gix3 常驻进程（@gix3/server）：读配置、跑迁移、监听 127.0.0.1；令牌鉴权与调用方身份；把全部工具定义挂成 POST /api/tools/<名>、可选别名与 /mcp；托管界面与图解页、本地托管端的合入请求页；装配 GitLab、Remote、本机冒烟、本机 git、本机执行机、本机审核的真实现；定时对账。
+      includes: [HTTP 与 MCP 路由, 鉴权与身份, 端口真实现, 启动与配置, 定时任务, 界面与图解托管]
+      excludes: [业务规则（在业务模块）, 页面本身（在界面）, 数据库读写（在地基与业务模块）]
+      docRefs: [docs/代码结构.md]
+      children:
+        - id: server.app
+          name: 应用与鉴权
+          kind: subsystem
+          responsibility: createApp：令牌鉴权、x-gix3-actor 解析、/healthz，挂工具路由、MCP、界面与图解托管、本地托管端路由，挂定时对账；包入口导出。
+          codeRefs: [packages/server/src/app.ts, packages/server/src/auth.ts, packages/server/src/index.ts]
+        - id: server.routes
+          name: 路由
+          kind: subsystem
+          role: core
+          responsibility: 把工具清单挂成 HTTP（/api/tools/<名> 与别名）与 MCP（服务名 gix3，无状态 streamable HTTP），托管界面单页、图解页与本地托管端的合入请求页。
+          codeRefs: [packages/server/src/routes/**]
+        - id: server.adapters
+          name: 端口真实现
+          kind: subsystem
+          role: adapter
+          responsibility: 地基端口的生产实现与装配：GitLab HTTP、Remote（mediactl）、本机冒烟报告、本机 git、本机执行机（git worktree + bash）、本机审核（另一种模型）、未接入端口与仓库锁。
+          codeRefs: [packages/server/src/adapters/**]
+        - id: server.boot
+          name: 启动与配置
+          kind: subsystem
+          responsibility: 常驻入口：读 ~/.gix3/config.yaml 与令牌、建连接池、跑迁移、装配端口、监听；运维小命令。
+          codeRefs: [packages/server/src/bin.ts, packages/server/src/boot.ts, packages/server/src/config.ts, packages/server/src/ops.ts]
+        - id: server.jobs
+          name: 定时任务
+          kind: subsystem
+          responsibility: 按间隔触发在途对账。
+          codeRefs: [packages/server/src/jobs/**]
+
+    # ─────────────── 命令行 ───────────────
+    - id: cli
+      name: 命令行
+      kind: subsystem
+      abstraction: 只认 HTTP 契约：每个子命令一个文件，经同一个客户端调工具；不依赖业务模块与地基
+      responsibility: gix3 命令（@gix3/cli）：人和脚本在终端里看卡、拍板、等待、调任意工具、体检、登记能力与执行机等；服务不可达时写操作进离线队列，恢复后按序补发。
+      includes: [子命令, HTTP 客户端, 离线写队列]
+      excludes: [业务规则, 工具定义（在业务模块）]
+      children:
+        - id: cli.shell
+          name: 入口与客户端
+          kind: subsystem
+          responsibility: 命令入口与子命令分派、带令牌与身份的 HTTP 工具客户端。
+          codeRefs: [packages/cli/src/bin.ts, packages/cli/src/run.ts, packages/cli/src/client.ts]
+        - id: cli.commands
+          name: 子命令
+          kind: subsystem
+          role: core
+          responsibility: 子命令登记与各子命令：cards / decide / reject / question / review / wait / call / run / runner / mr / project / capability / glossary / doctor / calibrate / queue / ping。
+          codeRefs: [packages/cli/src/commands/**]
+        - id: cli.queue
+          name: 离线写队列
+          kind: subsystem
+          responsibility: 服务不可达时把写操作原子落盘，恢复后按序认领补发；按调用时刻判定的工具不补发。
+          codeRefs: [packages/cli/src/queue.ts]
+
+    # ─────────────── 界面 ───────────────
+    - id: ui
+      name: 界面
+      kind: subsystem
+      abstraction: 原型的原生 JS 拼成一页：换算层把服务端数据换成原型的数据形状 S，各屏只画 S 并经同一个数据层发写操作；不另算结论
+      responsibility: 人用的单页（@gix3/ui）：等你、任务看板、开始门与回开始门、放行门审阅页、规则与全局页；源码是按序拼接的 HTML 与 JS 片段，服务端 /ui/ 托管并注入令牌与身份；运行时经 HTTP 读工具、发写操作。
+      includes: [页面骨架与原型逻辑, 服务端数据换算, 读数据与写操作, 开始门, 放行门, 看板与等你]
+      excludes: [结论与状态的计算（在业务模块）, 令牌签发（在服务端）]
+      docRefs: [docs/落地实现-两道门-v17.md]
+      children:
+        - id: ui.shell
+          name: 页面骨架与原型核心
+          kind: subsystem
+          responsibility: 页面骨架与样式、原型的公共函数、样例数据壳、原型逻辑，以及把片段按序拼成单页并注入启动信息的构建函数。
+          codeRefs: [packages/ui/src/01-head.html, packages/ui/src/02-core.js, packages/ui/src/03-data.js, packages/ui/src/04-logic.js, packages/ui/src/build.ts]
+        - id: ui.map
+          name: 数据换算
+          kind: subsystem
+          role: core
+          responsibility: 服务端数据到原型数据形状 S 的纯换算：任务、卡、检查项、证据出处与级别、门的结论与按钮。
+          codeRefs: [packages/ui/src/10-map.js]
+        - id: ui.live
+          name: 读数据与写操作
+          kind: subsystem
+          role: core
+          responsibility: 页面的数据层：按路由读工具数据、覆盖原型渲染、发写操作（拍板、打回、追问等）并刷新。
+          codeRefs: [packages/ui/src/11-live.js]
+        - id: ui.start
+          name: 开始门
+          kind: subsystem
+          role: core
+          responsibility: 开始门卡与立项卡（逐条标错、改写、按修订确认、整张退回）、已确认约定页、回开始门授权页、立项与任务理解的问题页。
+          codeRefs: [packages/ui/src/12-start-gate.js, packages/ui/src/13-back-to-start.js, packages/ui/src/10-intake-q.js, packages/ui/src/10-intent-q.js]
+        - id: ui.release
+          name: 放行门
+          kind: subsystem
+          role: core
+          responsibility: 放行门审阅页：当初要做的、改完会怎样、方案图解、和约定对照（偏离卡）、证据与时间线；审核记录屏。
+          codeRefs: [packages/ui/src/10-x-release.js, packages/ui/src/05-review.js]
+        - id: ui.board
+          name: 看板与等你
+          kind: subsystem
+          role: core
+          responsibility: 任务看板、等你（按两道门分组）、任务列表。
+          codeRefs: [packages/ui/src/14-board.js, packages/ui/src/06-waiting.js, packages/ui/src/07-tasks.js]
+        - id: ui.global
+          name: 规则与全局页
+          kind: subsystem
+          responsibility: 全局页（统计、项目、能力等）、规则与关系页、审核策略页、第 5 版遗留屏。
+          codeRefs: [packages/ui/src/09-global.js, packages/ui/src/08-rules-rel.js, packages/ui/src/12-review-policy.js, packages/ui/src/10-v5.js]
+
+    # ─────────────── 业务模块 ───────────────
+    - id: flow
+      name: 业务模块
+      kind: subsystem
+      abstraction: 一个 gix 模块一个目录：工具定义、业务逻辑、SQL 分文件；跨模块读表直接写 SQL，改别人的事实只经地基的共享函数；按任务从线索走到合入的环节归组
+      responsibility: gix3 的全部业务（packages/core/src/modules/*）：线索与立项、任务与执行段、开始门与方案档案、检查项与证据判定、放行门与合入、发版对账与统计，以及把全部模块登记成工具清单的装配。
+      includes: [工具定义, 业务服务, 业务 SQL, 卡与门, 装配]
+      excludes: [HTTP / MCP 协议（在服务端）, 外部系统的真实现（在服务端）, 领域类型与写入口（在地基）]
+      docRefs: [docs/代码结构.md, docs/落地实现-两道门-v17.md]
+      children:
+        - id: flow.inflow
+          name: 线索与立项
+          kind: subsystem
+          responsibility: 把对话里冒出来的需求与缺陷原样录成线索、查重并入；把线索或已有 issue 变成任务（立项草稿、立项卡）。
+        - id: flow.work
+          name: 任务与执行段
+          kind: subsystem
+          role: core
+          responsibility: 任务这个事实：按 issue 建任务、事实态推导、审阅页聚合视图、看板与等你、放行门的事实汇总；执行段的领取、续期、释放、节点与汇报；执行留痕与对话里等人；我关心的新动静。
+        - id: flow.start
+          name: 开始门与方案
+          kind: subsystem
+          role: core
+          responsibility: 方案档案（开始档案、方案、偏离）、开工约定的确认 / 修订 / 撤销与回开始门授权、检查项落库、图解存档与核对、四种卡的出卡与拍板。
+        - id: flow.proof
+          name: 检查与证据
+          kind: subsystem
+          role: core
+          responsibility: 检查项的结果从哪来、算不算数：取证（CI、Remote、本机冒烟、执行机）、检查状态六态判定、本机执行机跑检查、换模型审核、规则与守下限。
+        - id: flow.merge
+          name: 放行门与合入
+          kind: subsystem
+          role: core
+          responsibility: 放行门判定（gate_check：缺项、冲突、结论，回写 GitLab 提交状态与备注）、人的追问与打回、本地托管端的合入。
+        - id: flow.ops
+          name: 发版、对账与运营
+          kind: subsystem
+          responsibility: 发版圈定与验收关口、在途对账与提醒、溯源与归因、统计、能力目录、项目登记、界面补的只读查看。
+        - id: flow.assembly
+          name: 装配
+          kind: subsystem
+          responsibility: 登记全部模块的工具清单、跨模块接线（installHooks）与包入口导出。
+          codeRefs: [packages/core/src/modules/registry.ts, packages/core/src/wiring.ts, packages/core/src/index.ts]
+
+    # ─────────────── 地基 ───────────────
+    - id: base
+      name: 地基
+      kind: subsystem
+      abstraction: 只放所有模块共用、不随业务变的机制：类型与表结构、连接与迁移、唯一写入口、工具框架、外部端口；不认识任何业务模块
+      responsibility: docs/代码结构.md 的 W0：全部枚举与行类型（与迁移的 check 约束一一对应）、连接池与事务、迁移与编号、runWrite 写入口与共享的任务 / 项目事实函数、defineTool / invokeTool 与信封、外部依赖端口与假实现、按项目选托管端、测试夹具。
+      includes: [领域类型, 存储与迁移, 写入口与共享事实, 工具框架, 端口与假实现, 托管端选择, 测试夹具]
+      excludes: [业务规则（在业务模块）, 端口真实现（在服务端）]
+      docRefs: [docs/代码结构.md]
+      children:
+        - id: base.domain
+          name: 领域类型
+          kind: subsystem
+          role: shared
+          responsibility: 全部枚举（zod，与迁移 check 约束对应）、全部表的行类型、调用方身份。
+          codeRefs: [packages/core/src/domain/**]
+        - id: base.db
+          name: 存储与迁移
+          kind: subsystem
+          responsibility: 连接池与 withTx、迁移框架与全部迁移脚本、编号分配（L-n / K-n / C1..）。
+          codeRefs: [packages/core/src/db/**, packages/core/migrations/**]
+        - id: base.write
+          name: 写入口与共享事实
+          kind: subsystem
+          role: core
+          responsibility: runWrite——所有写操作的唯一入口（事务内写业务表并记不可改的事件）；项目查找登记与任务事实态 setTaskStatus 这类跨模块共享的写函数。
+          codeRefs: [packages/core/src/write/**, packages/core/src/repo/**]
+        - id: base.tools
+          name: 工具框架
+          kind: subsystem
+          role: core
+          responsibility: defineTool / defineModule（一个定义同时生成 HTTP 与 MCP）、invokeTool（校验调用方 → 校验入参 → 执行 → 包信封）、信封与错误码、服务依赖与调用上下文。
+          codeRefs: [packages/core/src/tools/**, packages/core/src/context.ts]
+        - id: base.ports
+          name: 外部端口
+          kind: subsystem
+          role: port
+          responsibility: 外部依赖接口（GitLab、Remote、本机冒烟、本机 git、执行机、审核者）与内存假实现。
+          codeRefs: [packages/core/src/ports/**]
+        - id: base.forge
+          name: 托管端选择
+          kind: subsystem
+          responsibility: 按项目配置选 GitLab 或本地托管端（本地托管端的合入请求、流水线、可合并性、行数统计）。
+          codeRefs: [packages/core/src/forge/**]
+        - id: base.testing
+          name: 测试夹具
+          kind: subsystem
+          responsibility: 独立 schema 的测试库、假端口与可控时钟的测试环境、合格图解夹具。
+          codeRefs: [packages/core/src/testing/**]
+
+  strata:
+    root:
+      - id: server
+        name: 服务端
+        order: 1
+        asks: 能力怎么交到人和智能体手里（HTTP、MCP、页面）、外部系统怎么接进来？
+        admits: 它是常驻进程的协议、装配或真实现，自身不写业务规则吗？
+        mayDependOn: [ui, flow, base]
+        members: [server]
+      - id: cli
+        name: 命令行
+        order: 1
+        asks: 人和脚本在终端里怎么调工具？
+        admits: 它只经 HTTP 契约调服务端，不引用业务模块与地基吗？
+        mayDependOn: []
+        members: [cli]
+      - id: ui
+        name: 界面
+        order: 2
+        asks: 人在浏览器里看到什么、怎么拍板？
+        admits: 它是服务端托管的页面片段，运行时只经 HTTP 取数据与发写操作吗？
+        mayDependOn: []
+        members: [ui]
+      - id: flow
+        name: 业务模块
+        order: 2
+        asks: 任务从线索到合入的每一步，规则是什么、事实记在哪？
+        admits: 它是某个业务环节的工具、服务或 SQL，换掉 HTTP 与外部系统仍然成立吗？
+        mayDependOn: [base]
+        members: [flow]
+      - id: base
+        name: 地基
+        order: 3
+        asks: 所有业务共用的类型、存储、写入口、工具框架与端口是什么？
+        admits: 它不认识任何具体业务模块，换一个业务仍然有用吗？
+        mayDependOn: []
+        members: [base]

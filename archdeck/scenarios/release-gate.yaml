@@ -1,0 +1,44 @@
+scenario:
+  id: sc.release-gate
+  name: 放行门放行
+  description: 智能体建好合入请求后调 gate_check：GIX 按合入请求的头提交取齐证据、逐项判检查状态、核对规则下限、审核与冲突，记下判定并回写 GitLab；人打开放行门看方案、和约定对照、证据，门绿后点合入（本地托管端由 GIX 合入）。偏离只提示、不拦合入。
+  cause: 智能体建好或更新了合入请求，要让合入门变绿
+  evidence: [packages/server/test/w2-scene1.test.ts, packages/server/test/k3-ci-gate.test.ts, packages/server/test/local-forge.test.ts]
+  steps:
+    - call: { id: gate-check, from: actor.agent, to: server.routes.mcp, label: 'gate_check(project, mr_iid)' }
+    - async: { from: server.routes.mcp, to: base.tools, label: 'invokeTool(gateCheckTool)' }
+    - async: { from: base.tools.invoke, to: flow.merge.gate.tools, label: 'handler(ctx, input)' }
+    - async: { from: flow.merge.gate.tools, to: flow.merge.gate.decide, label: 'gateCheck(ctx, input)' }
+    - async: { from: flow.merge.gate.decide, to: flow.merge.gate.head, label: 'resolveMrHead(project, mr_iid)' }
+    - async: { from: flow.merge.gate.decide, to: flow.merge.gate.pipeline, label: 'mergeCheckOf / pipelineOf（冲突与流水线）' }
+    - async: { from: flow.merge.gate.decide, to: flow.proof.evidence, relation: rel.merge.decide-reports, label: 'fetchFromRoundReports（自动补取证）' }
+    - async: { from: flow.merge.gate.decide, to: flow.start.plan, relation: rel.merge.decide-rulechecks, label: 'ensureRuleChecks(task, changedPaths)' }
+    - loop:
+        while: 每个 pre_merge 检查项
+        steps:
+          - async: { from: flow.merge.gate.decide, to: flow.proof.verdict, relation: rel.merge.decide-judge, label: 'judgeCheck(check, head)' }
+    - async: { from: flow.merge.gate.decide, to: flow.proof.evidence, relation: rel.merge.decide-rulegap, label: 'w2Hooks().missingByRule(task, paths)' }
+    - async: { from: flow.merge.gate.decide, to: flow.start.explain, label: '图解核对 lintExplain' }
+    - async: { from: flow.merge.gate.decide, to: base.write, label: 'runWrite(gate.check)' }
+    - async: { from: flow.merge.gate.decide, to: flow.proof.review, label: 'openFindings（审核缺项）' }
+    - async: { from: flow.merge.gate.decide, to: flow.proof.verdict, relation: rel.merge.decide-persist, label: 'persistVerdict(v)' }
+    - async: { from: flow.merge.gate.decide, to: flow.merge.gate.publish, label: 'publishGate(decision)' }
+    - async: { from: flow.merge.gate.publish, to: base.forge, label: '提交状态 gix/gate + MR 备注' }
+    - call: { id: human-open, from: actor.human, to: ui.release, label: '打开放行门：当初要做的、和约定对照、证据' }
+    - async: { from: ui.live.data, to: server.routes.tools, relation: rel.ui.live-read, label: 'task_get(detail=full)' }
+    - call: { from: flow.work.task.tools, to: flow.work.task.view, label: 'taskView(task)' }
+    - call: { from: flow.work.task.view, to: flow.work.task.release, label: 'releaseBrief（结论、可信度、偏离）' }
+    - alt:
+        - when: 门绿，人点合入（本地托管端）
+          steps:
+            - async: { id: merge, from: ui.release.gate.actions, to: ui.live.data, label: 'api(mr_merge)' }
+            - async: { from: ui.live.data, to: server.routes.tools, relation: rel.ui.live-write, label: 'POST /api/tools/mr_merge' }
+            - async: { from: server.routes.tools, to: base.tools, label: 'invokeTool(mrMerge)' }
+            - async: { from: base.tools.invoke, to: flow.merge.forge, label: 'handler(ctx, input)' }
+            - async: { from: flow.merge.forge, to: server.adapters, label: 'gitLocal.mergeInto(repo, head, target)' }
+            - async: { from: flow.merge.forge, to: base.write, label: 'runWrite(mr.merged)' }
+            - async: { from: flow.merge.forge, to: flow.ops.release, label: 'advanceMergedTasks(project)' }
+        - when: 人追问或打回某一处
+          steps:
+            - async: { id: reject, from: ui.release.gate.actions, to: ui.live.data, label: 'api(review_question / review_reject)' }
+            - async: { from: ui.live.data, to: server.routes.tools, relation: rel.ui.live-write, label: 'POST /api/tools/review_reject' }

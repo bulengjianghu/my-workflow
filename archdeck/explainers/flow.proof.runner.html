@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta name="arch-origin" content="v1 task=gix%2310032 at=2026-11-26 via=post_merge">
+    <meta name="arch-basis" content="v1 206881dc99e8e9fe flow.proof.runner#abstraction=7d63681d flow.proof.runner#children=4132543c flow.proof.runner#excludes=135c40ce flow.proof.runner#invariants=86c528db flow.proof.runner#responsibility=bbc754d9 flow.proof.runner#summary=4a5f3d98 flow.proof.runner.grant#summary=e8d4b2e2 flow.proof.runner.judge#summary=3156b88f flow.proof.runner.service#summary=eb081a48 flow.proof.runner.tools#summary=c602a646 rel:rel.proof.runner-grant=be28e9da rel:rel.proof.runner-judge=cb0fe250 rel:rel.proof.runner-tools=1c230344">
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>本机执行机 · 智能体只按按钮，GIX 自己跑</title>
+    <style>
+      :root {
+        --bg: #ffffff; --text: #1f2328; --text-2: #57606a; --line: #d0d7de; --soft: #f6f8fa;
+        --biz: #2e9e7a; --biz-soft: #e3f4ee;
+        --srv: #5b6fd6; --srv-soft: #e9ecfb;
+        --base: #8a8f98; --base-soft: #eef0f2;
+        --ok: #1a7f37; --bad: #cf222e; --warn: #9a6700; --warn-soft: #fff8c5;
+        color-scheme: light dark;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0d1117; --text: #e6edf3; --text-2: #9da7b3; --line: #30363d; --soft: #161b22;
+          --biz: #4cc49e; --biz-soft: #10342a;
+          --srv: #8a9af2; --srv-soft: #1c2352;
+          --base: #a9aeb6; --base-soft: #23272e;
+          --ok: #3fb950; --bad: #f85149; --warn: #d29922; --warn-soft: #3b2e0a;
+        }
+      }
+      body { margin: 0; padding: 16px 18px 28px; background: var(--bg); color: var(--text);
+        font: 13px/1.65 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif; }
+      h1 { font-size: 14px; margin: 0 0 4px; }
+      h2 { font-size: 12.5px; margin: 18px 0 4px; }
+      .lede { color: var(--text-2); margin: 0 0 8px; }
+      figure { margin: 6px 0 2px; }
+      figcaption { font-size: 11px; color: var(--text-2); margin-top: 4px; }
+      svg { width: 100%; height: auto; display: block; }
+      svg text { font-family: inherit; fill: var(--text); font-size: 11px; }
+      svg .m { fill: var(--text-2); }
+      svg .t { font-size: 12px; font-weight: 600; }
+    </style>
+  </head>
+  <body>
+    <h1>本机执行机：智能体只按按钮，GIX 自己跑、自己判</h1>
+    <p class="lede">
+      <span data-arch="flow.proof">检查与证据</span>里的<span data-arch="flow.proof.runner">本机执行机</span>替代「智能体在自己目录里跑完再转述」。<span data-arch="flow.proof.runner.tools">执行机工具</span>受理，<span data-arch="flow.proof.runner.grant">副作用常驻授权</span>管同意，<span data-arch="flow.proof.runner.service">受理与后台执行</span>开跑并写证据，<span data-arch="flow.proof.runner.judge">退出码判定</span>出结果。
+    </p>
+
+    <h2>一次执行</h2>
+    <figure>
+      <svg viewBox="0 0 480 236" role="img" aria-label="受理：锁任务再锁检查项，拒绝重复；有副作用时看授权，覆盖全部就跑，否则出同意卡等人；后台：在头提交的干净 worktree 里准备、跑命令，按退出码判，写证据，让门重判">
+        <defs>
+          <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)"/></marker>
+        </defs>
+        <text x="8" y="14" class="m">受理（一个事务里）</text>
+        <g data-arch="flow.proof.runner.tools"><rect x="8" y="22" width="96" height="40" rx="7" fill="var(--biz-soft)" stroke="var(--biz)"/><text x="56" y="40" text-anchor="middle" class="t">check_run</text><text x="56" y="55" text-anchor="middle" class="m">只带编号</text></g>
+        <line x1="104" y1="42" x2="120" y2="42" stroke="var(--text-2)" marker-end="url(#a)"/>
+        <g data-arch="flow.proof.runner.service"><rect x="122" y="22" width="110" height="40" rx="7" fill="var(--biz-soft)" stroke="var(--biz)"/><text x="177" y="40" text-anchor="middle" class="t">定头提交</text><text x="177" y="55" text-anchor="middle" class="m">已在跑 → 拒</text></g>
+        <line x1="232" y1="42" x2="248" y2="42" stroke="var(--text-2)" marker-end="url(#a)"/>
+        <g data-arch="flow.proof.runner.grant"><rect x="250" y="22" width="104" height="40" rx="7" fill="var(--biz-soft)" stroke="var(--biz)"/><text x="302" y="40" text-anchor="middle" class="t">有副作用？</text><text x="302" y="55" text-anchor="middle" class="m">授权全覆盖？</text></g>
+        <line x1="354" y1="42" x2="370" y2="42" stroke="var(--text-2)" marker-end="url(#a)"/>
+        <text x="362" y="34" text-anchor="middle" class="m" font-size="10.5">否</text>
+        <rect x="372" y="22" width="100" height="40" rx="7" fill="none" stroke="var(--base)" stroke-dasharray="4 3"/>
+        <text x="422" y="40" text-anchor="middle">同意卡 → 人</text>
+        <text x="422" y="55" text-anchor="middle" class="m">同意后再调一次</text>
+        <line x1="302" y1="62" x2="302" y2="94" stroke="var(--text-2)" marker-end="url(#a)"/>
+        <text x="308" y="82" class="m" font-size="10.5">无 / 已覆盖</text>
+        <!-- 后台 -->
+        <text x="8" y="108" class="m">后台</text>
+        <rect x="8" y="96" width="464" height="2" fill="var(--line)"/>
+        <rect x="8" y="116" width="150" height="52" rx="7" fill="var(--srv-soft)" stroke="var(--srv)" stroke-dasharray="4 3"/>
+        <text x="83" y="136" text-anchor="middle">头提交的临时副本</text>
+        <text x="83" y="153" text-anchor="middle" class="m">准备 → 命令（服务端适配）</text>
+        <line x1="158" y1="142" x2="176" y2="142" stroke="var(--text-2)" marker-end="url(#a)"/>
+        <g data-arch="flow.proof.runner.judge"><rect x="178" y="116" width="110" height="52" rx="7" fill="var(--biz)" stroke="var(--biz)"/><text x="233" y="138" text-anchor="middle" class="t" fill="var(--bg)">按退出码判</text><text x="233" y="155" text-anchor="middle" fill="var(--bg)">不看报告</text></g>
+        <line x1="288" y1="142" x2="306" y2="142" stroke="var(--text-2)" marker-end="url(#a)"/>
+        <g data-arch="flow.proof.runner.service"><rect x="308" y="116" width="78" height="52" rx="7" fill="var(--biz-soft)" stroke="var(--biz)"/><text x="347" y="138" text-anchor="middle">写证据</text><text x="347" y="155" text-anchor="middle" class="m">含原文与输出</text></g>
+        <line x1="386" y1="142" x2="404" y2="142" stroke="var(--text-2)" marker-end="url(#a)"/>
+        <rect x="406" y="116" width="66" height="52" rx="7" fill="none" stroke="var(--base)" stroke-dasharray="4 3"/>
+        <text x="439" y="138" text-anchor="middle" class="m">合入门</text>
+        <text x="439" y="155" text-anchor="middle" class="m">重判</text>
+        <text x="8" y="196" class="m">命令从哪来：检查项在方案里登记的执行规格（准备、命令、超时、副作用），</text>
+        <text x="8" y="214" class="m">不是这次调用的入参。智能体能决定「跑哪一项」，不能决定「怎么跑、算不算过」。</text>
+      </svg>
+      <figcaption>受理与同意放在同一个锁里复核，两个会话同时按也只会跑一次、只出一张卡。干净副本绑在头提交上，跑的就是要合的那一版，不会混进智能体目录里没提交的改动。</figcaption>
+    </figure>
+
+    <h2>退出码怎么变成结果</h2>
+    <figure>
+      <svg viewBox="0 0 480 138" role="img" aria-label="前提不满足、准备失败、命令没起来或 126/127 是环境异常；命令超时或非零是未通过；全部为零是通过">
+        <rect x="8" y="8" width="150" height="122" rx="8" fill="var(--soft)" stroke="var(--base)"/>
+        <text x="83" y="28" text-anchor="middle" class="t">环境异常</text>
+        <text x="20" y="50">仓库 / 提交 / 依赖不在</text>
+        <text x="20" y="68">准备步骤失败或超时</text>
+        <text x="20" y="86">命令没起来</text>
+        <text x="20" y="104">退出码 126 / 127</text>
+        <text x="20" y="122" class="m">代码还没被测到</text>
+        <rect x="165" y="8" width="150" height="122" rx="8" fill="var(--soft)" stroke="var(--bad)"/>
+        <text x="240" y="28" text-anchor="middle" class="t" fill="var(--bad)">未通过</text>
+        <text x="177" y="50">命令超时</text>
+        <text x="177" y="68">退出码非 0</text>
+        <text x="177" y="122" class="m">命令跑起来了，结果不对</text>
+        <rect x="322" y="8" width="150" height="122" rx="8" fill="var(--biz-soft)" stroke="var(--ok)"/>
+        <text x="397" y="28" text-anchor="middle" class="t" fill="var(--ok)">通过</text>
+        <text x="334" y="50">每条命令都是 0</text>
+        <text x="334" y="122" class="m">junit / TAP 只作展示</text>
+      </svg>
+      <figcaption>分界线是「被测的代码有没有真正跑起来」：没跑起来不能怪代码，跑起来才谈对错。退出码是各种测试框架唯一共同的约定，解析报告只用来让人看清是哪条用例。</figcaption>
+    </figure>
+
+    <h2>为什么副作用要人点头</h2>
+    <figure>
+      <svg viewBox="0 0 480 96" role="img" aria-label="命令声明的副作用逐条与人的常驻授权对照，全部被覆盖才直接跑，有一条没覆盖就出卡等人">
+        <rect x="8" y="10" width="140" height="76" rx="8" fill="var(--soft)" stroke="var(--line)"/>
+        <text x="78" y="30" text-anchor="middle" class="t">命令声明的副作用</text>
+        <text x="20" y="52">发测试短信</text>
+        <text x="20" y="72">写共享测试库</text>
+        <rect x="170" y="10" width="140" height="76" rx="8" fill="var(--biz-soft)" stroke="var(--biz)"/>
+        <text x="240" y="30" text-anchor="middle" class="t">人的常驻授权</text>
+        <text x="182" y="52">✓ 发测试短信</text>
+        <text x="182" y="72" class="m">— 没授权</text>
+        <rect x="332" y="10" width="140" height="76" rx="8" fill="var(--warn-soft)" stroke="var(--warn)"/>
+        <text x="402" y="34" text-anchor="middle" class="t">差一条 → 出卡</text>
+        <text x="402" y="56" text-anchor="middle" class="m">全覆盖才免问</text>
+        <text x="402" y="74" text-anchor="middle" class="m">撤销按库里顺序生效</text>
+      </svg>
+      <figcaption>执行机替人按下的是真按钮，碰到共享环境的后果要人担。常驻授权让反复跑的安全项不必每次问，但只要多出一条没见过的副作用，就退回到当面同意。</figcaption>
+    </figure>
+
+    <h2>比较的两头由 GIX 定好再交给命令</h2>
+    <figure>
+      <svg viewBox="0 0 480 150" role="img" aria-label="合入请求的目标分支与约定里的草图由 GIX 取出，作为两个环境变量注入临时副本里的命令；跑完记录里多了目标分支当时的提交与草图核对原文，交给取证解析">
+        <defs>
+          <marker id="c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)"/></marker>
+        </defs>
+        <rect x="8" y="14" width="136" height="30" rx="6" fill="none" stroke="var(--base)" stroke-dasharray="4 3"/>
+        <text x="76" y="34" text-anchor="middle" class="m">合入请求的目标分支</text>
+        <rect x="8" y="60" width="136" height="30" rx="6" fill="none" stroke="var(--base)" stroke-dasharray="4 3"/>
+        <text x="76" y="80" text-anchor="middle" class="m">约定里的草图</text>
+        <g data-arch="flow.proof.runner.service"><rect x="166" y="14" width="146" height="76" rx="7" fill="var(--biz-soft)" stroke="var(--biz)"/>
+          <text x="239" y="34" text-anchor="middle" class="t">开跑前注入</text>
+          <text x="239" y="56" text-anchor="middle">$GIX_TARGET_REF</text>
+          <text x="239" y="76" text-anchor="middle">$GIX_SKETCH</text></g>
+        <line x1="144" y1="29" x2="164" y2="44" stroke="var(--text-2)" marker-end="url(#c)"/>
+        <line x1="144" y1="75" x2="164" y2="66" stroke="var(--text-2)" marker-end="url(#c)"/>
+        <text x="154" y="104" class="m" font-size="10.5">草图只给架构检查</text>
+        <rect x="334" y="14" width="138" height="76" rx="7" fill="var(--srv-soft)" stroke="var(--srv)" stroke-dasharray="4 3"/>
+        <text x="403" y="40" text-anchor="middle">临时副本里跑</text>
+        <text x="403" y="60" text-anchor="middle" class="m">架构台在这里核对</text>
+        <line x1="312" y1="52" x2="332" y2="52" stroke="var(--text-2)" marker-end="url(#c)"/>
+        <line x1="403" y1="90" x2="403" y2="112" stroke="var(--text-2)" marker-end="url(#c)"/>
+        <rect x="270" y="114" width="202" height="30" rx="6" fill="var(--soft)" stroke="var(--line)"/>
+        <text x="371" y="134" text-anchor="middle" class="m">记下目标分支当时的提交 · 核对原文</text>
+        <line x1="270" y1="129" x2="226" y2="129" stroke="var(--text-2)" marker-end="url(#c)"/>
+        <rect x="120" y="114" width="104" height="30" rx="6" fill="none" stroke="var(--base)" stroke-dasharray="4 3"/>
+        <text x="172" y="134" text-anchor="middle" class="m">取证解析成证据</text>
+      </svg>
+      <figcaption>架构检查要回答「比目标分支多改了什么、和约定的结构差多少」；比较的两头要是由智能体自己给，就能挑一个对自己有利的基准。所以两头都由 GIX 从自己的记录里取，跑完连同当时目标分支的提交一起记下，事后能原样对上。结果仍只看退出码，核对原文交给取证。</figcaption>
+    </figure>
+  </body>
+</html>

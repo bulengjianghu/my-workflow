@@ -1,0 +1,491 @@
+# 区域：界面（gix3 packages/ui/src）——服务端托管的单页。
+# 2026-11-24 由 AI 生成（fx-model 区域子代理）。
+# 源码形态：01-head.html + 按文件名顺序的原生 JS 片段，build.ts 各包一个 <script> 拼成一页；片段之间不 import、共用全局作用域，
+# 后面的片段用同名 function 声明或「存原函数再重赋值」覆盖前面的（如 14-board 包 loadAll / render，12-start-gate 包 pageHTML）。
+# 所以片段之间的调用代码事实里看不到导入，关系一律写 via: channel:script@ui.shell（拼接契约在 build.ts），标签显示「通道」。
+# 单文件内的清晰子结构写成概念子模块（不写 codeRefs，04 §3.7）。
+# 2026-11-25 按 gix3 fusion/main @ b2d88b6 补齐（融合 W3 / W4，fx-model2）。
+
+modules:
+  # ───────── 根层与第二级的补充条目（骨架已写的字段不重写） ─────────
+  - id: ui
+    name: 界面
+    summary: 给人一页看等你、两道门与任务，并把拍板交回服务端
+    invariants:
+      - 只有 ui.live 发网络请求：读与写都经它的 api() 调 POST /api/tools/<名>，图解经 /explain/
+      - 结论与状态读服务端给的（release_state、brief、board、waiting_list、start_contract），换算层只改形状
+
+  - id: ui.shell
+    name: 页面骨架与原型核心
+    summary: 把片段拼成一页并注入令牌与身份，提供原型公共函数
+    abstraction: 按「拼接 / 公共原语 / 原型数据与逻辑」切分：构建函数只拼不转译，原型逻辑是后面片段覆盖的底版
+
+  - id: ui.map
+    name: 数据换算
+    summary: 把服务端工具数据换成原型数据形状 S
+    abstraction: 一类服务端对象一个 lv* 换算函数（任务、卡、检查项、证据、线索、规则、门），只做形状与文案映射，结论字段原样搬
+    invariants:
+      - 纯函数：不碰 DOM、不发请求、不读全局状态 S（可在 vm 里单测）
+      - 门的结论 k 只从服务端 release_state.k 映射；没有 release_state 即「还没判」
+      - 门缺项归谁照服务端挡门项清单 release_state.blockers；清单里没有的（旧服务端）照抄门判
+      - 服务端没给的字段给 null，界面显示「—」，不造数据
+    excludes: [调工具读数据 → ui.live, 判门与缺什么 → flow.merge.gate, 放行状态与偏离卡 → flow.work.task]
+
+  - id: ui.live
+    name: 读数据与写操作
+    summary: 读齐各项目的工具数据并发出人的写操作，写后整页重读
+    abstraction: 按「数据层 / 覆盖原型屏 / 写操作」切分：数据层是唯一的网络出口，各屏只读 S、写操作都经数据层再整页重读
+    invariants:
+      - fetch 只出现在本文件：工具调用全经 api()（带注入的令牌与 x-gix3-actor），图解块经 /explain/
+      - 撤销窗口内的卡记在 PENDING，重读时剔除，到期才提交 card_decide
+      - 写操作成功或失败后都 reload()，界面上的结论以重读到的服务端数据为准
+    excludes: [放行门审阅页的五块 → ui.release, 开始门卡与开工约定页 → ui.start, 等你分组与任务列表行 → ui.board]
+
+  - id: ui.start
+    name: 开始门
+    summary: 让人逐条确认或退回开始门卡、立项卡，回看开工约定
+    abstraction: 开始门卡与立项卡共用一套确认组件；确认后的页面只读服务端唯一一份开工约定；回开始门另成一页
+    invariants:
+      - 确认、退回、先放着、不做都只调 card_decide（via=ui），撤销确认只调 start_revoke，提交后整页重读
+      - 开工约定页只读 task_get 的 start_contract，要改先撤销确认
+    excludes: [生成卡与条文 → flow.start.card, 开工约定的落库与生效 → flow.start.plan, 等你队列 → ui.board]
+
+  - id: ui.release
+    name: 放行门
+    summary: 让人一屏看懂能不能合、要判断什么，并能打回
+    abstraction: 首屏五块各说一个事实、其余收进证据折叠；结论与要你判断的卡只读服务端 brief 与 release_state
+    invariants:
+      - 放行门页的数据只取 task_get full 的 brief 与 release_state，不在客户端另算结论
+      - 打回与撤销打回只调 review_reject / review_reject_undo，回来后整页重读再渲染，不先改界面上的结论
+    excludes: [算放行状态与偏离 → flow.work.task, 判门 → flow.merge.gate, 本地托管合入 → ui.live]
+
+  - id: ui.board
+    name: 看板与等你
+    summary: 按两道门分组列出等你的事，一行一任务列出状态
+    abstraction: 包一层数据层与原型的等你 / 任务列表，条目与计数只来自服务端；窄屏把表格改成卡片
+    invariants:
+      - 等你的条目与分组只来自 waiting_list，客户端只滤掉撤销窗口里刚处理的
+      - 任务列表一行只读 task_get 的 board.row（阶段、门结论、待办分开存）
+    excludes: [排出等你与分组 → flow.work.task, 各张卡的拍板页 → ui.start]
+
+  - id: ui.global
+    name: 规则与全局页
+    summary: 提供页面外壳与路由，以及规则、统计、审核策略等全局页
+    abstraction: 一个文件一类页；09-global 兼任外壳（侧栏、路由、render），各屏的页面函数由后面的片段覆盖
+
+  # ───────────────────────── ui.shell ─────────────────────────
+  - id: ui.shell.page
+    parent: ui.shell
+    name: 页面骨架与样式
+    kind: component
+    summary: 给出单页的 HTML 骨架与全部视觉样式
+    responsibility: 01-head.html：视觉 token、明暗主题、各屏样式与 body 骨架；不含脚本逻辑（放行门、看板的补充样式在各自片段里注入）。
+    codeRefs: [packages/ui/src/01-head.html]
+
+  - id: ui.shell.core
+    parent: ui.shell
+    name: 公共原语
+    kind: component
+    summary: 提供状态标签、提示、撤销窗口、弹窗与抽屉
+    responsibility: 02-core.js：状态 / 证据级别 / 类型标签，复制、主题，toast 与 withUndo（5 秒撤销窗口），模态框与右侧抽屉的开关；不读服务端。
+    codeRefs: [packages/ui/src/02-core.js]
+
+  - id: ui.shell.proto
+    parent: ui.shell
+    name: 原型数据与逻辑
+    kind: component
+    summary: 提供原型的数据壳、派生函数与地址栏路由解析
+    responsibility: >-
+      03-data.js 的样例数据壳与 04-logic.js 的原型逻辑：seed / hydrate、门与状态派生（status、judgeLine、attention「要你留意」）、
+      等你队列与计数、发版阻塞、parseHash / go / setQ。多数派生函数被 11-live、14-board 用服务端数据版本覆盖。
+    codeRefs: [packages/ui/src/03-data.js, packages/ui/src/04-logic.js]
+
+  - id: ui.shell.build
+    parent: ui.shell
+    name: 单页构建
+    kind: component
+    summary: 把片段按序拼成一页，并注入令牌与界面身份
+    responsibility: build.ts（包入口）：buildUiHtml 读 01-head.html 与按文件名排序的 .js 各包一个 <script>，不打包不转译；injectBoot 把令牌、actor、项目写进 BOOT_MARK 处。不负责托管与缓存（服务端）。
+    codeRefs: [packages/ui/src/build.ts]
+    provides: [if.ui.shell.buildUiHtml, if.ui.shell.injectBoot]
+
+  # ───────────────────────── ui.live（概念子模块，同在 11-live.js） ─────────────────────────
+  - id: ui.live.data
+    parent: ui.live
+    name: 数据层
+    kind: component
+    summary: 调服务端工具读齐数据换成 S，出错时转离线并重连
+    responsibility: >-
+      api(tool, body)：POST /api/tools/<名>，带 window.GIX3_BOOT 注入的令牌与身份，统一抛 offline / 服务端错误码；loadAll：project_list → 每项目并发读 task_list、card_list、lead_list、rule_list、stats、glossary_get（说明书卡另收进 archCards 交给看板渲染），再逐任务 task_get(full)、evidence_list、图解块，用 ui.map 换算后整体替换 S；reload 重读并重画；连不上时每 10 秒重连，可见时每 60 秒刷新。
+
+  - id: ui.live.derive
+    parent: ui.live
+    name: 客户端派生
+    kind: component
+    summary: 从换算好的门与卡派生状态词、判断行与队列
+    responsibility: >-
+      覆盖原型的 gate / status / judgeLine / queue / railHTML：状态词与判断行由 ui.map 换出的门结论拼成；
+      queue 在客户端把发问、合入审阅、立项 / 审批、智能体自建、开始门、回开始门合成一份并排序（14-board 已用 waiting_list 覆盖）。
+      原型 04-logic 的 attention「要你留意」不再在这里另算（第 17 版 X1）。
+
+  - id: ui.live.review
+    parent: ui.live
+    name: 审阅页覆盖
+    kind: component
+    summary: 把任务页交给放行门渲染，提供证据抽屉、打回与本地合入
+    responsibility: >-
+      reviewHTML 直接转给放行门 releaseGateHTML；保留证据抽屉 evHTML、代码抽屉、完整图解页 explainFull、时间线与档案；
+      「打回」submitChange 在撤销窗口到期后调 review_reject；本地托管端的合入 mergeLocal 调 mr_merge（不撤销），GitLab 的只跳链接。
+      S6 三层版 reviewHTMLv1 留作对照、不挂路由。
+
+  - id: ui.live.cards
+    parent: ui.live
+    name: 等你里的卡
+    kind: component
+    summary: 让人回答发问、拍板立项 / 审批 / 绕过与智能体自建
+    responsibility: >-
+      发问卡、立项卡（含出处下钻：线索原文、主干代码片段 code_snippet、人说的原话）、审批卡、绕过卡的页面与提交：
+      经 deferCard 进撤销窗口、到期调 card_decide（via=ui）；智能体自建的「留着 / 不做」调 task_self_made_ack。有条文的立项卡由开始门组件接管。
+
+  - id: ui.live.pages
+    parent: ui.live
+    name: 列表与全局页覆盖
+    kind: component
+    summary: 用服务端数据画线索、规则、发版、统计、新建与设置
+    responsibility: >-
+      覆盖原型的任务列表（已被 14-board 再覆盖）、线索、名词表（glossary_set）、规则与规则编辑（rule_upsert）、发版、统计、侧栏、命令面板、
+      新建任务（task_open）与线索（lead_record）、设置；liveAct 接管全局动作里绑死示例数据的分支（标记可发 release_mark_ready、撤回 / 标重复线索），先交给放行门 rgAct。
+
+  # ───────────────────────── ui.start ─────────────────────────
+  - id: ui.start.gate
+    parent: ui.start
+    name: 开始门卡与开工约定
+    kind: component
+    summary: 渲染开始门卡与有条文的立项卡，提交拍板，展示开工约定
+    responsibility: >-
+      12-start-gate.js：开始门卡（start）与有条文的立项卡共用的确认组件（结构条文 a1.. 单列在「架构落点」一块，代价里标出架构台判的难撤回）、开工约定页 #/contract/<任务>（同样带架构落点）、撤销确认与「要图」；立项卡上「怎么验收」一块（检查项草案逐条：编号、名字、类别、取证命令，L-85）；不负责发问卡与审批卡（ui.live.cards）。
+      第三轮：拍板区分三组——要你定的（逐条）、怎么验收（整组认可）、智能体替你定了 N 件（默认收起）；题干一句、每个选项「做法 —— short」一行，情境与对照收进「为什么问」；标题下一行摘要（编号 · 档 · 要你定 N 件 · 尺寸 · 难撤回）；重写差异只在人看过旧卡时一行列出、点开看对照，打开卡时报 card_seen（S1）；落点图下的图例：每个模块一句话、层、新建的放在哪、去架构台的深链，架构台没接上只列名字（S2）；小档标识与理由、「改成标准档」（S3）。有图例又没有结构条文时不出「架构落点」块（没交草图时只留一句「放行门不核结构偏离」）；要你定 0 件且有验收组时不出空组；右栏「怎么审」标出是谁配的（你改过 / 预填来源），「要不要做」没有依赖时写「无依赖」，「不做」条文带出处。
+    abstraction: 按「确认组件 / 约定页 / 挂载与提交」切分：组件只改本地编辑态 SG，提交时一次组装 card_decide 的入参
+    codeRefs: [packages/ui/src/12-start-gate.js]
+
+  - id: ui.start.gate.confirm
+    parent: ui.start.gate
+    name: 确认组件
+    kind: component
+    summary: 让人逐条 ✓ ✕、就地改写条文并答方向题
+    responsibility: >-
+      一句话 → 任务图（按将生效的条文画）→ 有出处的一组 → 确认区（推断条文逐条 ✓ ✕、删掉或改成）→ 智能体自己定的 →
+      方向题（情境、选项的做法 / 会怎样 / 好处 / 代价 / 怎么验）→「怎么审」→ 右栏的决定（确认只列这次会改变什么，退回就地出意见框）。
+
+  - id: ui.start.gate.contract
+    parent: ui.start.gate
+    name: 开工约定页
+    kind: component
+    summary: 展示确认后唯一一份开工约定，提供撤销确认与要图
+    responsibility: 从 task_get 的 start_contract 读一句话、任务图、条文、方向与回看；「撤销确认」调 start_revoke 后跳到新的开始门卡；「要图」记成一条 review_question 追问。
+
+  - id: ui.start.gate.mount
+    parent: ui.start.gate
+    name: 挂载与提交
+    kind: component
+    summary: 把开始门卡挂进等你与路由，并把拍板提交给服务端
+    responsibility: 包一层 renderWaiting / intakeCard / pageHTML / crumbHTML；sgSubmit 把确认 / 退回 / 先放着 / 不做连同修订、方向题答案、审法组装成 card_decide（via=ui），成功后重读并跳到开工约定页或回等你。
+
+  - id: ui.start.back
+    parent: ui.start
+    name: 回开始门
+    kind: component
+    summary: 让人对回开始门的提案选一项授权，并标出在对话里等你
+    responsibility: 13-back-to-start.js：回开始门页 #/back/<任务>/<卡>（情况、改前改后、四段出题），提交调 card_decide；待答 / 已授权 / 已作废读任务视图的 back_to_start；包一层 pageHTML / crumbHTML / 放行门顶部条 / 自建标签。
+    codeRefs: [packages/ui/src/13-back-to-start.js]
+
+  - id: ui.start.intake-q
+    parent: ui.start
+    name: 立项问题页
+    kind: component
+    summary: 渲染立项卡的线索原文分块与 v3 立项问题栏
+    responsibility: 10-intake-q.js：线索正文分块、v3 立项卡的主栏与侧栏 HTML；不提交（提交在 ui.live.cards / ui.start.gate）。
+    codeRefs: [packages/ui/src/10-intake-q.js]
+
+  - id: ui.start.intent-q
+    parent: ui.start
+    name: 任务理解问题
+    kind: component
+    summary: 校验并呈现任务模型里的问题与名词提示
+    responsibility: 10-intent-q.js：任务理解问题的规整、合法性检查、未定位计数、名词弹层与智能体分组；只画不提交。
+    codeRefs: [packages/ui/src/10-intent-q.js]
+
+  # ───────────────────────── ui.release ─────────────────────────
+  - id: ui.release.gate
+    parent: ui.release
+    name: 放行门审阅页
+    kind: component
+    summary: 用五块首屏讲清能不能合，证据收进折叠
+    responsibility: >-
+      10-x-release.js：releaseGateHTML 与骨架屏、抽屉（动了哪里、原始记录、冲突、回退、运行记录、约定原文）、图解定位、点击分派 rgAct、打回发送 rgSend 与手机底栏；「要你判断的」里约定外的连线单独标出，末尾一行「约定内的新连线，描述待跟上 N 条」与「约定新建的模块 N 个，合入后说明书补」（只提示）；检查项一栏列出「开工前你没看到」的检查项；样式在本文件注入。
+      第三轮：方案图解下的图例（S2）；判断卡首屏只留标题与建议，其余收进折叠（S1-e）；小档超出提示（S3）；页头标题旁「⋯」菜单（不做 / 先放着 / 改回进行中，必填理由，调 task_set_status）与合入前列出会作废的待答回开始门卡（先去答 / 照样合入）（S4，16-r3-task.js 包 rgTopHTML / mergeLocal / clickGitlab）。
+    abstraction: 按「首屏五块 / 证据折叠与抽屉 / 图解定位 / 动作」切分：每个事实只说一次，动作只发打回类写操作
+    codeRefs: [packages/ui/src/10-x-release.js, packages/ui/src/16-r3-task.js]
+
+  - id: ui.release.gate.top
+    parent: ui.release.gate
+    name: 顶部常驻条
+    kind: component
+    summary: 一句话给出能不能合与你现在要做什么
+    responsibility: 读 release_state.headline 出结论，配合入 / 整单打回 / 撤销打回 / 回退按钮；回归提示条。
+
+  - id: ui.release.gate.body
+    parent: ui.release.gate
+    name: 首屏五块
+    kind: component
+    summary: 摆出当初要做的、改完会怎样、图解、要你判断的、能信吗
+    responsibility: 读 brief：当初要做的（开工约定）、改完会怎样、方案图解（标偏离角标）、要你判断的（每件「改成 → 为什么 → 最坏 → 建议」，带追问 / 打回这处）、能信吗一行。
+
+  - id: ui.release.gate.evidence
+    parent: ui.release.gate
+    name: 证据折叠与抽屉
+    kind: component
+    summary: 把检查项、审核、动了哪里与约定对照收进一个折叠
+    responsibility: 第二层：检查项、审核计划与意见、动了哪里、和约定逐条对照（路径范围、核实的提交）；右侧抽屉看原始记录、冲突、回退、运行记录。
+
+  - id: ui.release.gate.focus
+    parent: ui.release.gate
+    name: 图解定位
+    kind: component
+    summary: 点卡片时在图解里滚到锚点并高亮
+    responsibility: 同源直接读图解 iframe 的文档标记锚点，跨源退回 postMessage gix-focus；包一层 mountFrames。
+
+  - id: ui.release.gate.actions
+    parent: ui.release.gate
+    name: 动作
+    kind: component
+    summary: 分派放行门上的点击，发出打回与撤销打回
+    responsibility: rgAct 处理 rg-* 动作（展开、定位、开抽屉、打回这处、整单打回、撤销）；rgSend 调 review_reject / review_reject_undo，回来后重读。
+
+  - id: ui.release.review
+    parent: ui.release
+    name: 原型审阅屏
+    kind: component
+    summary: 提供原型审阅屏的部件与图解框挂载
+    responsibility: 05-review.js：原型第 4 版审阅屏（结论、要你留意、检查项、审核意见、改动文件、过程、证据抽屉、代码块）与图解 iframe 的挂载 mountFrames；审阅页入口与多数部件已被 11-live、10-x-release 覆盖；检查项差异的计数含「开工前你没看到」（unseen）。
+    codeRefs: [packages/ui/src/05-review.js]
+
+  # ───────────────────────── ui.board ─────────────────────────
+  - id: ui.board.board
+    parent: ui.board
+    name: 等你与任务看板
+    kind: component
+    summary: 按服务端分组画等你，按看板记录画任务列表
+    responsibility: >-
+      14-board.js：包一层 loadAll 多读 waiting_list，等你的分组列表（放行门 / 开始门 / 说明书 / 智能体自建 / 对话）、#/waiting?arch=<架构台项目> 只看一个架构台项目、说明书卡页、直达的卡不在缓存时先重读一次、侧栏角标与手机底栏、任务列表与窄屏卡片化；不在客户端另算。
+    abstraction: 按「等你 / 任务列表 / 窄屏」切分，三者都只读服务端记录、经包装接到原型的同名函数
+    codeRefs: [packages/ui/src/14-board.js]
+
+  - id: ui.board.board.waiting
+    parent: ui.board.board
+    name: 等你分组
+    kind: component
+    summary: 把服务端的一件件换成队列条目，按两道门分组
+    responsibility: bdItem 把 waiting_list 的条目按 kind 映射到各卡页面的路由（st- / bk- / in- / ap- / sm- / ask- / rv- / cw- / ar-）；queue / qcounts / 分组列表 / 侧栏角标都由它出，total 即角标数。
+
+  - id: ui.board.board.arch
+    parent: ui.board.board
+    name: 说明书卡
+    kind: component
+    summary: 照方向题格式摆出架构台的决定请求，让人选一个选项
+    responsibility: >-
+      archCard：情境、人拥有的文件与 diff（架构台没附时显示执行机算的那份）、要复核的模块、改了以后、各选项，选「同意」后执行机要跑什么；提交 card_decide（answers.q），决定后显示执行机落盘的分支与提交或失败原因。
+
+  - id: ui.board.board.tasks
+    parent: ui.board.board
+    name: 任务列表
+    kind: component
+    summary: 一行一任务，列状态词、为什么与当前待办
+    responsibility: renderTasks 读每个任务 task_get.board 的 row（状态分组、标签、并存的事）与 todo；进行中 / 已合入 / 关了 / 全部与二次筛选。
+
+  - id: ui.board.board.narrow
+    parent: ui.board.board
+    name: 窄屏
+    kind: component
+    summary: 窄屏时把表格改成一条一张卡片
+    responsibility: ≤ 760px 时给表格每格补字段名、改卡片排布，不横向滚动；包一层 render 做这一步。
+
+  - id: ui.board.waiting
+    parent: ui.board
+    name: 原型等你页
+    kind: component
+    summary: 提供等你页框架与发问、立项、审批卡的原型部件
+    responsibility: 06-waiting.js：等你页框架 waitingPage、卡头与操作条、发问卡、立项卡、审批卡、绕过卡、自建卡的原型版本；多数被 11-live、12-start-gate、14-board 覆盖。
+    codeRefs: [packages/ui/src/06-waiting.js]
+
+  - id: ui.board.tasks
+    parent: ui.board
+    name: 原型任务列表
+    kind: component
+    summary: 提供状态标签、分段与线索列表的原型部件
+    responsibility: 07-tasks.js：状态标签、分段导航、任务排序与原型任务列表、线索列表；任务列表已被 14-board 覆盖。
+    codeRefs: [packages/ui/src/07-tasks.js]
+
+  # ───────────────────────── ui.global ─────────────────────────
+  - id: ui.global.shell
+    parent: ui.global
+    name: 外壳与路由
+    kind: component
+    summary: 按地址栏路由画当前页，提供侧栏、命令面板与新建
+    responsibility: 09-global.js：侧栏与底栏、面包屑、pageHTML / render / route、命令面板、新建弹窗、设置、离线与原型演示开关；各屏的页面函数由后面的片段覆盖。15-follow.js：页内确认条（取代原生 confirm），以及「等你」和任务页在窗口回焦与每 10 秒查一次事件游标、有变化才整页重读。确认条 confirmBar 可带说明 html、必填输入 input、取消链接 cancelHref（第三轮 S4）。
+    codeRefs: [packages/ui/src/09-global.js, packages/ui/src/15-follow.js]
+
+  - id: ui.global.rules
+    parent: ui.global
+    name: 规则、发版与统计页
+    kind: component
+    summary: 画规则、场景、发版矩阵与统计的原型页
+    responsibility: 08-rules-rel.js：规则页与规则编辑、场景抽屉、发版矩阵、统计页的原型版本；多数被 11-live 覆盖。
+    codeRefs: [packages/ui/src/08-rules-rel.js]
+
+  - id: ui.global.policy
+    parent: ui.global
+    name: 审核策略页
+    kind: component
+    summary: 读写项目的审核策略
+    responsibility: 12-review-policy.js：读 review_policy、改完再写回 review_policy。
+    codeRefs: [packages/ui/src/12-review-policy.js]
+
+  - id: ui.global.v5
+    parent: ui.global
+    name: 第 5 版审阅部件
+    kind: component
+    summary: 提供任务模型、偏离与追问的第 5 版部件
+    responsibility: >-
+      10-v5.js：任务模型卡与差异、出处与就绪标签（含架构设计出处 design）、追问（review_question）与打回框、偏离清单（检查项差异计数含「开工前你没看到」）、judgeHTML5；放行门与开始门仍借用其中的任务模型卡与追问。
+    codeRefs: [packages/ui/src/10-v5.js]
+
+interfaces:
+  - id: if.ui.shell.buildUiHtml
+    name: buildUiHtml
+    owner: ui.shell.build
+    signature: |
+      buildUiHtml(dir?: string): string
+    semantics: |
+      - 读 01-head.html，再把目录下按文件名排序的 .js 各包一个 <script>（转义 </script），末尾补 </body></html>
+      - 在 BOOT_MARK 处留注入位；不打包、不转译；服务端启动后拼一次缓存
+
+  - id: if.ui.shell.injectBoot
+    name: injectBoot
+    owner: ui.shell.build
+    signature: |
+      injectBoot(html: string, boot: { token: string; actor: string; project?: string | null }): string
+    semantics: |
+      - 把 window.GIX3_BOOT = {token, actor, project} 写进 BOOT_MARK 处（< 转义为 <）
+      - 只用于同源本机页面：服务端只监听 127.0.0.1 并校验 Host
+
+relations:
+  # ── 跨进程：页面 → 服务端 ──
+  - id: rel.ui.live-read
+    from: ui.live.data
+    to: server.routes
+    type: queries
+    mode: async
+    via: channel:http
+    purpose: 读齐各项目的任务、卡与证据
+    description: >-
+      数据层 api() POST /api/tools/<名>（Bearer 令牌 + x-gix3-actor）：project_list、task_list、task_get(detail=full)、evidence_list、
+      card_list、card_get、lead_list、rule_list、stats、glossary_get、code_snippet；14-board 包的 loadAll 另读 waiting_list；
+      图解块 GET /explain/<项目>/<任务>/v<n>。启动时、写操作后、可见时每 60 秒整页重读。
+
+  - id: rel.ui.live-write
+    from: ui.live.data
+    to: server.routes
+    type: commands
+    mode: async
+    via: channel:http
+    purpose: 把人的拍板、打回与登记交给服务端
+    description: >-
+      同一个 api() 发写工具：card_decide（via=ui，开始门 / 立项 / 发问 / 审批 / 绕过 / 回开始门）、start_revoke、review_reject、review_reject_undo、
+      review_question、task_self_made_ack、mr_merge（本地托管端）、task_open、lead_record、lead_withdraw、lead_mark_duplicate、rule_upsert、
+      glossary_set、release_mark_ready、review_policy。gate_check 不由界面调用（智能体调）。
+
+  # ── 片段之间（同一页的全局作用域，经拼接契约） ──
+  - id: rel.ui.live-map
+    from: ui.live.data
+    to: ui.map
+    type: queries
+    via: channel:script@ui.shell
+    purpose: 把工具数据换成各屏认的形状
+    description: loadAll 读完后逐个调 lvTask、lvAsk、lvPolicy、lvLead、lvRule、lvScenario 与 lvExplainBlock，组成新的 S 整体替换。
+
+  - id: rel.ui.live-redraw
+    from: ui.live.data
+    to: ui.global.shell
+    type: commands
+    via: channel:script@ui.shell
+    purpose: 重读后按当前地址重画
+    description: reload() 与启动流程调全局的 render() / route()（09-global 定义，14-board 包了一层窄屏处理），按 CUR 重画当前页。
+
+  - id: rel.ui.live-release-render
+    from: ui.live.review
+    to: ui.release.gate.body
+    type: queries
+    via: channel:script@ui.shell
+    purpose: 任务页交给放行门画
+    description: 11-live 覆盖的 reviewHTML(t, from) 直接返回 10-x-release 的 releaseGateHTML(t, from)。
+
+  - id: rel.ui.live-release-act
+    from: ui.live.pages
+    to: ui.release.gate.actions
+    type: commands
+    via: channel:script@ui.shell
+    purpose: 放行门上的点击先交它处理
+    description: 全局动作分派 liveAct 第一步调 rgAct(a, d, el, e, t)，rg-* 动作由放行门处理并返回 true。
+
+  - id: rel.ui.release-send
+    from: ui.release.gate.actions
+    to: ui.live.data
+    type: commands
+    mode: async
+    via: channel:script@ui.shell
+    purpose: 发出打回与撤销打回并刷新
+    description: rgSend 经 11-live 的 api() 调 review_reject / review_reject_undo，回来后调 reload() 整页重读。
+
+  - id: rel.ui.start-send
+    from: ui.start.gate.mount
+    to: ui.live.data
+    type: commands
+    mode: async
+    via: channel:script@ui.shell
+    purpose: 提交开始门的拍板与撤销确认
+    description: sgSubmit / sgRevoke / sgWantQ 经 api() 调 card_decide、start_revoke、review_question，再 reload() 并跳页。
+
+  - id: rel.ui.start-cards
+    from: ui.global.shell
+    to: ui.start.gate.mount
+    type: queries
+    via: channel:script@ui.shell
+    purpose: 画等你里的开始门卡与约定页
+    description: render 调 pageHTML / renderWaiting，被 12-start-gate 包过的版本对 st- 卡与 #/contract/ 路由返回开始门组件与开工约定页。
+
+  - id: rel.ui.board-load
+    from: ui.board.board
+    to: ui.live.data
+    type: queries
+    mode: async
+    via: channel:script@ui.shell
+    purpose: 多读一份等你再画
+    description: 14-board 把 loadAll 重赋为「原 loadAll + api('waiting_list')」，结果存进 LV.waiting；首次加载补读一次。
+
+  - id: rel.ui.board-render
+    from: ui.global.shell
+    to: ui.board.board
+    type: queries
+    via: channel:script@ui.shell
+    purpose: 画等你分组与任务列表
+    description: render / pageHTML 调 renderWaiting、renderTasks、railHTML、queueHTML，这些名字已被 14-board 覆盖为读服务端记录的版本。
+
+  - id: rel.ui.policy-send
+    from: ui.global.policy
+    to: ui.live.data
+    type: commands
+    mode: async
+    via: channel:script@ui.shell
+    purpose: 读写项目的审核策略
+    description: rpLoad / rpSave 经 api() 调 review_policy。

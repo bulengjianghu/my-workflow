@@ -1,0 +1,65 @@
+# 外部参与者（04 §3.5）：只为主动发起交互的外部实体建参与者。GitLab、Remote、本机 git 等是被动依赖，经端口（base.ports）与真实现（server.adapters）接入，不建参与者。
+actors:
+  - id: actor.human
+    name: 人（负责人 / 评审人）
+    kind: user
+    description: 在开始门确认任务与开工约定、在放行门看方案与证据并决定合入；用浏览器里的界面，或在终端用 gix3 命令。
+  - id: actor.agent
+    name: 智能体会话
+    kind: system
+    description: Claude Code / Codex 等执行端的会话，经 MCP（/mcp，服务名 gix3）调工具：领任务、交开始档案与方案档案、登记检查项、取证、跑检查、判合入门、汇报。
+  - id: actor.hook
+    name: 执行端钩子
+    kind: system
+    description: 装在执行端的 Stop / SessionEnd / UserPromptSubmit 钩子（deploy/hooks/gix3-trail.mjs），会话结束或停下等人时把执行记录、对话里等人的问答 POST 给服务端。
+  - id: actor.clock
+    name: 时钟
+    kind: time
+    description: 服务端进程内的定时器，按间隔触发在途对账。
+
+relations:
+  - id: rel.actor.human-start
+    from: actor.human
+    to: ui.start
+    type: commands
+    purpose: 在开始门逐条确认任务与约定
+    description: 人在开始门卡、立项卡、回开始门页上逐条标对错、改写、选方向后确认或退回。
+  - id: rel.actor.human-release
+    from: actor.human
+    to: ui.release
+    type: commands
+    purpose: 在放行门看对照与证据、追问或打回
+    description: 人打开任务的放行门审阅页，看当初要做的、方案图解、和约定对照、证据，可追问、打回某一处或整单打回。
+  - id: rel.actor.human-board
+    from: actor.human
+    to: ui.board
+    type: commands
+    purpose: 看等我处理的事和任务全貌
+    description: 人打开看板与「等你」，按两道门分组看要处理的卡与任务，点进开始门或放行门。
+  - id: rel.actor.human-cli
+    from: actor.human
+    to: cli.commands
+    type: commands
+    purpose: 在终端看卡、拍板、等待
+    description: 人或脚本运行 gix3 子命令（cards、decide、reject、wait、call、run 等）。
+  - id: rel.actor.agent-mcp
+    from: actor.agent
+    to: server.routes
+    type: commands
+    via: channel:http
+    purpose: 经 MCP 调工具推进任务
+    description: 智能体会话经 /mcp（streamable HTTP）调 task_claim、plan_submit、checks_upsert、check_run、evidence_fetch、gate_check、round_report 等工具；没带身份头记作 agent:anonymous。
+  - id: rel.actor.hook-trail
+    from: actor.hook
+    to: server.routes
+    type: commands
+    via: channel:http
+    purpose: 上报执行记录与对话里等人
+    description: 钩子 POST /api/trail（会话的 token、耗时、首末摘要）与 /api/chat-wait（停在对话里等人的问题原话、人的回答原话）。
+  - id: rel.actor.clock-jobs
+    from: actor.clock
+    to: server.jobs
+    type: commands
+    mode: async
+    purpose: 按间隔触发在途对账
+    description: setInterval 按配置的分钟数触发一次对账；启动时先跑一次。

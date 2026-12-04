@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta name="arch-basis" content="v1 fff4541000b17187 base#invariants=565d86f1 base#summary=c4d95ec0 cli#invariants=505a1593 cli#summary=c7634edc flow#invariants=edc47178 flow#summary=28430667 gix3#description=adcbc642 gix3#strata=15d88954 rel:rel.base.invoke-handler=9bb665dc rel:rel.base.invoke-reviewer=8db5161a rel:rel.base.testenv-wiring=832097f5 rel:rel.base.testexplain-save=5fa3f2c2 rel:rel.cli.call-catalog=9a4b8ca0 rel:rel.cli.call-replay=4cdd129b rel:rel.cli.shell-http=4e9f4976 rel:rel.inflow.draft-forge=1e70ff4c rel:rel.inflow.intake-write=b97c70e9 rel:rel.inflow.lead-write=c5d059b9 rel:rel.merge.bypass-forge=327e6aea rel:rel.merge.bypass-write=9a430b2d rel:rel.merge.decide-forge=5467aed3 rel:rel.merge.decide-gitlocal=47e1b986 rel:rel.merge.decide-write=119ed58d rel:rel.merge.feedback-note=96d839c5 rel:rel.merge.feedback-write=002b66e3 rel:rel.merge.forge-git=00283030 rel:rel.merge.forge-local=7dc2f33e rel:rel.merge.forge-write=b16c4485 rel:rel.merge.head-forge=1d36b658 rel:rel.merge.head-gitlocal=b1d2b8f6 rel:rel.merge.publish-forge=70a2f073 rel:rel.merge.publish-write=805f243b rel:rel.ops.accept-status=9d1a7285 rel:rel.ops.arch-decision-actor=0a9843bd rel:rel.ops.arch-decision-error=f9708bd0 rel:rel.ops.arch-decision-port=cd2a1bba rel:rel.ops.arch-decision-write=259cbfd6 rel:rel.ops.arch-history-forge=0ada63a7 rel:rel.ops.arch-history-local=62a048fa rel:rel.ops.arch-lead-actor=557415b9 rel:rel.ops.arch-lead-entity=84fc4568 rel:rel.ops.arch-lead-error=7e030125 rel:rel.ops.arch-lead-write=e77df28c rel:rel.ops.arch-post-design=053c2357 rel:rel.ops.arch-post-port=b9a6c6fe rel:rel.ops.arch-post-write=2de7c99c rel:rel.ops.arch-tools-define=cab4c44c rel:rel.ops.arch-tools-error=04ba0e90 rel:rel.ops.capability-write=4d594531 rel:rel.ops.reconcile-forge=d99e1e81 rel:rel.ops.reconcile-write=7c47ec28 rel:rel.ops.release-remote=a9bad016 rel:rel.ops.release-smoke=e4cd7388 rel:rel.ops.release-write=343d30a9 rel:rel.ops.system-project=25ba5200 rel:rel.ops.trace-forge=bb2d5e79 rel:rel.ops.trace-git=e9443099 rel:rel.ops.view-git=d5536b05 rel:rel.proof.arch-gate-parse=898daf67 rel:rel.proof.fetch-forge=d729fa70 rel:rel.proof.fetch-remote=e4830526 rel:rel.proof.fetch-smoke=154e809f rel:rel.proof.fetch-write=1761c3f4 rel:rel.proof.review-fix-forge=7ce7f0e5 rel:rel.proof.review-options=6fe7fe00 rel:rel.proof.review-port=93e824c2 rel:rel.proof.review-write=c9a2aacc rel:rel.proof.runner-port=c67ab95a rel:rel.proof.runner-target=229ce6e3 rel:rel.proof.runner-write=a4059325 rel:rel.proof.verdict-forge=59710215 rel:rel.server.app-hooks=78acb110 rel:rel.server.app-tools=91888120 rel:rel.server.arch-exec-args=505c2c22 rel:rel.server.arch-invoke=50b5c2b0 rel:rel.server.boot-migrate=1b245bbd rel:rel.server.gitlab-mergeability=d271bda6 rel:rel.server.job-reconcile=d7111c9f rel:rel.server.local-forge-read=f9865022 rel:rel.server.mcp-invoke=3dcb3e42 rel:rel.server.ops-migrate=dc2cad65 rel:rel.server.ops-project=bc0eaf12 rel:rel.server.ops-write=160bf743 rel:rel.server.smoke-hash=9e7113aa rel:rel.server.tools-invoke=e030206b rel:rel.server.ui-boot=f853c42b rel:rel.server.ui-build=11a8341e rel:rel.start.card-seen-actor=d4df158b rel:rel.start.cardtools-write=bb2d11d0 rel:rel.start.excontext-forge=e0e319af rel:rel.start.intent-git=2fbe6bb1 rel:rel.start.legend-arch=f46c841c rel:rel.start.probe-git=52c47096 rel:rel.start.submit-write=3561cd88 rel:rel.ui.live-read=4ba88551 rel:rel.ui.live-write=2ce833d5 rel:rel.work.create-forge=8f752d20 rel:rel.work.round-write=2c9e7eb3 rel:rel.work.tools-status=0572868a rel:rel.work.tools-write=b39d127f rel:rel.work.trail-write=5051f3bd rel:rel.work.view-forge=e92f332e server#invariants=c163be19 server#summary=3b1298f2 ui#invariants=59ddf5b1 ui#summary=e2ff4818">
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>GIX3 · 五层、两道门、一个定义两个出口</title>
+    <style>
+      :root {
+        --bg: #ffffff;
+        --text: #1f2328;
+        --text-2: #57606a;
+        --line: #d0d7de;
+        --soft: #f6f8fa;
+        --server: #5b6fd6;
+        --server-soft: #eceffc;
+        --cli: #7a5bd6;
+        --cli-soft: #f1ecfc;
+        --ui: #d6825b;
+        --ui-soft: #fbf0ea;
+        --flow: #2e9e7a;
+        --flow-soft: #e6f5ef;
+        --base: #8a8f98;
+        --base-soft: #f1f2f4;
+        --human: #b7791f;
+        --human-soft: #fdf3dc;
+        color-scheme: light dark;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0d1117;
+          --text: #e6edf3;
+          --text-2: #9da7b3;
+          --line: #30363d;
+          --soft: #161b22;
+          --server: #8a9bff;
+          --server-soft: #1c2140;
+          --cli: #a98cff;
+          --cli-soft: #251c40;
+          --ui: #f0a27e;
+          --ui-soft: #3a2519;
+          --flow: #4fc79f;
+          --flow-soft: #12302a;
+          --base: #b0b5bd;
+          --base-soft: #22262c;
+          --human: #e3b341;
+          --human-soft: #3b2e0a;
+        }
+      }
+      body {
+        margin: 0;
+        padding: 16px 16px 28px;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.7 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif;
+      }
+      h1 { font-size: 16px; margin: 0 0 4px; }
+      h2 { font-size: 14px; margin: 20px 0 6px; }
+      .lede { color: var(--text-2); margin: 0 0 10px; }
+      figure { margin: 8px 0 4px; }
+      figcaption { font-size: 12px; color: var(--text-2); margin-top: 4px; }
+      svg { width: 100%; height: auto; display: block; }
+      svg text { font-family: inherit; fill: var(--text); font-size: 12px; }
+      svg .muted { fill: var(--text-2); font-size: 11px; }
+      svg .t { font-weight: 600; font-size: 12.5px; }
+    </style>
+  </head>
+  <body>
+    <h1>GIX3：五层、两道门、一个定义两个出口</h1>
+    <p class="lede">
+      进程入口是<span data-arch="server">服务端</span>与<span data-arch="cli">命令行</span>，人看的是<span data-arch="ui">界面</span>，规则全在<span data-arch="flow">业务模块</span>，共用机制沉到<span data-arch="base">地基</span>。下面讲为什么这样分层、人为什么只拍两次板。
+    </p>
+
+    <h2>依赖只往更稳的一方指</h2>
+    <figure>
+      <svg viewBox="0 0 480 250" role="img" aria-label="服务端与命令行在上，界面与业务模块在中，地基在下；实线是代码依赖，虚线是运行时跨进程 HTTP">
+        <defs>
+          <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)" />
+          </marker>
+        </defs>
+        <text x="8" y="22" class="muted">易变</text>
+        <text x="8" y="240" class="muted">稳定</text>
+        <line x1="20" y1="30" x2="20" y2="222" stroke="var(--line)" marker-end="url(#a)" />
+        <!-- 第一排 -->
+        <g data-arch="server">
+          <rect x="140" y="14" width="150" height="46" rx="8" fill="var(--server-soft)" stroke="var(--server)" stroke-width="1.5" />
+          <text x="215" y="34" text-anchor="middle" class="t">服务端</text>
+          <text x="215" y="51" text-anchor="middle" class="muted">协议 · 接线 · 真实现</text>
+        </g>
+        <g data-arch="cli">
+          <rect x="340" y="14" width="120" height="46" rx="8" fill="var(--cli-soft)" stroke="var(--cli)" stroke-width="1.5" />
+          <text x="400" y="34" text-anchor="middle" class="t">命令行</text>
+          <text x="400" y="51" text-anchor="middle" class="muted">只认 HTTP 契约</text>
+        </g>
+        <!-- 第二排 -->
+        <g data-arch="ui">
+          <rect x="44" y="100" width="150" height="46" rx="8" fill="var(--ui-soft)" stroke="var(--ui)" stroke-width="1.5" />
+          <text x="119" y="120" text-anchor="middle" class="t">界面</text>
+          <text x="119" y="137" text-anchor="middle" class="muted">只画、不另算结论</text>
+        </g>
+        <g data-arch="flow">
+          <rect x="236" y="100" width="170" height="46" rx="8" fill="var(--flow-soft)" stroke="var(--flow)" stroke-width="1.5" />
+          <text x="321" y="120" text-anchor="middle" class="t">业务模块</text>
+          <text x="321" y="137" text-anchor="middle" class="muted">规则与事实</text>
+        </g>
+        <!-- 第三排 -->
+        <g data-arch="base">
+          <rect x="140" y="186" width="266" height="46" rx="8" fill="var(--base-soft)" stroke="var(--base)" stroke-width="1.5" />
+          <text x="273" y="206" text-anchor="middle" class="t">地基</text>
+          <text x="273" y="223" text-anchor="middle" class="muted">类型 · 存储 · 写入口 · 工具框架 · 端口</text>
+        </g>
+        <!-- 代码依赖 -->
+        <line x1="180" y1="60" x2="140" y2="98" stroke="var(--text-2)" marker-end="url(#a)" />
+        <text x="140" y="80" text-anchor="end" class="muted">拼页托管</text>
+        <line x1="250" y1="60" x2="290" y2="98" stroke="var(--text-2)" marker-end="url(#a)" />
+        <text x="276" y="78" class="muted">挂工具</text>
+        <line x1="320" y1="146" x2="320" y2="184" stroke="var(--text-2)" marker-end="url(#a)" />
+        <text x="326" y="170" class="muted">写入口 · 按项目选托管端</text>
+        <path d="M150 60 C 110 140, 140 170, 170 184" fill="none" stroke="var(--text-2)" marker-end="url(#a)" />
+        <text x="96" y="176" class="muted">接端口</text>
+        <!-- 跨进程 -->
+        <line x1="340" y1="37" x2="292" y2="37" stroke="var(--cli)" stroke-dasharray="4 3" marker-end="url(#a)" />
+        <path d="M60 100 C 50 50, 90 30, 138 30" fill="none" stroke="var(--ui)" stroke-dasharray="4 3" marker-end="url(#a)" />
+        <text x="30" y="70" class="muted">运行时</text>
+        <text x="30" y="84" class="muted">经 HTTP</text>
+      </svg>
+      <figcaption>实线是代码依赖，都朝下、朝更通用的一方；虚线是运行时的 HTTP 请求，不算依赖。所以界面与业务模块互不认识，命令行也不碰业务代码。业务模块要碰 GitLab 或本机仓库时，也是先问地基「这个项目用哪种托管端」，自己不认具体实现。</figcaption>
+    </figure>
+
+    <h2>人只在两处拍板，其余全程留痕</h2>
+    <figure>
+      <svg viewBox="0 0 480 180" role="img" aria-label="任务从线索出发，经开始门、智能体执行、放行门到合入；底下一条事件流记下每一次写">
+        <defs>
+          <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)" />
+          </marker>
+        </defs>
+        <rect x="6" y="40" width="62" height="40" rx="6" fill="var(--soft)" stroke="var(--line)" />
+        <text x="37" y="64" text-anchor="middle">线索</text>
+        <rect x="88" y="30" width="70" height="60" rx="8" fill="var(--human-soft)" stroke="var(--human)" stroke-width="2" />
+        <text x="123" y="56" text-anchor="middle" class="t">开始门</text>
+        <text x="123" y="74" text-anchor="middle" class="muted">人：讲清了吗</text>
+        <rect x="178" y="30" width="134" height="60" rx="8" fill="var(--flow-soft)" stroke="var(--flow)" />
+        <text x="245" y="52" text-anchor="middle" class="t">智能体自己推进</text>
+        <text x="245" y="70" text-anchor="middle" class="muted">方案 · 检查项 · 取证</text>
+        <text x="245" y="84" text-anchor="middle" class="muted">按需问人，不拦</text>
+        <rect x="332" y="30" width="70" height="60" rx="8" fill="var(--human-soft)" stroke="var(--human)" stroke-width="2" />
+        <text x="367" y="56" text-anchor="middle" class="t">放行门</text>
+        <text x="367" y="74" text-anchor="middle" class="muted">人：对得上吗</text>
+        <rect x="420" y="40" width="54" height="40" rx="6" fill="var(--soft)" stroke="var(--line)" />
+        <text x="447" y="64" text-anchor="middle">合入</text>
+        <line x1="68" y1="60" x2="86" y2="60" stroke="var(--text-2)" marker-end="url(#b)" />
+        <line x1="158" y1="60" x2="176" y2="60" stroke="var(--text-2)" marker-end="url(#b)" />
+        <line x1="312" y1="60" x2="330" y2="60" stroke="var(--text-2)" marker-end="url(#b)" />
+        <line x1="402" y1="60" x2="418" y2="60" stroke="var(--text-2)" marker-end="url(#b)" />
+        <path d="M245 30 C 245 6, 123 6, 123 28" fill="none" stroke="var(--human)" stroke-dasharray="4 3" marker-end="url(#b)" />
+        <text x="184" y="12" class="muted">要改约定就回开始门</text>
+        <!-- 事件流 -->
+        <line x1="10" y1="140" x2="470" y2="140" stroke="var(--base)" stroke-width="6" stroke-linecap="round" opacity="0.5" />
+        <g fill="var(--base)">
+          <circle cx="37" cy="140" r="4" /><circle cx="110" cy="140" r="4" /><circle cx="136" cy="140" r="4" />
+          <circle cx="200" cy="140" r="4" /><circle cx="228" cy="140" r="4" /><circle cx="256" cy="140" r="4" /><circle cx="290" cy="140" r="4" />
+          <circle cx="367" cy="140" r="4" /><circle cx="447" cy="140" r="4" />
+        </g>
+        <line x1="245" y1="90" x2="245" y2="132" stroke="var(--line)" stroke-dasharray="2 3" />
+        <text x="240" y="166" text-anchor="middle" class="muted">每一次写都和业务一起提交一条事件，只追加、不能改</text>
+      </svg>
+      <figcaption>人的注意力最贵，只花在两处：开工前确认要做的是什么，合入前对照约定看证据。中间交给智能体，每一步都留了痕，人在放行门不必信它的话。架构台请人决定的说明书卡也进同一个「等你」，但不挂任务，不算第三道门。</figcaption>
+    </figure>
+
+    <h2>一个工具定义，两个出口</h2>
+    <figure>
+      <svg viewBox="0 0 480 170" role="img" aria-label="业务模块写一个工具定义，服务端同时挂成 HTTP 与 MCP；人和脚本走 HTTP，智能体走 MCP，最后都汇到同一个调用入口">
+        <defs>
+          <marker id="c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)" />
+          </marker>
+        </defs>
+        <rect x="8" y="14" width="96" height="30" rx="6" fill="var(--ui-soft)" stroke="var(--ui)" />
+        <text x="56" y="34" text-anchor="middle">界面</text>
+        <rect x="8" y="54" width="96" height="30" rx="6" fill="var(--cli-soft)" stroke="var(--cli)" />
+        <text x="56" y="74" text-anchor="middle">命令行</text>
+        <rect x="8" y="110" width="96" height="30" rx="6" fill="var(--soft)" stroke="var(--line)" stroke-dasharray="4 3" />
+        <text x="56" y="130" text-anchor="middle" class="muted">智能体</text>
+        <rect x="136" y="30" width="90" height="38" rx="6" fill="var(--server-soft)" stroke="var(--server)" />
+        <text x="181" y="54" text-anchor="middle">HTTP</text>
+        <rect x="136" y="104" width="90" height="38" rx="6" fill="var(--server-soft)" stroke="var(--server)" />
+        <text x="181" y="128" text-anchor="middle">MCP</text>
+        <line x1="104" y1="29" x2="134" y2="44" stroke="var(--text-2)" marker-end="url(#c)" />
+        <line x1="104" y1="69" x2="134" y2="54" stroke="var(--text-2)" marker-end="url(#c)" />
+        <line x1="104" y1="125" x2="134" y2="123" stroke="var(--text-2)" marker-end="url(#c)" />
+        <rect x="262" y="62" width="96" height="48" rx="6" fill="var(--base-soft)" stroke="var(--base)" />
+        <text x="310" y="83" text-anchor="middle">同一个入口</text>
+        <text x="310" y="100" text-anchor="middle" class="muted">校验 · 执行 · 信封</text>
+        <line x1="226" y1="49" x2="260" y2="78" stroke="var(--text-2)" marker-end="url(#c)" />
+        <line x1="226" y1="123" x2="260" y2="96" stroke="var(--text-2)" marker-end="url(#c)" />
+        <rect x="382" y="54" width="92" height="64" rx="8" fill="var(--flow-soft)" stroke="var(--flow)" stroke-width="1.5" />
+        <text x="428" y="80" text-anchor="middle" class="t">工具定义</text>
+        <text x="428" y="98" text-anchor="middle" class="muted">写一次</text>
+        <line x1="358" y1="86" x2="380" y2="86" stroke="var(--text-2)" marker-end="url(#c)" />
+        <path d="M428 54 C 428 10, 181 6, 181 28" fill="none" stroke="var(--flow)" stroke-dasharray="3 3" marker-end="url(#c)" />
+        <path d="M428 118 C 428 166, 181 166, 181 144" fill="none" stroke="var(--flow)" stroke-dasharray="3 3" marker-end="url(#c)" />
+        <text x="300" y="16" text-anchor="middle" class="muted">启动时由同一份清单生成两种路由</text>
+      </svg>
+      <figcaption>人和智能体用的是同一套工具，不会出现「界面能做、智能体做不了」或两边规则不一致。新加一个能力只写一处定义，两个出口自动都有。</figcaption>
+    </figure>
+  </body>
+</html>

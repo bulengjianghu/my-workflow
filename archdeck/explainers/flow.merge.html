@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta name="arch-origin" content="v1 task=gix%2310030 url=http%3A%2F%2F127.0.0.1%3A7331%2Fui%2F%23%2Ftasks%2Fgix-10030 at=2026-11-26 via=post_merge">
+    <meta name="arch-basis" content="v1 b5e526e0c6b8a7ae flow.merge#abstraction=9a2cf35d flow.merge#children=346559c0 flow.merge#excludes=d4a047f1 flow.merge#invariants=21642a92 flow.merge#responsibility=9f532b08 flow.merge#summary=ee5c6f26 flow.merge.feedback#summary=3e93aafa flow.merge.forge#summary=50b16d35 flow.merge.gate#invariants=ba5c90bf flow.merge.gate#summary=3cf20a4d rel:rel.merge.feedback-rejudge=439c2ff3 rel:rel.merge.feedback-url=b3cb9aa8">
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>放行门与合入 · 三方只在门判记录上碰头</title>
+    <style>
+      :root {
+        --bg: #ffffff; --text: #1f2328; --text-2: #57606a; --line: #d0d7de; --soft: #f6f8fa;
+        --biz: #2e9e7a; --biz-soft: #e3f4ee;
+        --srv: #5b6fd6; --srv-soft: #e9ecfb;
+        --ui: #d6825b; --ui-soft: #fbeee6;
+        --base: #8a8f98; --base-soft: #eef0f2;
+        --ok: #1a7f37; --bad: #cf222e; --warn: #9a6700; --warn-soft: #fff8c5;
+        color-scheme: light dark;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0d1117; --text: #e6edf3; --text-2: #9da7b3; --line: #30363d; --soft: #161b22;
+          --biz: #4cc49e; --biz-soft: #10342a;
+          --srv: #8a9af2; --srv-soft: #1c2352;
+          --ui: #eba383; --ui-soft: #3a2418;
+          --base: #a9aeb6; --base-soft: #23272e;
+          --ok: #3fb950; --bad: #f85149; --warn: #d29922; --warn-soft: #3b2e0a;
+        }
+      }
+      body { margin: 0; padding: 16px 18px 28px; background: var(--bg); color: var(--text);
+        font: 13px/1.65 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif; }
+      h1 { font-size: 14px; margin: 0 0 4px; }
+      h2 { font-size: 12.5px; margin: 18px 0 4px; }
+      .lede { color: var(--text-2); margin: 0 0 8px; }
+      figure { margin: 6px 0 2px; }
+      figcaption { font-size: 11px; color: var(--text-2); margin-top: 4px; }
+      svg { width: 100%; height: auto; display: block; }
+      svg text { font-family: inherit; fill: var(--text); font-size: 11px; }
+      svg .m { fill: var(--text-2); }
+      svg .t { font-size: 12px; font-weight: 600; }
+    </style>
+  </head>
+  <body>
+    <h1>放行门与合入：判、问、合三件事分开做</h1>
+    <p class="lede">
+      <span data-arch="flow.merge">放行门与合入</span>拆成三块：<span data-arch="flow.merge.gate">合入门</span>只管判，<span data-arch="flow.merge.feedback">追问与打回</span>只管把人的意见变成一次重判，<span data-arch="flow.merge.forge">本地托管合入</span>只管照着门的结论动手。三块从不互相改状态，只在一条条门判记录上碰头。
+    </p>
+
+    <h2>一圈配合</h2>
+    <figure>
+      <svg viewBox="0 0 480 240" role="img" aria-label="智能体请求判门，合入门落门判并回写托管端；人在审阅页追问打回触发重判；人合入时托管端或本地合入读最近一次门判">
+        <defs>
+          <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)"/></marker>
+        </defs>
+        <!-- 外部角色 -->
+        <rect x="8" y="16" width="78" height="34" rx="6" fill="none" stroke="var(--base)" stroke-dasharray="4 3"/>
+        <text x="47" y="37" text-anchor="middle" class="m">智能体</text>
+        <rect x="8" y="186" width="78" height="34" rx="6" fill="none" stroke="var(--base)" stroke-dasharray="4 3"/>
+        <text x="47" y="207" text-anchor="middle" class="m">人</text>
+        <rect x="394" y="16" width="78" height="34" rx="6" fill="none" stroke="var(--base)" stroke-dasharray="4 3"/>
+        <text x="433" y="37" text-anchor="middle" class="m">GitLab</text>
+        <!-- 合入门 -->
+        <g data-arch="flow.merge.gate">
+          <rect x="140" y="10" width="200" height="48" rx="8" fill="var(--biz-soft)" stroke="var(--biz)" stroke-width="2"/>
+          <text x="240" y="31" text-anchor="middle" class="t">合入门</text>
+          <text x="240" y="48" text-anchor="middle" class="m">只读证据，只写门判</text>
+        </g>
+        <line x1="86" y1="33" x2="138" y2="33" stroke="var(--text-2)" marker-end="url(#a)"/>
+        <text x="112" y="27" text-anchor="middle" class="m">判门</text>
+        <line x1="340" y1="33" x2="392" y2="33" stroke="var(--text-2)" marker-end="url(#a)"/>
+        <text x="366" y="27" text-anchor="middle" class="m">回写</text>
+        <!-- 门判记录 -->
+        <rect x="170" y="96" width="140" height="44" rx="6" fill="var(--soft)" stroke="var(--line)"/>
+        <g fill="var(--bg)" stroke="var(--line)">
+          <rect x="180" y="106" width="24" height="24" rx="3"/><rect x="210" y="106" width="24" height="24" rx="3"/><rect x="240" y="106" width="24" height="24" rx="3"/>
+        </g>
+        <rect x="270" y="106" width="30" height="24" rx="3" fill="var(--biz-soft)" stroke="var(--biz)"/>
+        <text x="285" y="122" text-anchor="middle" font-size="10.5">最近</text>
+        <text x="240" y="155" text-anchor="middle" class="m">门判记录（只追加）</text>
+        <line x1="240" y1="58" x2="240" y2="94" stroke="var(--text-2)" marker-end="url(#a)"/>
+        <!-- 追问与打回 -->
+        <g data-arch="flow.merge.feedback">
+          <rect x="120" y="178" width="130" height="48" rx="8" fill="var(--biz-soft)" stroke="var(--biz)"/>
+          <text x="185" y="199" text-anchor="middle" class="t">追问与打回</text>
+          <text x="185" y="216" text-anchor="middle" class="m">记意见，不改结论</text>
+        </g>
+        <line x1="86" y1="203" x2="118" y2="203" stroke="var(--text-2)" marker-end="url(#a)"/>
+        <path d="M150 178 C 110 140, 110 80, 138 50" fill="none" stroke="var(--text-2)" stroke-dasharray="4 3" marker-end="url(#a)"/>
+        <text x="96" y="118" class="m">重判</text>
+        <!-- 本地托管合入 -->
+        <g data-arch="flow.merge.forge">
+          <rect x="300" y="178" width="130" height="48" rx="8" fill="var(--biz-soft)" stroke="var(--biz)"/>
+          <text x="365" y="199" text-anchor="middle" class="t">本地托管合入</text>
+          <text x="365" y="216" text-anchor="middle" class="m">只看最近一条</text>
+        </g>
+        <line x1="290" y1="140" x2="332" y2="176" stroke="var(--text-2)" stroke-dasharray="2 3" marker-end="url(#a)"/>
+        <text x="322" y="152" class="m">查询</text>
+        <line x1="433" y1="50" x2="433" y2="176" stroke="var(--base)" stroke-dasharray="2 3"/>
+        <text x="440" y="120" class="m" transform="rotate(90 440 120)">人在 GitLab 点合入</text>
+        <path d="M86 214 C 200 250, 280 250, 298 214" fill="none" stroke="var(--text-2)" marker-end="url(#a)"/>
+        <text x="240" y="238" text-anchor="middle" class="m">人合入（本地托管项目）</text>
+      </svg>
+      <figcaption>实线是动作，虚线是查询或触发。智能体只能走到「判门」为止；合入这一步只给人，GitLab 项目在 GitLab 点，本地托管项目才经本机合入。</figcaption>
+    </figure>
+
+    <h2>为什么门判只追加、合入只看最近一条</h2>
+    <figure>
+      <svg viewBox="0 0 480 150" role="img" aria-label="头提交 A 判失败，推送 B 后判通过，目标分支前进后本地合入被拒">
+        <defs>
+          <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)"/></marker>
+        </defs>
+        <line x1="20" y1="70" x2="460" y2="70" stroke="var(--line)" stroke-width="2" marker-end="url(#b)"/>
+        <text x="460" y="62" text-anchor="end" class="m">时间</text>
+        <!-- 判 1 -->
+        <circle cx="60" cy="70" r="6" fill="var(--bad)"/>
+        <text x="60" y="48" text-anchor="middle">判 @A</text>
+        <text x="60" y="96" text-anchor="middle" class="m">未通过</text>
+        <!-- 推送 -->
+        <text x="140" y="48" text-anchor="middle" class="m">推送 B</text>
+        <line x1="140" y1="56" x2="140" y2="84" stroke="var(--base)" stroke-dasharray="2 3"/>
+        <!-- 判 2 -->
+        <circle cx="220" cy="70" r="6" fill="var(--ok)"/>
+        <text x="220" y="48" text-anchor="middle">判 @B</text>
+        <text x="220" y="96" text-anchor="middle" class="m">通过</text>
+        <!-- 目标分支动 -->
+        <text x="310" y="48" text-anchor="middle" class="m">目标分支前进</text>
+        <line x1="310" y1="56" x2="310" y2="84" stroke="var(--base)" stroke-dasharray="2 3"/>
+        <!-- 合入 -->
+        <rect x="360" y="56" width="92" height="28" rx="6" fill="var(--warn-soft)" stroke="var(--warn)"/>
+        <text x="406" y="74" text-anchor="middle">合入？拒绝</text>
+        <text x="406" y="104" text-anchor="middle" class="m">通过时的前提变了</text>
+        <text x="406" y="120" text-anchor="middle" class="m">先重判再合</text>
+        <text x="20" y="140" class="m">旧记录不改、不删：每条都写着「当时判的是哪个提交、按哪版规则」。</text>
+      </svg>
+      <figcaption>合入时不复用「曾经绿过」：它比对最近一条门判记下的提交与目标分支，任一变了就当没判。这样判与合之间溜进来的提交合不进去。</figcaption>
+    </figure>
+
+    <h2>为什么人的意见只触发重判</h2>
+    <figure>
+      <svg viewBox="0 0 480 120" role="img" aria-label="打回变成一条人的审核意见，下次门判把它列为缺项；智能体处理并下结论后再判通过">
+        <defs>
+          <marker id="c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-2)"/></marker>
+        </defs>
+        <rect x="8" y="30" width="88" height="40" rx="6" fill="var(--biz-soft)" stroke="var(--biz)"/>
+        <text x="52" y="54" text-anchor="middle">人打回 / 追问</text>
+        <line x1="96" y1="50" x2="122" y2="50" stroke="var(--text-2)" marker-end="url(#c)"/>
+        <rect x="124" y="30" width="96" height="40" rx="6" fill="var(--soft)" stroke="var(--line)"/>
+        <text x="172" y="48" text-anchor="middle">一条意见</text>
+        <text x="172" y="63" text-anchor="middle" class="m">还没下结论</text>
+        <line x1="220" y1="50" x2="246" y2="50" stroke="var(--text-2)" marker-end="url(#c)"/>
+        <rect x="248" y="30" width="96" height="40" rx="6" fill="var(--biz-soft)" stroke="var(--biz)"/>
+        <text x="296" y="48" text-anchor="middle">重判</text>
+        <text x="296" y="63" text-anchor="middle" class="m" fill="var(--bad)">缺项 → 智能体</text>
+        <line x1="344" y1="50" x2="370" y2="50" stroke="var(--text-2)" marker-end="url(#c)"/>
+        <rect x="372" y="30" width="100" height="40" rx="6" fill="var(--biz-soft)" stroke="var(--biz)"/>
+        <text x="422" y="48" text-anchor="middle">改完、下结论</text>
+        <text x="422" y="63" text-anchor="middle" class="m">再判 → 通过</text>
+        <text x="240" y="100" text-anchor="middle" class="m">人不直接把门拨红拨绿：意见进证据链，由同一套规则判出结果。</text>
+      </svg>
+      <figcaption>如果人能直接改结论，门判就有两个来源，审阅页上看到的红绿说不清由谁、按什么定的。走一遍重判，打回和证据就在同一份缺项清单里排队。</figcaption>
+    </figure>
+
+    <h2>挡门与提示分两栏</h2>
+    <figure>
+      <svg viewBox="0 0 480 130" role="img" aria-label="左栏挡门：检查项、规则下限、审核意见、收敛后的修复没复核、依赖、流水线、冲突；右栏只提示：图解核对、测试改动、审核没收敛时又改、偏离方案">
+        <rect x="8" y="8" width="224" height="114" rx="8" fill="var(--soft)" stroke="var(--bad)"/>
+        <text x="120" y="28" text-anchor="middle" class="t" fill="var(--bad)">缺项：挡门</text>
+        <text x="22" y="50">检查项没过 · 规则下限没补</text>
+        <text x="22" y="70">审核意见没结论 · 收敛后修复没复核</text>
+        <text x="22" y="90">依赖没合入 · 流水线没绿 · 合不干净</text>
+        <text x="22" y="112" class="m">每条写明该谁动：智能体 / 人 / 环境</text>
+        <rect x="248" y="8" width="224" height="114" rx="8" fill="var(--warn-soft)" stroke="var(--warn)"/>
+        <text x="360" y="28" text-anchor="middle" class="t" fill="var(--warn)">提示：不挡</text>
+        <text x="262" y="50">改动跑出了方案的影响范围</text>
+        <text x="262" y="70">图解对不上 · 测试文件改过</text>
+        <text x="262" y="90">审核没收敛时又推了提交</text>
+        <text x="262" y="112" class="m">摆给人看，由人决定要不要打回</text>
+      </svg>
+      <figcaption>挡门的只放机器能判清对错的事。偏离方案常常是合理的顺手修，机器分不出好坏；拦下来只会逼智能体去改方案凑数，所以只提示，留给人在审阅页判断。</figcaption>
+    </figure>
+  </body>
+</html>

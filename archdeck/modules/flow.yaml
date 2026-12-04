@@ -1,0 +1,80 @@
+# 区域：业务模块根层（flow）与装配（flow.assembly）的补充条目。2026-11-24 由 AI 按 gix3 fusion/main @ 9ad323f 生成（fx-model 区域子代理）。
+# flow 与 flow.assembly 在骨架里（人拥有）：这里只补 summary、abstraction（骨架没写的）、invariants、excludes（骨架没写的），并往 flow.assembly 下挂子模块。
+# 2026-11-25 按 gix3 fusion/main @ b2d88b6 补齐（融合 W3 / W4，fx-model2）。
+
+modules:
+  - id: flow
+    name: 业务模块
+    summary: 把任务从线索推到合入，规则与事实都在这里
+    invariants:
+      - 业务模块只导入地基与彼此，不导入服务端、命令行与界面
+      - 工具只经各目录 index.ts 的 defineModule 声明，由 registry 汇成唯一清单，工具名与 HTTP 别名全局唯一
+      - GitLab、Remote、本机 git、执行机与审核者只经 ServiceDeps 的端口或 forgeOf 访问，模块里没有子进程与外部 SDK
+
+  - id: flow.assembly
+    name: 装配
+    summary: 汇出全部工具清单，接好跨模块注入点并导出包入口
+    abstraction: 只组装不判断：清单、接线、入口各一个文件，业务模块不反向依赖装配
+    excludes: [工具挂成 HTTP 与 MCP → server.routes, 工具定义与执行框架 → base.tools]
+
+  # ───────────────────────── flow.assembly ─────────────────────────
+  - id: flow.assembly.registry
+    parent: flow.assembly
+    name: 模块清单
+    kind: component
+    summary: 给服务端一份查过重的全部工具清单
+    responsibility: >-
+      MODULES 按 W0–W5 顺序登记 25 个业务模块（system、lead、intake、task、plan、card、round、rule、updates、evidence、verdict、review、gate、trace、reconcile、release、stats、view、trail、capability、explain、runner、forge、feedback，以及融合 W4 的架构台对接 arch）；allTools 把它们的工具展开成一份清单，并校验工具名是 snake_case、工具名与 HTTP 别名全局唯一（重复即启动失败）。不负责把工具挂成路由。
+    codeRefs: [packages/core/src/modules/registry.ts]
+    provides: [if.flow.assembly.allTools]
+
+  - id: flow.assembly.wiring
+    parent: flow.assembly
+    name: 跨模块接线
+    kind: component
+    summary: 在启动时把合入门的规则缺项接到正式的守下限
+    responsibility: >-
+      installHooks(cfg)：服务启动（createApp）与测试夹具各调一次，用 setW2Hooks 把 W2 合入门的 missingByRule 注入点接到 W1 规则模块的正式守下限
+      （preMergeMissingByRule，只取合入前规则）。K1 起「测试有改动」不再出卡，原 onTestChanged 接线已删。
+    codeRefs: [packages/core/src/wiring.ts]
+    provides: [if.flow.assembly.installHooks]
+
+  - id: flow.assembly.exports
+    parent: flow.assembly
+    name: 包入口
+    kind: component
+    summary: 对服务端与命令行导出 core 的全部公开面
+    responsibility: >-
+      @gix3/core 的入口：转出地基（枚举、实体、身份、连接池与迁移、编号、runWrite、上下文、端口、信封、工具框架、项目与任务事实函数），
+      模块清单与 allTools、以 w2 命名空间转出的取证与判定函数（evidence/api.ts）、installHooks、托管端（forgeOf、LocalForge、可合并性换算）、
+      在途对账 reconcileAll、计价默认值与代码片段、架构台对接给服务端的常量与等待函数（架构台身份与版本、执行机命令约定、awaitArchExec、awaitPostMerge）、审核失败原因解析（failReasonOf / envKindOf，gix#10023 给服务端测本机审核者适配器）。只转出，不含逻辑。
+    codeRefs: [packages/core/src/index.ts]
+
+relations:
+  - id: rel.flow.wiring-hooks
+    from: flow.assembly.wiring
+    to: flow.proof.evidence
+    type: commands
+    interface: if.flow.proof.evidence.setW2Hooks
+    purpose: 启动时接上合入门的规则缺项
+    description: >-
+      installHooks 调 setW2Hooks（missingByRule = preMergeMissingByRule），替换 evidence/hooks.ts 里进程级的注入点；之后 gate_check 经 w2Hooks().missingByRule 取规则缺项。
+
+interfaces:
+  - id: if.flow.assembly.allTools
+    name: allTools
+    owner: flow.assembly.registry
+    signature: |
+      const MODULES: readonly GixModule[]
+      function allTools(modules?: readonly GixModule[]): AnyToolDef[]
+    semantics: |
+      - 按 MODULES 顺序展开全部工具定义；服务端 createApp 用它挂 /api/tools/<名>、HTTP 别名与 /mcp
+      - 工具名不是 snake_case、工具名重复、HTTP 别名（method + path）重复时抛错，服务起不来
+  - id: if.flow.assembly.installHooks
+    name: installHooks
+    owner: flow.assembly.wiring
+    signature: |
+      function installHooks(cfg: Pick<CoreConfig, "publicUrl">): void
+    semantics: |
+      - 服务启动与测试夹具各调一次；把合入门的规则缺项接到 W1 正式守下限（只取 run_when = pre_merge）
+      - 进程级全局状态：重复调用只覆盖同一个注入点
