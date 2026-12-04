@@ -1,5 +1,8 @@
 #!/bin/bash
-# gix3 装机：gix3.sh install|restart|status|uninstall|logs [-f]|project add <key> <gitlab_path> <本机仓库> [--branch main] [--cap-dir <目录>] [--forge gitlab|local]|hooks install|uninstall|codex install|uninstall|skills install|check
+# gix3 装机：gix3.sh install|restart|status|uninstall|logs [-f]|project add <key> <路径> <本机仓库> [--branch main] [--cap-dir <目录>] [--forge gitlab|local|github]|project archive|unarchive <key>|hooks install|uninstall|codex install|uninstall|skills install|check
+#
+# 注意：本脚本要能在 macOS 自带的 bash 3.2 下跑。变量后面紧跟全角标点时必须写 ${变量}——
+# bash 3.2 会把「$变量：」的全角冒号首字节并进变量名，在 set -u 下直接报 unbound variable 退出。
 #
 # install   建数据目录（config.yaml、token、evidence/、explain/、logs/、backup/）→ 同步运行副本 → 跑迁移 →
 #           装 launchd 服务并等 /healthz → 注册 Claude Code MCP、配置 Codex 的 GIX3_TOKEN → 同步技能到 ~/.claude/skills 和 ~/.codex/skills 并逐文件核对（旧同名技能先备份）→
@@ -9,10 +12,12 @@
 # status    服务状态、健康检查、已登记项目、MCP 与技能概况
 # uninstall 卸服务、删 MCP 注册、删本次装的技能并从备份还原旧技能、撤掉执行记录钩子；数据目录保留
 # logs      看服务日志（-f 跟随）
-# project   登记 / 更新项目（GIX 里的项目 = 一个 GitLab 项目），可一并登记能力指南：
-#             gix3.sh project add <key> <gitlab_path> <本机仓库> [--branch <默认分支 / 合入目标>] [--cap-dir <目录>]
+# project   登记 / 更新项目（GIX 里的项目 = 托管端上的一个仓库），可一并登记能力指南：
+#             gix3.sh project add <key> <路径> <本机仓库> [--branch <默认分支 / 合入目标>] [--cap-dir <目录>] [--forge gitlab|local|github]
+#           路径：GitLab 如 lsst/lss/frontend/h5player；GitHub 托管的项目写 owner/repo 并带 --forge github
 #           --cap-dir 目录里的 ci.md / remote.md / local-smoke.md / human.md 按文件名登记成 ci / remote / local_smoke / human 能力
 #           （名称 = 文件名去 .md，一句话 = 第一行标题去掉「# 能力：」）；要服务在跑。旧写法 project <key> <gitlab_path> [--repo p] [--branch b] 仍可用
+#           gix3.sh project archive <key> / unarchive <key>   归档 / 恢复项目（只打标记不删数据，PA-D1）
 # hooks     只写 / 只撤执行记录钩子（install / uninstall 已包含；单独用于补装或测试）
 # codex     只写 / 只撤 Codex 的 gix3 MCP 配置与 gix3-codex 包装命令（同上）
 # skills    install：只同步技能（Claude、Codex 两份）并核对，不动服务；check：只核对两份已装的和仓库是否逐文件一致（不一致退出码 1）
@@ -102,6 +107,11 @@ schema: $SCHEMA
 logLevel: info
 gitlab:
   host: gitlab.iptco.me
+# GitHub 托管（GH-D1）：forge = github 的项目走它。企业版 GitHub 把 host 换成自己的域名。
+# 令牌：写 token，或 tokenFile 指向一个 0600 的令牌文件（推荐，和 review.glm.apiKeyFile 同一个做法）；都不写才试 gh auth token。
+github:
+  host: github.com
+  # tokenFile: ~/.gix3/github.token
 # 执行机（本机 runner）环境：每次执行都带上的环境变量，检查项的 run.env 不写死本机路径（融合 W1 收尾 G-7）。
 # 架构检查要 ARCH_DESK = 架构台检出目录；没配时架构检查报「缺环境变量 ARCH_DESK」（环境异常）。
 # ARCH_LEDGER: tracked = 执行机上写前判定记进入库的 ledger.jsonl（不设时记到不入库的 ledger.local.jsonl；融合 W3 E-3）。
@@ -140,7 +150,8 @@ ops() { GIX3_HOME="$HOME_DIR" "$NODE" "${APP_DIR}/packages/server/src/ops.ts" "$
 xml_escape() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' <<<"$1"; }
 service_path() {
   local p="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" c d
-  for c in glab git; do
+  # gh：GitHub 托管项目没配令牌时，适配器兜底跑 gh auth token（launchd 的 PATH 里要找得到它）
+  for c in glab git gh; do
     d="$(dirname "$(command -v "$c" 2>/dev/null || echo /usr/bin/x)")"
     [[ ":$p:" == *":$d:"* ]] || p="$d:$p"
   done
@@ -274,11 +285,11 @@ uninstall_skills() {
           for e in "$d"*/; do
             [[ -d "$e" ]] || continue
             [[ -e "$root/$(basename "$e")" ]] && continue
-            cp -R "$e" "$root/$(basename "$e")"; say "  已还原旧技能 $root/$(basename "$e")（来自 $b）"
+            cp -R "$e" "$root/$(basename "$e")"; say "  已还原旧技能 $root/$(basename "$e")（来自 ${b}）"
           done ;;
         *)
           [[ -e "$SKILLS_DST/$name" ]] && continue
-          cp -R "$d" "$SKILLS_DST/$name"; say "  已还原旧技能 $name（来自 $b）" ;;
+          cp -R "$d" "$SKILLS_DST/$name"; say "  已还原旧技能 ${name}（来自 ${b}）" ;;
       esac
     done
   done
@@ -340,7 +351,7 @@ sched_check() {
   pt="$(plutil -extract ProcessType raw "$PLIST" 2>/dev/null || echo '?')"
   [[ -n "$pid" ]] || { say "调度等级：服务没在跑"; return 0; }
   pri="$(ps -o pri= -p "$pid" 2>/dev/null | tr -d ' ')"
-  if [[ "${pri:-0}" -le 4 ]]; then say "! 调度等级：ProcessType=$pt，PRI ${pri:-?}（后台）——本机 runner 的时序测试会被拖慢；重跑 install 换成 Interactive"
+  if [[ "${pri:-0}" -le 4 ]]; then say "! 调度等级：ProcessType=${pt}，PRI ${pri:-?}（后台）——本机 runner 的时序测试会被拖慢；重跑 install 换成 Interactive"
   else say "调度等级：ProcessType=${pt}，PRI ${pri}"; fi
 }
 
@@ -349,16 +360,16 @@ cmd_status() {
   if launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
     st="$(launchctl print "$DOMAIN/$LABEL" | awk '/^\tstate = /{print $3; exit}')"
     pid="$(launchctl print "$DOMAIN/$LABEL" | awk '/^\tpid = /{print $3; exit}')"
-    say "服务 $LABEL：state=${st:-?} pid=${pid:--}"
+    say "服务 ${LABEL}：state=${st:-?} pid=${pid:--}"
     [[ "$st" == "running" ]] || ok=1
   else
-    say "服务 $LABEL：未安装"; ok=1
+    say "服务 ${LABEL}：未安装"; ok=1
   fi
   if h="$(curl -sf --noproxy '*' --max-time 2 "$(health_url)")"; then say "health：$h"; else say "health：不通（$(health_url)）"; ok=1; fi
   sched_check
   if [[ -x "$HOME_DIR/bin/gix3" ]]; then
     NODE="$(resolve_node)"
-    say "已登记项目（key / GitLab 路径 / 默认分支 / 本机仓库）："
+    say "已登记项目（key / 托管端路径 / 默认分支 / 本机仓库；默认不含已归档的）："
     ops projects | sed 's/^/  /' || ok=1
   fi
   say "技能（$(skill_roots)）："
@@ -383,7 +394,7 @@ register_caps() { # $1 项目 key，$2 目录
   for f in "$dir"/*.md; do
     [[ -f "$f" ]] || continue
     name="$(basename "$f" .md)"; kind="$(cap_kind "$name")"
-    if [[ -z "$kind" ]]; then say "  跳过 $f（文件名不是 ci / remote / local-smoke / human）"; continue; fi
+    if [[ -z "$kind" ]]; then say "  跳过 ${f}（文件名不是 ci / remote / local-smoke / human）"; continue; fi
     "$HOME_DIR/bin/gix3" capability add "$key" "$kind" "$name" --summary "$(cap_summary "$f")" --guide "$f" | sed 's/^/  /' || die "登记能力 $name 失败"
     n=$((n + 1))
   done
@@ -391,16 +402,21 @@ register_caps() { # $1 项目 key，$2 目录
 }
 cmd_project() {
   NODE="$(resolve_node)"; [[ -d "$APP_DIR" ]] || die "先 install"
-  if [[ "${1:-}" != "add" ]]; then ops project "$@"; return; fi
+  case "${1:-}" in
+    add) ;;
+    # 归档 / 恢复 / 全部列出直接转给运维入口（ops archive / unarchive / projects）
+    archive|unarchive|projects) ops "$@"; return ;;
+    *) ops project "$@"; return ;;
+  esac
   shift
   local key="${1:-}" gl="${2:-}" repo="${3:-}" branch="" capdir="" forge=""
-  [[ -n "$key" && -n "$gl" && -n "$repo" && "$repo" != --* ]] || die "用法：$0 project add <key> <gitlab_path> <本机仓库> [--branch <默认分支>] [--cap-dir <目录>] [--forge gitlab|local]"
+  [[ -n "$key" && -n "$gl" && -n "$repo" && "$repo" != --* ]] || die "用法：$0 project add <key> <路径> <本机仓库> [--branch <默认分支>] [--cap-dir <目录>] [--forge gitlab|local|github]"
   shift 3
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --branch) branch="${2:-}"; shift 2 ;;
       --cap-dir) capdir="${2:-}"; shift 2 ;;
-      --forge) forge="${2:-}"; [[ "$forge" == gitlab || "$forge" == local ]] || die "--forge 只能是 gitlab 或 local"; shift 2 ;;
+      --forge) forge="${2:-}"; [[ "$forge" == gitlab || "$forge" == local || "$forge" == github ]] || die "--forge 只能是 gitlab、local 或 github"; shift 2 ;;
       *) die "不认识的参数：$1" ;;
     esac
   done

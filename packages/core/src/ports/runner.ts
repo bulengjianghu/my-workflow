@@ -13,8 +13,10 @@ export interface RunnerRequest {
   repoPath: string;
   /** 要验的提交（MR 头提交，全长） */
   commit: string;
-  /** 本机没有这个提交时用来 fetch refs/merge-requests/<iid>/head */
+  /** 本机没有这个提交时用来 fetch 合入请求的头提交引用（默认 refs/merge-requests/<iid>/head；GitHub 项目由 mrHeadRef 指定，GH-D6） */
   mrIid: number | null;
+  /** 兜底 fetch 用的远端引用（forge/index.ts 的 mrHeadRef 给：GitHub 是 refs/pull/<n>/head）；不给 = GitLab 的写法 */
+  mrHeadRef?: string;
   spec: RunSpec;
   /** 判据里 tests 涉及的测试文件（与 spec.test_files 合并后记哈希） */
   testFiles: string[];

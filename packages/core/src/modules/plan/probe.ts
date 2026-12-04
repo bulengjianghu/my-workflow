@@ -1,6 +1,6 @@
 import type { Queryable } from "../../db/pool.ts";
 import type { Project } from "../../domain/entities.ts";
-import { isLocalForge } from "../../forge/index.ts";
+import { noCiOf } from "../../forge/index.ts";
 import { hasRunSpec } from "../verdict/service.ts";
 import { parseTestRef } from "../evidence/junit.ts";
 import { listRows, type CapabilityKind } from "../capability/service.ts";
@@ -88,8 +88,9 @@ export async function probeChecks(q: Queryable, ports: { gitLocal: { fileAt(repo
         [status, detail, hint] = ["block", "这条登记了替跑命令，但项目没登记本机仓库，替跑跑不了", "人在 GIX 上补登记本机仓库路径（gix3 project add … --repo …）"];
       } else detail = `在合入请求头提交的临时副本里替跑（命令 ${String((c.criteria.run as { commands?: string[] }).commands?.length ?? "?")} 条）`;
     } else if (src === "ci") {
-      if (isLocalForge(project)) {
-        [status, detail, hint] = ["block", "这是本地托管项目，没有 CI 流水线，自动测试的证据取不到", "给这条检查项登记替跑命令（checks_upsert 带 run），或改由人确认"];
+      if (noCiOf(project)) {
+        // LF-D6 / GH-D3：本地托管没有 CI；GitHub 托管本期没接 CI 取证——都改由本机 runner 替跑
+        [status, detail, hint] = ["block", project.forge === "local" ? "这是本地托管项目，没有 CI 流水线，自动测试的证据取不到" : "这是 GitHub 托管项目，还没接 CI 取证，自动测试的证据取不到", "给这条检查项登记替跑命令（checks_upsert 带 run），或改由人确认"];
       } else if (!ci) {
         [status, detail, hint] = ["block", "项目没登记 CI 能力，流水线证据取不到", "登记 CI 能力（gix3 capability add …），或给这条检查项登记替跑命令（run）"];
       } else detail = "流水线跑完取它的逐用例报告";

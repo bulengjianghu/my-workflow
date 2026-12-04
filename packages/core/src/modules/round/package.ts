@@ -8,7 +8,7 @@ import { taskStateOf } from "../task/state.ts";
 import { asksOf, checkGroups, issueOf, milestonesOf, reviewRounds, startOf } from "../task/view.ts";
 import type { RoundRow } from "./service.ts";
 import { capabilitySummaries } from "../capability/service.ts";
-import { localWorkGuide } from "../../forge/index.ts";
+import { githubWorkGuide, localWorkGuide } from "../../forge/index.ts";
 
 /**
  * 任务包（K1，X5；gix#10021 瘦身）：领取时一次给齐智能体开工要的上下文，每样只给一份、给到够用为止，
@@ -200,8 +200,13 @@ async function assemblePackage(q: Queryable, deps: ServiceDeps, task: TaskRow, r
     last_segment: last ? { n: last.n, actor: last.actor, end_kind: last.end_kind, abnormal: last.end_kind !== "report", report: last.report, ended_at: last.ended_at } : null,
     /** K2 能力目录摘要（CI / Remote / 本机冒烟 / 人工）；全文用 capabilities 工具取 */
     capabilities: await capabilitySummaries(q, task.project_id, p.key),
-    /** LF-D5：托管端；本地托管项目附分支 / worktree / 建合入请求 / 合入的约定 */
-    forge: ((g) => (g ? { ...g, rules: undefined } : { kind: "gitlab" as const }))(localWorkGuide(p, task, (mrs.find((m) => m.state === "opened") ?? mrs[mrs.length - 1])?.source_branch ?? null)),
+    /**
+     * 托管端：本地托管（LF-D5）/ GitHub 托管（GH-D4）项目附分支 / worktree / 建合入请求 / 合入的约定；GitLab 项目只有 kind。
+     * rules 文本不进包（省预算，规则写在 gix-claim 技能里）。
+     */
+    forge: ((g) => (g ? { ...g, rules: undefined } : { kind: "gitlab" as const }))(
+      githubWorkGuide(p, task, (mrs.find((m) => m.state === "opened") ?? mrs[mrs.length - 1])?.source_branch ?? null) ?? localWorkGuide(p, task, (mrs.find((m) => m.state === "opened") ?? mrs[mrs.length - 1])?.source_branch ?? null),
+    ),
     must_report: MUST_REPORT,
     /** 省掉的全文怎么取 */
     more: { ...MORE } as Record<string, string>,

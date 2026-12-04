@@ -1,11 +1,12 @@
 import type { ServiceDeps } from "../../context.ts";
 import type { Queryable } from "../../db/pool.ts";
+import type { Project } from "../../domain/entities.ts";
 import type { TaskStatus, VerdictState } from "../../domain/enums.ts";
 import { setTaskStatus } from "../../repo/task.ts";
 import { runWrite } from "../../write/run-write.ts";
 import { listChecks } from "../evidence/repo.ts";
 import { judgeCheck, latestPackageFp, type CheckVerdict } from "../verdict/service.ts";
-import { forgeById } from "../../forge/index.ts";
+import { forgeById, forgeHasCi } from "../../forge/index.ts";
 import { isLegacyGate } from "../task/gate-legacy.ts";
 
 /**
@@ -80,13 +81,14 @@ export async function taskSubject(q: Queryable, deps: ServiceDeps, taskId: strin
 export async function gateCiMatch(q: Queryable, taskId: string, subject: GateSubject): Promise<{ ciTestedSha?: string | null; ciPipelineId?: number | null }> {
   if (subject.mr_iid === null || !subject.head_sha) return {};
   const r = (
-    await q.query<{ head_sha: string; pipeline: { pipeline_id?: unknown; pipeline_sha?: unknown } | null; rules_version: number | null; missing: unknown; forge: string }>(
+    await q.query<{ head_sha: string; pipeline: { pipeline_id?: unknown; pipeline_sha?: unknown } | null; rules_version: number | null; missing: unknown; forge: Project["forge"] }>(
       `select d.head_sha, d.pipeline, d.rules_version, d.missing, p.forge from gate_decision d join task t on t.id = d.task_id join project p on p.id = t.project_id
         where d.task_id = $1 and d.mr_iid = $2 order by d.created_at desc, d.id desc limit 1`,
       [taskId, subject.mr_iid],
     )
   ).rows[0];
-  if (!r || r.forge === "local" || isLegacyGate(r) || r.head_sha.toLowerCase() !== subject.head_sha.toLowerCase()) return {};
+  // 没有 CI 的托管端（本地托管 / GitHub）门判不选流水线，没有可匹配的 CI 证据
+  if (!r || !forgeHasCi(r) || isLegacyGate(r) || r.head_sha.toLowerCase() !== subject.head_sha.toLowerCase()) return {};
   const id = Number(r.pipeline?.pipeline_id);
   const sha = typeof r.pipeline?.pipeline_sha === "string" && r.pipeline.pipeline_sha ? r.pipeline.pipeline_sha : null;
   if (!Number.isInteger(id) || id <= 0 || !sha) return { ciTestedSha: null, ciPipelineId: null };

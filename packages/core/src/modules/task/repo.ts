@@ -8,8 +8,9 @@ import { z } from "zod";
  * W1 各模块共用的查找：项目可省略（编号在全部项目里唯一时直接用），任务按 issue 号、线索 / 卡按编号查。
  * 只放读；写在各模块 service。
  *
- * K1（X9）：任务 = GitLab issue。对外写 `项目#iid`（同项目内可只写 `#iid`），task.code 存 `#iid`。
- * 任务参数接受：`media-platform#104`、`#104`（+ project）、`104`（+ project）、issue 链接；迁移前没有 issue 的旧任务按原编号找。
+ * K1（X9）：任务 = 托管端上的 issue（GitLab issue / GitHub issue / 本地托管的 issue，GH-D1）。对外写 `项目#iid`（同项目内可只写 `#iid`），task.code 存 `#iid`。
+ * 任务参数接受：`archdeck#104`、`#104`（+ project）、`104`（+ project）、issue 链接（GitLab 的 `…/-/issues/104`，GitHub 的 `https://github.com/<owner>/<repo>/issues/104`）；
+ * 迁移前没有 issue 的旧任务按原编号找。
  */
 
 /** 任务行（0001 + 0101 + 0401 的列） */
@@ -34,32 +35,41 @@ export async function projectById(q: Queryable, id: string): Promise<Project> {
   return Project.parse(r.rows[0]);
 }
 
-/** 按 key 找项目；不给 key 且只登记了一个项目时用它。 */
+const PROJECT_HINT = "用 gix3 project list 看已登记的项目 key";
+
+/**
+ * 按 key 找项目；不给 key 且只登记了一个（没归档的）项目时用它（PA-D1：归档项目不参与「只有一个项目」的推断）。
+ * 显式给了 key 时归档项目照样返回——读不限，写工具自己用 repo/project.ts 的 assertProjectActive 拦。
+ */
 export async function resolveProject(q: Queryable, key?: string | null): Promise<Project> {
   if (key) {
     const r = await q.query("select * from project where key = $1", [key]);
-    if (!r.rows[0]) throw notFound(`项目 ${key}`, "项目 key 如 h5player；用 gix3 doctor 看已登记项目");
+    if (!r.rows[0]) throw notFound(`项目 ${key}`, PROJECT_HINT);
     return Project.parse(r.rows[0]);
   }
-  const r = await q.query("select * from project order by created_at limit 2");
+  const r = await q.query("select * from project where archived_at is null order by created_at limit 2");
   if (r.rows.length === 1) return Project.parse(r.rows[0]);
-  if (r.rows.length === 0) throw new GixError("no_project", "还没有登记项目", "先登记项目：gix3 project add <key> <gitlab_path> [--repo <本机仓库路径>]（或 deploy/gix3.sh project …）");
-  throw new GixError("bad_input", "没给项目，且登记了不止一个项目", "入参加 project（如 h5player），或写成 项目#号（如 media-platform#104）");
+  if (r.rows.length === 0) throw new GixError("no_project", "还没有登记项目", "先登记项目：gix3 project add <key> <owner/repo 或 GitLab 路径> [--forge github] [--repo <本机仓库路径>]（或 deploy/gix3.sh project …）");
+  throw new GixError("bad_input", "没给项目，且登记了不止一个项目", "入参加 project（如 archdeck），或写成 项目#号（如 archdeck#12）");
 }
 
 /** 对外的任务引用：`项目#iid`；没有 issue 的旧任务用原编号 */
 export const taskRef = (projectKey: string, t: Pick<Task, "code">): string => (t.code.startsWith("#") ? `${projectKey}${t.code}` : t.code);
 
-/** 解析出的 issue 引用：项目（key 或 GitLab 路径）+ iid；认不出返回 null */
+/** 解析出的 issue 引用：项目（key 或托管端路径）+ iid；认不出返回 null */
 export interface IssueRefParsed {
   projectKey?: string;
+  /** 项目在托管端的路径（列名沿用 gitlab_path：GitLab 路径或 GitHub 的 owner/repo） */
   gitlabPath?: string;
   iid: number;
 }
 
 export function parseIssueRef(ref: string): IssueRefParsed | null {
   const s = ref.trim();
+  // GitLab（含 GIX 本地托管页，它照搬 GitLab 的地址形状）：<host>/<路径>/-/issues/<n>
   let m = /^https?:\/\/[^/]+\/(.+?)\/-\/(?:issues|work_items)\/(\d+)(?:[/?#].*)?$/i.exec(s);
+  // GitHub（GH-D1）：<host>/<owner>/<repo>/issues/<n>，没有 /-/；只认 issues，PR 链接不是任务
+  if (!m) m = /^https?:\/\/[^/]+\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)(?:[/?#].*)?$/i.exec(s);
   if (m) return { gitlabPath: m[1]!, iid: Number(m[2]) };
   m = /^([a-z0-9][a-z0-9_-]*)#(\d+)$/i.exec(s);
   if (m) return { projectKey: m[1]!.toLowerCase(), iid: Number(m[2]) };
@@ -75,7 +85,7 @@ export async function resolveIssueRef(q: Queryable, ref: string, projectKey?: st
   let project: Project;
   if (p.gitlabPath) {
     const r = await q.query("select * from project where gitlab_path = $1", [p.gitlabPath]);
-    if (!r.rows[0]) throw notFound(`GitLab 项目 ${p.gitlabPath} 对应的 GIX 项目`, "先登记项目：gix3 project add <key> <gitlab_path>");
+    if (!r.rows[0]) throw notFound(`托管端路径 ${p.gitlabPath} 对应的 GIX 项目`, "先登记项目：gix3 project add <key> <路径>（GitHub 项目加 --forge github）");
     project = Project.parse(r.rows[0]);
   } else project = await resolveProject(q, p.projectKey ?? projectKey);
   if (projectKey && p.projectKey && projectKey !== p.projectKey)
@@ -94,7 +104,7 @@ async function byCode<T>(q: Queryable, table: "task" | "lead" | "card", code: st
   return parse(r.rows[0]);
 }
 
-const TASK_HINT = "任务号就是 GitLab issue 号：写 项目#号（如 media-platform#104）、#号 + project、或 issue 链接；已有 issue 还没成任务时用 task_open 或直接 task_claim";
+const TASK_HINT = "任务号就是托管端上的 issue 号（GitLab / GitHub issue）：写 项目#号（如 archdeck#12）、#号 + project、或 issue 链接；已有 issue 还没成任务时用 task_open 或直接 task_claim";
 
 /** 找已有任务（不存在就 not_found；要按 issue 自动建任务用 task/create.ts 的 ensureTaskForIssue） */
 export async function resolveTask(q: Queryable, ref: string, projectKey?: string | null): Promise<TaskRow> {

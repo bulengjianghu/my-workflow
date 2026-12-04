@@ -1,7 +1,7 @@
 ---
 name: gix-intake
-description: 把事情变成 GIX 任务（任务 = GitLab issue）：已有 issue 直接 task_open 建任务（不出立项卡）；只有还没 issue 的线索才先看代码、写立项草稿（合并 / 拆分线索、任务模型、范围、轻重缓急、依赖），出立项卡请人确认要不要做、任务理解对不对，确认后 GIX 建 issue 并建任务。用户说「立项 / 给线索 L-n 立项 / 把这几条线索立成任务 / 把 media-platform#104 建成 GIX 任务」，或立项卡被「退回重写」需要重写时使用。
-version: 4.15.0
+description: 把事情变成 GIX 任务（任务 = 托管端上的 issue）：已有 issue 直接 task_open 建任务（不出立项卡）；只有还没 issue 的线索才先看代码、写立项草稿（合并 / 拆分线索、任务模型、范围、轻重缓急、依赖），出立项卡请人确认要不要做、任务理解对不对，确认后 GIX 建 issue 并建任务。用户说「立项 / 给线索 L-n 立项 / 把这几条线索立成任务 / 把 media-platform#104 建成 GIX 任务」，或立项卡被「退回重写」需要重写时使用。
+version: 4.16.0
 ---
 
 # gix-intake：已有 issue 直接建任务；没 issue 的线索才出立项卡
@@ -17,9 +17,9 @@ version: 4.15.0
 ## 1. 已有 issue：直接建任务（不出卡）
 
 - **只在人要求时建任务**：人说了「把 #104 建成任务 / 做 #104」才建。你在执行别的任务时发现的问题（哪怕已有 issue、哪怕很小），录线索（`gix-lead`）或在汇报里提，等人决定，**不要自己 `task_open` 再自己领**。GIX 不硬拦，但智能体建的任务（`task_open` / `task_claim` 顺手建 / 不出卡的 `intake_draft`）都标「智能体自建」，进人的「等你」等人留着或不做（人在开始门确认过开工约定就算「留着」，提示随之消掉）。
-- 人给了 issue（`media-platform#104` / `#104` / issue 链接）：`task_open { project, task: "media-platform#104", kind?, depends_on? }`。`kind` 不给按标签判（bug / defect / 缺陷 / 故障 → 缺陷）。已建过就返回原任务；GitLab 上会留一条评论（GIX 任务页链接 + 状态）。
+- 人给了 issue（`media-platform#104` / `#104` / issue 链接）：`task_open { project, task: "media-platform#104", kind?, depends_on? }`。`kind` 不给按标签判（bug / defect / 缺陷 / 故障 → 缺陷）。已建过就返回原任务；托管端（GitLab / GitHub）上会留一条评论（GIX 任务页链接 + 状态）。
 - 线索其实对应一个已有 issue：`intake_draft` 带 `issue: { mode: "link", main: <iid>, related?: [...], parent?: <iid> }`，不出卡：那个 issue 还没任务就按它建任务并并入线索；**已经有任务（在做）就把线索并入它**（同 `lead_merge`：线索已并入、`scope.do` 追加到任务范围、时间线留痕、领任务的智能体收到通知；返回 `merged_into`）。只想并线索、不写草稿时直接 `lead_merge`（见 `gix-lead`）。已合入 / 不做 / 先放着的任务并不进（`task_closed`）。
-- 失败：`not_found`（GitLab 没有 / 已关闭）→ 核对编号；`port_error`（GitLab 不通）→ 告诉人切内网后再试。
+- 失败：`not_found`（托管端没有 / 已关闭）→ 核对编号；`port_error`（托管端不通：GitLab 请人切内网，GitHub 看服务端令牌 / 网络）→ 处理后再试。
 - 建好后把 `next`（通常是「做 media-platform#104」）告诉人。人要马上做就走 `gix-claim`（直接 `task_claim` 也会自动建任务，不必先调 `task_open`）。
 
 ## 2. 没 issue 的线索：立项草稿 → 立项卡
@@ -120,8 +120,8 @@ GIX 收草稿时核对出处能不能定位、术语有没有人话，问题在�
 - `lead_not_pending`：线索已并入 / 撤回，或在别的待定立项卡里，从 `leads` 里拿掉，或告诉人。在别的卡里时返回的 `details.card` 是那张卡的摘要（卡号、标题、状态、条文要点、提交时间）：讲的是同一件事就带 `card: K-n` 重写那张卡（沿用它的条文），不是就等它拍板。线索在等人确认的立项卡里时不能 `lead_amend`：要改先改，再带那张卡重写。
 - `task_closed`：`link` 指向的 issue 已有任务但已合入 / 完成 / 不做 / 先放着，线索并不进去；要做就另立项（`mode: "create"`）。
 - `bad_input`：按 `hint` 改字段（常见：issue 号不存在、同一线索已在另一张待处理立项卡里、多项目没带 `project`；范围题结构不全——按 `hint` 补情境 / 每个选项的会怎样·好处·代价 / 选错的代价，或按 `intake-model.md` 第 4 节改成「智能体定的」陈述）；「智能体定的」陈述缺 `why`——按 `hint` 指的那条补理由。
-- `port_error`：GitLab 不通（外网 403 等），建 issue / 读 issue 失败；立项卡仍待确认可重试，告诉人切内网。
-- `no_project`：还没登记项目，请人 `gix3 project add <key> <gitlab_path> --repo <本机仓库路径>`（或 `deploy/gix3.sh project add …`）。
+- `port_error`：托管端不通（GitLab 外网 403 等；GitHub 服务端没配令牌 / 网络），建 issue / 读 issue 失败；立项卡仍待确认可重试，告诉人处理后再试。
+- `no_project`：还没登记项目，请人 `gix3 project add <key> <托管端路径> [--forge github] --repo <本机仓库路径>`（或 `deploy/gix3.sh project add …`）。
 
 ## 不要做
 

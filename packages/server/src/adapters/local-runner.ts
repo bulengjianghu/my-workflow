@@ -190,8 +190,10 @@ export class LocalRunner implements RunnerPort {
       const f1 = await git(["-C", repo, "fetch", "--no-tags", "origin", req.commit], FETCH_TIMEOUT);
       let detail = f1.ok ? "fetch origin <sha>" : `fetch origin <sha> 失败：${f1.stderr.trim().split("\n").pop()}`;
       if (!(await has()) && req.mrIid) {
-        const f2 = await git(["-C", repo, "fetch", "--no-tags", "origin", `+refs/merge-requests/${req.mrIid}/head:refs/gix3-runner/mr-${req.mrIid}`], FETCH_TIMEOUT);
-        detail += f2.ok ? `；fetch refs/merge-requests/${req.mrIid}/head` : `；fetch refs/merge-requests/${req.mrIid}/head 失败：${f2.stderr.trim().split("\n").pop()}`;
+        // GH-D6：兜底引用按托管端（GitHub 是 refs/pull/<n>/head）；不给沿用 GitLab 的写法
+        const ref = req.mrHeadRef ?? `refs/merge-requests/${req.mrIid}/head`;
+        const f2 = await git(["-C", repo, "fetch", "--no-tags", "origin", `+${ref}:refs/gix3-runner/mr-${req.mrIid}`], FETCH_TIMEOUT);
+        detail += f2.ok ? `；fetch ${ref}` : `；fetch ${ref} 失败：${f2.stderr.trim().split("\n").pop()}`;
       }
       rec.fetch.ok = await has();
       rec.fetch.detail = detail;

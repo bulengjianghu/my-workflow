@@ -11,6 +11,8 @@ export { FakeGitLab, FakeGitLocal, FakeLocalSmoke, FakeRemote, FakeRunner, FakeR
 
 export interface FakePorts extends Ports {
   gitlab: FakeGitLab;
+  /** GitHub 托管（GH-D1）：和 gitlab 各一个实例，GitHub 项目的测试灌在它上面 */
+  github: FakeGitLab;
   remote: FakeRemote;
   localSmoke: FakeLocalSmoke;
   gitLocal: FakeGitLocal;
@@ -21,6 +23,7 @@ export interface FakePorts extends Ports {
 
 export const createFakePorts = (): FakePorts => ({
   gitlab: new FakeGitLab(),
+  github: new FakeGitLab(),
   remote: new FakeRemote(),
   localSmoke: new FakeLocalSmoke(),
   gitLocal: new FakeGitLocal(),

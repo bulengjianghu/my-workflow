@@ -1,26 +1,34 @@
 import { actorText } from "../../domain/actor.ts";
 import type { Project } from "../../domain/entities.ts";
 import type { ToolCtx } from "../../context.ts";
-import { LocalForge, type LocalMrRow } from "../../forge/index.ts";
-import { getProject } from "../../repo/project.ts";
+import { LocalForge, forgeName, forgeOf, type LocalMrRow } from "../../forge/index.ts";
+import type { GlMr } from "../../ports/gitlab.ts";
+import { PortError } from "../../ports/index.ts";
+import { assertProjectActive, getProject } from "../../repo/project.ts";
 import { GixError, notFound } from "../../tools/result.ts";
 import { runWrite } from "../../write/run-write.ts";
 import { advanceMergedTasks } from "../release/acceptance.ts";
 import { isLegacyGate, LEGACY_GATE_NOTE } from "../task/gate-legacy.ts";
+import { taskPageUrl } from "../task/create.ts";
 import { resolveTask, taskRef } from "../task/repo.ts";
 import { schedulePostMerge } from "../arch/post-merge.ts";
 
 /**
- * 本地托管的合入请求（决策 LF-D4 / LF-D5）：
- * - mr_open：智能体把自己 worktree 里的分支登记成本地合入请求（同时登记 MR ↔ 任务，等于 round_report 带 mr_iid）；
+ * 本地托管的合入请求（决策 LF-D4 / LF-D5）与 GitHub 托管的建 PR（GH-D2）：
+ * - mr_open：本地托管 = 智能体把自己 worktree 里的分支登记成本地合入请求（同时登记 MR ↔ 任务，等于 round_report 带 mr_iid）；
+ *   GitHub 托管 = 智能体推送分支后，GIX 建 PR 并登记；
  * - mr_merge：人（或 system）在门绿、且门判的头提交 = 分支现在的头提交时，GIX 在本机仓库把分支合进目标分支；
- *   同一项目的合入串行（数据库 advisory lock + 进程内仓库锁 + update-ref 比较交换）。
+ *   同一项目的合入串行（数据库 advisory lock + 进程内仓库锁 + update-ref 比较交换）。只有本地托管有。
  */
 
 export async function localProject(ctx: ToolCtx, key: string): Promise<{ project: Project; forge: LocalForge; repo: string }> {
   const project = await getProject(ctx.deps.db, key);
   if (project.forge !== "local")
-    throw new GixError("bad_input", `项目 ${project.key} 走 GitLab，不是本地托管`, "GitLab 项目在 GitLab 上建合入请求、在 GitLab 点合入；建好后 round_report 带 mr_iid 登记");
+    throw new GixError(
+      "bad_input",
+      `项目 ${project.key} 是 ${forgeName(project)} 托管，不是本地托管`,
+      project.forge === "github" ? "GitHub 项目推送分支后用 mr_open 建 PR，在 GitHub 点合入" : "GitLab 项目在 GitLab 上建合入请求、在 GitLab 点合入；建好后 round_report 带 mr_iid 登记",
+    );
   if (!project.local_repo_path) throw new GixError("env_error", `本地托管项目 ${project.key} 没登记本机仓库`, `人用 gix3.sh project add ${project.key} <gitlab_path> <本机仓库> --forge local 登记`);
   return { project, forge: new LocalForge(ctx.deps, project), repo: project.local_repo_path };
 }
@@ -103,6 +111,77 @@ export async function openLocalMr(ctx: ToolCtx, i: MrOpenInput): Promise<{ mr: M
   return { mr: await view(ctx, project, forge, row), created: true, commits: commits.length };
 }
 
+/**
+ * GitHub 托管项目建合入请求（决策 GH-D2）：智能体把分支推到 origin 后调这里，GIX 用服务端自己的令牌建 PR 并登记 PR ↔ 任务
+ * （等于 round_report 带 mr_iid）。令牌不交给智能体，也不要求本机装 gh / glab。
+ * 同一分支已经挂在别的任务的 PR 上 → conflict；挂在本任务上 → 不重复建，直接返回那个 PR。
+ */
+export async function openGithubMr(ctx: ToolCtx, i: MrOpenInput): Promise<{ mr: MrView; created: boolean; commits: number }> {
+  const project = await getProject(ctx.deps.db, i.project);
+  if (project.forge !== "github")
+    throw new GixError("bad_input", `项目 ${project.key} 不是 GitHub 托管`, project.forge === "local" ? "本地托管项目照旧用 mr_open 登记本机分支" : "GitLab 项目在 GitLab 上建合入请求，建好后 round_report 带 mr_iid 登记");
+  assertProjectActive(project);
+  const forge = forgeOf(ctx.deps, project);
+  if (!forge.createMr) throw new GixError("unsupported", `项目 ${project.key} 的托管端没接「建合入请求」`, "GitHub 适配器没装上：deploy/gix3.sh install 重装后再试");
+  const task = await resolveTask(ctx.deps.db, i.task, project.key);
+  if (task.project_id !== project.id) throw new GixError("bad_input", `${i.task} 不是项目 ${project.key} 的任务`, "核对项目与任务");
+  if (task.status !== "open") throw new GixError("task_closed", `${task.code} 已是「${task.status}」`, "只给进行中的任务建合入请求");
+  const target = project.default_branch;
+  const branch = i.source_branch.replace(/^refs\/heads\//, "").trim();
+  if (!branch || branch === target) throw new GixError("bad_input", `源分支不能是目标分支 ${target}`, `在自己的 worktree 里新建分支（任务包 package.forge.setup 给了命令），提交并推送后再 mr_open`);
+
+  const ref = (await ctx.deps.db.query<{ mr_iid: number; task_id: string }>("select mr_iid, task_id from task_mr where project_id = $1 and source_branch = $2 order by updated_at desc limit 1", [project.id, branch])).rows[0];
+  if (ref && ref.task_id !== task.id) throw new GixError("conflict", `分支 ${branch} 已经是另一个任务的合入请求 #${ref.mr_iid}`, "每个任务用自己的分支（<项目 key>/<issue 号>），换个分支名");
+  if (ref) {
+    const m = await forge.getMr(project.gitlab_path, ref.mr_iid);
+    if (m)
+      return {
+        mr: githubMrView(project, m, task.code),
+        created: false,
+        commits: 0,
+      };
+  }
+
+  const pageUrl = taskPageUrl({ publicUrl: ctx.deps.config.reviewBaseUrl ?? ctx.deps.config.publicUrl }, project.key, task);
+  let mr: Awaited<ReturnType<typeof forge.createMr>>;
+  try {
+    mr = await forge.createMr(project.gitlab_path, {
+      source_branch: branch,
+      target_branch: target,
+      title: i.title?.trim() || `${task.title}（${task.code}）`,
+      description: i.description?.trim() || `关联 ${task.code}；GIX 任务页：${pageUrl}`,
+    });
+  } catch (e) {
+    if (!(e instanceof PortError)) throw e;
+    // GitHub 回 422 多半是分支没推上去、或和目标分支之间没有提交
+    throw new GixError("port_error", `GitHub 没建成合入请求：${e.message}${/→ 422/.test(e.message) ? "（常见原因：分支还没推送到 origin，或它相对目标分支没有新提交）" : ""}`, "先 git push -u origin <分支>，确认有提交后再 mr_open；网络不通就稍后重试");
+  }
+  await runWrite(ctx.deps.db, ctx.actor, { action: "mr.open", projectId: project.id, requestId: ctx.requestId }, async (w) => {
+    await w.tx.query(`insert into task_mr(project_id, mr_iid, task_id, source_branch, head_sha) values ($1,$2,$3,$4,$5)`, [project.id, mr.iid, task.id, branch, mr.sha.toLowerCase() || null]);
+    w.emit({ action: "mr.open", projectId: project.id, subjectType: "task", subjectId: task.id, payload: { task_id: task.id, task: task.code, mr_iid: mr.iid, source_branch: branch, target_branch: target, head_sha: mr.sha, forge: "github" } });
+  });
+  return { mr: githubMrView(project, mr, task.code), created: true, commits: 0 };
+}
+
+/** GitHub 的 PR → 本模块的合入请求视图（sync_state 对 GitHub 没有意义，记 remote） */
+function githubMrView(project: Project, m: GlMr, taskCode: string): MrView {
+  return {
+    project: project.key,
+    mr_iid: m.iid,
+    title: m.title,
+    state: m.state,
+    source_branch: m.source_branch,
+    target_branch: m.target_branch,
+    head_sha: m.sha,
+    web_url: m.web_url,
+    task: taskRef(project.key, { code: taskCode }),
+    merge_commit_sha: m.merge_commit_sha,
+    merged_at: m.merged_at,
+    merged_by: null,
+    sync_state: "remote",
+  };
+}
+
 export async function listLocalMrs(ctx: ToolCtx, i: { project: string; state?: "opened" | "merged" | "closed" }): Promise<MrView[]> {
   const { project, forge } = await localProject(ctx, i.project);
   const r = await ctx.deps.db.query<LocalMrRow>("select * from local_mr where project_id = $1 and ($2::text is null or state = $2) order by iid desc limit 200", [project.id, i.state ?? null]);
@@ -132,6 +211,8 @@ export interface MergeOutcome {
  */
 export async function mergeLocalMr(ctx: ToolCtx, i: { project: string; mr_iid: number }): Promise<MergeOutcome> {
   const { project, forge, repo } = await localProject(ctx, i.project);
+  // PA-D1：归档项目只读。放在动本机仓库之前——合入是先改 git 再记账，记账被兜底拒绝会留下「合了但 GIX 不知道」
+  assertProjectActive(project);
   const db = ctx.deps.db;
   // 同一项目的合入串行：会话级 advisory lock（跨请求、跨服务进程都有效）
   const lockKey = `gix3:local-merge:${project.id}`;

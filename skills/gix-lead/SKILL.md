@@ -1,12 +1,12 @@
 ---
 name: gix-lead
 description: 把对话里冒出来的需求 / 缺陷原样录成 GIX 线索（原话 + 来源，不查代码、不加工；录前查重：相似的改写已有线索或并入在做的任务），也用来改写结论、撤回、标重复、并入任务、列线索。用户说「记一下 / 录成线索 / 提个缺陷 / 这个以后做 / 记到 GIX」，或讨论、会议、客户反馈、审核里出现不在当前任务范围内的新问题时使用。取代旧的 gix-signal。
-version: 5.2.0
+version: 5.3.0
 ---
 
 # gix-lead：录线索
 
-线索是「有人提过这件事」的记录：**原话 + 当前结论 + 来源**。可以随手记，不分讨论过没有；但**记之前先查重**，有新结论就改写原线索的结论，不留互相矛盾的两条。不查代码、不判断范围——那是立项（`gix-intake`）的事。已经有 GitLab issue 的事不用录线索，人要做就「做 <项目#iid>」或 `gix-intake` 建任务。**执行某个任务时发现的范围外问题**（含已有 issue 的小问题）：录成线索（`source_type: "during_work"`、`source_ref: "task:<项目#iid>"`，已有 issue 就把链接写进 `text`），等人立项——不要自己建任务、自己领。线索不进待确认，人不用拍板。
+线索是「有人提过这件事」的记录：**原话 + 当前结论 + 来源**。可以随手记，不分讨论过没有；但**记之前先查重**，有新结论就改写原线索的结论，不留互相矛盾的两条。不查代码、不判断范围——那是立项（`gix-intake`）的事。已经有托管端 issue（GitLab / GitHub）的事不用录线索，人要做就「做 <项目#iid>」或 `gix-intake` 建任务。**执行某个任务时发现的范围外问题**（含已有 issue 的小问题）：录成线索（`source_type: "during_work"`、`source_ref: "task:<项目#iid>"`，已有 issue 就把链接写进 `text`），等人立项——不要自己建任务、自己领。线索不进待确认，人不用拍板。
 
 工具在 MCP 服务 `gix3`（如 `mcp__gix3__lead_record`）。看不到这些工具 → 请人跑 `gix3 doctor`。
 
@@ -20,12 +20,12 @@ version: 5.2.0
 
 | 入参 | 怎么填 |
 |---|---|
-| `project` | **必带**：项目 key（= GitLab 项目名，如 `media-platform`）。只有一个项目时也带，多项目时漏了会报错 |
+| `project` | **必带**：项目 key（`project_list` 里的 key，如 `media-platform`、`archdeck`）。只有一个项目时也带，多项目时漏了会报错 |
 | `kind` | `defect` 缺陷 / `requirement` 需求 |
 | `text` | **原话**：人怎么说的就怎么写（可去掉寒暄），不改写成方案、不加你的推测 |
 | `conclusion` | 可选：讨论已经有结论时写「当前结论」（人定的说法）；结论不写进原话 |
 | `new` | 看过返回的 `similar`、确认是新的一件事时填 `true` 再录（见下「先查重」） |
-| `source_type` | `conversation` 对话 / `meeting` 会议 / `document` 文档 / `gitlab_issue` / `customer_feedback` 客户反馈 / `mr_review` 合入请求审核 / `during_work` 执行中发现 |
+| `source_type` | `conversation` 对话 / `meeting` 会议 / `document` 文档 / `gitlab_issue` / `github_issue` / `customer_feedback` 客户反馈 / `mr_review` 合入请求审核 / `during_work` 执行中发现 |
 | `source_ref` | 能找回出处的东西：issue 链接、文档路径、会议名 + 日期；对话里录的写 `session:${CLAUDE_SESSION_ID}`；执行某个任务时发现的写 `task:<项目#iid>` |
 | `decided` | 只有人**明说**「就做 / 一定要做」才填 `true`（以后立项卡会跳过），**同时**把人那句原话照抄进 `decided_quote`（不带 GIX 拒收）；否则不填 |
 | `sessionId` | 本会话 id（所有写调用都带）：录出来的记录人记到这个会话，方便溯源，不再是「来路不明」 |
@@ -67,7 +67,7 @@ version: 5.2.0
 - `task_closed`：要并的任务已合入 / 完成 / 不做 / 先放着，不能再并；这件事要另做就走立项（`gix-intake`）。
 - `not_found`：编号不对，`lead_list` 查一下。
 - `bad_input` 且提示「登记了不止一个项目」：带上 `project`（`project_list` 看有哪些）。
-- `no_project`：还没登记项目，请人 `gix3 project add <key> <gitlab_path> --repo <本机仓库路径>`。
+- `no_project`：还没登记项目，请人 `gix3 project add <key> <托管端路径> [--forge github] --repo <本机仓库路径>`。
 
 ## 不要做
 

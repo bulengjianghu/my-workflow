@@ -1,7 +1,7 @@
 ---
 name: gix-report
 description: GIX 执行段收尾汇报（round_report，结束这一段）：做了什么、新增决策、还剩什么、合入请求（登记到任务）、证据位置（CI 流水线 / Remote 作业号 / 冒烟报告路径）、审核意见及结论、遗留。建好或更新合入请求后、门绿后、一段告一段落、停在对话里等人回答而人不在、要中断或交给别人、会话要结束时使用；非 Claude Code 执行端还要手动 trail_report 报 token / 耗时。
-version: 4.8.0
+version: 4.9.0
 ---
 
 # gix-report：执行段收尾
@@ -41,7 +41,8 @@ version: 4.8.0
                 "偏离：复现发现问题不在下载而在解画面，开始档案改到 v3（K-4 人确认）",
                 "事件名用 timeshift:enter（K-3 人选的）", "放弃定时轮询：耗电"],
   "remaining": "还剩什么 / 遗留；下次从哪接",
-  // 有合入请求就带这一组（登记合入请求 ↔ 任务；合入门只认登记过的）：
+  // 有合入请求就带这一组（登记合入请求 ↔ 任务；合入门只认登记过的）。GitHub 托管项目：mr_iid 是 PR 号，mr_url 形如 https://github.com/<owner>/<repo>/pull/512；
+  // 本地托管 / GitHub 项目用 mr_open 建好并登记过的，这里照样带上：
   "mr_iid": 512, "mr_url": "https://gitlab.iptco.me/<组>/<项目>/-/merge_requests/512",
   "source_branch": "feat/104-timeshift-events", "head_sha": "<MR 当前头提交 40 位>",
   "changed_paths": ["media-sdk-kits/packages/media-player/src/timeshift/events.ts"],
@@ -80,10 +81,10 @@ GIX 自己按位置去取原始记录判定；你写「通过 / 5/5」不算数�
 ## 汇报之后
 
 - 把 `next` 告诉人。带了证据位置时 GIX 马上去取，结果在 `data.auto_fetch`（`fetched` 取到的 / `unrecognized` 写法认不出的 / `errors` 取失败的，不影响汇报）；`check_status { project, task, mr_iid }` 看六状态。
-- 带 `mr_iid` 后接着 `gate_check { project, mr_iid }` 看门（见 `gix-claim` 第 6 节）：缺项带 `who`，只补 `who: "agent"` 的；`human` 的在对话里告诉人、请人定（`chat_wait` 记一笔）；`gix` 的如实写进下次汇报。门绿：告诉人「请打开审阅页 `<review_url>` 看完，在 GitLab 合入请求 !<iid> 上点合入」——**不要自己合入**。
+- 带 `mr_iid` 后接着 `gate_check { project, mr_iid }` 看门（见 `gix-claim` 第 6 节）：缺项带 `who`，只补 `who: "agent"` 的；`human` 的在对话里告诉人、请人定（`chat_wait` 记一笔）；`gix` 的如实写进下次汇报。门绿：告诉人「请打开审阅页 `<review_url>` 看完，在 GitLab 合入请求 !<iid> 上点合入」（GitHub 项目是 PR #<iid>；本地托管项目在审阅页点「合入（本机仓库）」）——**不要自己合入**。
 - 还要接着干（补证据、改代码）：先 `task_claim` 再干，干完再汇报。
 - MR 已登记在**别的**任务上 → `bad_input`（hint 写明属于哪个任务）：告诉人，只有人能改挂；本次先不带 `mr_iid`。
-- 外网建不了 MR：不带 `mr_iid` 汇报，`remaining` 写「push + 建合入请求」。
+- 建不了合入请求（GitLab 在外网、GitHub 分支没推上去或服务端没配令牌）：不带 `mr_iid` 汇报，`remaining` 写「push + 建合入请求」。
 
 ## token / 耗时（执行记录）
 

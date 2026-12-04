@@ -109,7 +109,7 @@ export const leadRecord = defineTool({
     kind: TaskKind.describe("requirement 需求 / defect 缺陷"),
     text: z.string().min(1).describe("原话，照抄不改写"),
     conclusion: z.string().min(1).optional().describe("当前结论（讨论已有结论时写；以后有新结论用 lead_amend 覆盖）"),
-    source_type: LeadSourceType.describe("来源：conversation 对话 / meeting 会议 / document 文档 / gitlab_issue / customer_feedback 客户反馈 / mr_review 合入请求审核 / during_work 执行中发现"),
+    source_type: LeadSourceType.describe("来源：conversation 对话 / meeting 会议 / document 文档 / gitlab_issue / github_issue / customer_feedback 客户反馈 / mr_review 合入请求审核 / during_work 执行中发现"),
     source_ref: z.string().optional().describe("来源链接或会话 id"),
     decided: z.boolean().optional().describe("人已明说要做（一批线索全部已决定做时立项才不出卡）；要同时带 decided_quote"),
     decided_quote: DecidedQuote,

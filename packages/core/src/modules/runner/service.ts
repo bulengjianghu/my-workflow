@@ -16,7 +16,7 @@ import { parseTap } from "../evidence/tap.ts";
 import { archGateFactsOf } from "../evidence/arch-gate.ts";
 import { parseSketchCheck } from "../evidence/sketch.ts";
 import { agreedSketchOf } from "../plan/start.ts";
-import { forgeOf, targetRefFor } from "../../forge/index.ts";
+import { forgeName, forgeOf, mrHeadRef, mrRef, targetRefFor } from "../../forge/index.ts";
 import { caseResultsSummary, mapCaseResults } from "../evidence/cases.ts";
 import { CheckCase } from "../../domain/entities.ts";
 import { getCheck, getCheckById, loadTask, type CheckRow } from "../evidence/repo.ts";
@@ -336,7 +336,7 @@ async function consentTx(ctx: ToolCtx, a: ConsentTxInput): Promise<ConsentDecisi
       task.id,
       {
         question: `${check.code} 的命令有副作用（${effects.join("、")}），同意现在在本机跑吗？`,
-        context: [`检查项：${check.code} ${check.name}`, `提交：${head.slice(0, 8)}（!${mrIid} 头提交）`, `命令：${spec.commands.join(" && ")}`, spec.setup?.length ? `准备：${spec.setup.join(" && ")}` : "", "同意只对上面这个提交和命令有效：推了新提交或改了命令会重新问"].filter(Boolean).join("\n"),
+        context: [`检查项：${check.code} ${check.name}`, `提交：${head.slice(0, 8)}（${mrRef(project, mrIid)} 头提交）`, `命令：${spec.commands.join(" && ")}`, spec.setup?.length ? `准备：${spec.setup.join(" && ")}` : "", "同意只对上面这个提交和命令有效：推了新提交或改了命令会重新问"].filter(Boolean).join("\n"),
         options: [
           { id: CONSENT_YES, label: "同意，现在跑" },
           { id: "no", label: "不同意" },
@@ -473,6 +473,8 @@ async function execute(ctx0: ToolCtx, project: Project, task: Task, check0: Chec
       repoPath: project.local_repo_path!,
       commit: row.commit_sha,
       mrIid: row.mr_iid,
+      // GH-D6：本机缺提交时兜底 fetch 的引用按托管端（GitHub 是 refs/pull/<n>/head）；不给 = 用 runner 默认的 GitLab 写法
+      ...(row.mr_iid && project.forge !== "gitlab" ? { mrHeadRef: mrHeadRef(project, row.mr_iid) } : {}),
       spec,
       testFiles: testFilesOf(check0),
       workRoot: path.join(dataDir, "runner"),
@@ -551,7 +553,7 @@ async function execute(ctx0: ToolCtx, project: Project, task: Task, check0: Chec
       }),
     );
     const finished = ctx.deps.now().toISOString();
-    const sumText = `本机 runner ${runCode(row.id)}：${j.reason}${caseResultsSummary(caseResults) ? `；${caseResultsSummary(caseResults)}` : ""}${headNote(row.head_source) ? `；${headNote(row.head_source)}` : ""}`;
+    const sumText = `本机 runner ${runCode(row.id)}：${j.reason}${caseResultsSummary(caseResults) ? `；${caseResultsSummary(caseResults)}` : ""}${headNote(row.head_source, forgeName(project)) ? `；${headNote(row.head_source, forgeName(project))}` : ""}`;
     const item = await runWrite(ctx.deps.db, ctx.actor, { action: "runner.run", projectId: project.id, requestId: null }, async (w) => {      // 判据可能在跑的过程中被改：证据记开跑时的判据哈希；按当前检查项判定（改过就不算，F1-5）
       const check = await getCheckById(w.tx, check0.id);
       if (tf && check.test_fingerprint && tf.fingerprint !== check.test_fingerprint) await noteTestChanged(w, project, task, check, tf, row.commit_sha);
@@ -607,7 +609,7 @@ async function execute(ctx0: ToolCtx, project: Project, task: Task, check0: Chec
         projectId: project.id,
         subjectType: "check",
         subjectId: check.id,
-        payload: { task_id: task.id, check: check.code, run: runCode(row.id), commit: row.commit_sha, mr_iid: row.mr_iid, outcome: j.outcome, reason: j.reason, evidence_id: ev.evidence_id, exit_code: j.step?.exit_code ?? null, head_note: headNote(row.head_source) || null },
+        payload: { task_id: task.id, check: check.code, run: runCode(row.id), commit: row.commit_sha, mr_iid: row.mr_iid, outcome: j.outcome, reason: j.reason, evidence_id: ev.evidence_id, exit_code: j.step?.exit_code ?? null, head_note: headNote(row.head_source, forgeName(project)) || null },
       });
       return ev;
     });

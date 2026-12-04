@@ -14,7 +14,7 @@ function seedPolicy(){return {}}
 function seedLeads(){return []}
 function seedRules(){return []}
 function seedReleases(){return {}}
-const LEAD_SRC=["对话","会议","文档","GitLab issue","客户反馈","合入请求审核","执行中发现"];
+const LEAD_SRC=["对话","会议","文档","GitLab issue","GitHub issue","客户反馈","合入请求审核","执行中发现"];
 const SCENARIOS=[];   /* 回归场景（11-live.js 填） */
 const TERMS=[];       /* 技术名词表改由 glossary_get 读（11-live.js），这里只留空壳 */
 const STATS={cards:[],release:[],model:[],change:[],attr:[]};

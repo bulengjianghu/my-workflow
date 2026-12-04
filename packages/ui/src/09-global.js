@@ -112,8 +112,8 @@ function newHTML(){
     foot=`<button class="btn" data-act="close-drawer">取消</button><button class="btn primary" data-act="nf-create" data-submit>${f.decided?"记下并定为要做":"记下"} <kbd>⌘↵</kbd></button>`;
   }else{
     const p=NF.prev;
-    body=`<div class="field"><label class="f" for="nf-iss">issue 号或链接</label><input class="inp mono" id="nf-iss" data-act="nf-iss" value="${esc(NF.iss)}" placeholder="#520、media-platform#88 或 GitLab 链接" data-autofocus></div>
-      <div class="ipv">${!NF.iss?'<p class="faint sm">输入后 0.5 秒预览 issue（标题、标签、指派人，实时取 GitLab）</p>':!p?'<p class="faint sm"><span class="spin"></span> 正在取 GitLab…</p>':p.none?'<p class="errtxt">GitLab 上没有这个 issue</p>':p.task?`<p class="sm"><b>${esc(p.ref)}</b> 已经是任务 · <a href="#/tasks/${p.task}" data-act="close-drawer-go" data-href="#/tasks/${p.task}">打开审阅页</a></p>`:`<div class="card pad16"><p><b>${esc(p.ref)} ${esc(p.title)}</b></p><p class="sm muted">${p.labels.map(l=>`<span class="lbl">${esc(l)}</span>`).join(" ")} · ${esc(p.who)}</p></div>`}</div>
+    body=`<div class="field"><label class="f" for="nf-iss">issue 号或链接</label><input class="inp mono" id="nf-iss" data-act="nf-iss" value="${esc(NF.iss)}" placeholder="#520、archdeck#12 或 issue 链接" data-autofocus></div>
+      <div class="ipv">${!NF.iss?'<p class="faint sm">输入后 0.5 秒预览 issue（标题、标签、指派人，实时从托管端取）</p>':!p?'<p class="faint sm"><span class="spin"></span> 正在取 issue…</p>':p.none?'<p class="errtxt">没有这个 issue：托管端上没有，或项目没登记</p>':p.task?`<p class="sm"><b>${esc(p.ref)}</b> 已经是任务 · <a href="#/tasks/${p.task}" data-act="close-drawer-go" data-href="#/tasks/${p.task}">打开审阅页</a></p>`:`<div class="card pad16"><p><b>${esc(p.ref)} ${esc(p.title)}</b></p><p class="sm muted">${p.labels.map(l=>`<span class="lbl">${esc(l)}</span>`).join(" ")} · ${esc(p.who)}</p></div>`}</div>
       <p class="tip">已有 issue 不出立项卡，直接成为任务；生成后复制「做 #号」交给智能体。GIX 不启动智能体。</p>`;
     foot=`<button class="btn" data-act="close-drawer">取消</button><button class="btn primary" data-act="nf-gen" data-submit ${p&&!p.none&&!p.task?"":"disabled"}>生成任务 <kbd>⌘↵</kbd></button>`;
   }

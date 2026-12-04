@@ -78,6 +78,17 @@ export class FakeGitLab implements GitLabPort {
     if (f) throw new PortError("gitlab", f);
   }
 
+  /* ── 建合入请求（GH-D2；只有 GitHub 项目走）── */
+  /** 分配下一个号；头提交取 seedBranch 给的分支头（没灌是空串）；同一源分支已有开着的合入请求抛 PortError */
+  async createMr(path: string, input: { source_branch: string; target_branch: string; title: string; description: string }): Promise<GlMr> {
+    this.log("createMr", path, input);
+    const s = this.p(path);
+    if ([...s.mrs.values()].some((m) => m.state === "opened" && m.source_branch === input.source_branch))
+      throw new PortError("gitlab", `源分支 ${input.source_branch} 上已经有开着的合入请求`);
+    const iid = Math.max(this.seq++, ...s.mrs.keys(), 0) + 1;
+    return this.seedMr(path, { iid, title: input.title, description: input.description, source_branch: input.source_branch, target_branch: input.target_branch, sha: s.branches.get(input.source_branch) ?? "" });
+  }
+
   /* ── seed ── */
   seedIssue(path: string, i: Partial<GlIssue> & { iid: number }): GlIssue {
     const v: GlIssue = { title: `issue ${i.iid}`, description: "", state: "opened", labels: [], web_url: `https://gitlab.fake/${path}/-/issues/${i.iid}`, milestone: null, ...i };

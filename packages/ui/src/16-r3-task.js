@@ -32,7 +32,7 @@ mergeLocal=function(t){
 const r3ClickGitlab0=clickGitlab;
 clickGitlab=function(t){
   if(t.forge==="local"||gate(t).k!=="green"||!r3VoidOnMerge(t).length)return r3ClickGitlab0(t);
-  return r3MergeGuard(t,`去 GitLab 合入 ${t.mr||""}？`).then(ok=>{if(ok)r3ClickGitlab0(t)});
+  return r3MergeGuard(t,`去 ${lvForge(t.forge)} 合入 ${t.mr||""}？`).then(ok=>{if(ok)r3ClickGitlab0(t)});
 };
 
 /* ── S4-b 页头「⋯」 ── */

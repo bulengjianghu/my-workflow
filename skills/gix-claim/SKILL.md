@@ -1,7 +1,7 @@
 ---
 name: gix-claim
-description: '做 / 继续做一个 GIX 任务（任务 = GitLab issue，编号写 项目#iid）：task_claim 领任务包 → 开始：用人的语言写任务模型、判断信息齐不齐（不齐才找人对齐）→ 自己定做法 → 期间按需报节点、在对话里问人并报「在等人」、要改开工约定就回开始门、交方案档案与图解、增改检查项、回答人的追问、记审核意见、取证 → 建合入请求并登记 → 让合入门变绿（不合入，人在 GitLab 点）。用户说「做 media-platform#104」「做 #104」「继续做 #104」「继续做 media-platform#104」「接手 / 开始做 GIX 任务」「有哪些 GIX 任务 / 领一个」时使用。'
-version: 5.8.0
+description: '做 / 继续做一个 GIX 任务（任务 = 托管端上的 issue，编号写 项目#iid）：task_claim 领任务包 → 开始：用人的语言写任务模型、判断信息齐不齐（不齐才找人对齐）→ 自己定做法 → 期间按需报节点、在对话里问人并报「在等人」、要改开工约定就回开始门、交方案档案与图解、增改检查项、回答人的追问、记审核意见、取证 → 建合入请求并登记 → 让合入门变绿（不合入，人合入）。用户说「做 media-platform#104」「做 #104」「继续做 #104」「继续做 media-platform#104」「接手 / 开始做 GIX 任务」「有哪些 GIX 任务 / 领一个」时使用。'
+version: 5.9.0
 ---
 
 # gix-claim：领任务包 → 开始 → 自己做 → 必须上报的都报 → 让门变绿
@@ -31,8 +31,8 @@ MCP 上只有智能体用得到的工具；规则 / 回归场景、发版、溯�
 
 ## 0. 编号与会话号
 
-- **任务 = GitLab issue**，对人写 `项目#iid`。`task` 可写 `media-platform#104`、`#104`、`104` 或 issue 链接，后三种要同时带 `project`。卡 `K-n`、线索 `L-n`、检查项 `C1…`。
-- 人只说「做 #104」：`project_list` 按当前目录 `git remote get-url origin` 对 `gitlab_path` 找；只有一个项目就用它；对不上在对话里问一句。
+- **任务 = 托管端上的 issue**（GitLab / GitHub；本地托管的存 GIX 本机库），对人写 `项目#iid`。`task` 可写 `media-platform#104`、`#104`、`104` 或 issue 链接，后三种要同时带 `project`。卡 `K-n`、线索 `L-n`、检查项 `C1…`。
+- 人只说「做 #104」：`project_list` 按当前目录 `git remote get-url origin` 对 `gitlab_path` 找（GitHub 项目是 `owner/repo`：远端地址 `github.com:` 或 `github.com/` 后面那段，去掉 `.git`）；只有一个未归档的项目就用它；对不上在对话里问一句。
 - 会话号：`sessionId: "${CLAUDE_SESSION_ID}"`（GIX 靠它认是不是同一个你）；`session_id: "${CLAUDE_SESSION_ID}"`（只在 `task_claim` 带，hook 报的 token / 耗时按它记到任务）。还是字面的 `${…}`：`session_id` 不带，`sessionId` 自己生成 `cc-<年月日时分>-<4 位随机>` 一直用；当前目录只有你一个 Claude Code 会话时，`ls -t ~/.claude/projects/<当前目录把 / 和 . 换成 ->/*.jsonl | head -1` 的文件名（去掉 `.jsonl`）可当 `session_id`，拿不准就不带（在汇报里说明）。
 
 ## 1. 领取：`task_claim { project, task, sessionId, session_id }`
@@ -48,7 +48,7 @@ MCP 上只有智能体用得到的工具；规则 / 回归场景、发版、溯�
 | `round_busy` | 别人在做：告诉人领取人和到期时间，**不要抢** |
 | `not_claimable` / `task_closed` | 已合入 / 不做 / 先放着：把 message 告诉人（改回进行中只有人能做） |
 | `not_found` | 没这个 issue：核对编号；新想法走 `gix-lead` |
-| `port_error` | GitLab 不通：没建的任务领不了，请人切内网；已建的照常能领 |
+| `port_error` | 托管端不通：没建的任务领不了（GitLab 请人切内网；GitHub 看令牌 / 网络）；已建的照常能领 |
 | `need_session_id` | 漏了 `sessionId` |
 
 租约 2 小时：每 30 分钟或做完一大步 `task_renew`；`round_expired` / `no_active_round` → 重新 `task_claim`（新的一段）。要交给别人：先 `round_report` 写清做到哪；实在交不了才 `task_release { …, reason }`。
@@ -103,7 +103,7 @@ MCP 上只有智能体用得到的工具；规则 / 回归场景、发版、溯�
 | 门前交叉审核、审核意见 | 按约定审法 `review_run`（审不审、几轮由人在开始门定，你照做，不拉起、不转述）；审核者自己 `review_finding_add`，你逐条 `review_finding_conclude` | `review.md`；每条都要结论 |
 | 做着发现小问题 | 范围内顺手改，写进方案 / 汇报；范围外 `lead_record`（`source_type: "during_work"`，`source_ref: "task:<项目#iid>"`，见 `gix-lead`，先看返回的相似线索 / 任务再定新录、改写还是并入） | 只录线索、汇报 `remaining` 提一句，不自己建任务、领任务 |
 | 有证据了 | `evidence_fetch` / `check_run` / `round_report.evidence` | `evidence.md`；只给去哪取，不写结果 |
-| 合入请求建好 / 推了新提交 | `round_report` 带 `mr_iid`、`mr_url`、`source_branch`、`head_sha`、`changed_paths`（本地托管用 `mr_open`） | 第 6、7 节；不登记的合入门不认 |
+| 合入请求建好 / 推了新提交 | `round_report` 带 `mr_iid`、`mr_url`、`source_branch`、`head_sha`、`changed_paths`（本地托管 / GitHub 用 `mr_open`） | 第 6–8 节；不登记的合入门不认 |
 | 说明书类任务改完（改在架构台描述仓库，不开合入请求） | 在描述分支提交，提交说明带一行 `GIX-Task: <项目#iid>`；`round_report` 带 `desk_commits: [提交号]` | `arch.md`「说明书类任务怎么收尾」 |
 | 让门变绿 | `gate_check { project, mr_iid }` | 第 6 节；门绿就停手，**不合入** |
 | 这一段结束 / 中断 / 会话要结束 | `round_report` | 见 `gix-report` |
@@ -117,7 +117,9 @@ token / 耗时由 Claude Code 的 GIX hook 自动报；其他执行端见 `gix-r
 - 等的时候做原约定内、不依赖答案的事。答案会改写约定条文 → 走 `back.md`。不要用 `ask_human` 问普通中途问题（只为旧会话保留）。
 - 回答改变了做法：`milestone` 或汇报 `decisions` 记一句。
 
-## 6. 合入请求与合入门
+## 6. 合入请求与合入门（GitLab 项目）
+
+本地托管项目把第 1、2 步换成第 7 节的，GitHub 项目换成第 8 节的；第 3 步起相同。
 
 1. 在任务分支上做（名字带 issue 号），推送。
 2. 建合入请求（目标 = `project_list` 的 `default_branch`）：
@@ -131,31 +133,39 @@ token / 耗时由 Claude Code 的 GIX hook 自动报；其他执行端见 `gix-r
 5. **让门变绿**：`gate_check { project, mr_iid }`（`mr_not_reported` = 回第 3 步）。`missing[]` 每条带 `kind`（`check` / `rule` / `review_finding` / `review_run` / `dependency` / `env` / `pipeline`）和 `who`：
    - `agent`：你能补的，**只补这些**（补证据、修问题、下结论、修流水线：`pipeline` 是 MR 流水线失败或状态未知，看流水线、修代码或测试、推新提交），再 `gate_check`；取证、交新方案时 GIX 也会自动重判（`regate`）。
    - `human`：要人定的（豁免、取舍、放行），把 `hint` 告诉人、`chat_wait` 记一笔，不要绕过。
-   - `gix`：GIX 不支持或环境问题，如实告诉人、写进汇报，不要编证据。`data.gitlab.status.ok` / `note.ok` 为 false = 没写上 GitLab，把错误告诉人，重跑会再写。
+   - `gix`：GIX 不支持或环境问题，如实告诉人、写进汇报，不要编证据。`data.gitlab.status.ok` / `note.ok` 为 false = 没写上托管端，把错误告诉人，重跑会再写。
    - `attention[]` 只提示、不挡门（审核后又改过、图解核对没过、`intent_changed`、`check_changed`、`deviation_brief`），看一眼决定处理不处理；删改检查项的原因没写进方案档案就补一版。
 6. 门绿前看一眼方案档案的 `outcome`、`deviations`、`areas` 是不是最新（`plan.md`），不是就再交一版。
 7. **门绿后不合入**：报节点「门绿」，`round_report` 收尾，告诉人「门已通过。请打开审阅页 `<data.review_url>` 看结论、图解、检查项和过程，然后在 GitLab 合入请求 !<iid> 上点合入。」图解是可选项，没交不影响门；CI 的 `gix-gate` 作业读 GIX 写的提交状态。
 
 ## 7. 本地托管项目（`project_list` 里 `forge: "local"`，如 gix）
 
-issue、合入请求存在 GIX 本机库，合入在本机仓库做。第 6 节第 1、2 步换成：
+issue、合入请求存在 GIX 本机库，合入在本机仓库做。第 1、2 步：
 1. 在**自己的** worktree 和分支里改（`package.forge.setup`，如 `git -C <仓库> worktree add <gix-wt/gix-10001> -b gix/10001 main`），提交即可，**不推送**；不要切换 / 改动默认分支或别的任务的分支（多个智能体同时在做）。
 2. 建合入请求：`mr_open { project, task, source_branch }`，同时登记合入请求 ↔ 任务；之后再提交不用重新登记，头提交跟着分支走。分支已挂在别的任务上 → `conflict`，换分支名。
 3. **没有 CI**：单测类检查项必须登记 `run` 再 `check_run`（`evidence.md`）；`evidence_fetch source=ci` 会报 `no_ci`。
 4. 门绿后照样不合入：告诉人在审阅页点「合入（本机仓库）」或运行 `gix3 mr merge <项目> <mr_iid>`。合入报冲突时人会找你：在自己分支里把默认分支合进来解决，提交后重跑 `gate_check`。
 
-## 8. 说明书与架构台
+## 8. GitHub 托管项目（`project_list` 里 `forge: "github"`，如 archdeck）
+
+issue、合入请求（PR）、评论、提交状态存 GitHub，合入由人在 GitHub 点。第 1、2 步：
+1. 在**自己的** worktree 和分支里改（`package.forge.setup` 给了命令），提交后 `git push -u origin <分支>`；不要切换 / 改动默认分支或别的任务的分支。
+2. 建合入请求并登记：`mr_open { project, task, source_branch }`（目标 = `default_branch`；GIX 用服务端的 GitHub 令牌建 PR，同时登记 PR ↔ 任务）。之后再提交不用重新登记，头提交跟着分支走。分支已挂在别的任务上 → `conflict`，换分支名；`port_error` = 没建成（分支没推上去、没有新提交，或服务端没配 GitHub 令牌），按提示办。
+3. **没有 CI**（本期不接 GitHub Actions）：同第 7 节第 3 步。
+4. 门绿后照样不合入：告诉人打开审阅页 `<data.review_url>` 看完，在 GitHub 合入请求 #<iid> 上点合入。
+
+## 9. 说明书与架构台
 
 说明书卡、合入后检查、说明书类任务（改在架构台描述仓库、没有合入请求）怎么收尾、查某块代码的历史任务：**先读 `arch.md`**。说明书卡和 `arch own` / `arch baseline` / `arch review` 由人决定、执行机落盘，你不用、也不要自己做。
 
 ## 不要做
 
-- 不要合入（不 `glab mr merge`、不在 GitLab 点）；门绿就交给人。
+- 不要合入（不 `glab mr merge` / `gh pr merge`，不在 GitLab / GitHub 上点，本机合入也留给人）；门绿就交给人。
 - 不要替人回答发问卡；不要自己判定「验证通过」——证据只交位置。
 - 不要为了让门变绿删规则要求项、删断言、改判断条件凑数。
 - 不要不吭声就换方向、悄悄删检查项或放宽判据：动到约定条文走 `back.md`；没回来问就改的，放行门会摆在首层。
 - 不要用 `ask_human` 问普通中途问题；不要在对话里自己问「能不能出声 / 能不能跑」（直接 `check_run`，没授权 GIX 会出卡）。
 - 不要把推断写成有出处的样子；代码出处写到 `路径:行`，写不到行就标 `inferred`；「智能体定的」用 `kind: "agent"` 并写 `why`。
 - 不要自己给范围外的问题建任务、领任务（录线索，等人立项）。
-- 不要自己跑 `arch own` / `arch baseline` / `arch review` / `arch sketch archive`，不要替人决定说明书卡：人决定后执行机落盘（第 8 节）。
+- 不要自己跑 `arch own` / `arch baseline` / `arch review` / `arch sketch archive`，不要替人决定说明书卡：人决定后执行机落盘（第 9 节）。
 - 发版 / 版本级检查已冻结：人说「做 5.2.8 版本级检查」，告诉人已冻结（`task_claim` 填版本号报 `frozen`），不要绕过。

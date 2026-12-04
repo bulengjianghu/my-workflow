@@ -17,10 +17,10 @@ import { judgeL3, L3_SCHEMA } from "./judge-l3.ts";
 import { judgeRemote } from "./judge-remote.ts";
 import { CI_JOB_TERMINAL, evidenceExists, getCheck, getCheckById, getRegistration, insertEvidence, latestRegistration, listChecks, loadTask, regCode, toCheck, type CheckRow, type EvidenceInsert } from "./repo.ts";
 import { getProject } from "../../repo/project.ts";
-import { forgeOf, isLocalForge, mergeResultMismatch, resolveMrPipeline, type MrPipelinePick } from "../../forge/index.ts";
+import { forgeOf, mergeResultMismatch, noCiOf, resolveMrPipeline, type MrPipelinePick } from "../../forge/index.ts";
 
-/** LF-D6：本地托管项目的「CI」类检查项怎么取证 */
-export const LOCAL_CI_HINT = "本地托管项目没有 CI：给这条检查项登记执行命令（checks_upsert 带 run，命令同 CI 里跑的），再 check_run 让 GIX 在本机 runner 里按合入请求头提交跑，runner 证据算数";
+/** LF-D6：本地托管项目的「CI」类检查项怎么取证（定义在 forge/index.ts，GitHub 托管那份也在那里） */
+export { LOCAL_CI_HINT } from "../../forge/index.ts";
 
 /** 一条取到的证据（工具返回给智能体的摘要） */
 export interface FetchedItem {
@@ -171,8 +171,9 @@ export async function noteTestChanged(w: WriteScope, project: Project, task: Tas
 }
 
 export async function fetchCi(ctx: ToolCtx, project: Project, task: Task, i: CiInput, opts: { skipIfExists?: boolean; head?: string; pick?: MrPipelinePick } = {}): Promise<FetchResult> {
-  // LF-D6：本地托管没有 CI 流水线，不静默当成「还没跑」，直接说清楚改用本机 runner
-  if (isLocalForge(project)) throw new GixError("no_ci", `项目 ${project.key} 是本地托管，没有 CI 流水线`, LOCAL_CI_HINT);
+  // LF-D6、GH-D3：没有 CI 的托管端（本地托管 / GitHub）不静默当成「还没跑」，直接说清楚改用本机 runner
+  const noci = noCiOf(project);
+  if (noci) throw new GixError("no_ci", noci.reason, noci.hint);
   const gl = forgeOf(ctx.deps, project);
   const path = project.gitlab_path;
   const checks = i.check ? [await getCheck(ctx.deps.db, task.id, i.check)] : (await listChecks(ctx.deps.db, task.id)).filter((c) => c.category === "unit");

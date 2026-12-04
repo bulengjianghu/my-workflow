@@ -177,9 +177,13 @@ export async function reconcileProject(deps: ServiceDeps, p: ProjectT, o: Partia
   return { project: p.key, kinds, ...res, open: wants.map((x) => ({ kind: x.kind, key: x.key, ...x.detail })), mr_merged: mr.merged, advanced, desk_closed: deskClosed.map((x) => ({ task: x.task, commit: x.commit })), bypass_scan: scanned, errors };
 }
 
-/** 对账全部项目（定时任务调） */
+/** 对账全部项目（定时任务调）。PA-D1：归档项目跳过——它们只读，对账要写的 MR 状态、提醒对它们也落不下。 */
 export async function reconcileAll(deps: ServiceDeps, o: Partial<ReconcileOptions> = {}, opts: { project?: string; forceBypass?: boolean } = {}) {
-  const r = await deps.db.query(opts.project ? "select * from project where key = $1" : "select * from project order by key", opts.project ? [opts.project] : []);
+  // 指定的项目已归档时查询结果是空的，调用方（reconcile_run 工具）自己按「找不到项目」报
+  const r = await deps.db.query(
+    opts.project ? "select * from project where key = $1 and archived_at is null" : "select * from project where archived_at is null order by key",
+    opts.project ? [opts.project] : [],
+  );
   const out = [];
   for (const row of r.rows) out.push(await reconcileProject(deps, Project.parse(row), o, opts));
   return out;
